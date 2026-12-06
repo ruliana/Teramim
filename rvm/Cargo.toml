@@ -7,6 +7,8 @@ edition = "2024"
 default = ["gc-leak"]
 # Never collect (bump allocation only). Debugging and comparison.
 gc-leak = []
+# Extra run-time checks for tests (max stack depth tracking).
+check = []
 # Count allocations by object type; report on stderr at exit.
 alloc-stats = []
 

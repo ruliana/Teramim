@@ -1,0 +1,5 @@
+(define t (make-prompt-tag))
+(write (call-with-prompt t (lambda () (+ 1 (abort-to-prompt t 41))) (lambda (k v) (+ v 1))))
+(newline)
+(write (call-with-prompt t (lambda () (+ 1 (abort-to-prompt t 41))) (lambda (k v) (k (+ v 10)))))
+(newline)

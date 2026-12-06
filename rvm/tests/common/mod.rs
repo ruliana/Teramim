@@ -63,6 +63,7 @@ pub struct Gen<'a, 'b> {
 }
 
 const INT_OPS: usize = 14;
+const CONTROL_OPS: usize = 6;
 
 impl<'a, 'b> Gen<'a, 'b> {
     pub fn new(c: &'a mut Choices<'b>, feat: Features) -> Self {
@@ -122,7 +123,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             return self.leaf(Ty::Int);
         }
         let d = d - 1;
-        let n = INT_OPS + if self.feat.control { 4 } else { 0 } + if self.feat.exceptions { 3 } else { 0 };
+        let n = INT_OPS + if self.feat.control { CONTROL_OPS } else { 0 } + if self.feat.exceptions { 3 } else { 0 };
         match self.c.pick(n) {
             0 => self.leaf(Ty::Int),
             1 => format!("(+ {} {})", self.int(d), self.int(d)),
@@ -177,7 +178,11 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.int(d),
                 self.c.pick(3)
             ),
-            13 => format!("(inexact->exact (floor {}))", self.flo(d)),
+            // Not (inexact->exact (floor x)): Guile 3.0.9's CPS type folder
+            // can fold ffloor of a constant-range flonum to its argument
+            // (compiled Guile prints 512.2 for (floor 512.2)), so the
+            // exported CPS and the Guile interpreter disagree.
+            13 => format!("(if (< {} 0.0) {} {})", self.flo(d), self.int(d), self.int(d)),
             // --- control (M2.2)
             14 => {
                 let tag = self.fresh("tag");
@@ -210,15 +215,32 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let (a, b) = (self.int(d), self.int(d));
                 format!("(let (({p} (make-parameter {a}))) (+ ({p}) (parameterize (({p} {b})) ({p}))))")
             }
+            18 => {
+                // Re-entering a full continuation a bounded number of times.
+                let (n, k, v, c) = (self.fresh("n"), self.fresh("k"), self.fresh("v"), self.fresh("c"));
+                let a = self.int(d);
+                let r = self.c.int(1, 4);
+                format!(
+                    "(let (({n} 0) ({k} #f)) (let (({v} (call/cc (lambda ({c}) (set! {k} {c}) {a})))) (set! {n} (+ {n} 1)) (if (< {n} {r}) ({k} (+ {v} {n})) (+ {v} {n}))))"
+                )
+            }
+            19 => {
+                // Re-entering a delimited continuation twice.
+                let (tag, k, v) = (self.fresh("tag"), self.fresh("k"), self.fresh("v"));
+                let (a, b, c) = (self.int(d), self.int(d), self.int(d));
+                format!(
+                    "(let* (({tag} (make-prompt-tag)) ({k} (call-with-prompt {tag} (lambda () (+ {a} (abort-to-prompt {tag} 0))) (lambda ({k} {v}) {k})))) (if (procedure? {k}) (+ ({k} {b}) ({k} {c})) 0))"
+                )
+            }
             // --- exceptions (M2.2)
-            n if n >= INT_OPS + if self.feat.control { 4 } else { 0 } => {
+            n if n >= INT_OPS + if self.feat.control { CONTROL_OPS } else { 0 } => {
                 let k = self.fresh("key");
                 let a = self.int(d);
                 let b = self.int(d);
                 match n % 3 {
                     0 => format!("(catch 'oops (lambda () (+ {a} (throw 'oops {b}))) (lambda ({k} v) (- v)))"),
                     1 => format!(
-                        "(with-exception-handler (lambda (e) {b}) (lambda () (+ {a} (raise-continuable 'c))))"
+                        "(with-exception-handler (lambda (e) {b}) (lambda () (+ {a} (raise-exception 'c #:continuable? #t))))"
                     ),
                     _ => format!(
                         "(catch #t (lambda () (+ {a} (car (if (> {a} 0) '() (list {b}))))) (lambda ({k} . args) {b}))"

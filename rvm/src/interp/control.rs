@@ -8,7 +8,7 @@
 use super::roots;
 use super::thread::*;
 use crate::code::{self, bytecode::*};
-use crate::object::{self as o, FALSE, NIL, TRUE, Value};
+use crate::object::{self as o, FALSE, NIL, Value};
 use crate::runtime::{self, Builder, CONTROL, Error};
 use std::sync::OnceLock;
 
@@ -42,7 +42,6 @@ struct Ids {
     cont_common: u16,
     cont_count: u16,
     cont_winder: u16,
-    cont_push: u16,
     resumed: u16,
     resumed_vals: u16,
     make_resumed: u16,
@@ -77,7 +76,7 @@ pub fn register(b: &mut Builder) {
         values: b.add("values", 0, v, c, never),
         capture_full: b.add("%capture-full", 0, 0, c, never),
         capture_delimited: b.add("%capture-delimited", 1, 1, c, never),
-        resume: b.add("%resume", 1, v, c, never),
+        resume: b.add("%resume", 2, v, c, never),
         abort: b.add("%abort", 2, v, c, never),
         prompt_index: b.add("%prompt-index", 1, 1, c, never),
         prompt_escape: b.add("%prompt-escape?", 1, 1, c, never),
@@ -86,7 +85,6 @@ pub fn register(b: &mut Builder) {
         cont_common: b.add("%cont-common", 1, 1, c, never),
         cont_count: b.add("%cont-entries", 1, 1, c, never),
         cont_winder: b.add("%cont-winder", 2, 2, c, never),
-        cont_push: b.add("%cont-push-entry!", 2, 2, c, never),
         resumed: b.add("%resumed?", 1, 1, 0, |_, a| Ok(Value::bool(is_resumed(a[0])))),
         resumed_vals: b.add("%resumed-values", 1, 1, 0, |_, a| Ok(o::get(a[0], 1))),
         make_resumed: b.add("%make-resumed", 1, 1, 0, |_, a| {
@@ -109,6 +107,12 @@ pub fn register(b: &mut Builder) {
         make_prompt_tag: b.add("make-prompt-tag", 0, 1, 0, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
     };
     b.add("%exit-uncaught", 1, 1, 0, exit_uncaught);
+    b.add("%make-parameter", 3, 3, 0, |_, a| Ok(o::make_struct(o::intern("<parameter>"), a, true)));
+    b.add("%parameter?", 1, 1, 0, |_, a| {
+        Ok(Value::bool(o::is_struct(a[0]) && o::get(a[0], 0) == o::intern("<parameter>")))
+    });
+    b.add("%exn-key", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 1) } else { o::intern("%exception") }));
+    b.add("%exn-args", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 2) } else { o::list(&[a[0]]) }));
     b.add("%throw-key", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 1) } else { FALSE }));
     b.add("%throw-args", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 2) } else { NIL }));
     b.add("%make-throw", 2, 2, 0, |_, a| Ok(make_throw(a[0], a[1])));
@@ -339,7 +343,7 @@ fn scan_cont(k: Value, f: &mut dyn FnMut(*mut u64)) {
 /// Run control primitive `id`, called at `nfp` with `nargs` arguments from
 /// the frame at `fp` (`t.fp`, `t.func` describe that frame). For a tail
 /// call `nfp == fp`.
-pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl {
+pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ctl {
     let ids = ids();
     let arg = |t: &Thread, i: usize| t.val(nfp + 1 + i);
     if id == ids.apply {
@@ -396,15 +400,33 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         return Ctl::Value(k);
     }
     if id == ids.resume {
+        // (%resume k start v ...): reinstate dynamic-stack entries start..
+        // (the prelude has run their winders), then the stack slice, and
+        // return the values to the capture point.
         let k = arg(t, 0);
-        let vals: Vec<Value> = (1..nargs).map(|i| arg(t, i)).collect();
+        let start = arg(t, 1).fix_val() as usize;
+        let vals: Vec<Value> = (2..nargs).map(|i| arg(t, i)).collect();
         let n = cont_n(k);
-        let base = if o::get_raw(k, 0) == 0 { cont_base(k) } else { nfp - 2 };
+        let full = o::get_raw(k, 0) == 0;
+        let base = if full { cont_base(k) } else { nfp - 2 };
         if base + n + vals.len() + 64 > t.stack_words {
             return Ctl::Err(Error::stack_overflow());
         }
+        for i in start..cont_m(k) {
+            let mut e = cont_entry(k, i);
+            match e.kind {
+                DS_PROMPT => e.b += base as u64,
+                DS_FLUID => {
+                    let inner = Value(e.b);
+                    e.b = o::get(e.a, 0).0;
+                    o::set(e.a, 0, inner);
+                }
+                _ => {}
+            }
+            t.dynstack.push(e);
+        }
         // A delimited slice keeps the invoker's header (its first 2 words).
-        let skip = if o::get_raw(k, 0) == 0 { 0 } else { 2 };
+        let skip = if full { 0 } else { 2 };
         for i in skip..n {
             t.set_word(base + i, o::get_raw(k, CONT_HDR + i));
         }
@@ -460,7 +482,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
     if id == ids.cont_common {
         let k = arg(t, 0);
         if o::get_raw(k, 0) != 0 {
-            return Ctl::Value(Value::fix(t.dynstack.len() as i64));
+            return Ctl::Value(FALSE);
         }
         let m = cont_m(k);
         let mut i = 0;
@@ -475,26 +497,6 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
     if id == ids.cont_winder {
         let e = cont_entry(arg(t, 0), arg(t, 1).fix_val() as usize);
         return Ctl::Value(if e.kind == DS_WIND { e.a } else { FALSE });
-    }
-    if id == ids.cont_push {
-        let k = arg(t, 0);
-        let mut e = cont_entry(k, arg(t, 1).fix_val() as usize);
-        match e.kind {
-            DS_PROMPT => {
-                // Delimited slices are reinstated at the invoking frame,
-                // which is `fp` (the prelude resumes with a tail call).
-                let base = if o::get_raw(k, 0) == 0 { cont_base(k) } else { fp - 2 };
-                e.b += base as u64;
-            }
-            DS_FLUID => {
-                let inner = Value(e.b);
-                e.b = o::get(e.a, 0).0;
-                o::set(e.a, 0, inner);
-            }
-            _ => {}
-        }
-        t.dynstack.push(e);
-        return Ctl::Value(TRUE);
     }
     Ctl::Err(Error::unsupported("control primitive"))
 }

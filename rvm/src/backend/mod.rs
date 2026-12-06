@@ -955,13 +955,21 @@ impl<'a> FnC<'a> {
                 self.konst(d, v)
             }
             Exp::Unspecified => self.emit(I::Const(d, UNSPECIFIED)),
-            Exp::Prim(name) => {
-                let v = self
-                    .env
-                    .builtin(name)
-                    .ok_or_else(|| format!("unknown primitive procedure {}", name))?;
-                self.konst(d, v);
-            }
+            Exp::Prim(name) => match self.env.builtin(name) {
+                Some(v) => self.konst(d, v),
+                None => {
+                    // Guile primitives the prelude implements in Scheme
+                    // (abort-to-prompt, call/cc, ...): read the top-level
+                    // variable when the code runs.
+                    let var = self.env.toplevel_var(object::intern(name));
+                    self.konst(d, var);
+                    self.emit(I::Op1 {
+                        op: O1::VarRefChecked,
+                        d,
+                        a: d,
+                    });
+                }
+            },
             Exp::ConstFun(l) => {
                 let v = self.const_fun(*l);
                 self.konst(d, v);

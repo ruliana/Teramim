@@ -1,0 +1,5 @@
+(write (with-exception-handler (lambda (e) (catch 'oops (lambda () (throw 'oops 1)) (lambda (k v) (- v)))) (lambda () (+ 1 (raise-exception 'c #:continuable? #t)))))
+(newline)
+(write (with-exception-handler (lambda (e) (catch #t (lambda () (throw 'oops 1)) (lambda (k v) (- v)))) (lambda () (+ 1 (raise-exception 'c #:continuable? #t)))))
+(newline)
+(write (catch 'oops (lambda () (with-exception-handler (lambda (e) (throw 'oops 2)) (lambda () (+ 1 (raise-exception 'c #:continuable? #t))))) (lambda (k v) (list 'outer v))))

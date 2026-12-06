@@ -30,6 +30,17 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
+    /// P2 and P3: programs with prompts, aborts, call/cc, re-entry,
+    /// dynamic-wind (whose winders print a trace), parameters and
+    /// exceptions print the same as stock Guile. Slot/map checks are on.
+    #[test]
+    fn p2_p3_control_matches_guile(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
+        let src = gen_program(&bytes, Features { control: true, exceptions: true });
+        let g = guile(&src);
+        let r = rvm(&src, &[("RVM_CHECK", "1")]);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+    }
+
     /// P6: every pass on versus off gives the same output (slot reuse is
     /// the only optional pass so far).
     #[test]
