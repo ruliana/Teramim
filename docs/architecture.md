@@ -26,6 +26,7 @@ Every later section refers to these by number.
 | R7 | SIMD and GPU groundwork: typed pointer-free buffers behind a handle with a residency flag, per-function CPS kept at run time, array ops as a fusable expression graph | 6 |
 | R8 | Differential testing against stock Guile | 7 |
 | R9 | Simple, extensible component structure | 8 |
+| R10 | Verification beyond examples: property-based tests per requirement, TLA+ models for the concurrency protocols | 7 |
 
 ## The honest scope problem
 
@@ -249,23 +250,83 @@ project.
 Extension only: GPU backends (wgpu for portability, CUDA for speed), the
 kernel compiler, and the user-facing array API.
 
-## 7. Test oracle
+## 7. Verification
 
-- **Differential (R8):** run the same program on stock `guile` and on our
-  VM and compare stdout and exit status. Every test is a `.scm` file with no
-  expected output to maintain. Error message text on stderr is not compared.
+Three layers. None of them is a proof of the Rust code; section 7.4 says
+what stays uncovered.
+
+### 7.1 Differential oracle (R8)
+
+- Run the same program on stock `guile` and on our VM and compare stdout and
+  exit status. Every test is a `.scm` file with no expected output to
+  maintain. Error message text on stderr is not compared.
 - **Corpora, in order:** our own small programs, then R7RS test suites, then
   Guile's `test-suite/tests/*.test` (needs most of the runtime), then the
   r7rs-benchmarks (Gabriel/Larceny set), which also gives speed numbers
   against Guile.
 - **GC stress mode** (from M2.3): collect at every allocation or safepoint
-  and rerun the whole differential set. Differential tests alone do not find
-  missed roots.
-- **Thread tests** (from M3.2) must have schedule-independent output, or the
-  comparison is noise.
+  and rerun the whole differential set.
 - **Per-pass dumps:** every compiler stage can print its output (section
   8.2), so a wrong result can be bisected to a pass.
-- Later: random program generation for differential fuzzing.
+
+### 7.2 Property-based tests (R10)
+
+A generator written in Rust (`proptest`, for shrinking) emits Scheme
+programs that terminate and are deterministic. Each property runs many
+generated programs. The generator grows with the milestones; the tests are
+only as good as it is.
+
+| #  | Property | Requirement | From |
+|----|----------|-------------|------|
+| P1 | A tail-recursive loop of N iterations runs at constant stack depth, for any N | R1 | M2.1 |
+| P2 | Random programs with prompts, aborts, `call/cc` and re-entry print the same as stock Guile | R2 | M2.2 |
+| P3 | Every `dynamic-wind` entry has a matching exit in the VM's wind trace, under any mix of aborts and re-entries, and the trace equals stock Guile's | R3 | M2.2 |
+| P4 | Same output with GC stress on and off, for every generated program | R4 | M2.3 |
+| P5 | Random allocate, mutate, drop and collect sequences leave the heap equal to a simple model heap (reachable objects and their fields) | R4 | M2.3 |
+| P6 | Each compiler pass on versus off gives the same output | R5, R9 | M2.1, every new pass |
+| P7 | Slot allocation: no two variables that are live at the same point share a slot; every live reference slot is in the stack map | R4 | M2.1 |
+| P8 | Thread programs with schedule-independent results print the same as stock Guile, under a seeded random scheduler | R6 | M3.2 |
+| P9 | Arrays: fused equals unfused, and every backend equals the scalar fallback. Exact for `map`; a reordered float `reduce` is compared with a fixed order or a tolerance | R7 | extension |
+
+### 7.3 TLA+ models (R10)
+
+For the concurrency protocols, where random testing is weakest. Each model
+is checked exhaustively by TLC within stated bounds (for example 3 threads,
+4 objects). A model verifies the design, not the code.
+
+| Spec | Models | Safety | Liveness | Before |
+|------|--------|--------|----------|--------|
+| `Safepoint.tla` | GC requests a stop; threads poll; blocking primitives are "in native" | No mutator runs during a pause; a thread returning from native waits for the pause to end | Every requested pause starts; every thread resumes | M2.3 |
+| `Intern.tla` | Concurrent symbol interning | One symbol per name, ever | Every intern returns | M3.2 |
+| `CodeTable.tla` | Append-only function table with concurrent readers and redefinition | A reader never sees a partly installed function; ids are never reused | | M3.2 |
+| `Continuation.tla` | A captured slice handed between threads (Fibers) | At most one thread runs a one-shot slice at a time; a multi-shot slice is never mutated in place | | M3.2 |
+| `Residency.tla` | Buffer host/device/version transitions with concurrent readers and writers | No read returns data older than the last completed write | A pending sync completes | M3.3 |
+
+Not modeled: MMTk's own barrier and marking protocols. That is their code.
+
+Keeping model and code in sync:
+1. Specs live in `spec/`, and CI runs TLC on every change.
+2. **The spec is written first.** Each "Before" column entry means the
+   model passes before the Rust is written.
+3. Each spec lists the Rust functions that implement its actions, and those
+   functions carry a comment naming the spec. A change to one without the
+   other fails review.
+4. The same protocols get a Rust test under a deterministic scheduler
+   (`loom` or `shuttle`) that explores interleavings of the real code and
+   asserts the spec's safety invariants. This is the bridge from model to
+   code.
+5. Later, if drift shows up anyway: log protocol events in debug builds and
+   check the traces against the spec with TLC.
+
+### 7.4 What stays unverified
+
+- That the Rust matches the models, beyond what rule 4 explores.
+- Thread interleavings outside the models' bounds and outside the schedules
+  the tests try.
+- `unsafe` code in general. Run the Rust test suite under Miri and
+  ThreadSanitizer where they apply; they do not cover everything.
+- Pause times and speed. Those are benchmarks, not properties.
+- Anything the program generator cannot produce.
 
 ## 8. Component architecture
 
@@ -368,6 +429,7 @@ How each requirement lands:
 | R6 threads | `interp`, `code`, `heap` | Per-thread struct, shared append-only code table, TLABs, safepoints |
 | R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
+| R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
 | R9 extensibility | all | The extension points in the table above |
 
 ### 8.3 Array expression graph
@@ -420,14 +482,15 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 - **M2.1 Restructure** (no new features; all tests stay green): the three
   refactors in 8.4; liveness analysis, slot reuse and stack maps; read-only
   bit for literals; primitive errors as Guile exceptions (key plus
-  arguments).
+  arguments). Property harness and program generator, with P1, P6 and P7.
 - **M2.2 Control:** prompts, `abort-to-prompt`, `call/cc`, `dynamic-wind`,
   fluids, parameters, catchable exceptions, with the `boot-9.scm` excerpts
   in the prelude. Done before the GC so the binding is written once,
-  against the final stack and continuation shapes.
-- **M2.3 GC:** MMTk binding with non-moving Immix, then GenImmix. Handles
+  against the final stack and continuation shapes. Properties P2 and P3.
+- **M2.3 GC:** `Safepoint.tla` first, then the MMTk binding with non-moving Immix, then GenImmix. Handles
   for primitives, safepoint polls (re-enable Guile's loop instrumentation),
   thread-local allocation buffers, GC stress mode in the test harness.
+  Properties P4 and P5; safepoint test under a deterministic scheduler.
 
 **M3: `boot-9.scm` loads.** This is the bulk of the project, not one step.
 - **M3.1 Runtime, single-threaded:** strings, chars, symbols, hash tables
@@ -437,9 +500,10 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 - **M3.2 Threads:** native threads, mutexes, condition variables, atomic
   boxes, per-thread fluids, "in native" state for blocking primitives, and a
   multi-threaded differential set with schedule-independent output.
+  `Intern.tla`, `CodeTable.tla` and `Continuation.tla` first; property P8.
 - **M3.3 Buffers:** bytevectors and SRFI-4 vectors as typed pointer-free
   buffers behind a handle with a residency flag; per-function CPS store kept
-  at run time.
+  at run time. `Residency.tla` first.
 
 **M4: correctness at scale, then speed.** A real slice of Guile's test-suite
 passes; r7rs-benchmarks run. Then, each measured on those benchmarks:
