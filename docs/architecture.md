@@ -1,6 +1,6 @@
 # Rust VM for Guile CPS: architecture proposal
 
-Status: proposal, awaiting Ronie's OK. Nothing here is implemented yet.
+Status: approved 2026-12-06. Milestone 1 is done; see [milestone-1.md](milestone-1.md).
 
 ## Goal
 

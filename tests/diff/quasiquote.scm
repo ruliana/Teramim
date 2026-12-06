@@ -1,0 +1,5 @@
+(define x 5) (define xs '(a b c))
+(write `(x ,x ,@xs end)) (newline)
+(write `(1 ,(+ 1 1) ,@(map (lambda (i) (* i 10)) '(3 4)))) (newline)
+(write '(quote a)) (write ''a) (write '`(b ,c ,@d)) (newline)
+(write `#(1 ,x)) (newline)

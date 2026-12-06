@@ -1,0 +1,8 @@
+(define v (make-vector 5 0))
+(let loop ((i 0)) (when (< i 5) (vector-set! v i (* i i)) (loop (+ i 1))))
+(write v) (newline)
+(write (vector-length v)) (newline)
+(write (vector-ref v 3)) (newline)
+(write (vector 1 'a "b")) (newline)
+(write (vector->list v)) (newline)
+(write (list->vector '(1 2 3))) (newline)

@@ -1,0 +1,7 @@
+(define (ping n) (if (= n 0) 'ping (pong (- n 1))))
+(define (pong n) (if (= n 0) 'pong (ping (- n 1))))
+(write (ping 1000001)) (newline)
+(define (loop-apply n) (if (= n 0) 'ok (apply loop-apply (list (- n 1)))))
+(write (loop-apply 100000)) (newline)
+(define (cps-fact n k) (if (= n 0) (k 1) (cps-fact (- n 1) (lambda (v) (k (* n v))))))
+(write (cps-fact 15 (lambda (x) x))) (newline)

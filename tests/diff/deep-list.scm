@@ -1,0 +1,7 @@
+(define (make n) (let loop ((i 0) (acc '())) (if (= i n) acc (loop (+ i 1) (cons i acc)))))
+(define big (make 100000))
+(write (length big)) (newline)
+(write (apply + big)) (newline)
+(define (sum l) (if (null? l) 0 (+ (car l) (sum (cdr l)))))
+(write (sum big)) (newline)
+(write (length (map (lambda (x) (* 2 x)) big))) (newline)
