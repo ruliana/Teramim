@@ -1,0 +1,88 @@
+//! Stack walking (kernel): which stack words hold values, from the stack
+//! maps. Used by the collector for a stopped thread and for continuation
+//! slices. Frames are linked by relative deltas, so the same walk works on
+//! the live stack and on a copied slice.
+
+use super::thread::*;
+use crate::code::{self, StackMaps, bytecode::*};
+
+/// Walk frame links downward. `h` is the frame pointer of a callee whose
+/// header (`delta`, return address) is at `w[h-2]`, `w[h-1]`. For each
+/// caller frame `fp` (with `fp >= lo + 2`) calls `visit(fp, h)`, where
+/// `w[h-1]` is the return address into `fp`.
+pub fn walk_links(w: *mut u64, mut h: usize, lo: usize, visit: &mut dyn FnMut(usize, usize)) {
+    while h >= lo + 2 {
+        let delta = unsafe { *w.add(h - 2) } as usize;
+        if delta == 0 || h < lo + 2 + delta {
+            break;
+        }
+        let fp = h - delta;
+        visit(fp, h);
+        h = fp;
+    }
+}
+
+/// The live-slot map of a frame suspended with return address `ra`.
+#[inline]
+fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
+    let func = (ra >> 32) as u32;
+    let pc = (ra & RA_PC_MASK) as u32;
+    let f = code::get(func);
+    if ra & RA_RAISE != 0 {
+        if pc as u64 == RA_PC_MASK {
+            return None;
+        }
+        return f.maps.at_pc(pc).map(|m| (&f.maps, m));
+    }
+    match f.maps.at_call(pc) {
+        Some(m) => Some((&f.maps, m)),
+        None => panic!("no stack map for {} at return pc {}", crate::printer::to_string(f.name, true), pc),
+    }
+}
+
+/// Visit the value slots (as word indices) of every frame below the header
+/// at `w[h-2]`.
+fn visit_frames(w: *mut u64, h: usize, lo: usize, f: &mut dyn FnMut(usize)) {
+    walk_links(w, h, lo, &mut |fp, h| {
+        let ra = unsafe { *w.add(h - 1) };
+        if let Some((_, m)) = frame_map(ra) {
+            for s in StackMaps::slots(m) {
+                f(fp + s);
+            }
+        }
+    });
+}
+
+/// Visit the value slots of a continuation slice of `n` words whose last
+/// two words are the capture call's header.
+pub fn walk_slice(base: *mut u64, n: usize, f: &mut dyn FnMut(usize)) {
+    visit_frames(base, n, 0, f);
+}
+
+/// Visit every root slot of a thread stopped at a safepoint poll.
+pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
+    let t = unsafe { &mut *(tp as *mut Thread) };
+    let st = t.stack;
+    if t.func != u32::MAX {
+        let fun = code::get(t.func);
+        let m = fun
+            .maps
+            .at_poll(t.pc)
+            .unwrap_or_else(|| panic!("no poll map for {} at pc {}", crate::printer::to_string(fun.name, true), t.pc));
+        for s in StackMaps::slots(m) {
+            f(unsafe { st.add(t.fp + s) });
+        }
+        visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));
+    }
+    for e in t.dynstack.iter_mut() {
+        f(&mut e.a as *mut _ as *mut u64);
+        if e.kind != DS_PROMPT {
+            f(&mut e.b as *mut u64);
+        }
+    }
+}
+
+/// Process-wide roots: top-level variables. Code constants are immortal.
+pub fn scan_globals(f: &mut dyn FnMut(*mut u64)) {
+    super::globals::globals().scan(f);
+}

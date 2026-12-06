@@ -1,0 +1,199 @@
+//! Code table (kernel): the shared, append-only function table with
+//! bytecode, constants, stack maps, and each function's entry-point slot
+//! and tier-up counter (J3).
+
+pub mod bytecode;
+
+use crate::ir::cps::{Label, Program};
+use crate::object::Value;
+use bytecode::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+
+/// Which frame slots hold values at one program point.
+#[derive(Default, Clone)]
+pub struct StackMaps {
+    /// Exact maps at call sites, keyed by return pc, sorted.
+    pub calls: Vec<(u32, u32)>,
+    /// Exact maps at safepoint polls (`Enter`, `Loop`), keyed by their pc.
+    pub polls: Vec<(u32, u32)>,
+    /// Label maps: (first pc of a CPS label, map start), sorted by pc. Used
+    /// at safepoint polls and for frames that raised mid-label.
+    pub labels: Vec<(u32, u32)>,
+    /// Map storage: `words_per_map` u64 bit words per map.
+    pub bits: Vec<u64>,
+    pub words_per_map: u32,
+}
+
+impl StackMaps {
+    fn get(&self, start: u32) -> &[u64] {
+        let s = start as usize;
+        &self.bits[s..s + self.words_per_map as usize]
+    }
+    /// Map for a frame suspended in a call that returns to `ret_pc`.
+    pub fn at_call(&self, ret_pc: u32) -> Option<&[u64]> {
+        self.calls
+            .binary_search_by_key(&ret_pc, |&(p, _)| p)
+            .ok()
+            .map(|i| self.get(self.calls[i].1))
+    }
+    /// Map for the top frame stopped at the poll at `pc`.
+    pub fn at_poll(&self, pc: u32) -> Option<&[u64]> {
+        self.polls
+            .binary_search_by_key(&pc, |&(p, _)| p)
+            .ok()
+            .map(|i| self.get(self.polls[i].1))
+    }
+    /// Map for a frame that raised at `pc` (label granularity).
+    pub fn at_pc(&self, pc: u32) -> Option<&[u64]> {
+        let i = match self.labels.binary_search_by_key(&pc, |&(p, _)| p) {
+            Ok(i) => i,
+            Err(0) => return None,
+            Err(i) => i - 1,
+        };
+        Some(self.get(self.labels[i].1))
+    }
+    pub fn slots(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
+        bits.iter().enumerate().flat_map(|(i, &w)| {
+            let mut x = w;
+            std::iter::from_fn(move || {
+                if x == 0 {
+                    None
+                } else {
+                    let b = x.trailing_zeros() as usize;
+                    x &= x - 1;
+                    Some(i * 64 + b)
+                }
+            })
+        })
+    }
+}
+
+pub struct Func {
+    pub id: u32,
+    pub name: Value,
+    pub code: Box<[I]>,
+    /// Slots used by the body; the outgoing call header starts here.
+    pub nslots: u32,
+    /// Slots needed including the header and the largest outgoing call.
+    pub frame_len: u32,
+    pub lists: Box<[Box<[S]>]>,
+    pub tables: Box<[Box<[u32]>]>,
+    /// Key and parameter of each `throw` term.
+    pub throws: Box<[(Value, Value)]>,
+    /// Heap constants the code embeds (GC roots; they never move).
+    pub consts: Box<[Value]>,
+    pub maps: StackMaps,
+    /// Native entry point, null until the JIT compiles the function (J3).
+    pub native: AtomicPtr<u8>,
+    /// Tier-up counter: calls plus loop back-edges.
+    pub counter: AtomicU32,
+    /// Pcs where native code may be entered: 0 and loop heads (for OSR).
+    pub entries: Box<[u32]>,
+    /// Retained CPS (section 6, item 3): the program and this function's
+    /// `kfun` label.
+    pub cps: Option<(Arc<Program>, Label)>,
+}
+
+impl Func {
+    /// Outgoing call area of this function.
+    #[inline(always)]
+    pub fn out(&self) -> u32 {
+        self.nslots + 2
+    }
+}
+
+const MAX_FUNCS: usize = 1 << 20;
+
+/// Append-only, lock-free for readers. Function ids are never reused.
+pub struct CodeTable {
+    slots: Box<[AtomicPtr<Func>]>,
+    len: AtomicUsize,
+    append: std::sync::Mutex<()>,
+}
+
+static TABLE: std::sync::OnceLock<CodeTable> = std::sync::OnceLock::new();
+
+pub fn table() -> &'static CodeTable {
+    TABLE.get_or_init(|| CodeTable {
+        slots: (0..MAX_FUNCS)
+            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+            .collect(),
+        len: AtomicUsize::new(0),
+        append: std::sync::Mutex::new(()),
+    })
+}
+
+impl CodeTable {
+    /// Reserve `n` consecutive ids; the caller installs them with `install`.
+    pub fn reserve(&self, n: usize) -> u32 {
+        let _g = self.append.lock().unwrap();
+        let base = self.len.load(Ordering::Relaxed);
+        assert!(base + n <= MAX_FUNCS, "code table full");
+        self.len.store(base + n, Ordering::Release);
+        base as u32
+    }
+    pub fn install(&self, f: Func) {
+        let id = f.id as usize;
+        let p = Box::into_raw(Box::new(f));
+        self.slots[id].store(p, Ordering::Release);
+    }
+    pub fn len(&self) -> usize {
+        self.len.load(Ordering::Acquire)
+    }
+}
+
+/// Base of the function table, for loops that look functions up often.
+pub fn slots() -> *const AtomicPtr<Func> {
+    table().slots.as_ptr()
+}
+
+/// `get` through a cached `slots()` base.
+#[inline(always)]
+pub fn get_in(slots: *const AtomicPtr<Func>, id: u32) -> &'static Func {
+    unsafe { &*(*slots.add(id as usize)).load(Ordering::Acquire) }
+}
+
+#[inline(always)]
+pub fn get(id: u32) -> &'static Func {
+    let p = table().slots[id as usize].load(Ordering::Acquire);
+    debug_assert!(!p.is_null(), "function {} not installed", id);
+    unsafe { &*p }
+}
+
+pub fn try_get(id: u32) -> Option<&'static Func> {
+    let p = table().slots.get(id as usize)?.load(Ordering::Acquire);
+    if p.is_null() { None } else { Some(unsafe { &*p }) }
+}
+
+/// Visit every installed function.
+pub fn for_each(mut f: impl FnMut(&'static Func)) {
+    for i in 0..table().len() {
+        if let Some(func) = try_get(i as u32) {
+            f(func)
+        }
+    }
+}
+
+/// An empty function, for initializing references before any call.
+pub fn placeholder() -> &'static Func {
+    static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        Box::leak(Box::new(Func {
+            id: u32::MAX,
+            name: crate::object::FALSE,
+            code: Box::new([]),
+            nslots: 0,
+            frame_len: 0,
+            lists: Box::new([]),
+            tables: Box::new([]),
+            throws: Box::new([]),
+            consts: Box::new([]),
+            maps: StackMaps::default(),
+            native: AtomicPtr::new(std::ptr::null_mut()),
+            counter: AtomicU32::new(0),
+            entries: Box::new([]),
+            cps: None,
+        }))
+    })
+}

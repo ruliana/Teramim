@@ -1,0 +1,394 @@
+//! Shared harness for the property tests (section 7.2): a generator of
+//! terminating, deterministic Scheme programs, and runners for stock Guile
+//! and rvm.
+//!
+//! The generator reads its decisions from a byte string (`Choices`), the
+//! way Hypothesis does: proptest shrinks the bytes, and shorter or smaller
+//! bytes give smaller programs, since an exhausted string always picks the
+//! first, simplest alternative.
+
+#![allow(dead_code)]
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+pub struct Choices<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Choices<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Choices { bytes, pos: 0 }
+    }
+    /// A number in `0..n`.
+    pub fn pick(&mut self, n: usize) -> usize {
+        let b = self.bytes.get(self.pos).copied().unwrap_or(0);
+        self.pos += 1;
+        b as usize % n.max(1)
+    }
+    pub fn int(&mut self, lo: i64, hi: i64) -> i64 {
+        let b0 = self.pick(256) as i64;
+        let b1 = self.pick(256) as i64;
+        lo + (b0 | b1 << 8) % (hi - lo + 1)
+    }
+    pub fn flip(&mut self) -> bool {
+        self.pick(2) == 1
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    Int,
+    Bool,
+    List,
+    Flo,
+}
+
+/// What the generator may use beyond plain expressions.
+#[derive(Clone, Copy, Default)]
+pub struct Features {
+    /// Prompts, aborts, call/cc, dynamic-wind (M2.2).
+    pub control: bool,
+    /// Exceptions: error, catch, with-exception-handler, guard-like code.
+    pub exceptions: bool,
+}
+
+pub struct Gen<'a, 'b> {
+    pub c: &'a mut Choices<'b>,
+    vars: Vec<(String, Ty)>,
+    funcs: Vec<(String, usize)>,
+    next: usize,
+    pub feat: Features,
+}
+
+const INT_OPS: usize = 14;
+
+impl<'a, 'b> Gen<'a, 'b> {
+    pub fn new(c: &'a mut Choices<'b>, feat: Features) -> Self {
+        Gen {
+            c,
+            vars: vec![],
+            funcs: vec![],
+            next: 0,
+            feat,
+        }
+    }
+    fn fresh(&mut self, p: &str) -> String {
+        self.next += 1;
+        format!("{}{}", p, self.next)
+    }
+    fn var_of(&mut self, t: Ty) -> Option<String> {
+        let vs: Vec<&String> = self.vars.iter().filter(|(_, ty)| *ty == t).map(|(n, _)| n).collect();
+        if vs.is_empty() {
+            None
+        } else {
+            let i = self.c.pick(vs.len());
+            Some(vs[i].clone())
+        }
+    }
+    fn with_var<T>(&mut self, name: &str, t: Ty, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.vars.push((name.to_string(), t));
+        let r = f(self);
+        self.vars.pop();
+        r
+    }
+
+    pub fn expr(&mut self, t: Ty, depth: u32) -> String {
+        match t {
+            Ty::Int => self.int(depth),
+            Ty::Bool => self.boolean(depth),
+            Ty::List => self.list(depth),
+            Ty::Flo => self.flo(depth),
+        }
+    }
+
+    fn leaf(&mut self, t: Ty) -> String {
+        if self.c.flip() {
+            if let Some(v) = self.var_of(t) {
+                return v;
+            }
+        }
+        match t {
+            Ty::Int => self.c.int(-100, 100).to_string(),
+            Ty::Bool => if self.c.flip() { "#t" } else { "#f" }.to_string(),
+            Ty::List => "'()".to_string(),
+            Ty::Flo => format!("{}.{}", self.c.int(-50, 50), self.c.pick(10)),
+        }
+    }
+
+    fn int(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.leaf(Ty::Int);
+        }
+        let d = d - 1;
+        let n = INT_OPS + if self.feat.control { 4 } else { 0 } + if self.feat.exceptions { 3 } else { 0 };
+        match self.c.pick(n) {
+            0 => self.leaf(Ty::Int),
+            1 => format!("(+ {} {})", self.int(d), self.int(d)),
+            2 => format!("(- {} {})", self.int(d), self.int(d)),
+            3 => format!("(* {} {})", self.int(d), self.c.int(-9, 9)),
+            4 => format!("(if {} {} {})", self.boolean(d), self.int(d), self.int(d)),
+            5 => {
+                let x = self.fresh("x");
+                let e = self.int(d);
+                let b = self.with_var(&x, Ty::Int, |g| g.int(d));
+                format!("(let (({} {})) {})", x, e, b)
+            }
+            6 => format!("(length {})", self.list(d)),
+            7 => {
+                let l = self.list(d);
+                format!("(let ((l {})) (if (null? l) {} (car l)))", l, self.int(d))
+            }
+            8 => {
+                // A loop with a constant bound, in tail position.
+                let (i, acc) = (self.fresh("i"), self.fresh("acc"));
+                let n = self.c.int(0, 50);
+                let init = self.int(d);
+                let step = self.with_var(&i, Ty::Int, |g| g.with_var(&acc, Ty::Int, |g| g.int(d)));
+                format!(
+                    "(let loop (({i} 0) ({acc} {init})) (if (< {i} {n}) (loop (+ {i} 1) (modulo (+ {acc} {step}) 100000)) {acc}))"
+                )
+            }
+            9 => {
+                if let Some(&(ref f, n)) = self.funcs.get(self.c.pick(self.funcs.len().max(1))) {
+                    let f = f.clone();
+                    let args: Vec<String> = (0..n).map(|_| self.int(d)).collect();
+                    format!("({} {})", f, args.join(" "))
+                } else {
+                    self.leaf(Ty::Int)
+                }
+            }
+            10 => {
+                let x = self.fresh("x");
+                let b = self.with_var(&x, Ty::Int, |g| g.int(d));
+                format!("((lambda ({}) {}) {})", x, b, self.int(d))
+            }
+            11 => {
+                let (x, y) = (self.fresh("x"), self.fresh("y"));
+                let (a, b) = (self.int(d), self.int(d));
+                let body = self.with_var(&x, Ty::Int, |g| g.with_var(&y, Ty::Int, |g| g.int(d)));
+                format!("(call-with-values (lambda () (values {a} {b})) (lambda ({x} {y}) {body}))")
+            }
+            12 => format!(
+                "(vector-ref (vector {} {} {}) {})",
+                self.int(d),
+                self.int(d),
+                self.int(d),
+                self.c.pick(3)
+            ),
+            13 => format!("(inexact->exact (floor {}))", self.flo(d)),
+            // --- control (M2.2)
+            14 => {
+                let tag = self.fresh("tag");
+                let k = self.fresh("k");
+                let v = self.fresh("v");
+                let body = self.int_with_abort(d, &tag);
+                let h = self.with_var(&v, Ty::Int, |g| g.int(d));
+                format!(
+                    "(let (({tag} (make-prompt-tag))) (call-with-prompt {tag} (lambda () {body}) (lambda ({k} {v}) {h})))"
+                )
+            }
+            15 => {
+                let k = self.fresh("k");
+                let a = self.int(d);
+                let b = self.int(d);
+                if self.c.flip() {
+                    format!("(+ {a} (call/cc (lambda ({k}) (+ {b} ({k} {a})))))")
+                } else {
+                    format!("(+ {a} (call/cc (lambda ({k}) {b})))")
+                }
+            }
+            16 => {
+                let (a, b, c) = (self.int(d), self.int(d), self.int(d));
+                format!(
+                    "(dynamic-wind (lambda () (display \"[in]\")) (lambda () (+ {a} {b})) (lambda () (display \"[out{c}]\")))"
+                )
+            }
+            17 => {
+                let p = self.fresh("p");
+                let (a, b) = (self.int(d), self.int(d));
+                format!("(let (({p} (make-parameter {a}))) (+ ({p}) (parameterize (({p} {b})) ({p}))))")
+            }
+            // --- exceptions (M2.2)
+            n if n >= INT_OPS + if self.feat.control { 4 } else { 0 } => {
+                let k = self.fresh("key");
+                let a = self.int(d);
+                let b = self.int(d);
+                match n % 3 {
+                    0 => format!("(catch 'oops (lambda () (+ {a} (throw 'oops {b}))) (lambda ({k} v) (- v)))"),
+                    1 => format!(
+                        "(with-exception-handler (lambda (e) {b}) (lambda () (+ {a} (raise-continuable 'c))))"
+                    ),
+                    _ => format!(
+                        "(catch #t (lambda () (+ {a} (car (if (> {a} 0) '() (list {b}))))) (lambda ({k} . args) {b}))"
+                    ),
+                }
+            }
+            _ => self.leaf(Ty::Int),
+        }
+    }
+
+    /// An integer expression that may abort to `tag` somewhere inside.
+    fn int_with_abort(&mut self, d: u32, tag: &str) -> String {
+        let a = self.int(d);
+        let b = self.int(d);
+        match self.c.pick(3) {
+            0 => format!("(+ {a} (abort-to-prompt {tag} {b}))"),
+            1 => format!("(if (> {a} 0) (* 2 (abort-to-prompt {tag} {b})) {a})"),
+            _ => a,
+        }
+    }
+
+    fn boolean(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.leaf(Ty::Bool);
+        }
+        let d = d - 1;
+        match self.c.pick(8) {
+            0 => self.leaf(Ty::Bool),
+            1 => format!("(< {} {})", self.int(d), self.int(d)),
+            2 => format!("(= {} {})", self.int(d), self.int(d)),
+            3 => format!("(not {})", self.boolean(d)),
+            4 => format!("(and {} {})", self.boolean(d), self.boolean(d)),
+            5 => format!("(or {} {})", self.boolean(d), self.boolean(d)),
+            6 => format!("(null? {})", self.list(d)),
+            _ => format!("(even? {})", self.int(d)),
+        }
+    }
+
+    fn list(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.leaf(Ty::List);
+        }
+        let d = d - 1;
+        match self.c.pick(7) {
+            0 => self.leaf(Ty::List),
+            1 => format!("(cons {} {})", self.int(d), self.list(d)),
+            2 => format!("(list {} {})", self.int(d), self.int(d)),
+            3 => format!("(reverse {})", self.list(d)),
+            4 => {
+                let x = self.fresh("x");
+                let body = self.with_var(&x, Ty::Int, |g| g.int(d));
+                format!("(map (lambda ({x}) {body}) {})", self.list(d))
+            }
+            5 => format!("(append {} {})", self.list(d), self.list(d)),
+            _ => {
+                let x = self.fresh("x");
+                let l = self.list(d);
+                let b = self.with_var(&x, Ty::List, |g| g.list(d));
+                format!("(let (({x} {l})) {b})")
+            }
+        }
+    }
+
+    fn flo(&mut self, d: u32) -> String {
+        if d == 0 {
+            return self.leaf(Ty::Flo);
+        }
+        let d = d - 1;
+        match self.c.pick(5) {
+            0 => self.leaf(Ty::Flo),
+            1 => format!("(+ {} {})", self.flo(d), self.flo(d)),
+            2 => format!("(* {} 0.5)", self.flo(d)),
+            3 => format!("(exact->inexact {})", self.int(d)),
+            _ => format!("(- {} {})", self.flo(d), self.flo(d)),
+        }
+    }
+
+    /// A whole program: a few definitions, then writes.
+    pub fn program(&mut self, depth: u32) -> String {
+        let mut out = String::new();
+        let nf = self.c.pick(4);
+        for _ in 0..nf {
+            let f = self.fresh("f");
+            let n = self.c.pick(3) + 1;
+            let params: Vec<String> = (0..n).map(|_| self.fresh("a")).collect();
+            for p in &params {
+                self.vars.push((p.clone(), Ty::Int));
+            }
+            let body = self.int(depth);
+            for _ in &params {
+                self.vars.pop();
+            }
+            out.push_str(&format!("(define ({} {}) {})\n", f, params.join(" "), body));
+            self.funcs.push((f, n));
+        }
+        let nw = self.c.pick(4) + 1;
+        for _ in 0..nw {
+            let t = [Ty::Int, Ty::Bool, Ty::List, Ty::Flo][self.c.pick(4)];
+            let e = self.expr(t, depth);
+            out.push_str(&format!("(write {})\n(newline)\n", e));
+        }
+        out
+    }
+}
+
+pub struct Outcome {
+    pub stdout: String,
+    pub status: i32,
+}
+
+fn write_temp(src: &str) -> tempfile::Path {
+    tempfile::Path::new(src)
+}
+
+/// Minimal temp-file helper (no extra crates).
+pub mod tempfile {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    pub struct Path(pub std::path::PathBuf);
+    impl Path {
+        pub fn new(src: &str) -> Path {
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("rvm-prop-{}-{}.scm", std::process::id(), n));
+            std::fs::write(&p, src).unwrap();
+            Path(p)
+        }
+    }
+    impl Drop for Path {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn run(cmd: &mut Command) -> Outcome {
+    let out = cmd.stdin(Stdio::null()).output().expect("cannot run");
+    Outcome {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        status: out.status.code().unwrap_or(-1),
+    }
+}
+
+pub fn guile(src: &str) -> Outcome {
+    let f = write_temp(src);
+    run(Command::new("guile")
+        .env("GUILE_AUTO_COMPILE", "0")
+        .arg("--no-auto-compile")
+        .arg(&f.0))
+}
+
+pub fn rvm(src: &str, env: &[(&str, &str)]) -> Outcome {
+    let f = write_temp(src);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rvm"));
+    c.arg(&f.0);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    run(&mut c)
+}
+
+/// Compare two outcomes; on mismatch, a report with the program.
+pub fn same(src: &str, a: &Outcome, an: &str, b: &Outcome, bn: &str) -> Result<(), String> {
+    if a.stdout == b.stdout && a.status == b.status {
+        return Ok(());
+    }
+    let mut s = Vec::new();
+    let _ = writeln!(
+        s,
+        "program:\n{}\n{} (exit {}):\n{}\n{} (exit {}):\n{}",
+        src, an, a.status, a.stdout, bn, b.status, b.stdout
+    );
+    Err(String::from_utf8_lossy(&s).into_owned())
+}

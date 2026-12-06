@@ -1,6 +1,6 @@
 //! `display` / `write` output matching stock Guile for the supported types.
 
-use crate::value::*;
+use crate::object::{self as o, *};
 
 pub fn format_flonum(f: f64) -> String {
     if f.is_nan() {
@@ -73,6 +73,10 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         }
         return;
     }
+    if v.is_imm_flonum() {
+        out.push_str(&format_flonum(v.imm_flonum_val()));
+        return;
+    }
     if !v.is_heap() {
         out.push_str(match v {
             FALSE => "#f",
@@ -86,19 +90,18 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         });
         return;
     }
-    match v.obj() {
-        Obj::Pair(..) => print_list(v, write, out),
-        Obj::Flonum(f) => out.push_str(&format_flonum(*f)),
-        Obj::Symbol(s) => out.push_str(s),
-        Obj::Keyword(s) => {
+    match o::type_of(v) {
+        T_PAIR => print_list(v, write, out),
+        T_FLONUM => out.push_str(&format_flonum(o::flonum_val(v))),
+        T_SYMBOL => out.push_str(o::symbol_name(v).unwrap_or("")),
+        T_KEYWORD => {
             out.push_str("#:");
-            print(*s, write, out)
+            print(o::get(v, 0), write, out)
         }
-        Obj::Str(s) => {
-            let s = s.lock().unwrap();
+        T_STRING => {
             if write {
                 out.push('"');
-                for &c in s.iter() {
+                for c in o::string_chars(v) {
                     match c {
                         '"' => out.push_str("\\\""),
                         '\\' => out.push_str("\\\\"),
@@ -110,22 +113,44 @@ pub fn print(v: Value, write: bool, out: &mut String) {
                 }
                 out.push('"');
             } else {
-                out.extend(s.iter());
+                out.extend(o::string_chars(v));
             }
         }
-        Obj::Vector(items) => {
+        T_VECTOR => {
             out.push_str("#(");
-            for (i, x) in items.iter().enumerate() {
+            for i in 0..o::len_of(v) {
                 if i > 0 {
                     out.push(' ');
                 }
-                print(x.get(), write, out);
+                print(o::get(v, i), write, out);
             }
             out.push(')');
         }
-        Obj::Variable { .. } => out.push_str("#<variable>"),
-        Obj::Closure { .. } => out.push_str("#<procedure>"),
-        Obj::Prim(_) => out.push_str("#<procedure>"),
+        T_VARIABLE => out.push_str("#<variable>"),
+        T_CLOSURE | T_PRIM => out.push_str("#<procedure>"),
+        T_CONT => out.push_str("#<continuation>"),
+        T_FLUID => out.push_str("#<fluid>"),
+        T_STRUCT => {
+            let vt = o::get(v, 0);
+            if o::is_symbol(vt) {
+                out.push_str("#<");
+                out.push_str(o::symbol_name(vt).unwrap_or("struct"));
+                out.push('>');
+            } else {
+                out.push_str("#<struct>");
+            }
+        }
+        t => match o::desc(t) {
+            Some(d) => match d.print {
+                Some(p) => p(v, write, out),
+                None => {
+                    out.push_str("#<");
+                    out.push_str(d.name);
+                    out.push('>');
+                }
+            },
+            None => out.push_str("#<unknown>"),
+        },
     }
 }
 
@@ -134,22 +159,19 @@ fn print_list(v: Value, write: bool, out: &mut String) {
     let mut v = v;
     let mut first = true;
     loop {
-        match v.heap() {
-            Some(Obj::Pair(a, d)) => {
-                if !first {
-                    out.push(' ');
-                }
-                first = false;
-                print(a.get(), write, out);
-                v = d.get();
+        if o::is_pair(v) {
+            if !first {
+                out.push(' ');
             }
-            _ => {
-                if v != NIL {
-                    out.push_str(" . ");
-                    print(v, write, out);
-                }
-                break;
+            first = false;
+            print(o::get(v, 0), write, out);
+            v = o::get(v, 1);
+        } else {
+            if v != NIL {
+                out.push_str(" . ");
+                print(v, write, out);
             }
+            break;
         }
     }
     out.push(')');
