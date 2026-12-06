@@ -40,7 +40,7 @@ and VM are maybe a fifth of it.
 
 Until our VM can run Guile's own compiler (self-hosting, M5), compilation
 happens on stock Guile, so there is no fast `eval`, no REPL, and no run-time
-macro expansion. A slow `eval` may be reachable earlier: see open decision 2.
+macro expansion. A slow `eval` may be reachable earlier: see open decision 1.
 
 ## 1. CPS export (runs on stock Guile)
 
@@ -520,7 +520,8 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 
 **M3: `boot-9.scm` loads.** This is the bulk of the project, not one step.
 - **M3.1 Runtime, single-threaded:** strings, chars, symbols, hash tables
-  (including weak ones), guardians and finalizers, ports, numeric tower,
+  (including weak ones), guardians and finalizers, ports, numeric tower
+  (bignums and rationals on `dashu`),
   records and structs, modules. First task: measure which of the 878
   primitives `boot-9.scm` actually needs, and size the rest of M3 from that.
 - **M3.2 Threads:** native threads, mutexes, condition variables, atomic
@@ -547,15 +548,20 @@ This plan only guarantees they need no change to the core.
 ## Decided
 
 - **Flonum representation:** float self-tagging, 2026-12-06. See section 3.
+- **Bignums and rationals:** the [`dashu`](https://crates.io/crates/dashu)
+  crate, 2026-12-06. Pure Rust, MIT/Apache, builds with `cargo` alone, and
+  includes rationals. Accepted costs: about 7 times slower than GMP on
+  huge numbers (one third-party benchmark; close for small bignums), and
+  digits live in a Rust allocation outside the GC heap, so each bignum
+  needs a finalizer and its memory is invisible to the collector unless
+  reported. It sits behind the numeric primitives, so it can be swapped.
 
 ## Open decisions
 
-1. **Bignum implementation.** Pure Rust crate or GMP. Affects the build and
-   the speed of the numeric tower in M3.1.
-2. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
+1. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
    a Scheme interpreter over a memoizer written in C, and psyntax is plain
    Scheme. Porting the memoizer and loading psyntax could give `eval` in M3
    or M4 without the compiler. Unverified.
-3. **How much allocation Guile's optimizer leaves for us to remove.**
+2. **How much allocation Guile's optimizer leaves for us to remove.**
    Unknown until M4 measures it. R5 calls it the main lever; that is a
    hypothesis until then.
