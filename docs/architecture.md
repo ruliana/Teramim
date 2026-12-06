@@ -27,6 +27,7 @@ Every later section refers to these by number.
 | R8 | Differential testing against stock Guile | 7 |
 | R9 | Simple, extensible component structure | 8 |
 | R10 | Verification beyond examples: property-based tests per requirement, TLA+ models for the concurrency protocols | 7 |
+| R11 | A JIT built into the compiler and interpreter, sooner rather than later (Cranelift) | 9 |
 
 ## The honest scope problem
 
@@ -335,6 +336,7 @@ only as good as it is.
 | P7 | Slot allocation: no two variables that are live at the same point share a slot; every live reference slot is in the stack map | R4 | M2.1 |
 | P8 | Thread programs with schedule-independent results print the same as stock Guile, under a seeded random scheduler | R6 | M3.2 |
 | P9 | Arrays: fused equals unfused, and every backend equals the scalar fallback. Exact for `map`; a reordered float `reduce` is compared with a fixed order or a tolerance | R7 | extension |
+| P10 | Interpreter and JIT give the same output for every generated program, with GC stress on and off | R11 | M2.4 |
 
 ### 7.3 TLA+ models (R10)
 
@@ -440,7 +442,8 @@ important it is.
 | Bytevectors, SRFI-4, array buffers | Plugin | A registered type with a finalizer |
 | Array engine: expression graph, kernel backends, GPU | Plugin, with its own plugins (`KernelBackend`) | 8.4 |
 | Optimization passes (escape analysis, specialization) | Plugin | Entries in the pass list |
-| JIT, kernel compiler | Plugin | Extra consumers of the CPS store that add entries to the code table |
+| JIT (section 9), kernel compiler | Plugin | Extra consumers of the CPS store that add entries to the code table |
+| JIT groundwork J1 to J6 (section 9) | Kernel | Frame, thread-state and code-table contracts that native code relies on |
 | Module system, exceptions, `dynamic-wind` wrappers, `boot-9.scm`, prelude | Scheme code | Runs on the primitives; not Rust at all |
 | Allocation counters, per-pass dumps, test harness | Plugin or tool | Never on the default hot path |
 
@@ -532,7 +535,7 @@ flowchart TD
         bufs["buffers: bytevectors, SRFI-4"]
         opt["optimization passes:<br/>escape analysis, specialization"]
         arrays["arrays (later): expression graph<br/>+ KernelBackend plugins (SIMD, GPU)"]
-        jit["JIT (later)"]
+        jit["JIT: Cranelift (M2.4)"]
     end
 
     P ==>|"register types, primitives, passes"| REG
@@ -550,7 +553,7 @@ when build time or reuse demands it.
 | `export` (Scheme) | Outside (runs on Guile) | Guile-side lowering | CPS text format, primitive name list | New Guile release: this file only |
 | `ir` | Kernel | CPS types, parser, per-function CPS store | `Function` values; store lookup by function id | New consumers read the store |
 | `passes` | Manager, solver, liveness: kernel. Other passes: plugins | Fixpoint solver, analyses, CPS-to-CPS transforms | `Pass: Function -> Function`; `Analysis: Function -> Facts` | Add a pass to the list |
-| `backend` | Kernel | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another backend is another consumer (JIT, kernels) |
+| `backend` | Kernel | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another emitter reuses the slots and stack maps (JIT, section 9) |
 | `code` | Kernel | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
 | `interp` | Kernel | Dispatch loop, calls, continuations, dynamic stack | `run(thread, closure, args)` | None wanted: keep it small and closed |
 | `object` | Kernel (mechanism and core types). Other types: plugins | Value tagging, header, core layouts, type-descriptor table | Typed accessors and constructors; the only code that knows core layouts | Register a type descriptor |
@@ -590,6 +593,7 @@ How each requirement lands:
 | R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
 | R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
+| R11 JIT | `jit` plugin, `code`, `interp` | Cranelift on VM frames; entry-point swap in the code table (section 9) |
 | R9 extensibility | all | Three registries (8.2) and the extension points in the table above |
 
 ### 8.4 Array expression graph
@@ -635,6 +639,61 @@ comes first, because every later primitive is written against it:
 3. Move `Globals` and the function table out of `Vm` into a shared struct
    behind `Arc`.
 
+## 9. JIT
+
+Decided 2026-12-06: a baseline JIT on [Cranelift](https://cranelift.dev/)
+(R11). Stock Guile has a JIT that is 2 to 4 times faster than our M1
+interpreter; without one we lose to it on scalar code.
+
+**Design**
+- **Native code runs on the VM's own stack and frames.** Same frame layout,
+  same slots, same stack maps as the interpreter. This is how Guile's JIT
+  works. Continuations, tail calls, GC scanning and safepoints then have one
+  implementation, and either tier can call or resume the other.
+- **Baseline, not speculative.** It compiles what the bytecode says: no
+  type feedback, no inline caches, no deoptimization. Those would be a
+  separate, much larger project.
+- **Cranelift holds values in registers between safepoints** and writes
+  every live value back to its frame slot before any call, allocation or
+  poll. That keeps constraint 1 of section 3 (nothing points into the
+  stack, nothing lives only in a native frame).
+- **Input:** per-function CPS from the store, after the same pass list, with
+  the slot assignment and stack maps the bytecode backend computed. One
+  analysis, two emitters.
+- **Tiering:** functions start in the interpreter. A call counter and the
+  loop back-edge counter trigger compilation; the function's entry point in
+  the code table is then swapped atomically.
+- **Tail calls** use Cranelift's `tail` calling convention between
+  compiled functions. Unverified: that it composes with our VM-stack frames
+  without a trampoline. If not, compiled code returns to a dispatch loop for
+  tail calls, which is slower but still constant-stack (R1).
+- In the terms of 8.2 the JIT is a plugin: it reads the CPS store and adds
+  native entry points to the code table. The groundwork below is kernel.
+
+**Groundwork, built in M2 so the JIT is not a retrofit.** Assumed
+placement; not yet confirmed by Ronie.
+
+| # | Item | Step |
+|---|------|------|
+| J1 | Interpreter slow paths are standalone functions with a fixed calling convention; native code calls the same ones | M2.1 |
+| J2 | Per-thread state is a fixed-layout struct, with the safepoint flag at a known offset | M2.1 |
+| J3 | Each function in the code table has an entry-point slot and a call counter | M2.1 |
+| J4 | Bytecode is fixed-width with explicit operand types | M2.1 |
+| J5 | Frames record their return point so either tier can resume them, including from a captured continuation | M2.2 |
+| J6 | Stack maps can be looked up by native return address as well as by bytecode position | M2.3 |
+| J7 | Property P10: interpreter and JIT give the same output for every generated program | M2.4 |
+
+**Costs and unknowns**
+- Cranelift is a large dependency and adds compile latency per function. A
+  template JIT compiles faster and produces slower code; that trade was
+  declined.
+- The gain is unmeasured for us. Other baseline JITs give 2 to 3 times over
+  their interpreters; register allocation should add to that.
+- Writing every live value back at calls limits what register allocation
+  can win in call-heavy code.
+- Executable memory is append-only and never freed, like the code table.
+  Redefinition leaks the old code until that changes.
+
 ## Milestones
 
 **M1: fib and friends.** Done; see [milestone-1.md](milestone-1.md).
@@ -642,19 +701,26 @@ Delivered: export script, CPS loader, bytecode compiler, interpreter,
 guaranteed tail calls, 29 differential tests, first benchmarks. Not
 delivered, though the first plan implied it: stack maps and slot reuse.
 
-**M2: control and GC.** Three steps, in dependency order.
+**M2: control, GC and JIT.** Four steps, in dependency order.
 - **M2.1 Restructure** (no new features; all tests stay green): the three
   refactors in 8.5; liveness analysis, slot reuse and stack maps; read-only
   bit for literals; self-tagged flonums; primitive errors as Guile
   exceptions (key plus arguments). Property harness and program generator, with P1, P6 and P7.
+  JIT groundwork J1 to J4 (section 9).
 - **M2.2 Control:** prompts, `abort-to-prompt`, `call/cc`, `dynamic-wind`,
   fluids, parameters, catchable exceptions, with the `boot-9.scm` excerpts
   in the prelude. Done before the GC so the binding is written once,
   against the final stack and continuation shapes. Properties P2 and P3.
+  JIT groundwork J5.
 - **M2.3 GC:** `Safepoint.tla` first, then the MMTk binding with non-moving Immix, then GenImmix. Handles
   for primitives, safepoint polls (re-enable Guile's loop instrumentation),
   thread-local allocation buffers, GC stress mode in the test harness.
   Properties P4 and P5; safepoint test under a deterministic scheduler.
+  JIT groundwork J6.
+- **M2.4 JIT** (assumed placement; runs alongside M3, which does not
+  depend on it): Cranelift baseline JIT on VM frames, tiering by counters,
+  x86-64 and AArch64. Property P10 (J7). Benchmarks against stock Guile
+  with its JIT on.
 
 **M3: `boot-9.scm` loads.** This is the bulk of the project, not one step.
 - **M3.1 Runtime, single-threaded:** strings, chars, symbols, hash tables
@@ -695,6 +761,9 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
+- **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06. See section 9.
+  Template JIT, copy-and-patch and a speculative optimizing JIT were the
+  alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.
 - **No `eval` before M5,** 2026-12-06. Facts checked in Guile 3.0.9: stock
   `eval` does not use the compiler. It is `primitive-eval` in
   `ice-9/eval.scm` (723 lines of Scheme): expand with psyntax, rewrite with
