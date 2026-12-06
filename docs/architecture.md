@@ -96,15 +96,65 @@ concurrent tracing for cycles, built for low pause times; PLDI 2022).
 - Cost: write barriers on every heap store, and an object-model binding.
 - Risk: LXR maturity in mainline mmtk-core is unverified. Start with
   NoGC/Immix and move to a low-pause plan once the binding works.
+- Order: generational Immix first (bump allocation, short nursery pauses),
+  then LXR for pause times. A ZGC-style fully concurrent collector only pays
+  off for sub-millisecond pauses on very large heaps; not planned.
+- The bigger lever is allocating less: escape analysis on CPS (stack-allocate
+  non-escaping closures and frames, keep numbers unboxed, remove short-lived
+  pairs). Planned as compiler work alongside the GC.
 
-## 5. SIMD
+## 5. Multithreading groundwork
 
-Not at the CPS level. Uniform arrays (bytevectors, SRFI-4, typed arrays) are
-raw buffers; whole-array operations are Rust kernels using SIMD. The VM calls
-one kernel per array op. This belongs to the "extend Guile" project but needs
-the raw-buffer object layout from day one.
+Guile semantics: native threads sharing one mutable heap, mutexes, atomic
+boxes, per-thread fluids and parameters, futures and `par-map`. Data races
+are the programmer's problem, as in Guile. The VM's rule is that a race must
+never corrupt VM memory.
 
-## 6. Test oracle
+Built into the core (cheap now, expensive later):
+1. **No global lock.** Per-thread VM state: stack, frames, registers,
+   dynamic state. Shared state (symbol table, modules, top-level variables,
+   function table) sits behind an `Arc` and uses concurrent structures.
+2. **Relaxed atomic fields** in mutable objects (pairs, vectors, variables,
+   closures). Same machine code as plain loads and stores on x86 and ARM.
+3. **Thread-local allocation buffers** (MMTk gives one per mutator).
+4. **Safepoint polls** at loop back-edges and calls, for GC handshakes and
+   asynchronous interrupts. Guile's `add-loop-instrumentation` pass
+   (currently skipped in `export.scm`) marks the places.
+5. **Immutable literals.** Constants are read-only and shared freely.
+
+Status after M1: items 2 and 5 are in place, and the symbol table is already
+process-wide. Item 1 is partial: `Globals` still lives inside the `Vm`. Items
+3 and 4 come with the GC in M2.
+
+Where the speed comes from, later: data-parallel array kernels (no user
+thread code), futures on a work-stealing pool, and Fibers (Guile's
+lightweight threads built on delimited continuations). Fibers need cheap
+continuation capture, which argues for segmented stacks over stack copying.
+
+## 6. SIMD and GPU groundwork
+
+Scheme code never runs on a GPU or in SIMD lanes; array kernels do. The core
+prepares for that, and the backends belong to the "extend Guile" project.
+
+1. **Arrays are typed, contiguous, aligned buffers behind a handle.** The
+   object holds no pointers, so the GC never scans or moves its contents.
+   SIMD kernels need this layout, and later the handle can point to
+   device memory or memory shared between CPU and GPU.
+2. **Residency flag and version on each buffer** (host, device, or both).
+   When Scheme reads a buffer that lives on the device, the VM copies it
+   back. Costs one indirection.
+3. **Keep each function's CPS after bytecode compilation.** A lambda passed
+   to an array `map` can later be compiled to a SIMD or GPU kernel from its
+   CPS, which already carries Guile's unboxed f64/s64 types.
+4. **Array ops as a small expression graph** (map, reduce, scan, broadcast,
+   gather) instead of opaque Rust calls, so chains fuse into one kernel. The
+   same graph drives the SIMD and multicore CPU paths, so it pays off before
+   any GPU backend exists. Decide this shape before the arrays extension.
+
+Extension only: GPU backends (wgpu for portability, CUDA for speed), the
+kernel compiler, and the user-facing array API.
+
+## 7. Test oracle
 
 - **Differential:** run the same program on stock `guile` and on our VM, and
   compare stdout plus the `write` of the result. Every test is a `.scm` file
@@ -130,8 +180,16 @@ the raw-buffer object layout from day one.
   tak, and nqueens against stock Guile.
 - Excluded: call/cc, prompts, dynamic-wind, `boot-9.scm`.
 
-**M2:** prompts, call/cc, dynamic-wind, exceptions; MMTk Immix.
+**M1 status:** done; see [milestone-1.md](milestone-1.md).
+
+**M2:** prompts, call/cc, dynamic-wind, exceptions; MMTk Immix with
+precise stack maps. Thread groundwork: `Globals` behind `Arc`, per-thread
+VM state, thread-local allocation buffers, safepoint polls (re-enable
+Guile's loop instrumentation).
 **M3:** `boot-9.scm` loads: strings, chars, symbols, hash tables, ports,
-numeric tower, records, modules.
+numeric tower, records, modules. Includes native threads, mutexes, atomic
+boxes, and per-thread fluids, with a multi-threaded differential test set.
+Includes bytevectors and SRFI-4 vectors built as typed pointer-free buffers
+behind a handle with a residency flag, and per-function CPS kept at run time.
 **M4:** a real slice of Guile's test-suite passes; r7rs-benchmarks run.
 **M5:** self-hosting: Guile's expander and compiler run on our VM (`eval`, REPL).
