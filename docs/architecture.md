@@ -203,13 +203,17 @@ What follows from it, in order of payoff:
    above. Guile's unboxing stops at function boundaries and at data
    structures; self-tagging covers both with no analysis.
 2. **Guile optimization level 3.** It inlines across top-level definitions,
-   which is what makes objects die inside one function. It breaks the VM
-   today (an unsupported `fadd/immediate`, and the prelude's `map` becomes
-   unbound). Fixing that is a precondition for item 3.
+   which is what makes objects die inside one function. The VM runs it since
+   commit f00414f (29 of 29 tests at both levels; the exporter now compiles
+   prelude and program as one unit). Level 3 by itself removes no
+   allocation: every count in the table is the same at level 3, and Guile
+   has no scalar replacement. One regression to explain before level 3
+   becomes the default: `fpsum` goes from 1 flonum to 100M.
 3. **Escape analysis with scalar replacement** (fields become slots), as a
    pass on first-order CPS. Per function, at level 2, it removes nothing in
    the table: pairs and closures are returned, stored or passed to calls.
-   With level 3 it removes the `points` pattern. Whether to build it is open
+   At level 3 `points` becomes one function and its 3.0M vectors become
+   removable. Whether to build it is open
    decision 1.
    - Not stack allocation: that would break constraint 1 in section 3.
    - Continuation rule: a mutable object may be scalar-replaced only if no
@@ -662,7 +666,7 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 
 **M4: correctness at scale, then speed.** A real slice of Guile's test-suite
 passes; r7rs-benchmarks run. Then, each measured on those benchmarks:
-Guile level 3 support and, if open decision 1 goes that way, escape
+Guile level 3 as the default and, if open decision 1 goes that way, escape
 analysis with scalar replacement (R5); interpreter tuning (16-byte
 instructions, superinstructions), binary CPS and a compiled-code cache for
 start-up time, LXR if it is ready.
