@@ -207,8 +207,12 @@ What follows from it, in order of payoff:
    commit f00414f (29 of 29 tests at both levels; the exporter now compiles
    prelude and program as one unit). Level 3 by itself removes no
    allocation: every count in the table is the same at level 3, and Guile
-   has no scalar replacement. One regression to explain before level 3
-   becomes the default: `fpsum` goes from 1 flonum to 100M.
+   has no scalar replacement. One regression: `fpsum` goes from 1 flonum to
+   100M. Cause: after inlining, Guile's CPS boxes the float accumulator at
+   the loop head on every iteration, though the box is only used at the
+   loop exit. Stock Guile runs the same CPS, so it allocates the same.
+   Self-tagging makes that box free. A pass that sinks a box to the exit
+   edge would also remove it; it is a candidate next to escape analysis.
 3. **Escape analysis with scalar replacement** (fields become slots), as a
    pass on first-order CPS. Per function, at level 2, it removes nothing in
    the table: pairs and closures are returned, stored or passed to calls.
