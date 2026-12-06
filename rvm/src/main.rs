@@ -85,13 +85,22 @@ fn main() {
             }
             continue;
         }
-        if let Err(e) = vm.run_thunk(thunk) {
+        #[cfg(feature = "alloc-stats")]
+        value::stats::set_running(true);
+        let result = vm.run_thunk(thunk);
+        #[cfg(feature = "alloc-stats")]
+        value::stats::set_running(false);
+        if let Err(e) = result {
             vm.flush();
+            #[cfg(feature = "alloc-stats")]
+            value::stats::report();
             eprintln!("error: {}", e);
             exit(1);
         }
     }
     vm.flush();
+    #[cfg(feature = "alloc-stats")]
+    value::stats::report();
 }
 
 #[cfg(test)]

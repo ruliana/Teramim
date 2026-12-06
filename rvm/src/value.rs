@@ -131,8 +131,68 @@ impl Value {
     }
 }
 
+/// Allocation counters by object type, split into load time (reading and
+/// compiling CPS) and run time. Built only with `--features alloc-stats`.
+#[cfg(feature = "alloc-stats")]
+pub mod stats {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    pub const KINDS: [&str; 11] = [
+        "pair", "flonum", "symbol", "keyword", "string", "vector",
+        "variable", "box", "closure", "closure0", "prim",
+    ];
+    const Z: AtomicU64 = AtomicU64::new(0);
+    static COUNTS: [[AtomicU64; 11]; 2] = [[Z; 11], [Z; 11]];
+    /// Payload words beyond the object itself (vector items, free variables).
+    static WORDS: [[AtomicU64; 11]; 2] = [[Z; 11], [Z; 11]];
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_running(on: bool) {
+        RUNNING.store(on, Relaxed);
+    }
+
+    pub fn record(o: &Obj) {
+        let (k, w) = match o {
+            Obj::Pair(..) => (0, 0),
+            Obj::Flonum(_) => (1, 0),
+            Obj::Symbol(_) => (2, 0),
+            Obj::Keyword(_) => (3, 0),
+            Obj::Str(_) => (4, 0),
+            Obj::Vector(v) => (5, v.len()),
+            Obj::Variable { name, .. } => (if *name == FALSE { 7 } else { 6 }, 0),
+            Obj::Closure { free, .. } => (if free.is_empty() { 9 } else { 8 }, free.len()),
+            Obj::Prim(_) => (10, 0),
+        };
+        let phase = RUNNING.load(Relaxed) as usize;
+        COUNTS[phase][k].fetch_add(1, Relaxed);
+        WORDS[phase][k].fetch_add(w as u64, Relaxed);
+    }
+
+    pub fn report() {
+        for (phase, label) in ["load", "run"].iter().enumerate() {
+            let total: u64 = COUNTS[phase].iter().map(|c| c.load(Relaxed)).sum();
+            eprintln!("alloc-stats {} total {}", label, total);
+            for (k, name) in KINDS.iter().enumerate() {
+                let n = COUNTS[phase][k].load(Relaxed);
+                if n > 0 {
+                    eprintln!(
+                        "alloc-stats {} {} {} words {}",
+                        label,
+                        name,
+                        n,
+                        WORDS[phase][k].load(Relaxed)
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[inline]
 pub fn alloc(o: Obj) -> Value {
+    #[cfg(feature = "alloc-stats")]
+    stats::record(&o);
     let p = Box::into_raw(Box::new(o));
     Value(p as u64)
 }
