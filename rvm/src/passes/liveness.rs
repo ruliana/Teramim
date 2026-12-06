@@ -168,7 +168,19 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
             }
         }
     }
-    let (live_in, live_out) = solve_backward(&succs, &gen_, &kill, nv);
+    // A label binds its vars before its term uses them, so its own vars
+    // are never live on entry: in = (uses | out) - defs. In gen/kill form
+    // that is gen = uses - defs.
+    let solver_gen: Vec<BitSet> = gen_
+        .iter()
+        .zip(&kill)
+        .map(|(g, k)| {
+            let mut g = g.clone();
+            g.subtract(k);
+            g
+        })
+        .collect();
+    let (live_in, live_out) = solve_backward(&succs, &solver_gen, &kill, nv);
 
     // Prompt bodies keep the handler's live variables alive.
     let mut extra = vec![BitSet::new(nv); n];

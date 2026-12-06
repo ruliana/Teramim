@@ -57,9 +57,20 @@ pub struct Thread {
 
 pub const STACK_WORDS: usize = 1 << 25;
 
+/// VM stack size in words: `RVM_STACK_WORDS` or the default. A small
+/// stack makes property P1 (tail calls run in constant space) observable.
+fn stack_words() -> usize {
+    std::env::var("RVM_STACK_WORDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&n: &usize| n >= 1 << 12)
+        .unwrap_or(STACK_WORDS)
+}
+
 impl Thread {
     pub fn new() -> Box<Thread> {
-        let layout = std::alloc::Layout::array::<u64>(STACK_WORDS).unwrap();
+        let words = stack_words();
+        let layout = std::alloc::Layout::array::<u64>(words).unwrap();
         let stack = unsafe { std::alloc::alloc_zeroed(layout) } as *mut u64;
         assert!(!stack.is_null(), "cannot allocate the VM stack");
         let mut t = Box::new(Thread {
@@ -67,7 +78,7 @@ impl Thread {
             in_native: AtomicU32::new(0),
             mutator: heap::Mutator::empty(),
             stack,
-            stack_words: STACK_WORDS,
+            stack_words: words,
             fp: 0,
             func: 0,
             pc: 0,

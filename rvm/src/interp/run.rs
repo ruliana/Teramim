@@ -84,7 +84,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
     let reg = runtime::registry();
     let fslots = code::slots();
     let st: *mut u64 = t.stack;
-    let limit = t.stack_words - STACK_MARGIN;
+    let limit = t.stack_words - STACK_MARGIN.min(t.stack_words / 4);
     let mut fp: usize = fp0;
     let mut nargs: usize = nargs0;
     let mut nret: usize = 0;

@@ -110,10 +110,22 @@ struct FnC<'a> {
     loop_heads: Vec<Label>,
     handlers: std::collections::HashSet<Label>,
     fix_consts: HashMap<Var, i32>,
+    check_err: Option<String>,
 }
 
 /// Variables of this function bound to small fixnum constants.
 fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
+    // Only labels with a single predecessor: a join's vars have several
+    // definitions.
+    let mut npred: HashMap<Label, u32> = HashMap::new();
+    let mut ss = Vec::new();
+    for &l in &info.labels {
+        ss.clear();
+        prog.conts[l as usize].succs(&mut ss);
+        for &k in &ss {
+            *npred.entry(k).or_default() += 1;
+        }
+    }
     let mut m = HashMap::new();
     for &l in &info.labels {
         if let Cont::Kargs {
@@ -121,6 +133,9 @@ fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
             ..
         } = &prog.conts[l as usize]
         {
+            if npred.get(k) != Some(&1) {
+                continue;
+            }
             if let (Some(i), Cont::Kargs { vars, .. }) = (c.int(), &prog.conts[*k as usize]) {
                 if let (Ok(i), [v]) = (i32::try_from(i), vars.as_slice()) {
                     if Value::fits_fix(i as i64) {
@@ -198,6 +213,7 @@ impl<'a> FnC<'a> {
             loop_heads: vec![],
             handlers: Default::default(),
             fix_consts: fix_consts(prog, info),
+            check_err: None,
         }
     }
 
@@ -345,6 +361,9 @@ impl<'a> FnC<'a> {
             .map(|(i, &l)| (l, i))
             .collect();
         self.allocate_slots()?;
+        if self.opts.check {
+            check::check_slots(self.prog, self.info, &self.slot)?;
+        }
         for &l in &self.order {
             if let Cont::Kargs {
                 term: Term::Prompt { kh, .. },
@@ -419,6 +438,9 @@ impl<'a> FnC<'a> {
         entries.dedup();
 
         let maps = self.build_maps();
+        if let Some(e) = self.check_err.take() {
+            return Err(e);
+        }
         Ok(Func {
             id: self.fid[&self.info.kfun],
             name,
@@ -559,8 +581,19 @@ impl<'a> FnC<'a> {
     /// live once `target` has bound its variables.
     fn record_poll_map(&mut self, target: Label) {
         let i = self.info.index[&target];
-        let b = self.slots_of(&self.info.live_after_binding(i));
+        let live = self.info.live_after_binding(i);
+        let b = self.slots_of(&live);
+        self.check_map(&live, &b);
         self.poll_maps.push((self.code.len() as u32, b));
+    }
+
+    fn check_map(&mut self, live: &BitSet, b: &BitSet) {
+        if self.opts.check && self.check_err.is_none() {
+            let pc = self.code.len() as u32;
+            if let Err(e) = check::check_map(self.info, &self.slot, live, b, pc) {
+                self.check_err = Some(e);
+            }
+        }
     }
 
     fn record_call_map(&mut self, recv_label: Label) {
@@ -571,6 +604,7 @@ impl<'a> FnC<'a> {
             _ => info.live_through(i),
         };
         let b = self.slots_of(&live);
+        self.check_map(&live, &b);
         let ret_pc = self.code.len() as u32; // pc after the call instruction
         self.call_maps.push((ret_pc, b));
     }

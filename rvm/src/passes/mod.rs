@@ -22,6 +22,9 @@ pub struct Options {
     pub slot_reuse: bool,
     /// Print each stage's output to stderr (`RVM_DUMP=1`).
     pub dump: bool,
+    /// Check slot allocation and stack maps against liveness (property
+    /// P7; `RVM_CHECK=1`).
+    pub check: bool,
 }
 
 impl Options {
@@ -29,6 +32,7 @@ impl Options {
         Options {
             slot_reuse: std::env::var("RVM_NO_SLOT_REUSE").is_err(),
             dump: std::env::var("RVM_DUMP").is_ok(),
+            check: std::env::var("RVM_CHECK").is_ok(),
         }
     }
 }

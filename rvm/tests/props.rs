@@ -1,0 +1,67 @@
+//! Property tests for M2.1 (section 7.2): P1, P6, P7, plus the
+//! differential oracle on generated programs. Needs `guile` on PATH.
+//! `PROPTEST_CASES` raises the number of programs per property.
+
+mod common;
+
+use common::*;
+use proptest::prelude::*;
+
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(32)
+}
+
+fn gen_program(bytes: &[u8], feat: Features) -> String {
+    let mut c = Choices::new(bytes);
+    let mut g = Gen::new(&mut c, feat);
+    g.program(4)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), max_shrink_iters: 200, .. ProptestConfig::default() })]
+
+    /// Differential oracle plus P7: the slot/stack-map checker is on, and
+    /// the output equals stock Guile's.
+    #[test]
+    fn p7_checked_programs_match_guile(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
+        let src = gen_program(&bytes, Features::default());
+        let g = guile(&src);
+        let r = rvm(&src, &[("RVM_CHECK", "1")]);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+    }
+
+    /// P6: every pass on versus off gives the same output (slot reuse is
+    /// the only optional pass so far).
+    #[test]
+    fn p6_slot_reuse_on_off(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
+        let src = gen_program(&bytes, Features::default());
+        let a = rvm(&src, &[]);
+        let b = rvm(&src, &[("RVM_NO_SLOT_REUSE", "1")]);
+        if let Err(e) = same(&src, &a, "reuse", &b, "no-reuse") { prop_assert!(false, "{}", e); }
+    }
+
+    /// P1: a tail-recursive loop of N iterations runs in constant stack:
+    /// it completes on a tiny VM stack for any N. Tail calls go through
+    /// `if`, `cond`, `and`/`or`, `let`, `apply` and mutual recursion.
+    #[test]
+    fn p1_tail_loops_constant_stack(n in 1u32..300_000, shape in 0usize..6) {
+        let body = match shape {
+            0 => "(define (lp i acc) (if (= i 0) acc (lp (- i 1) (+ acc 1))))",
+            1 => "(define (lp i acc) (cond ((= i 0) acc) (else (let ((j (- i 1))) (lp j (+ acc 2))))))",
+            2 => "(define (lp i acc) (or (and (= i 0) acc) (lp (- i 1) (+ acc 3))))",
+            3 => "(define (lp i acc) (if (= i 0) acc (apply lp (list (- i 1) (+ acc 1)))))",
+            4 => "(define (lp i acc) (if (= i 0) acc (ev (- i 1) (+ acc 1))))\n(define (ev i acc) (if (= i 0) acc (lp (- i 1) (- acc 1))))",
+            _ => "(define (lp i acc) (if (= i 0) acc (call-with-values (lambda () (values (- i 1) (+ acc 1))) lp)))",
+        };
+        let src = format!("{}\n(write (lp {} 0))\n(newline)\n", body, n);
+        let r = rvm(&src, &[("RVM_STACK_WORDS", "4096")]);
+        let expect = match shape {
+            0 | 3 | 5 => n as i64,
+            1 => 2 * n as i64,
+            2 => 3 * n as i64,
+            _ => (n % 2) as i64,
+        };
+        prop_assert_eq!(r.status, 0, "{}", src);
+        prop_assert_eq!(r.stdout.trim(), expect.to_string());
+    }
+}

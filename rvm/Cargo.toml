@@ -11,3 +11,6 @@ gc-leak = []
 alloc-stats = []
 
 [dependencies]
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
