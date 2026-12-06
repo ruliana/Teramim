@@ -1,0 +1,5 @@
+(write (list (not #f) (not 0) (not '()) (eq? '() '()) (eqv? 1.0 1.0) (eq? 'a 'a) (equal? "a" "a"))) (newline)
+(write (if '() 'yes 'no)) (newline)
+(write (boolean? #f)) (write (boolean? 0)) (newline)
+(write (cond ((assv 2 '((1 . a) (2 . b))) => cdr) (else 'none))) (newline)
+(write (when #f 1)) (newline)

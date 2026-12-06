@@ -1,0 +1,5 @@
+(let-values (((a b) (values 1 2)) ((c) (values 3)))
+  (write (list a b c)) (newline))
+(define-values (q r) (floor/ 17 5))
+(write (list q r)) (newline)
+(call-with-values (lambda () (truncate/ -17 5)) (lambda (q r) (write (list q r)) (newline)))
