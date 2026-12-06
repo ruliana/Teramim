@@ -38,9 +38,10 @@ structs/records, modules, fluids, syntax objects. Every one we use must be
 rewritten in Rust or Scheme. That runtime is most of the work. The compiler
 and VM are maybe a fifth of it.
 
-Until our VM can run Guile's own compiler (self-hosting, M5), compilation
-happens on stock Guile, so there is no fast `eval`, no REPL, and no run-time
-macro expansion. A slow `eval` may be reachable earlier: see open decision 1.
+Until M5 there is no `eval`, no REPL, no run-time macro expansion and no
+loading of source at run time (decided 2026-12-06). Every file is exported
+ahead of time by stock Guile, and `primitive-load-path` resolves to
+pre-exported CPS. Programs that need any of those fail loudly.
 
 ## 1. CPS export (runs on stock Guile)
 
@@ -538,8 +539,9 @@ escape analysis with scalar replacement (R5), interpreter tuning (16-byte
 instructions, superinstructions), binary CPS and a compiled-code cache for
 start-up time, LXR if it is ready.
 
-**M5: self-hosting.** Guile's expander and compiler run on our VM (`compile`,
-fast `eval`, REPL).
+**M5: self-hosting.** First `eval`, run-time `load` and run-time macros, the
+way stock Guile does them: psyntax plus `eval.scm` plus a port of the
+memoizer. Then Guile's compiler on our VM: `compile` and a compiling REPL.
 
 **Outside this plan ("extend Guile" project):** the array API, the
 expression graph engine of 8.3, the kernel compiler, SIMD and GPU backends.
@@ -555,13 +557,19 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
+- **No `eval` before M5,** 2026-12-06. Facts checked in Guile 3.0.9: stock
+  `eval` does not use the compiler. It is `primitive-eval` in
+  `ice-9/eval.scm` (723 lines of Scheme): expand with psyntax, rewrite with
+  `memoize-expression` (C, `memoize.c`), run as nested closures. An earlier
+  slow `eval` by porting the memoizer was possible and was declined.
+  Consequences: `boot-9.scm` calls `primitive-eval` in two places, one at
+  expansion time (runs on stock Guile) and one in a deprecated
+  `record-constructor` path (fails on our VM until M5). The share of
+  Guile's test-suite that needs `eval` is unmeasured and is out of reach
+  for M4.
 
 ## Open decisions
 
-1. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
-   a Scheme interpreter over a memoizer written in C, and psyntax is plain
-   Scheme. Porting the memoizer and loading psyntax could give `eval` in M3
-   or M4 without the compiler. Unverified.
-2. **How much allocation Guile's optimizer leaves for us to remove.**
+1. **How much allocation Guile's optimizer leaves for us to remove.**
    Unknown until M4 measures it. R5 calls it the main lever; that is a
    hypothesis until then.
