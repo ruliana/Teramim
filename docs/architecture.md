@@ -21,7 +21,7 @@ Every later section refers to these by number.
 | R2 | `call/cc` and delimited continuations | 3 |
 | R3 | `dynamic-wind`, fluids, parameters, catchable exceptions | 3 |
 | R4 | MMTk GC: generational Immix, then LXR | 4 |
-| R5 | Allocation avoidance as the main GC lever (scalar replacement, unboxing) | 4 |
+| R5 | Allocation avoidance: immediate flonums first, then scalar replacement if measured gains justify it | 4 |
 | R6 | Multithreading groundwork: no global lock, per-thread VM state, relaxed atomic fields, per-thread allocation buffers, safepoints, immutable literals | 5 |
 | R7 | SIMD and GPU groundwork: typed pointer-free buffers behind a handle with a residency flag, per-function CPS kept at run time, array ops as a fusable expression graph | 6 |
 | R8 | Differential testing against stock Guile | 7 |
@@ -180,19 +180,44 @@ yet.
     tables and guardians, and off-heap buffers (section 6) need finalizers.
 - Cost: a write barrier on every heap store.
 
-**Allocation avoidance (R5)** is the bigger lever, done as compiler passes
-(section 8), and measured, so it lands in M4 after the GC and the benchmarks
-exist:
-- Guile's CPS optimizer already unboxes proven f64/s64/u64 arithmetic,
-  contifies, and removes many closures. What is left for us is unknown until
-  measured.
-- Ours: escape analysis on first-order CPS with **scalar replacement**
-  (fields become slots). Not stack allocation: that would break constraint 1
-  in section 3.
-- Continuation rule: a mutable object may be scalar-replaced only if no call
-  that could capture a continuation happens during its lifetime. A re-entered
-  continuation would otherwise see a private copy of state that must be
-  shared. Immutable objects have no such limit.
+**Allocation avoidance (R5).** Measured 2026-12-06 with
+`bench/alloc.sh` (the `alloc-stats` build), at Guile optimization level 2:
+
+| Program | Run-time allocations | Type | Removed by self-tagged flonums | Removable by per-function escape analysis |
+|---------|----------------------|------|--------------------------------|-------------------------------------------|
+| fib, tak, fpsum, sieve | about 5 each | | | |
+| mandel | 28.3M | flonums | all | |
+| nbody | 10.4M | flonums | all | |
+| floatlist | 7.0M | 5.0M flonums, 2.0M pairs | 5.0M | 0 |
+| deriv | 9.8M | pairs | 0 | 0 |
+| nqueens | 5.1M | pairs | 0 | 0 |
+| points | 3.0M | vectors | 0 | 0; all 3.0M after level-3 inlining |
+| cpstak | 47,706 | closures | 0 | 0 |
+
+Limits: six of these programs were written to stress one pattern each, so
+the shares are not representative. The last two columns come from reading
+the code and Guile's CPS, not from running an analysis.
+
+What follows from it, in order of payoff:
+1. **Self-tagged flonums** (section 3). Flonums are 69% of the allocations
+   above. Guile's unboxing stops at function boundaries and at data
+   structures; self-tagging covers both with no analysis.
+2. **Guile optimization level 3.** It inlines across top-level definitions,
+   which is what makes objects die inside one function. It breaks the VM
+   today (an unsupported `fadd/immediate`, and the prelude's `map` becomes
+   unbound). Fixing that is a precondition for item 3.
+3. **Escape analysis with scalar replacement** (fields become slots), as a
+   pass on first-order CPS. Per function, at level 2, it removes nothing in
+   the table: pairs and closures are returned, stored or passed to calls.
+   With level 3 it removes the `points` pattern. Whether to build it is open
+   decision 1.
+   - Not stack allocation: that would break constraint 1 in section 3.
+   - Continuation rule: a mutable object may be scalar-replaced only if no
+     call that could capture a continuation happens during its lifetime. A
+     re-entered continuation would otherwise see a private copy of state
+     that must be shared. Immutable objects have no such limit.
+4. **A generational nursery** (R4) makes whatever is left cheap: lists and
+   closures that escape their function but die young.
 
 ## 5. Multithreading groundwork
 
@@ -258,7 +283,7 @@ project.
    pass, seeded with the array's element type.
 4. **Array ops as an expression graph** (map, reduce, scan, broadcast,
    gather) instead of opaque Rust calls, so chains fuse into one kernel.
-   Its shape is fixed in section 8.3.
+   Its shape is fixed in section 8.4.
 
 Extension only: GPU backends (wgpu for portability, CUDA for speed), the
 kernel compiler, and the user-facing array API.
@@ -280,7 +305,7 @@ what stays uncovered.
 - **GC stress mode** (from M2.3): collect at every allocation or safepoint
   and rerun the whole differential set.
 - **Per-pass dumps:** every compiler stage can print its output (section
-  8.2), so a wrong result can be bisected to a pass.
+  8.3), so a wrong result can be bisected to a pass.
 
 ### 7.2 Property-based tests (R10)
 
@@ -360,71 +385,169 @@ between them, no hidden shared state.
 | Module system, dynamic state | No | Shared mutable namespaces by definition. |
 
 Verdict: dataflow is the right structure for the compiler and the array
-engine, which is where extensibility matters most (new optimizations, new
-backends). It is the wrong structure for the VM core and irrelevant to the
-bulk of the work. No dataflow framework, actor system or channel runtime is
+engine. It is the wrong structure for the VM core and irrelevant to the
+runtime library, which is the bulk of the work. Those parts get a different
+style: a microkernel with plugins (8.2). No dataflow framework, actor system or channel runtime is
 needed anywhere: the compiler pipeline is function composition, and the
 array graph is a small data structure.
 
-### 8.2 Components
+### 8.2 Microkernel and plugins
+
+For everything dataflow does not fit. The kernel is small, closed and
+hand-tuned. Everything else registers with it through three tables and
+never gets edited into it.
+
+**What "plugin" means here:** a Rust module in the same binary that
+registers itself at start-up. Not a dynamically loaded library. Loading
+code at run time needs a stable binary interface, which is the C API
+problem this project chose not to have.
+
+**The test for kernel membership:** a part is kernel only if the
+interpreter loop, the compiler backend or the GC must know its layout or
+its protocol to be correct or fast. Everything else is a plugin, however
+important it is.
+
+| Part | Kernel or plugin | Reason |
+|------|------------------|--------|
+| Value word: tags, fixnums, immediates, self-tagged flonums | Kernel | Every instruction decodes it |
+| Object header and type-descriptor table | Kernel | The GC and `eq?`/`equal?`/printing dispatch on it |
+| Pairs, closures, variables and boxes, vectors, symbols | Kernel | The bytecode has inline instructions for them; closure conversion and the calling convention depend on their layout |
+| Interpreter loop, calling convention, tail calls | Kernel | R1; the hot path |
+| Stack, frames, prompts, continuations, dynamic stack (winds, fluids) | Kernel | R2, R3; the constraints in section 3 hold only if one component owns the stack |
+| Bytecode format, code table, stack maps | Kernel | Contract between backend, interpreter and GC |
+| Heap interface: allocation fast path, write barrier, roots, handles, weak references, finalizer queue | Kernel | Inlined into the interpreter and into every primitive |
+| Thread state and the safepoint protocol | Kernel | R6; modeled in `Safepoint.tla` |
+| Primitive registry (the table, not its rows) | Kernel | The interpreter calls through it and the compiler reads it |
+| CPS reader, CPS store, pass manager, bytecode backend | Kernel | Nothing runs without them |
+| Liveness analysis and slot allocation | Kernel | Stack maps depend on them, so GC correctness does |
+| The collector itself (MMTk plan) | Neither: a build-time choice behind the heap interface | Barriers and allocation are inlined, so it cannot be a run-time plugin |
+| Numeric tower beyond fixnum and flonum (bignums, rationals, complex) | Plugin | Reached only through arithmetic slow paths |
+| Strings, chars, symbols' string operations | Plugin | Primitives over a registered type |
+| Hash tables, including weak ones | Plugin | Uses the kernel's hash and weak-reference services |
+| Structs, records, vtables | Plugin, first candidate for promotion | `boot-9.scm` leans on them; promote if a benchmark says so |
+| Ports and I/O, POSIX, regex | Plugin | Blocking primitives over registered types |
+| Threads API: mutexes, condition variables, atomic boxes, futures | Plugin | Built on the kernel's thread state and safepoints |
+| Bytevectors, SRFI-4, array buffers | Plugin | A registered type with a finalizer |
+| Array engine: expression graph, kernel backends, GPU | Plugin, with its own plugins (`KernelBackend`) | 8.4 |
+| Optimization passes (escape analysis, specialization) | Plugin | Entries in the pass list |
+| JIT, kernel compiler | Plugin | Extra consumers of the CPS store that add entries to the code table |
+| Module system, exceptions, `dynamic-wind` wrappers, `boot-9.scm`, prelude | Scheme code | Runs on the primitives; not Rust at all |
+| Allocation counters, per-pass dumps, test harness | Plugin or tool | Never on the default hot path |
+
+**The three registration tables.** These are the whole plugin interface.
+
+1. **Types.** A descriptor per heap type: name, size, `trace` (which
+   fields hold references), optional `finalize`, `equal`, `hash`, `print`.
+   Registering returns a type id that goes in the object header. A GPU
+   buffer is a new descriptor, not a kernel change.
+2. **Primitives.** A row per procedure: name, arity, function, flags
+   (`pure`, `allocates`, `blocks`), and later argument and result types.
+   Declared once; the interpreter dispatches through the row and the
+   compiler reads the flags.
+3. **Passes.** A named pass or analysis and its place in a tier's list.
+
+**Services the kernel offers plugins:** allocate an object of a registered
+type, read and write fields through the barrier, hold values in handles,
+register a finalizer or a weak reference, enter and leave the "in native"
+state, raise a Guile exception, look up a function's CPS.
+
+**Rules.**
+1. The kernel never names a plugin. `driver` holds the list of plugins and
+   calls each one's `register`.
+2. A plugin depends on the kernel and on plugins it declares, nothing else.
+3. The tables are filled before the first thread starts and are read-only
+   afterwards. Lookups need no lock (R6).
+4. A plugin primitive never calls back into Scheme. Procedures that take
+   Scheme callbacks are written in Scheme (section 3).
+5. **Indirection stays off the hot path.** Kernel types are handled by
+   inline instructions and never go through a descriptor. A primitive call
+   is one indirect call through a precomputed table index, which is what M1
+   already does. Descriptor calls happen in the GC's trace, printing,
+   `equal?` and hashing only.
+6. **Promotion is explicit.** If a plugin type or primitive proves hot, it
+   moves into the kernel with an inline instruction, in its own change, with
+   the benchmark that justifies it. The reverse move is allowed too.
+
+**Costs, stated plainly.**
+- One indirect call per traced plugin object in the GC, and per `equal?`
+  or hash of one.
+- The services list is an internal API that has to stay stable enough for
+  about 878 primitives to be written against it. Getting it wrong early
+  means rewriting primitives. It is the first thing M2.1 has to settle.
+- The kernel is still large: this table puts roughly the whole M1 code
+  base in it. The microkernel label constrains where growth goes (M3's
+  runtime is all plugins); it does not make the core tiny.
+
+State after M1: the primitive table exists, without flags, in one file.
+There is no type table: `Obj` is a closed Rust enum, so adding a type means
+editing the kernel. M2.1 replaces it.
+
+### 8.3 Components
 
 ```mermaid
 flowchart TD
     guile["stock Guile"] -->|"export/export.scm"| text["CPS text"]
-    text --> ir["ir: reader + parser"]
-    ir --> store[("CPS store<br/>per function, retained")]
 
-    subgraph compiler["Compiler (dataflow)"]
-        passes["passes: analyses + transforms<br/>(a list)"]
-        backend["backend: slots, stack maps, bytecode"]
-        passes --> backend
+    subgraph K["KERNEL"]
+        subgraph KC["compiler core (dataflow)"]
+            ir["ir: reader + parser"]
+            store[("CPS store<br/>per function, retained")]
+            pm["pass manager<br/>+ liveness, slot allocation"]
+            backend["backend: stack maps, bytecode"]
+            ir --> store --> pm --> backend
+        end
+        code[("code table<br/>shared, append-only")]
+        subgraph KV["VM core (not dataflow)"]
+            interp["interp, one per thread:<br/>loop, stack, continuations, dynamic stack"]
+            object["object: value word, header,<br/>pairs, closures, vectors, symbols"]
+            heap["heap interface: alloc, barrier,<br/>roots, handles, weak refs, safepoints"]
+            interp --> object --> heap
+        end
+        subgraph REG["registries (read-only after start-up)"]
+            treg["type descriptors"]
+            preg["primitives"]
+            passreg["passes"]
+        end
+        backend --> code --> interp
+        pm --- passreg
+        interp --- preg
+        object --- treg
     end
 
-    store --> passes
-    store -.->|later| kernel["kernel compiler (8.3)"]
-    store -.->|later| jit["JIT"]
-    backend --> code[("code table<br/>shared, append-only")]
-    jit -.-> code
+    text --> ir
+    heap --> mmtk["MMTk plan<br/>(build-time choice)"]
 
-    subgraph vm["VM core (not dataflow)"]
-        interp["interp, one per thread:<br/>stack, frames, dynamic state"]
-        runtime["runtime: primitive table + prelude.scm"]
-        object["object: tags, layouts, accessors"]
-        heap["heap: alloc, barriers, roots, safepoints"]
-        interp --> runtime
-        interp --> object
-        runtime --> object
-        object --> heap
+    subgraph P["PLUGINS (register at start-up)"]
+        lib["runtime libraries:<br/>numbers, strings, hash tables,<br/>structs, ports, threads API"]
+        bufs["buffers: bytevectors, SRFI-4"]
+        opt["optimization passes:<br/>escape analysis, specialization"]
+        arrays["arrays (later): expression graph<br/>+ KernelBackend plugins (SIMD, GPU)"]
+        jit["JIT (later)"]
     end
 
-    subgraph arr["arrays (expression graph is dataflow)"]
-        arrays["buffers, graph, kernel backends"]
-    end
+    P ==>|"register types, primitives, passes"| REG
+    arrays -.->|"CPS by function id"| store
+    jit -.->|"reads CPS, adds native code"| code
 
-    code --> interp
-    interp --> arrays
-    arrays --> object
-    arrays -.->|"asks for CPS by function id"| store
-    kernel -.-> arrays
-    heap --> mmtk["MMTk"]
+    scheme["Scheme code: prelude, boot-9.scm,<br/>modules, exceptions"] -->|"compiled like user code"| text
 ```
 
 One crate, one module (or directory) per component. Split into crates only
 when build time or reuse demands it.
 
-| Component | Owns | Interface | Extension point |
-|-----------|------|-----------|-----------------|
-| `export` (Scheme) | Guile-side lowering | CPS text format, primitive name list | New Guile release: this file only |
-| `ir` | CPS types, parser, per-function CPS store | `Function` values; store lookup by function id | New consumers read the store |
-| `passes` | Fixpoint solver, analyses, CPS-to-CPS transforms | `Pass: Function -> Function`; `Analysis: Function -> Facts` | Add a pass to the list |
-| `backend` | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another backend is another consumer (JIT, kernels) |
-| `code` | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
-| `interp` | Dispatch loop, calls, continuations, dynamic stack | `run(thread, closure, args)` | None wanted: keep it small and closed |
-| `object` | Value tagging, object layouts | Typed accessors and constructors; the only code that knows layouts | New object type: layout, scan function, printer |
-| `heap` | Allocation, write barrier, roots, safepoints | `alloc`, `barrier`, `safepoint`, handles | GC plan is an MMTk option |
-| `runtime` | Primitives | Table rows: name, arity, function, flags | Add a row |
-| `arrays` | Buffers, expression graph, kernel backends | 8.3 | `KernelBackend` implementations |
-| `driver` | CLI, wiring | | |
+| Component | Kernel or plugin | Owns | Interface | Extension point |
+|-----------|------------------|------|-----------|-----------------|
+| `export` (Scheme) | Outside (runs on Guile) | Guile-side lowering | CPS text format, primitive name list | New Guile release: this file only |
+| `ir` | Kernel | CPS types, parser, per-function CPS store | `Function` values; store lookup by function id | New consumers read the store |
+| `passes` | Manager, solver, liveness: kernel. Other passes: plugins | Fixpoint solver, analyses, CPS-to-CPS transforms | `Pass: Function -> Function`; `Analysis: Function -> Facts` | Add a pass to the list |
+| `backend` | Kernel | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another backend is another consumer (JIT, kernels) |
+| `code` | Kernel | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
+| `interp` | Kernel | Dispatch loop, calls, continuations, dynamic stack | `run(thread, closure, args)` | None wanted: keep it small and closed |
+| `object` | Kernel (mechanism and core types). Other types: plugins | Value tagging, header, core layouts, type-descriptor table | Typed accessors and constructors; the only code that knows core layouts | Register a type descriptor |
+| `heap` | Kernel interface; collector chosen at build time | Allocation, write barrier, roots, safepoints | `alloc`, `barrier`, `safepoint`, handles | GC plan is an MMTk option |
+| `runtime` | Registry: kernel. Rows: plugins | Primitives | Table rows: name, arity, function, flags | Add a row |
+| `arrays` | Plugin | Buffers, expression graph, kernel backends | 8.4 | `KernelBackend` implementations |
+| `driver` | Wiring: holds the plugin list | CLI, wiring | | |
 
 Rules that keep it simple:
 1. **Dependencies point one way:** `driver -> ir, passes, backend -> code ->
@@ -457,9 +580,9 @@ How each requirement lands:
 | R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
 | R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
-| R9 extensibility | all | The extension points in the table above |
+| R9 extensibility | all | Three registries (8.2) and the extension points in the table above |
 
-### 8.3 Array expression graph
+### 8.4 Array expression graph
 
 The one place where dataflow is the runtime model.
 
@@ -487,12 +610,16 @@ The one place where dataflow is the runtime model.
     stay eager, so differential tests are unaffected. The lazy graph is
     reachable only through the extension API.
 
-### 8.4 What changes in the M1 code
+### 8.5 What changes in the M1 code
 
 The M1 code is about 4,500 lines in a flat crate. It already has the reader,
 parser, bytecode and interpreter as separate files. Three refactors bring it
-in line, all in M2.1, before any new feature:
-1. Put `Obj` behind accessors (`object`), and allocation behind `heap`.
+in line, all in M2.1, before any new feature. The plugin interface
+comes first, because every later primitive is written against it:
+1. Replace the closed `Obj` enum with a header plus type descriptors
+   (`object`), put allocation behind `heap`, and settle the kernel services
+   that plugins use (8.2). Split `prims.rs` into plugin modules and add the
+   primitive flags.
 2. Split `compile.rs` into liveness analysis, slot allocation and emission,
    with the pass list in between (empty at first).
 3. Move `Globals` and the function table out of `Vm` into a shared struct
@@ -507,7 +634,7 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 
 **M2: control and GC.** Three steps, in dependency order.
 - **M2.1 Restructure** (no new features; all tests stay green): the three
-  refactors in 8.4; liveness analysis, slot reuse and stack maps; read-only
+  refactors in 8.5; liveness analysis, slot reuse and stack maps; read-only
   bit for literals; self-tagged flonums; primitive errors as Guile
   exceptions (key plus arguments). Property harness and program generator, with P1, P6 and P7.
 - **M2.2 Control:** prompts, `abort-to-prompt`, `call/cc`, `dynamic-wind`,
@@ -535,7 +662,8 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 
 **M4: correctness at scale, then speed.** A real slice of Guile's test-suite
 passes; r7rs-benchmarks run. Then, each measured on those benchmarks:
-escape analysis with scalar replacement (R5), interpreter tuning (16-byte
+Guile level 3 support and, if open decision 1 goes that way, escape
+analysis with scalar replacement (R5); interpreter tuning (16-byte
 instructions, superinstructions), binary CPS and a compiled-code cache for
 start-up time, LXR if it is ready.
 
@@ -544,7 +672,7 @@ way stock Guile does them: psyntax plus `eval.scm` plus a port of the
 memoizer. Then Guile's compiler on our VM: `compile` and a compiling REPL.
 
 **Outside this plan ("extend Guile" project):** the array API, the
-expression graph engine of 8.3, the kernel compiler, SIMD and GPU backends.
+expression graph engine of 8.4, the kernel compiler, SIMD and GPU backends.
 This plan only guarantees they need no change to the core.
 
 ## Decided
@@ -570,6 +698,8 @@ This plan only guarantees they need no change to the core.
 
 ## Open decisions
 
-1. **How much allocation Guile's optimizer leaves for us to remove.**
-   Unknown until M4 measures it. R5 calls it the main lever; that is a
-   hypothesis until then.
+1. **Build escape analysis or not.** The measurement in section 4 shows no
+   gain from it at level 2 and a gain on record-like code at level 3. The
+   pass list makes it addable at any time; the continuation rule and the
+   no-pointers-into-the-stack constraint hold either way. Decide after
+   self-tagging and level 3 are in and the benchmarks are rerun.
