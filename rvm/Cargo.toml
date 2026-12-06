@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+default = ["gc-leak"]
+# Never collect (bump allocation only). Debugging and comparison.
+gc-leak = []
 # Count allocations by object type; report on stderr at exit.
 alloc-stats = []
 

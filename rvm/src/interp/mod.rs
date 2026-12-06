@@ -1,0 +1,12 @@
+//! Interpreter (kernel): dispatch loop, calling convention, continuations,
+//! dynamic stack, and the stack walking the GC needs.
+
+pub mod control;
+pub mod globals;
+pub mod ops;
+pub mod roots;
+pub mod run;
+pub mod safepoint;
+pub mod thread;
+
+pub use run::{call_closure, load_program};

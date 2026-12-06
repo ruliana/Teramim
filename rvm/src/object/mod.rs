@@ -1,0 +1,669 @@
+//! Object model. Kernel: value tagging, the object header, the type
+//! descriptor table, and the layouts of the core types. This is the only
+//! module that knows core layouts; everything else uses the accessors here.
+//!
+//! Every heap object is a header word followed by `len` payload words:
+//!
+//! ```text
+//!   word 0   header: bits 0-15 type id, 16-23 flags, 32-63 payload words
+//!   word 1.. payload
+//! ```
+//!
+//! The size of every object is `8 * (1 + len)` bytes, so the GC never asks
+//! a type for its size. Payload words that hold `Value`s are described by
+//! the type's `Scan` entry.
+
+pub mod value;
+
+pub use value::*;
+
+use crate::heap;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+
+// ---------------------------------------------------------------- header
+
+pub const TYPE_MASK: u64 = 0xffff;
+/// Object is a literal: mutation raises an error (R6, item 5).
+pub const F_RO: u64 = 1 << 16;
+/// Applicable struct: calling it calls payload field 1 (Guile semantics).
+pub const F_APPLICABLE: u64 = 1 << 17;
+/// Reserved for the GC (generational log bit).
+pub const F_GC_LOG: u64 = 1 << 18;
+
+#[inline(always)]
+pub fn make_header(ty: u16, flags: u64, len: u32) -> u64 {
+    ty as u64 | flags | ((len as u64) << 32)
+}
+
+#[inline(always)]
+pub fn ptr(v: Value) -> *mut u64 {
+    debug_assert!(v.is_heap());
+    v.0 as *mut u64
+}
+
+#[inline(always)]
+pub fn header(v: Value) -> u64 {
+    unsafe { (*(ptr(v) as *const AtomicU64)).load(Relaxed) }
+}
+
+#[inline(always)]
+pub fn type_of(v: Value) -> u16 {
+    header(v) as u16
+}
+
+#[inline(always)]
+pub fn len_of(v: Value) -> usize {
+    (header(v) >> 32) as usize
+}
+
+/// Is `v` a heap object of type `t`?
+#[inline(always)]
+pub fn is(v: Value, t: u16) -> bool {
+    v.is_heap() && type_of(v) == t
+}
+
+/// Is `v` a mutable heap object of type `t`?
+#[inline(always)]
+pub fn is_mut(v: Value, t: u16) -> bool {
+    v.is_heap() && header(v) & (TYPE_MASK | F_RO) == t as u64
+}
+
+#[inline(always)]
+fn slot(v: Value, i: usize) -> &'static AtomicU64 {
+    unsafe { &*(ptr(v).add(1 + i) as *const AtomicU64) }
+}
+
+/// Payload word `i` as a value. Relaxed atomic load: same instruction as a
+/// plain load, and a race cannot tear it (R6, item 2).
+#[inline(always)]
+pub fn get(v: Value, i: usize) -> Value {
+    Value(slot(v, i).load(Relaxed))
+}
+
+/// Store a value into payload word `i`, through the write barrier.
+#[inline(always)]
+pub fn set(v: Value, i: usize, x: Value) {
+    heap::write_barrier(v, i, x);
+    slot(v, i).store(x.0, Relaxed);
+}
+
+/// Initializing store into a just-allocated object (no barrier needed).
+#[inline(always)]
+pub fn init(v: Value, i: usize, x: Value) {
+    slot(v, i).store(x.0, Relaxed);
+}
+
+#[inline(always)]
+pub fn get_raw(v: Value, i: usize) -> u64 {
+    slot(v, i).load(Relaxed)
+}
+
+#[inline(always)]
+pub fn set_raw(v: Value, i: usize, x: u64) {
+    slot(v, i).store(x, Relaxed);
+}
+
+pub fn set_flags(v: Value, flags: u64) {
+    unsafe { (*(ptr(v) as *const AtomicU64)).fetch_or(flags, Relaxed) };
+}
+
+// ---------------------------------------------------------------- types
+
+/// Kernel type ids. Plugin types get ids from `register_type`.
+pub const T_PAIR: u16 = 1;
+pub const T_FLONUM: u16 = 2;
+pub const T_SYMBOL: u16 = 3;
+pub const T_KEYWORD: u16 = 4;
+pub const T_VECTOR: u16 = 5;
+pub const T_VARIABLE: u16 = 6;
+pub const T_CLOSURE: u16 = 7;
+pub const T_PRIM: u16 = 8;
+pub const T_STRUCT: u16 = 9;
+pub const T_CONT: u16 = 10;
+pub const T_FLUID: u16 = 11;
+pub const T_STRING: u16 = 12;
+const FIRST_PLUGIN_TYPE: u16 = 32;
+const MAX_TYPES: usize = 256;
+
+pub type PrintFn = fn(Value, bool, &mut String);
+pub type EqualFn = fn(Value, Value) -> bool;
+pub type ScanFn = fn(Value, &mut dyn FnMut(*mut u64));
+
+/// Which payload words hold values.
+#[derive(Clone, Copy)]
+pub enum Scan {
+    /// No values (flonum box, symbol, string, primitive).
+    None,
+    /// Payload words `from..len` are values.
+    From(usize),
+    /// The type walks its own fields (continuations).
+    Custom(ScanFn),
+}
+
+pub struct TypeDesc {
+    pub name: &'static str,
+    pub scan: Scan,
+    pub print: Option<PrintFn>,
+    pub equal: Option<EqualFn>,
+    pub finalize: Option<fn(Value)>,
+}
+
+static TYPES: [OnceLock<TypeDesc>; MAX_TYPES] = [const { OnceLock::new() }; MAX_TYPES];
+static NEXT_TYPE: AtomicU16 = AtomicU16::new(FIRST_PLUGIN_TYPE);
+
+/// Register a kernel type at a fixed id.
+pub fn register_kernel_type(id: u16, d: TypeDesc) {
+    let _ = TYPES[id as usize].set(d);
+}
+
+/// Register a plugin type; returns its id. Called before the first thread
+/// starts; the table is read-only afterwards.
+pub fn register_type(d: TypeDesc) -> u16 {
+    let id = NEXT_TYPE.fetch_add(1, Relaxed);
+    assert!((id as usize) < MAX_TYPES, "too many types");
+    let _ = TYPES[id as usize].set(d);
+    id
+}
+
+#[inline(always)]
+pub fn desc(id: u16) -> Option<&'static TypeDesc> {
+    TYPES.get(id as usize).and_then(|t| t.get())
+}
+
+/// Visit the address of every payload word of `v` that holds a value.
+#[inline]
+pub fn scan_object(v: Value, f: &mut dyn FnMut(*mut u64)) {
+    let h = header(v);
+    let len = (h >> 32) as usize;
+    match desc(h as u16).map(|d| d.scan) {
+        Some(Scan::From(from)) => {
+            for i in from..len {
+                f(unsafe { ptr(v).add(1 + i) });
+            }
+        }
+        Some(Scan::Custom(scan)) => scan(v, f),
+        Some(Scan::None) => {}
+        None => panic!("scan of object with unknown type {}", h as u16),
+    }
+}
+
+pub fn register_kernel_types() {
+    let k = |name, scan| TypeDesc {
+        name,
+        scan,
+        print: None,
+        equal: None,
+        finalize: None,
+    };
+    register_kernel_type(T_PAIR, k("pair", Scan::From(0)));
+    register_kernel_type(T_FLONUM, k("flonum", Scan::None));
+    register_kernel_type(T_SYMBOL, k("symbol", Scan::None));
+    register_kernel_type(T_KEYWORD, k("keyword", Scan::From(0)));
+    register_kernel_type(T_VECTOR, k("vector", Scan::From(0)));
+    register_kernel_type(T_VARIABLE, k("variable", Scan::From(0)));
+    register_kernel_type(T_CLOSURE, k("closure", Scan::From(1)));
+    register_kernel_type(T_PRIM, k("primitive", Scan::None));
+    register_kernel_type(T_STRUCT, k("struct", Scan::From(0)));
+    register_kernel_type(T_FLUID, k("fluid", Scan::From(0)));
+    register_kernel_type(T_STRING, k("string", Scan::None));
+    // T_CONT is registered by `interp`, which owns the stack layout.
+}
+
+// ---------------------------------------------------------------- allocation
+
+#[inline(always)]
+fn new_obj(ty: u16, flags: u64, len: usize) -> Value {
+    let p = heap::alloc_words(1 + len);
+    unsafe { *p = make_header(ty, flags, len as u32) };
+    Value(p as u64)
+}
+
+/// Allocate an object that never moves and is never freed (literals,
+/// symbols, top-level variables, code constants).
+fn new_immortal(ty: u16, flags: u64, len: usize) -> Value {
+    let p = heap::alloc_immortal_words(1 + len);
+    unsafe { *p = make_header(ty, flags, len as u32) };
+    Value(p as u64)
+}
+
+/// Allocate a plugin object with `len` payload words, all set to `fill`.
+pub fn alloc_object(ty: u16, len: usize, fill: Value) -> Value {
+    let v = new_obj(ty, 0, len);
+    for i in 0..len {
+        init(v, i, fill);
+    }
+    v
+}
+
+// ---------------------------------------------------------------- pairs
+
+#[inline(always)]
+pub fn cons(a: Value, b: Value) -> Value {
+    let v = new_obj(T_PAIR, 0, 2);
+    init(v, 0, a);
+    init(v, 1, b);
+    v
+}
+#[inline(always)]
+pub fn is_pair(v: Value) -> bool {
+    is(v, T_PAIR)
+}
+pub fn car(v: Value) -> Option<Value> {
+    if is_pair(v) { Some(get(v, 0)) } else { None }
+}
+pub fn cdr(v: Value) -> Option<Value> {
+    if is_pair(v) { Some(get(v, 1)) } else { None }
+}
+pub fn list(items: &[Value]) -> Value {
+    list_with_tail(items, NIL)
+}
+pub fn list_with_tail(items: &[Value], tail: Value) -> Value {
+    items.iter().rev().fold(tail, |acc, &x| cons(x, acc))
+}
+/// Proper list to Vec; None if improper or cyclic.
+pub fn list_to_vec(mut v: Value) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut slow = v;
+    while v != NIL {
+        if !is_pair(v) {
+            return None;
+        }
+        out.push(get(v, 0));
+        v = get(v, 1);
+        if out.len() % 2 == 0 {
+            slow = get(slow, 1);
+            if slow == v && v != NIL {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------- numbers
+
+#[inline(always)]
+pub fn flonum(f: f64) -> Value {
+    match Value::imm_flonum(f) {
+        Some(v) => v,
+        None => box_flonum(f),
+    }
+}
+#[inline(never)]
+pub fn box_flonum(f: f64) -> Value {
+    let v = new_obj(T_FLONUM, 0, 1);
+    set_raw(v, 0, f.to_bits());
+    v
+}
+fn immortal_flonum(f: f64) -> Value {
+    match Value::imm_flonum(f) {
+        Some(v) => v,
+        None => {
+            let v = new_immortal(T_FLONUM, F_RO, 1);
+            set_raw(v, 0, f.to_bits());
+            v
+        }
+    }
+}
+#[inline(always)]
+pub fn is_flonum(v: Value) -> bool {
+    v.is_imm_flonum() || is(v, T_FLONUM)
+}
+#[inline(always)]
+pub fn flonum_val(v: Value) -> f64 {
+    if v.is_imm_flonum() {
+        v.imm_flonum_val()
+    } else {
+        f64::from_bits(get_raw(v, 0))
+    }
+}
+pub fn is_number(v: Value) -> bool {
+    v.is_fix() || is_flonum(v)
+}
+
+// ---------------------------------------------------------------- symbols
+
+struct SymbolTable {
+    map: HashMap<Box<str>, Value>,
+}
+static SYMBOLS: OnceLock<Mutex<SymbolTable>> = OnceLock::new();
+
+fn hash_str(s: &str) -> u64 {
+    // FNV-1a: stable across runs, so symbol hashes are deterministic.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Intern a symbol. Symbols are immortal and never move, so their address
+/// is a stable identity (section 4, "no address as identity" is satisfied
+/// by keeping symbols in a non-moving space).
+pub fn intern(name: &str) -> Value {
+    let mut t = SYMBOLS
+        .get_or_init(|| {
+            Mutex::new(SymbolTable {
+                map: HashMap::new(),
+            })
+        })
+        .lock()
+        .unwrap();
+    if let Some(v) = t.map.get(name) {
+        return *v;
+    }
+    let owned: Box<str> = name.into();
+    let leaked: &'static str = Box::leak(owned.clone());
+    let v = new_immortal(T_SYMBOL, F_RO, 3);
+    set_raw(v, 0, hash_str(name));
+    set_raw(v, 1, leaked.as_ptr() as u64);
+    set_raw(v, 2, leaked.len() as u64);
+    t.map.insert(owned, v);
+    v
+}
+
+/// A fresh uninterned symbol (gensym).
+pub fn make_uninterned_symbol(name: &str) -> Value {
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    let v = new_immortal(T_SYMBOL, F_RO, 3);
+    set_raw(v, 0, hash_str(name));
+    set_raw(v, 1, leaked.as_ptr() as u64);
+    set_raw(v, 2, leaked.len() as u64);
+    v
+}
+
+#[inline(always)]
+pub fn is_symbol(v: Value) -> bool {
+    is(v, T_SYMBOL)
+}
+pub fn symbol_name(v: Value) -> Option<&'static str> {
+    if !is_symbol(v) {
+        return None;
+    }
+    unsafe {
+        let p = get_raw(v, 1) as *const u8;
+        let n = get_raw(v, 2) as usize;
+        Some(std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, n)))
+    }
+}
+pub fn symbol_hash(v: Value) -> u64 {
+    get_raw(v, 0)
+}
+
+static KEYWORDS: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
+
+pub fn keyword(sym: Value) -> Value {
+    let mut t = KEYWORDS.get_or_init(Default::default).lock().unwrap();
+    *t.entry(sym.0).or_insert_with(|| {
+        let v = new_immortal(T_KEYWORD, F_RO, 1);
+        init(v, 0, sym);
+        v
+    })
+}
+pub fn is_keyword(v: Value) -> bool {
+    is(v, T_KEYWORD)
+}
+
+// ---------------------------------------------------------------- vectors
+
+pub fn vector(items: &[Value]) -> Value {
+    let v = new_obj(T_VECTOR, 0, items.len());
+    for (i, &x) in items.iter().enumerate() {
+        init(v, i, x);
+    }
+    v
+}
+pub fn make_vector(n: usize, fill: Value) -> Value {
+    let v = new_obj(T_VECTOR, 0, n);
+    for i in 0..n {
+        init(v, i, fill);
+    }
+    v
+}
+#[inline(always)]
+pub fn is_vector(v: Value) -> bool {
+    is(v, T_VECTOR)
+}
+pub fn vector_items(v: Value) -> Vec<Value> {
+    (0..len_of(v)).map(|i| get(v, i)).collect()
+}
+
+// ---------------------------------------------------------------- strings
+
+/// Strings: payload word 0 is the character count, then UTF-32 code
+/// points packed two per word. Fixed length, mutable in place.
+pub fn make_string(n: usize, fill: char) -> Value {
+    let words = 1 + n.div_ceil(2);
+    let v = new_obj(T_STRING, 0, words);
+    set_raw(v, 0, n as u64);
+    for i in 0..n {
+        string_set(v, i, fill);
+    }
+    if n % 2 == 1 {
+        unsafe { string_ptr(v).add(n).write(0) };
+    }
+    v
+}
+pub fn string(s: &str) -> Value {
+    let cs: Vec<char> = s.chars().collect();
+    string_from_chars(&cs)
+}
+pub fn string_from_chars(cs: &[char]) -> Value {
+    let v = make_string(cs.len(), '\0');
+    for (i, &c) in cs.iter().enumerate() {
+        string_set(v, i, c);
+    }
+    v
+}
+fn immortal_string(s: &str) -> Value {
+    let cs: Vec<char> = s.chars().collect();
+    let n = cs.len();
+    let v = new_immortal(T_STRING, F_RO, 1 + n.div_ceil(2));
+    set_raw(v, 0, n as u64);
+    for (i, &c) in cs.iter().enumerate() {
+        unsafe { string_ptr(v).add(i).write(c as u32) };
+    }
+    if n % 2 == 1 {
+        unsafe { string_ptr(v).add(n).write(0) };
+    }
+    v
+}
+#[inline(always)]
+pub fn is_string(v: Value) -> bool {
+    is(v, T_STRING)
+}
+#[inline(always)]
+fn string_ptr(v: Value) -> *mut u32 {
+    unsafe { ptr(v).add(2) as *mut u32 }
+}
+#[inline(always)]
+pub fn string_len(v: Value) -> usize {
+    get_raw(v, 0) as usize
+}
+#[inline(always)]
+pub fn string_ref(v: Value, i: usize) -> char {
+    let c = unsafe { (*(string_ptr(v).add(i) as *const AtomicU32)).load(Relaxed) };
+    char::from_u32(c).unwrap_or('\u{fffd}')
+}
+#[inline(always)]
+pub fn string_set(v: Value, i: usize, c: char) {
+    unsafe { (*(string_ptr(v).add(i) as *const AtomicU32)).store(c as u32, Relaxed) };
+}
+pub fn string_chars(v: Value) -> Vec<char> {
+    (0..string_len(v)).map(|i| string_ref(v, i)).collect()
+}
+pub fn string_to_rust(v: Value) -> String {
+    (0..string_len(v)).map(|i| string_ref(v, i)).collect()
+}
+
+// ---------------------------------------------------------------- variables
+
+/// A top-level variable or a box: payload [value, name]; name is #f for boxes.
+pub fn variable(val: Value, name: Value) -> Value {
+    let v = new_obj(T_VARIABLE, 0, 2);
+    init(v, 0, val);
+    init(v, 1, name);
+    v
+}
+pub fn immortal_variable(val: Value, name: Value) -> Value {
+    let v = new_immortal(T_VARIABLE, 0, 2);
+    init(v, 0, val);
+    init(v, 1, name);
+    v
+}
+#[inline(always)]
+pub fn is_variable(v: Value) -> bool {
+    is(v, T_VARIABLE)
+}
+
+// ---------------------------------------------------------------- closures
+
+/// A closure: payload [code (raw function id), free variables...].
+#[inline(always)]
+pub fn closure(code: u32, nfree: usize) -> Value {
+    let v = new_obj(T_CLOSURE, 0, 1 + nfree);
+    set_raw(v, 0, code as u64);
+    for i in 0..nfree {
+        init(v, 1 + i, FALSE);
+    }
+    v
+}
+pub fn immortal_closure(code: u32) -> Value {
+    let v = new_immortal(T_CLOSURE, F_RO, 1);
+    set_raw(v, 0, code as u64);
+    v
+}
+#[inline(always)]
+pub fn closure_code(v: Value) -> u32 {
+    get_raw(v, 0) as u32
+}
+pub fn is_closure(v: Value) -> bool {
+    is(v, T_CLOSURE)
+}
+
+// ---------------------------------------------------------------- primitives
+
+pub fn prim_object(id: u16) -> Value {
+    let v = new_immortal(T_PRIM, F_RO, 1);
+    set_raw(v, 0, id as u64);
+    v
+}
+pub fn prim_id(v: Value) -> u16 {
+    get_raw(v, 0) as u16
+}
+
+pub fn is_procedure(v: Value) -> bool {
+    if !v.is_heap() {
+        return false;
+    }
+    let h = header(v);
+    match h as u16 {
+        T_CLOSURE | T_PRIM | T_CONT => true,
+        T_STRUCT => h & F_APPLICABLE != 0,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- structs
+
+/// Minimal structs (records arrive in M3): payload [vtable, fields...].
+/// Guile's `struct-ref/immediate i` is field i, payload word 1+i.
+pub fn make_struct(vtable: Value, fields: &[Value], applicable: bool) -> Value {
+    let v = new_obj(
+        T_STRUCT,
+        if applicable { F_APPLICABLE } else { 0 },
+        1 + fields.len(),
+    );
+    init(v, 0, vtable);
+    for (i, &f) in fields.iter().enumerate() {
+        init(v, 1 + i, f);
+    }
+    v
+}
+pub fn is_struct(v: Value) -> bool {
+    is(v, T_STRUCT)
+}
+
+// ---------------------------------------------------------------- fluids
+
+/// A fluid: payload [current value]. Per-thread values arrive with M3.2.
+pub fn make_fluid(init_val: Value) -> Value {
+    let v = new_obj(T_FLUID, 0, 1);
+    init(v, 0, init_val);
+    v
+}
+pub fn is_fluid(v: Value) -> bool {
+    is(v, T_FLUID)
+}
+
+// ---------------------------------------------------------------- equality
+
+pub fn eqv(a: Value, b: Value) -> bool {
+    if a == b {
+        return true;
+    }
+    if is_flonum(a) && is_flonum(b) {
+        return flonum_val(a).to_bits() == flonum_val(b).to_bits();
+    }
+    false
+}
+
+pub fn equal(a: Value, b: Value) -> bool {
+    if eqv(a, b) {
+        return true;
+    }
+    if !a.is_heap() || !b.is_heap() {
+        return false;
+    }
+    let (ta, tb) = (type_of(a), type_of(b));
+    if ta != tb {
+        return false;
+    }
+    match ta {
+        T_PAIR => equal(get(a, 0), get(b, 0)) && equal(get(a, 1), get(b, 1)),
+        T_STRING => string_chars(a) == string_chars(b),
+        T_VECTOR => {
+            len_of(a) == len_of(b) && (0..len_of(a)).all(|i| equal(get(a, i), get(b, i)))
+        }
+        t => match desc(t).and_then(|d| d.equal) {
+            Some(f) => f(a, b),
+            None => false,
+        },
+    }
+}
+
+// ---------------------------------------------------------------- literals
+
+/// Build an immortal, read-only literal (used by the CPS loader for
+/// constants). Literals never move, so code can embed them directly.
+pub fn literal_pair(a: Value, b: Value) -> Value {
+    let v = new_immortal(T_PAIR, F_RO, 2);
+    init(v, 0, a);
+    init(v, 1, b);
+    v
+}
+pub fn literal_vector(items: &[Value]) -> Value {
+    let v = new_immortal(T_VECTOR, F_RO, items.len());
+    for (i, &x) in items.iter().enumerate() {
+        init(v, i, x);
+    }
+    v
+}
+pub fn literal_string(s: &str) -> Value {
+    immortal_string(s)
+}
+pub fn literal_flonum(f: f64) -> Value {
+    immortal_flonum(f)
+}
+
+/// The text of a string or symbol.
+pub fn string_or_symbol(v: Value) -> Option<String> {
+    if is_string(v) {
+        Some(string_to_rust(v))
+    } else {
+        symbol_name(v).map(|s| s.to_string())
+    }
+}

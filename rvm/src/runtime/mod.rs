@@ -1,0 +1,312 @@
+//! Primitive registry (kernel: the table, not its rows) and the runtime
+//! plugins that fill it (section 8.2).
+//!
+//! A primitive is a row: name, arity, function, flags. The interpreter
+//! calls through the row (one indirect call); the compiler reads the flags
+//! and calls any registered primitive by name (`PrimCall`). Rows are added
+//! before the first thread starts; the table is read-only afterwards.
+
+pub mod chars;
+pub mod lists;
+pub mod numbers;
+pub mod output;
+pub mod strings;
+pub mod symbols;
+pub mod vectors;
+
+use crate::object::{self, FALSE, Value};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub type R<T> = Result<T, Error>;
+pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
+
+/// What a primitive may touch besides its arguments: per-thread runtime
+/// state. Allocation goes through `object`/`heap` directly.
+pub struct Ctx {
+    /// Buffered standard output.
+    pub out: String,
+    /// Set by `exit`: the process exit status requested.
+    pub exit: Option<i32>,
+}
+
+impl Ctx {
+    pub fn new() -> Ctx {
+        Ctx { out: String::new(), exit: None }
+    }
+    pub fn flush(&mut self) {
+        use std::io::Write;
+        let mut so = std::io::stdout().lock();
+        let _ = so.write_all(self.out.as_bytes());
+        let _ = so.flush();
+        self.out.clear();
+    }
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Ctx::new()
+    }
+}
+
+/// Primitive flags (section 8.3, rule 4).
+pub const PURE: u8 = 1;
+pub const ALLOCATES: u8 = 2;
+pub const BLOCKS: u8 = 4;
+/// Handled by the interpreter's call path (apply, values, continuations).
+pub const CONTROL: u8 = 8;
+
+pub const VARIADIC: usize = usize::MAX;
+
+pub struct PrimDef {
+    pub name: &'static str,
+    pub min: usize,
+    pub max: usize,
+    pub f: PrimFn,
+    pub flags: u8,
+}
+
+pub struct Registry {
+    pub prims: Vec<PrimDef>,
+    pub objects: Vec<Value>,
+    pub by_name: HashMap<&'static str, u16>,
+}
+
+static REGISTRY: OnceLock<Registry> = OnceLock::new();
+
+#[inline(always)]
+pub fn registry() -> &'static Registry {
+    unsafe { REGISTRY.get().unwrap_unchecked() }
+}
+
+/// Collects rows while plugins register.
+pub struct Builder {
+    prims: Vec<PrimDef>,
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder { prims: Vec::new() }
+    }
+    pub fn add(&mut self, name: &'static str, min: usize, max: usize, flags: u8, f: PrimFn) -> u16 {
+        self.prims.push(PrimDef {
+            name,
+            min,
+            max,
+            f,
+            flags,
+        });
+        (self.prims.len() - 1) as u16
+    }
+    pub fn len(&self) -> usize {
+        self.prims.len()
+    }
+    pub fn finish(self) {
+        let mut by_name = HashMap::new();
+        let mut objects = Vec::new();
+        for (i, p) in self.prims.iter().enumerate() {
+            // Later rows override earlier ones with the same name.
+            by_name.insert(p.name, i as u16);
+            objects.push(object::prim_object(i as u16));
+        }
+        let _ = REGISTRY.set(Registry {
+            prims: self.prims,
+            objects,
+            by_name,
+        });
+    }
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Builder::new()
+    }
+}
+
+/// Register a primitive with a body written as a closure-like block.
+#[macro_export]
+macro_rules! prim {
+    ($b:expr, $name:expr, $min:expr, $max:expr, $flags:expr, |$t:pat_param, $a:ident| $body:expr) => {{
+        #[allow(unused_variables)]
+        fn f($t: &mut $crate::runtime::Ctx, $a: &[$crate::object::Value]) -> $crate::runtime::R<$crate::object::Value> {
+            $body
+        }
+        $b.add($name, $min, $max, $flags, f)
+    }};
+}
+
+// ---------------------------------------------------------------- errors
+
+/// A Guile exception raised by Rust code: `(throw key subr message args
+/// rest)`, or an arbitrary raised object. The interpreter turns it into a
+/// Scheme exception (`raise-exception`), so Scheme code can catch it.
+#[derive(Debug, Clone)]
+pub enum Error {
+    Throw {
+        key: &'static str,
+        subr: Option<String>,
+        msg: String,
+        args: Vec<Value>,
+        rest: Option<Vec<Value>>,
+    },
+    /// Raise this object.
+    Object(Value),
+}
+
+impl Error {
+    pub fn throw(key: &'static str, subr: Option<&str>, msg: &str, args: Vec<Value>, rest: Option<Vec<Value>>) -> Error {
+        Error::Throw {
+            key,
+            subr: subr.map(|s| s.to_string()),
+            msg: msg.to_string(),
+            args,
+            rest,
+        }
+    }
+    pub fn wrong_type(subr: &str, pos: usize, what: &str, v: Value) -> Error {
+        Error::throw(
+            "wrong-type-arg",
+            Some(subr),
+            &format!("Wrong type argument in position {} (expecting {}): ~S", pos, what),
+            vec![v],
+            Some(vec![v]),
+        )
+    }
+    /// Guile's message for arithmetic on a non-number.
+    pub fn wrong_type_pos(subr: &str, pos: usize, v: Value) -> Error {
+        Error::throw(
+            "wrong-type-arg",
+            Some(subr),
+            "Wrong type argument in position ~A: ~S",
+            vec![Value::fix(pos as i64), v],
+            Some(vec![v]),
+        )
+    }
+    pub fn out_of_range(subr: &str, pos: usize, v: Value) -> Error {
+        Error::throw(
+            "out-of-range",
+            Some(subr),
+            &format!("Argument {} out of range: ~S", pos),
+            vec![v],
+            Some(vec![v]),
+        )
+    }
+    pub fn misc(subr: Option<&str>, msg: &str, args: Vec<Value>) -> Error {
+        Error::throw("misc-error", subr, msg, args, None)
+    }
+    pub fn unbound_variable(name: Value) -> Error {
+        Error::throw("unbound-variable", None, "Unbound variable: ~S", vec![name], None)
+    }
+    pub fn wrong_num_args(proc_: Value) -> Error {
+        Error::throw("wrong-number-of-args", None, "Wrong number of arguments to ~A", vec![proc_], None)
+    }
+    pub fn not_a_procedure(v: Value) -> Error {
+        Error::throw("wrong-type-arg", None, "Wrong type to apply: ~S", vec![v], Some(vec![v]))
+    }
+    pub fn overflow(subr: &str) -> Error {
+        Error::throw("numerical-overflow", Some(subr), "Numerical overflow", vec![], None)
+    }
+    pub fn unsupported(what: &str) -> Error {
+        Error::misc(None, &format!("{} is not supported yet", what), vec![])
+    }
+    pub fn stack_overflow() -> Error {
+        Error::throw("stack-overflow", None, "Stack overflow", vec![], None)
+    }
+
+    /// (key . args) as Scheme values, in Guile's layout.
+    pub fn to_key_args(&self) -> (Value, Value) {
+        match self {
+            Error::Throw {
+                key,
+                subr,
+                msg,
+                args,
+                rest,
+            } => {
+                let subr = match subr {
+                    Some(s) => object::string(s),
+                    None => FALSE,
+                };
+                let rest = match rest {
+                    Some(r) => object::list(r),
+                    None => FALSE,
+                };
+                let a = object::list(&[subr, object::string(msg), object::list(args), rest]);
+                (object::intern(key), a)
+            }
+            Error::Object(v) => (object::intern("%exception"), object::list(&[*v])),
+        }
+    }
+
+    /// The message Guile prints for an uncaught error.
+    pub fn message(&self) -> String {
+        match self {
+            Error::Throw {
+                subr, msg, args, ..
+            } => {
+                let body = format_message(msg, args);
+                match subr {
+                    Some(s) => format!("In procedure {}: {}", s, body),
+                    None => body,
+                }
+            }
+            Error::Object(v) => format!("Throw to key `%exception' with args ({}).", crate::printer::to_string(*v, true)),
+        }
+    }
+}
+
+/// Expand `~A` and `~S` directives the way Guile's error printer does.
+pub fn format_message(msg: &str, args: &[Value]) -> String {
+    let mut out = String::new();
+    let mut it = args.iter();
+    let mut chars = msg.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            match chars.next() {
+                Some('A') | Some('a') => {
+                    if let Some(v) = it.next() {
+                        out.push_str(&crate::printer::to_string(*v, false))
+                    }
+                }
+                Some('S') | Some('s') => {
+                    if let Some(v) = it.next() {
+                        out.push_str(&crate::printer::to_string(*v, true))
+                    }
+                }
+                Some('%') => out.push('\n'),
+                Some('~') => out.push('~'),
+                Some(o) => {
+                    out.push('~');
+                    out.push(o)
+                }
+                None => out.push('~'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- helpers
+
+pub fn int_arg(v: Value, who: &str, pos: usize) -> R<i64> {
+    if v.is_fix() {
+        Ok(v.fix_val())
+    } else {
+        Err(Error::wrong_type(who, pos, "exact integer", v))
+    }
+}
+
+pub fn index_arg(v: Value, len: usize, who: &str, pos: usize) -> R<usize> {
+    let i = int_arg(v, who, pos)?;
+    if i < 0 || i as usize >= len {
+        return Err(Error::out_of_range(who, pos, v));
+    }
+    Ok(i as usize)
+}
+
+pub fn proper_list(v: Value, who: &str, pos: usize) -> R<Vec<Value>> {
+    object::list_to_vec(v).ok_or_else(|| Error::wrong_type(who, pos, "list", v))
+}
+

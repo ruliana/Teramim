@@ -1,0 +1,468 @@
+//! Register bytecode (J4: fixed width, explicit operand types).
+//!
+//! Every instruction is 16 bytes. Operands are frame slots (`S`, relative
+//! to the frame pointer), code offsets (`u32`), immediates (`i64`), or
+//! indices into the function's side tables (`u32`).
+//!
+//! Frame layout (section 3, J5). A frame at `fp` has `nslots` slots:
+//! slot 0 holds the procedure, slots 1..=n its arguments, then locals.
+//! The two words below `fp` are the frame header, written by the caller:
+//!
+//! ```text
+//!   fp-2   fp - caller_fp (0 = return to the host)
+//!   fp-1   return address: caller function id << 32 | return pc | flags
+//! ```
+//!
+//! An outgoing call writes the header at `nslots`, `nslots+1` and the
+//! procedure and arguments at `f = nslots + 2` onward; that is the callee's
+//! frame. Return values are left at the start of the callee frame, so the
+//! caller finds them at slot `f`. Every frame stores a bytecode return
+//! point, so either tier can resume any frame (J5).
+
+use crate::object::Value;
+
+pub type S = u16;
+pub const NO_ALT: u32 = u32::MAX;
+pub const NO_REST: S = S::MAX;
+
+/// Return-address flag: the caller is native code waiting on the Rust stack.
+pub const RA_NATIVE: u64 = 1 << 31;
+/// Return-address flag: the frame raised an exception at this pc and can
+/// never be resumed; the GC scans it with the pc's label map.
+pub const RA_RAISE: u64 = 1 << 30;
+pub const RA_PC_MASK: u64 = (1 << 30) - 1;
+
+#[inline(always)]
+pub fn ra(func: u32, pc: u32) -> u64 {
+    ((func as u64) << 32) | pc as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum B1 {
+    Null,
+    Pair,
+    False,
+    Nil,
+    HeapObject,
+    Fixnum,
+    Flonum,
+    HeapNumber,
+    Number,
+    Integer,
+    ExactInteger,
+    Vector,
+    String,
+    Symbol,
+    Keyword,
+    Char,
+    Procedure,
+    Variable,
+    Undefined,
+    Zero,
+    Struct,
+    Fluid,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum B2 {
+    Eq,
+    Eqv,
+    Equal,
+    Lt,
+    Le,
+    NumEq,
+    U64Lt,
+    U64Eq,
+    S64Lt,
+    S64Eq,
+    F64Lt,
+    F64Le,
+    F64Eq,
+    Logtest,
+}
+
+/// Compare a raw unboxed slot with an immediate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BImm {
+    U64Lt,
+    ImmU64Lt,
+    U64Eq,
+    S64Lt,
+    ImmS64Lt,
+    S64Eq,
+}
+
+/// `a OP imm` for `BrCmpI`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CmpI {
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+}
+
+/// One-input operations producing a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum O1 {
+    Car,
+    Cdr,
+    VectorLength,
+    StringLength,
+    BoxNew,
+    VarRefChecked,
+    VarRef,
+    Sqrt,
+    Abs,
+    Inexact,
+    ScmToF64,
+    F64ToScm,
+    ScmToU64,
+    ScmToS64,
+    U64ToScm,
+    S64ToScm,
+    UntagFixnum,
+    TagFixnum,
+    UntagChar,
+    TagChar,
+    CharToInteger,
+    IntegerToChar,
+    FSqrt,
+    FAbs,
+    FFloor,
+    FCeiling,
+    S64ToF64,
+    U64ToF64,
+    Lognot,
+    Identity,
+    AllocVector,
+    Define,
+    Lookup,
+    LookupBound,
+    FluidRef,
+    StructVtable,
+    MakeFluid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum O2 {
+    Cons,
+    Mul,
+    Div,
+    Quo,
+    Rem,
+    Mod,
+    VectorRef,
+    StringRef,
+    MakeVector,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
+    UAdd,
+    USub,
+    UMul,
+    SAdd,
+    SSub,
+    SMul,
+    ULogand,
+    ULogior,
+    ULogxor,
+    ULogsub,
+    URsh,
+    ULsh,
+    SRsh,
+    Logand,
+    Logior,
+    Logxor,
+    Logsub,
+    Lsh,
+    Rsh,
+    Eq,
+    StructRef,
+}
+
+/// Two-input operations with no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum O2Set {
+    SetCar,
+    SetCdr,
+    VarSet,
+    FluidSet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum O3Set {
+    VectorSet,
+    StringSet,
+    StructSet,
+}
+
+/// Value op with an immediate integer parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OI {
+    MulImm,
+    VectorRefImm,
+    UAddImm,
+    USubImm,
+    UMulImm,
+    SAddImm,
+    SSubImm,
+    SMulImm,
+    URshImm,
+    ULshImm,
+    SRshImm,
+    LshImm,
+    RshImm,
+    MakeVectorImm,
+    FreeRef,
+    PairRef,
+    StructRefImm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OISet {
+    VectorSetImm,
+    FreeSet,
+    PairSet,
+    StructSetImm,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum I {
+    Mov(S, S),
+    Const(S, Value),
+    Raw(S, u64),
+    Jmp(u32),
+    /// Loop back-edge: safepoint poll, tier-up counter, then jump.
+    Loop(u32),
+    /// Function or clause entry after argument processing: safepoint poll
+    /// and tier-up counter.
+    Enter,
+    // Conditional branches jump to `t` when the test differs from `neg`
+    // (so the compiler can lay out either successor as the fall-through).
+    Br1 {
+        op: B1,
+        neg: bool,
+        a: S,
+        t: u32,
+    },
+    /// Branch if the slot is #f (Guile's `false?`).
+    BrFalse {
+        neg: bool,
+        a: S,
+        t: u32,
+    },
+    Br2 {
+        op: B2,
+        neg: bool,
+        a: S,
+        b: S,
+        t: u32,
+    },
+    BrEq {
+        neg: bool,
+        a: S,
+        b: S,
+        t: u32,
+    },
+    BrLt {
+        neg: bool,
+        a: S,
+        b: S,
+        t: u32,
+    },
+    BrNumEq {
+        neg: bool,
+        a: S,
+        b: S,
+        t: u32,
+    },
+    BrConst {
+        neg: bool,
+        a: S,
+        t: u32,
+        c: Value,
+    },
+    BrImm {
+        op: BImm,
+        neg: bool,
+        a: S,
+        t: u32,
+        imm: i32,
+    },
+    /// Generic numeric compare of a slot with a fixnum immediate, with an
+    /// inline fixnum case.
+    BrCmpI {
+        op: CmpI,
+        neg: bool,
+        a: S,
+        t: u32,
+        imm: i32,
+    },
+    /// Jump table: index into `Func::tables`; last entry is the default.
+    Switch {
+        a: S,
+        table: u32,
+    },
+
+    Arity {
+        req: u16,
+        opt: u16,
+        rest: bool,
+        alt: u32,
+    },
+    Call {
+        f: S,
+        nargs: u16,
+    },
+    CallK {
+        f: S,
+        nargs: u16,
+        func: u32,
+    },
+    TailCall {
+        f: S,
+        nargs: u16,
+    },
+    TailCallK {
+        f: S,
+        nargs: u16,
+        func: u32,
+    },
+    Recv1 {
+        f: S,
+        d: S,
+    },
+    /// Receive into the slots of `Func::lists[list]`, rest list into `rest`.
+    Recv {
+        f: S,
+        rest: S,
+        list: u32,
+    },
+    Ret1(S),
+    Ret {
+        list: u32,
+    },
+
+    Add {
+        d: S,
+        a: S,
+        b: S,
+    },
+    Sub {
+        d: S,
+        a: S,
+        b: S,
+    },
+    AddImm {
+        d: S,
+        a: S,
+        imm: i64,
+    },
+    SubImm {
+        d: S,
+        a: S,
+        imm: i64,
+    },
+
+    Op1 {
+        op: O1,
+        d: S,
+        a: S,
+    },
+    Op2 {
+        op: O2,
+        d: S,
+        a: S,
+        b: S,
+    },
+    OpI {
+        op: OI,
+        d: S,
+        a: S,
+        imm: i64,
+    },
+    Set2 {
+        op: O2Set,
+        a: S,
+        b: S,
+    },
+    Set3 {
+        op: O3Set,
+        a: S,
+        b: S,
+        c: S,
+    },
+    SetI {
+        op: OISet,
+        a: S,
+        b: S,
+        imm: i64,
+    },
+
+    MakeClosure {
+        d: S,
+        nfree: u32,
+    },
+    SetCode {
+        c: S,
+        code: S,
+    },
+    MakePairEnv {
+        d: S,
+    },
+    /// Call registered primitive `id` with the `nargs` arguments at
+    /// `f+1..`; result to `d`.
+    PrimCall {
+        d: S,
+        id: u16,
+        f: S,
+        nargs: u16,
+    },
+    /// Raise from a `throw` term: `Func::throws[idx]` holds key/param, the
+    /// arguments are `Func::lists[list]`.
+    Throw {
+        idx: u32,
+        list: u32,
+    },
+
+    // Dynamic stack (R2, R3).
+    /// Push a prompt with tag in `tag`; aborts resume at `handler`.
+    Prompt {
+        tag: S,
+        escape: bool,
+        handler: u32,
+    },
+    /// Pop the top dynamic-stack entry (prompt or wind).
+    Unwind,
+    Wind {
+        a: S,
+        b: S,
+    },
+    PushFluid {
+        a: S,
+        b: S,
+    },
+    PopFluid,
+    Unreachable,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instruction_is_16_bytes() {
+        assert_eq!(std::mem::size_of::<super::I>(), 16);
+    }
+}

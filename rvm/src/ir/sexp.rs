@@ -1,6 +1,109 @@
-//! Reader for the s-expressions that Guile's `write` produces in exported CPS.
+//! Reader for the s-expressions that Guile's `write` produces in exported
+//! CPS. It builds Rust data, not heap objects: only constants that reach
+//! the code become (immortal) heap values, through `to_literal`.
 
-use crate::value::*;
+use crate::object::{self, Value};
+use std::sync::Arc as Rc;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sexp {
+    Int(i64),
+    /// Integer outside the fixnum range, kept as text (bignums are M3).
+    BigInt(String),
+    Flo(f64),
+    Sym(Rc<str>),
+    Str(Rc<str>),
+    Char(char),
+    Bool(bool),
+    Keyword(Rc<str>),
+    /// Proper or dotted list; `()` is `List([], None)`.
+    List(Vec<Sexp>, Option<Box<Sexp>>),
+    Vector(Vec<Sexp>),
+    /// `#nil`, `#<eof>` and other unusual constants.
+    Special(Value),
+}
+
+pub const NIL: Sexp = Sexp::List(Vec::new(), None);
+
+impl Sexp {
+    pub fn sym(&self) -> Option<&str> {
+        match self {
+            Sexp::Sym(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn items(&self) -> Option<&[Sexp]> {
+        match self {
+            Sexp::List(v, None) => Some(v),
+            _ => None,
+        }
+    }
+    pub fn int(&self) -> Option<i64> {
+        match self {
+            Sexp::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+    pub fn is_false(&self) -> bool {
+        matches!(self, Sexp::Bool(false))
+    }
+    pub fn is_nil(&self) -> bool {
+        matches!(self, Sexp::List(v, None) if v.is_empty())
+    }
+    /// `(a . b)` pair parts.
+    pub fn pair(&self) -> Option<(&Sexp, Sexp)> {
+        match self {
+            Sexp::List(v, tail) if !v.is_empty() => {
+                let rest = if v.len() == 1 {
+                    match tail {
+                        Some(t) => (**t).clone(),
+                        None => NIL,
+                    }
+                } else {
+                    Sexp::List(v[1..].to_vec(), tail.clone())
+                };
+                Some((&v[0], rest))
+            }
+            _ => None,
+        }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Sexp::Int(i) => Some(*i as f64),
+            Sexp::Flo(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// Convert to an immortal, read-only heap value.
+    pub fn to_literal(&self) -> Value {
+        match self {
+            Sexp::Int(i) => Value::fix(*i),
+            Sexp::BigInt(s) => object::literal_flonum(s.parse::<f64>().unwrap_or(f64::NAN)),
+            Sexp::Flo(f) => object::literal_flonum(*f),
+            Sexp::Sym(s) => object::intern(s),
+            Sexp::Str(s) => object::literal_string(s),
+            Sexp::Char(c) => Value::chr(*c),
+            Sexp::Bool(b) => Value::bool(*b),
+            Sexp::Keyword(s) => object::keyword(object::intern(s)),
+            Sexp::List(items, tail) => {
+                let mut acc = match tail {
+                    Some(t) => t.to_literal(),
+                    None => object::NIL,
+                };
+                for x in items.iter().rev() {
+                    acc = object::literal_pair(x.to_literal(), acc);
+                }
+                acc
+            }
+            Sexp::Vector(items) => {
+                let vs: Vec<Value> = items.iter().map(|x| x.to_literal()).collect();
+                object::literal_vector(&vs)
+            }
+            Sexp::Special(v) => *v,
+        }
+    }
+}
 
 pub struct Reader<'a> {
     s: &'a [u8],
@@ -47,7 +150,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Read the next datum; Ok(None) at end of input.
-    pub fn read(&mut self) -> RResult<Option<Value>> {
+    pub fn read(&mut self) -> RResult<Option<Sexp>> {
         self.skip_ws();
         let c = match self.peek() {
             None => return Ok(None),
@@ -71,22 +174,22 @@ impl<'a> Reader<'a> {
             }
             b'"' => {
                 self.pos += 1;
-                self.read_string().map(Some)
+                self.read_string().map(|s| Some(Sexp::Str(s.into())))
             }
             b'#' => self.read_hash().map(Some),
             _ => self.read_atom().map(Some),
         }
     }
 
-    fn read_quoted(&mut self, name: &str, skip: usize) -> RResult<Option<Value>> {
+    fn read_quoted(&mut self, name: &str, skip: usize) -> RResult<Option<Sexp>> {
         self.pos += skip;
         let d = self.read()?.ok_or("eof after quote")?;
-        Ok(Some(list(&[intern(name), d])))
+        Ok(Some(Sexp::List(vec![Sexp::Sym(name.into()), d], None)))
     }
 
-    fn read_list_tail(&mut self, close: u8) -> RResult<Value> {
+    fn read_list_tail(&mut self, close: u8) -> RResult<Sexp> {
         let mut items = Vec::new();
-        let mut tail = NIL;
+        let mut tail = None;
         loop {
             self.skip_ws();
             match self.peek() {
@@ -95,23 +198,31 @@ impl<'a> Reader<'a> {
                     self.pos += 1;
                     break;
                 }
-                Some(b'.') if self.s.get(self.pos + 1).map_or(true, |&c| is_delim(c)) => {
+                Some(b'.') if self.s.get(self.pos + 1).is_none_or(|&c| is_delim(c)) => {
                     self.pos += 1;
-                    tail = self.read()?.ok_or("eof after dot")?;
+                    let t = self.read()?.ok_or("eof after dot")?;
                     self.skip_ws();
                     if self.peek() != Some(close) {
                         return self.err("expected close paren after dotted tail");
                     }
                     self.pos += 1;
+                    // normalize (a . (b c)) into (a b c)
+                    match t {
+                        Sexp::List(more, t2) => {
+                            items.extend(more);
+                            tail = t2;
+                        }
+                        t => tail = Some(Box::new(t)),
+                    }
                     break;
                 }
                 _ => items.push(self.read()?.ok_or("eof in list")?),
             }
         }
-        Ok(list_with_tail(&items, tail))
+        Ok(Sexp::List(items, tail))
     }
 
-    fn read_string(&mut self) -> RResult<Value> {
+    fn read_string(&mut self) -> RResult<String> {
         let mut out = String::new();
         loop {
             let c = match self.next_char() {
@@ -144,7 +255,6 @@ impl<'a> Reader<'a> {
                             out.push(char::from_u32(n).ok_or("bad code point")?);
                         }
                         '\n' => {
-                            // line continuation: skip leading whitespace
                             while matches!(self.peek(), Some(b' ' | b'\t')) {
                                 self.pos += 1;
                             }
@@ -155,13 +265,19 @@ impl<'a> Reader<'a> {
                 c => out.push(c),
             }
         }
-        Ok(string(&out))
+        Ok(out)
     }
 
     fn next_char(&mut self) -> Option<char> {
-        let rest = std::str::from_utf8(&self.s[self.pos..]).ok()?;
-        let c = rest.chars().next()?;
-        self.pos += c.len_utf8();
+        let rest = &self.s[self.pos..];
+        let len = match rest.first()? {
+            b if *b < 0x80 => 1,
+            b if *b >= 0xf0 => 4,
+            b if *b >= 0xe0 => 3,
+            _ => 2,
+        };
+        let c = std::str::from_utf8(rest.get(..len)?).ok()?.chars().next()?;
+        self.pos += len;
         Some(c)
     }
 
@@ -176,19 +292,19 @@ impl<'a> Reader<'a> {
         String::from_utf8_lossy(&self.s[start..self.pos]).into_owned()
     }
 
-    fn read_hash(&mut self) -> RResult<Value> {
-        // at '#'
+    fn read_hash(&mut self) -> RResult<Sexp> {
         let next = self.s.get(self.pos + 1).copied();
         match next {
             Some(b'(') => {
                 self.pos += 2;
-                let l = self.read_list_tail(b')')?;
-                Ok(vector(list_to_vec(l).ok_or("dotted vector")?))
+                match self.read_list_tail(b')')? {
+                    Sexp::List(items, None) => Ok(Sexp::Vector(items)),
+                    _ => self.err("dotted vector"),
+                }
             }
             Some(b'\\') => {
                 self.pos += 2;
                 let first = self.next_char().ok_or("eof in char")?;
-                // a multi-char name follows only if the next byte isn't a delimiter
                 let mut name = first.to_string();
                 while let Some(c) = self.peek() {
                     if is_delim(c) {
@@ -197,7 +313,7 @@ impl<'a> Reader<'a> {
                     name.push(self.next_char().unwrap());
                 }
                 if name.chars().count() == 1 {
-                    return Ok(Value::chr(first));
+                    return Ok(Sexp::Char(first));
                 }
                 let c = match name.as_str() {
                     "space" => ' ',
@@ -217,15 +333,14 @@ impl<'a> Reader<'a> {
                     }
                     n => return self.err(&format!("unknown char name {}", n)),
                 };
-                Ok(Value::chr(c))
+                Ok(Sexp::Char(c))
             }
             Some(b':') => {
                 self.pos += 2;
                 let t = self.token();
-                Ok(keyword(intern(&t)))
+                Ok(Sexp::Keyword(t.into()))
             }
             Some(b'{') => {
-                // #{weird symbol}#
                 self.pos += 2;
                 let start = self.pos;
                 while self.pos + 1 < self.s.len()
@@ -235,39 +350,54 @@ impl<'a> Reader<'a> {
                 }
                 let name = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
                 self.pos += 2;
-                Ok(intern(&name))
+                Ok(Sexp::Sym(name.into()))
+            }
+            Some(b'<') => {
+                // #<eof>, #<unspecified>, ...
+                self.pos += 2;
+                let start = self.pos;
+                while self.peek().is_some_and(|c| c != b'>') {
+                    self.pos += 1;
+                }
+                let name = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
+                self.pos += 1;
+                Ok(Sexp::Special(match name.as_str() {
+                    "eof" => object::EOF,
+                    "unspecified" => object::UNSPECIFIED,
+                    _ => return self.err(&format!("unreadable #<{}>", name)),
+                }))
             }
             _ => {
                 self.pos += 1;
                 let t = self.token();
                 match t.as_str() {
-                    "t" | "true" => Ok(TRUE),
-                    "f" | "false" => Ok(FALSE),
-                    "nil" => Ok(ELISP_NIL),
-                    "eof" => Ok(EOF),
+                    "t" | "true" => Ok(Sexp::Bool(true)),
+                    "f" | "false" => Ok(Sexp::Bool(false)),
+                    "nil" => Ok(Sexp::Special(object::ELISP_NIL)),
+                    "eof" => Ok(Sexp::Special(object::EOF)),
                     _ => self.err(&format!("unsupported # syntax: #{}", t)),
                 }
             }
         }
     }
 
-    fn read_atom(&mut self) -> RResult<Value> {
+    fn read_atom(&mut self) -> RResult<Sexp> {
         let t = self.token();
         if let Some(n) = parse_number(&t) {
             return Ok(n);
         }
         if t.starts_with('|') && t.ends_with('|') && t.len() >= 2 {
-            return Ok(intern(&t[1..t.len() - 1]));
+            return Ok(Sexp::Sym(t[1..t.len() - 1].into()));
         }
-        Ok(intern(&t))
+        Ok(Sexp::Sym(t.into()))
     }
 }
 
-pub fn parse_number(t: &str) -> Option<Value> {
+pub fn parse_number(t: &str) -> Option<Sexp> {
     match t {
-        "+inf.0" => return Some(flonum(f64::INFINITY)),
-        "-inf.0" => return Some(flonum(f64::NEG_INFINITY)),
-        "+nan.0" | "-nan.0" => return Some(flonum(f64::NAN)),
+        "+inf.0" => return Some(Sexp::Flo(f64::INFINITY)),
+        "-inf.0" => return Some(Sexp::Flo(f64::NEG_INFINITY)),
+        "+nan.0" | "-nan.0" => return Some(Sexp::Flo(f64::NAN)),
         _ => {}
     }
     let first = t.as_bytes().first()?;
@@ -275,20 +405,25 @@ pub fn parse_number(t: &str) -> Option<Value> {
         return None;
     }
     if let Ok(i) = t.parse::<i64>() {
-        if (FIX_MIN..=FIX_MAX).contains(&i) {
-            return Some(Value::fix(i));
+        if Value::fits_fix(i) {
+            return Some(Sexp::Int(i));
         }
-        return None; // bignum: unsupported in M1
+        return Some(Sexp::BigInt(t.into()));
+    }
+    if t.bytes().all(|c| c.is_ascii_digit() || c == b'-' || c == b'+')
+        && t.bytes().any(|c| c.is_ascii_digit())
+    {
+        return Some(Sexp::BigInt(t.into()));
     }
     if t.chars().any(|c| c.is_ascii_digit()) {
         if let Ok(f) = t.parse::<f64>() {
-            return Some(flonum(f));
+            return Some(Sexp::Flo(f));
         }
     }
     None
 }
 
-pub fn read_all(s: &str) -> RResult<Vec<Value>> {
+pub fn read_all(s: &str) -> RResult<Vec<Sexp>> {
     let mut r = Reader::new(s);
     let mut out = Vec::new();
     while let Some(v) = r.read()? {

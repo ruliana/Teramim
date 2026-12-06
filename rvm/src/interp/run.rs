@@ -1,0 +1,699 @@
+//! The dispatch loop.
+
+use super::control::{self, Ctl};
+use super::globals::{CompileEnv, globals};
+use super::ops;
+use super::safepoint;
+use super::thread::*;
+use crate::backend;
+use crate::code::bytecode::*;
+use crate::code::{self, Func};
+use crate::ir::cps::Program;
+use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
+use crate::passes::Options;
+use crate::runtime::{self, CONTROL, Error};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Compile a program and return its entry thunk as a closure.
+pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
+    let mut prog = prog;
+    crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
+    let prog = Arc::new(prog);
+    let nfuns = prog
+        .conts
+        .iter()
+        .filter(|c| matches!(c, crate::ir::cps::Cont::Kfun { .. }))
+        .count();
+    let base = code::table().reserve(nfuns);
+    let mut env = CompileEnv;
+    let (funcs, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
+    for f in funcs {
+        code::table().install(f);
+    }
+    Ok(o::immortal_closure(entry))
+}
+
+/// Margin kept free above the deepest frame for raising stack overflow.
+const STACK_MARGIN: usize = 1 << 16;
+
+/// Call `proc` with `args` from the host; returns its values.
+pub fn call_closure(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
+    let fp = 2;
+    t.set_word(0, 0);
+    t.set_word(1, 0);
+    t.set_word(fp, proc_.0);
+    for (i, a) in args.iter().enumerate() {
+        t.set_word(fp + 1 + i, a.0);
+    }
+    let rfp = run(t, fp, args.len())?;
+    Ok((0..t.nret).map(|i| t.val(rfp + i)).collect())
+}
+
+#[inline(always)]
+fn ra_func(ra: u64) -> u32 {
+    (ra >> 32) as u32
+}
+
+/// Place a call to the Scheme procedure `raise-exception` above the frame
+/// at `fp`, which raised at `pc` (or `RA_PC_MASK`: frame has no live
+/// slots). Returns the new frame pointer, with the callee set up.
+pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
+    let raise = match globals().lookup("raise-exception") {
+        Some(r) if o::is_closure(r) => r,
+        _ => return Err(e.clone()),
+    };
+    let exn = control::make_exception(e);
+    let f = code::get(func);
+    let callee = fp + f.frame_len as usize + 2;
+    if callee + 64 > t.stack_words {
+        return Err(e.clone());
+    }
+    t.set_word(callee - 2, (callee - fp) as u64);
+    t.set_word(callee - 1, ra(func, pc as u32) | RA_RAISE);
+    t.set_word(callee, raise.0);
+    t.set_word(callee + 1, exn.0);
+    Ok(callee)
+}
+
+/// Run until the frame at `fp0` returns to its host caller. The procedure
+/// is at `stack[fp0]` with `nargs0` arguments after it; the frame header
+/// at `fp0-2`, `fp0-1` is already written. Returns the frame pointer where
+/// the values are (`t.nret` of them).
+pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
+    let reg = runtime::registry();
+    let fslots = code::slots();
+    let st: *mut u64 = t.stack;
+    let limit = t.stack_words - STACK_MARGIN;
+    let mut fp: usize = fp0;
+    let mut nargs: usize = nargs0;
+    let mut nret: usize = 0;
+    let mut func: u32 = u32::MAX;
+    let mut fun: &'static Func = code::placeholder();
+    let mut pc: usize = 0;
+    let mut code: &'static [I] = &[];
+    let mut nfp: usize;
+
+    macro_rules! raw {
+        ($s:expr) => {
+            unsafe { *st.add(fp + $s as usize) }
+        };
+    }
+    macro_rules! setraw {
+        ($s:expr, $v:expr) => {{
+            let v: u64 = $v;
+            unsafe { *st.add(fp + $s as usize) = v };
+        }};
+    }
+    macro_rules! get {
+        ($s:expr) => {
+            Value(raw!($s))
+        };
+    }
+    macro_rules! set {
+        ($s:expr, $v:expr) => {{
+            let v: Value = $v;
+            setraw!($s, v.0);
+        }};
+    }
+    macro_rules! w {
+        ($i:expr) => {
+            unsafe { *st.add($i) }
+        };
+    }
+    macro_rules! setw {
+        ($i:expr, $v:expr) => {{
+            let v: u64 = $v;
+            unsafe { *st.add($i) = v };
+        }};
+    }
+
+    // The loop body yields an error to raise and the pc the frame raised
+    // at; the outer loop turns it into a call to `raise-exception`.
+    let mut err_pc: u64;
+    nfp = fp;
+    let mut tail = true;
+    // The initial procedure is dispatched like a tail call into fp0.
+    let mut pending_dispatch = true;
+    loop {
+        let e: Error = 'run: loop {
+            // --- call dispatch -------------------------------------------
+            // Dispatch the procedure at stack[nfp] with `nargs` arguments.
+            // `tail`: the callee frame replaces the frame at `fp`.
+            if pending_dispatch {
+                pending_dispatch = false;
+                loop {
+                    // A failed tail call has overwritten its frame's slots.
+                    let dpc = if tail { RA_PC_MASK } else { pc as u64 - 1 };
+                    let p = Value(w!(nfp));
+                    if !p.is_heap() {
+                        err_pc = dpc;
+                        break 'run Error::not_a_procedure(p);
+                    }
+                    let h = o::header(p);
+                    match h as u16 {
+                        o::T_CLOSURE => {
+                            func = o::closure_code(p);
+                            fun = code::get_in(fslots, func);
+                            fp = nfp;
+                            if fp + fun.frame_len as usize > limit {
+                                err_pc = RA_PC_MASK;
+                                break 'run Error::stack_overflow();
+                            }
+                            code = &fun.code;
+                            pc = 0;
+                            break;
+                        }
+                        o::T_PRIM => {
+                            let id = o::prim_id(p);
+                            let pd = &reg.prims[id as usize];
+                            if nargs < pd.min || nargs > pd.max {
+                                err_pc = dpc;
+                                break 'run Error::wrong_num_args(p);
+                            }
+                            if pd.flags & CONTROL != 0 {
+                                t.fp = fp;
+                                t.func = func;
+                                match control::call(t, id, nfp, nargs, fp) {
+                                    Ctl::Value(v) => {
+                                        setw!(nfp, v.0);
+                                        nret = 1;
+                                    }
+                                    Ctl::Values(n) => nret = n,
+                                    Ctl::Redispatch(n) => {
+                                        nargs = n;
+                                        continue;
+                                    }
+                                    Ctl::Return => {
+                                        // Resume: return t.nret values at t.fp.
+                                        fp = t.fp;
+                                        nret = t.nret;
+                                        tail = true;
+                                        nfp = fp;
+                                    }
+                                    Ctl::Goto => {
+                                        fp = t.fp;
+                                        func = t.func;
+                                        fun = code::get_in(fslots, func);
+                                        code = &fun.code;
+                                        pc = t.pc as usize;
+                                        nret = t.nret;
+                                        break;
+                                    }
+                                    Ctl::Err(e) => {
+                                        err_pc = dpc;
+                                        break 'run e;
+                                    }
+                                }
+                            } else {
+                                let args: &[Value] = unsafe {
+                                    std::slice::from_raw_parts(st.add(nfp + 1) as *const Value, nargs)
+                                };
+                                match (pd.f)(&mut t.ctx, args) {
+                                    Ok(v) => {
+                                        setw!(nfp, v.0);
+                                        nret = 1;
+                                    }
+                                    Err(e) => {
+                                        err_pc = dpc;
+                                        break 'run e;
+                                    }
+                                }
+                            }
+                            if tail {
+                                // Values are at fp: return from this frame.
+                                let delta = w!(fp - 2) as usize;
+                                let ra_ = w!(fp - 1);
+                                if delta == 0 || ra_ & RA_NATIVE != 0 {
+                                    t.nret = nret;
+                                    return Ok(fp);
+                                }
+                                if ra_ & RA_RAISE != 0 {
+                                    fp -= delta;
+                                    func = ra_func(ra_);
+                                    err_pc = RA_PC_MASK;
+                                    break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
+                                }
+                                fp -= delta;
+                                func = ra_func(ra_);
+                                fun = code::get_in(fslots, func);
+                                code = &fun.code;
+                                pc = (ra_ & RA_PC_MASK) as usize;
+                            }
+                            break;
+                        }
+                        o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
+                            setw!(nfp, o::get(p, 1).0);
+                            continue;
+                        }
+                        o::T_CONT => {
+                            let apply = match globals().lookup("%continuation-apply") {
+                                Some(a) => a,
+                                None => {
+                                    err_pc = dpc;
+                                    break 'run Error::unsupported("continuations without the prelude");
+                                }
+                            };
+                            for i in (1..=nargs).rev() {
+                                setw!(nfp + i + 1, w!(nfp + i));
+                            }
+                            setw!(nfp + 1, p.0);
+                            setw!(nfp, apply.0);
+                            nargs += 1;
+                            continue;
+                        }
+                        _ => {
+                            err_pc = dpc;
+                            break 'run Error::not_a_procedure(p);
+                        }
+                    }
+                }
+            }
+
+            // --- instruction loop ----------------------------------------
+            loop {
+                let ins: &I = unsafe { code.get_unchecked(pc) };
+                pc += 1;
+                macro_rules! fail {
+                    ($e:expr) => {{
+                        err_pc = pc as u64 - 1;
+                        break 'run $e;
+                    }};
+                }
+                macro_rules! tryv {
+                    ($e:expr) => {
+                        match $e {
+                            Ok(v) => v,
+                            Err(e) => fail!(e),
+                        }
+                    };
+                }
+                macro_rules! do_return {
+                    () => {{
+                        let delta = w!(fp - 2) as usize;
+                        let ra_ = w!(fp - 1);
+                        if delta == 0 || ra_ & RA_NATIVE != 0 {
+                            t.nret = nret;
+                            return Ok(fp);
+                        }
+                        fp -= delta;
+                        func = ra_func(ra_);
+                        if ra_ & RA_RAISE != 0 {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
+                        }
+                        fun = code::get_in(fslots, func);
+                        code = &fun.code;
+                        pc = (ra_ & RA_PC_MASK) as usize;
+                    }};
+                }
+                match *ins {
+                    I::Mov(d, s) => setraw!(d, raw!(s)),
+                    I::Const(d, v) => set!(d, v),
+                    I::Raw(d, v) => setraw!(d, v),
+                    I::Jmp(tg) => pc = tg as usize,
+                    I::Loop(tg) => {
+                        let loop_pc = pc - 1;
+                        pc = tg as usize;
+                        bump(&fun.counter);
+                        if t.poll.load(Relaxed) != 0 {
+                            t.fp = fp;
+                            t.func = func;
+                            t.pc = loop_pc as u32;
+                            safepoint::poll_slow(t);
+                        }
+                    }
+                    I::Enter => {
+                        bump(&fun.counter);
+                        #[cfg(feature = "check")]
+                        if fp > t.max_sp {
+                            t.max_sp = fp;
+                        }
+                        if t.poll.load(Relaxed) != 0 {
+                            t.fp = fp;
+                            t.func = func;
+                            t.pc = (pc - 1) as u32;
+                            safepoint::poll_slow(t);
+                        }
+                    }
+                    I::BrFalse { neg, a, t: tg } => {
+                        if (get!(a) == FALSE) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrEq { neg, a, b, t: tg } => {
+                        if (raw!(a) == raw!(b)) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::Br1 { op, neg, a, t: tg } => {
+                        if tryv!(ops::br1(op, get!(a))) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::Br2 { op, neg, a, b, t: tg } => {
+                        if tryv!(ops::br2(op, get!(a), get!(b))) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrLt { neg, a, b, t: tg } => {
+                        let (x, y) = (get!(a), get!(b));
+                        let c = if x.is_fix() && y.is_fix() {
+                            (x.0 as i64) < (y.0 as i64)
+                        } else {
+                            tryv!(ops::lt(x, y))
+                        };
+                        if c != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrNumEq { neg, a, b, t: tg } => {
+                        let (x, y) = (get!(a), get!(b));
+                        let c = if x.is_fix() && y.is_fix() {
+                            x == y
+                        } else {
+                            tryv!(ops::num_eq(x, y))
+                        };
+                        if c != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrConst { neg, a, t: tg, c } => {
+                        if (get!(a) == c) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrImm { op, neg, a, t: tg, imm } => {
+                        if ops::br_imm(op, raw!(a), imm) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrCmpI { op, neg, a, t: tg, imm } => {
+                        let x = get!(a);
+                        let c = if x.is_fix() {
+                            let (x, y) = (x.fix_val(), imm as i64);
+                            match op {
+                                CmpI::Lt => x < y,
+                                CmpI::Gt => x > y,
+                                CmpI::Le => x <= y,
+                                CmpI::Ge => x >= y,
+                                CmpI::Eq => x == y,
+                            }
+                        } else {
+                            tryv!(ops::cmp_imm(op, x, imm))
+                        };
+                        if c != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::Switch { a, table } => {
+                        let i = raw!(a) as usize;
+                        let tab = &fun.tables[table as usize];
+                        pc = tab[i.min(tab.len() - 1)] as usize;
+                    }
+                    I::Arity { req, opt, rest, alt } => {
+                        let (req, opt) = (req as usize, opt as usize);
+                        let ok = nargs >= req && (rest || nargs <= req + opt);
+                        if !ok {
+                            if alt == NO_ALT {
+                                let p = get!(0);
+                                err_pc = RA_PC_MASK;
+                                break 'run Error::wrong_num_args(p);
+                            }
+                            pc = alt as usize;
+                            continue;
+                        }
+                        for i in nargs..req + opt {
+                            set!(1 + i, UNDEFINED);
+                        }
+                        if rest {
+                            let mut l = NIL;
+                            let start = req + opt;
+                            if nargs > start {
+                                for i in (start..nargs).rev() {
+                                    l = o::cons(get!(1 + i), l);
+                                }
+                            }
+                            set!(1 + start, l);
+                        }
+                    }
+                    I::Call { f, nargs: n } => {
+                        nfp = fp + f as usize;
+                        setw!(nfp - 2, f as u64);
+                        setw!(nfp - 1, ra(func, pc as u32));
+                        nargs = n as usize;
+                        tail = false;
+                        pending_dispatch = true;
+                        continue 'run;
+                    }
+                    I::CallK { f, nargs: n, func: target } => {
+                        nfp = fp + f as usize;
+                        setw!(nfp - 2, f as u64);
+                        setw!(nfp - 1, ra(func, pc as u32));
+                        nargs = n as usize;
+                        func = target;
+                        fun = code::get_in(fslots, func);
+                        fp = nfp;
+                        if fp + fun.frame_len as usize > limit {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::stack_overflow();
+                        }
+                        code = &fun.code;
+                        pc = 0;
+                    }
+                    I::TailCall { f, nargs: n } => {
+                        let src = fp + f as usize;
+                        let n = n as usize;
+                        unsafe { std::ptr::copy(st.add(src), st.add(fp), n + 1) };
+                        nfp = fp;
+                        nargs = n;
+                        tail = true;
+                        pending_dispatch = true;
+                        continue 'run;
+                    }
+                    I::TailCallK { f, nargs: n, func: target } => {
+                        let src = fp + f as usize;
+                        let n = n as usize;
+                        unsafe { std::ptr::copy(st.add(src), st.add(fp), n + 1) };
+                        nargs = n;
+                        func = target;
+                        fun = code::get_in(fslots, func);
+                        if fp + fun.frame_len as usize > limit {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::stack_overflow();
+                        }
+                        code = &fun.code;
+                        pc = 0;
+                    }
+                    I::Recv1 { f, d } => {
+                        if nret != 1 {
+                            fail!(Error::misc(
+                                None,
+                                &format!("Wrong number of values returned to continuation (expected 1, got {})", nret),
+                                vec![]
+                            ));
+                        }
+                        setraw!(d, raw!(f));
+                    }
+                    I::Recv { f, rest, list } => {
+                        let ds = &fun.lists[list as usize];
+                        let n = ds.len();
+                        if nret < n || (rest == NO_REST && nret != n) {
+                            fail!(Error::misc(
+                                None,
+                                &format!(
+                                    "Wrong number of values returned to continuation (expected {}, got {})",
+                                    n, nret
+                                ),
+                                vec![]
+                            ));
+                        }
+                        let base = fp + f as usize;
+                        let mut l = NIL;
+                        if rest != NO_REST {
+                            for i in (n..nret).rev() {
+                                l = o::cons(Value(w!(base + i)), l);
+                            }
+                        }
+                        for (i, &d) in ds.iter().enumerate() {
+                            setraw!(d, w!(base + i));
+                        }
+                        if rest != NO_REST {
+                            set!(rest, l);
+                        }
+                    }
+                    I::Ret1(s) => {
+                        setw!(fp, raw!(s));
+                        nret = 1;
+                        do_return!();
+                    }
+                    I::Ret { list } => {
+                        let ss = &fun.lists[list as usize];
+                        // Sources may overlap destinations: go through a buffer.
+                        let mut buf = [0u64; 16];
+                        if ss.len() <= 16 {
+                            for (i, &s) in ss.iter().enumerate() {
+                                buf[i] = raw!(s);
+                            }
+                            for i in 0..ss.len() {
+                                setw!(fp + i, buf[i]);
+                            }
+                        } else {
+                            let v: Vec<u64> = ss.iter().map(|&s| raw!(s)).collect();
+                            for (i, x) in v.into_iter().enumerate() {
+                                setw!(fp + i, x);
+                            }
+                        }
+                        nret = ss.len();
+                        do_return!();
+                    }
+
+                    I::Add { d, a, b } => {
+                        let (x, y) = (get!(a), get!(b));
+                        if x.is_fix() && y.is_fix() {
+                            if let Some(r) = (x.0 as i64).checked_add((y.0 as i64) - 1) {
+                                setraw!(d, r as u64);
+                                continue;
+                            }
+                        }
+                        set!(d, tryv!(ops::add(x, y)));
+                    }
+                    I::Sub { d, a, b } => {
+                        let (x, y) = (get!(a), get!(b));
+                        if x.is_fix() && y.is_fix() {
+                            if let Some(r) = (x.0 as i64).checked_sub((y.0 as i64) - 1) {
+                                setraw!(d, r as u64);
+                                continue;
+                            }
+                        }
+                        set!(d, tryv!(ops::sub(x, y)));
+                    }
+                    I::AddImm { d, a, imm } => {
+                        let x = get!(a);
+                        if x.is_fix() {
+                            if let Some(r) = (x.0 as i64).checked_add(imm << 2) {
+                                setraw!(d, r as u64);
+                                continue;
+                            }
+                        }
+                        set!(d, tryv!(ops::add(x, Value::fix(imm))));
+                    }
+                    I::SubImm { d, a, imm } => {
+                        let x = get!(a);
+                        if x.is_fix() {
+                            if let Some(r) = (x.0 as i64).checked_sub(imm << 2) {
+                                setraw!(d, r as u64);
+                                continue;
+                            }
+                        }
+                        set!(d, tryv!(ops::sub(x, Value::fix(imm))));
+                    }
+                    I::Op1 { op, d, a } => {
+                        let r = tryv!(ops::op1(op, get!(a)));
+                        setraw!(d, r);
+                    }
+                    I::Op2 { op, d, a, b } => {
+                        let r = tryv!(ops::op2(op, get!(a), get!(b)));
+                        setraw!(d, r);
+                    }
+                    I::OpI { op, d, a, imm } => {
+                        let r = tryv!(ops::opi(op, get!(a), imm));
+                        setraw!(d, r);
+                    }
+                    I::Set2 { op, a, b } => tryv!(ops::set2(op, get!(a), get!(b))),
+                    I::Set3 { op, a, b, c } => tryv!(ops::set3(op, get!(a), get!(b), get!(c))),
+                    I::SetI { op, a, b, imm } => tryv!(ops::seti(op, get!(a), imm, get!(b))),
+                    I::MakeClosure { d, nfree } => {
+                        set!(d, o::closure(u32::MAX, nfree as usize));
+                    }
+                    I::SetCode { c, code: cs } => {
+                        let x = get!(c);
+                        o::set_raw(x, 0, raw!(cs));
+                    }
+                    I::MakePairEnv { d } => set!(d, o::cons(FALSE, FALSE)),
+                    I::PrimCall { d, id, f, nargs: n } => {
+                        let pd = &reg.prims[id as usize];
+                        let n = n as usize;
+                        if n < pd.min || n > pd.max {
+                            fail!(Error::wrong_num_args(reg.objects[id as usize]));
+                        }
+                        let args: &[Value] = unsafe {
+                            std::slice::from_raw_parts(st.add(fp + f as usize + 1) as *const Value, n)
+                        };
+                        let r = tryv!((pd.f)(&mut t.ctx, args));
+                        set!(d, r);
+                    }
+                    I::Throw { idx, list } => {
+                        let (key, param) = fun.throws[idx as usize];
+                        let args: Vec<Value> = fun.lists[list as usize].iter().map(|&s| get!(s)).collect();
+                        fail!(control::throw_error(key, param, &args));
+                    }
+                    I::Prompt { tag, escape, handler } => {
+                        let id = t.fresh_id();
+                        t.dynstack.push(Entry {
+                            kind: DS_PROMPT,
+                            escape,
+                            id,
+                            a: get!(tag),
+                            b: fp as u64,
+                            c: ra(func, handler),
+                        });
+                    }
+                    I::Unwind => {
+                        control::unwind_one(t);
+                    }
+                    I::Wind { a, b } => {
+                        let id = t.fresh_id();
+                        t.dynstack.push(Entry {
+                            kind: DS_WIND,
+                            escape: false,
+                            id,
+                            a: get!(a),
+                            b: raw!(b),
+                            c: 0,
+                        });
+                    }
+                    I::PushFluid { a, b } => {
+                        let fl = get!(a);
+                        if !o::is_fluid(fl) {
+                            fail!(Error::wrong_type("with-fluids", 1, "fluid", fl));
+                        }
+                        let old = o::get(fl, 0);
+                        o::set(fl, 0, get!(b));
+                        let id = t.fresh_id();
+                        t.dynstack.push(Entry {
+                            kind: DS_FLUID,
+                            escape: false,
+                            id,
+                            a: fl,
+                            b: old.0,
+                            c: 0,
+                        });
+                    }
+                    I::PopFluid => {
+                        control::unwind_one(t);
+                    }
+                    I::Unreachable => fail!(Error::misc(None, "unreachable code reached", vec![])),
+                }
+            }
+        };
+        // Raise `e` from the frame at fp, which stopped at err_pc.
+        if func == u32::MAX {
+            return Err(e);
+        }
+        let callee = setup_raise(t, fp, func, err_pc, &e)?;
+        nfp = callee;
+        nargs = 1;
+        tail = false;
+        pending_dispatch = true;
+        let _ = (&mut pc, &mut code);
+    }
+}
+
+
+/// Tier-up counter increment: a plain load and store (not a locked
+/// read-modify-write); lost updates between threads do not matter.
+#[inline(always)]
+fn bump(c: &std::sync::atomic::AtomicU32) {
+    c.store(c.load(Relaxed).wrapping_add(1), Relaxed);
+}
