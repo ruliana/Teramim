@@ -40,7 +40,7 @@ and VM are maybe a fifth of it.
 
 Until our VM can run Guile's own compiler (self-hosting, M5), compilation
 happens on stock Guile, so there is no fast `eval`, no REPL, and no run-time
-macro expansion. A slow `eval` may be reachable earlier: see open decision 3.
+macro expansion. A slow `eval` may be reachable earlier: see open decision 2.
 
 ## 1. CPS export (runs on stock Guile)
 
@@ -101,7 +101,19 @@ prerequisite for the GC, so they are scheduled first in M2 (M2.1). The
 
 - **Values:** 64-bit tagged word. Low-bit tags: fixnum (62-bit, same range
   as Guile), immediates (char, bool, `'()`, unspecified, eof), heap pointer.
-  Flonums are heap-boxed outside number-specialized code (open decision 1).
+- **Flonums: float self-tagging** (decided 2026-12-06;
+  [Melançon, Serrano, Feeley, OOPSLA 2025](https://arxiv.org/abs/2411.16544)).
+  A double keeps all 64 bits and its own exponent bits serve as the tag, so
+  doubles in the chosen exponent ranges are immediate and the rest stay
+  heap-boxed. It spends some of the three free 3-bit tags (011, 110, 111).
+  Fixnums stay 62-bit, pointers and every existing type check are unchanged,
+  and nothing is observable from Scheme. Start with the two-tag variant
+  (covers the whole 32-bit float range plus zero, infinity and NaN, per the
+  paper); settle the tag count by measurement. NaN-boxing was rejected: it
+  narrows fixnums to about 51 bits, which differs from Guile, and taxes
+  every non-float operation. M1 boxes every flonum outside
+  number-specialized code; self-tagging lands with the object model in
+  M2.1.
 - **Calls (R1):** contiguous VM stack of frames. CPS `call` with a `ktail`
   continuation compiles to a frame-reusing tail call. Multiple values via
   `kreceive` with arity checks.
@@ -495,8 +507,8 @@ delivered, though the first plan implied it: stack maps and slot reuse.
 **M2: control and GC.** Three steps, in dependency order.
 - **M2.1 Restructure** (no new features; all tests stay green): the three
   refactors in 8.4; liveness analysis, slot reuse and stack maps; read-only
-  bit for literals; primitive errors as Guile exceptions (key plus
-  arguments). Property harness and program generator, with P1, P6 and P7.
+  bit for literals; self-tagged flonums; primitive errors as Guile
+  exceptions (key plus arguments). Property harness and program generator, with P1, P6 and P7.
 - **M2.2 Control:** prompts, `abort-to-prompt`, `call/cc`, `dynamic-wind`,
   fluids, parameters, catchable exceptions, with the `boot-9.scm` excerpts
   in the prelude. Done before the GC so the binding is written once,
@@ -532,18 +544,18 @@ fast `eval`, REPL).
 expression graph engine of 8.3, the kernel compiler, SIMD and GPU backends.
 This plan only guarantees they need no change to the core.
 
+## Decided
+
+- **Flonum representation:** float self-tagging, 2026-12-06. See section 3.
+
 ## Open decisions
 
-1. **Flonum representation.** Boxed on the heap today. Immediate flonums
-   (NaN-boxing or a wider tag) remove that allocation everywhere, which
-   serves R5 directly, but change the fixnum range away from Guile's 62
-   bits. Decide before the object model is rewritten in M2.1.
-2. **Bignum implementation.** Pure Rust crate or GMP. Affects the build and
+1. **Bignum implementation.** Pure Rust crate or GMP. Affects the build and
    the speed of the numeric tower in M3.1.
-3. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
+2. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
    a Scheme interpreter over a memoizer written in C, and psyntax is plain
    Scheme. Porting the memoizer and loading psyntax could give `eval` in M3
    or M4 without the compiler. Unverified.
-4. **How much allocation Guile's optimizer leaves for us to remove.**
+3. **How much allocation Guile's optimizer leaves for us to remove.**
    Unknown until M4 measures it. R5 calls it the main lever; that is a
    hypothesis until then.
