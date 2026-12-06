@@ -57,24 +57,34 @@
     (((or 'define-syntax 'define-syntax-rule 'define-macro) . _) #t)
     (_ #f)))
 
-;; One module for all files; psyntax evaluates define-syntax at expansion
-;; time, so later forms see earlier macros.  Macro definitions themselves
-;; are not emitted: the VM has no run-time expander yet.
+;; All files are compiled as ONE unit, like Guile's compile-file does for a
+;; single file.  At -O3 Guile treats top-level definitions in the unit as
+;; declarative: it may inline them or drop unused ones, so compiling form
+;; by form would lose definitions that a later form uses.
+;;
+;; Macro definitions are compiled first, one at a time, for their
+;; expansion-time effect only; they are not emitted (no run-time expander).
 (define (main files level)
   (let ((opts (opts-for-level level))
-        (env (make-fresh-user-module)))
+        (env (make-fresh-user-module))
+        (forms '()))
     (for-each
      (lambda (file)
        (let ((port (open-input-file file)))
          (let lp ()
            (let ((form (read port)))
              (unless (eof-object? form)
-               (let ((cps (compile form #:from 'scheme #:to 'cps #:env env
-                                   #:optimization-level level)))
-                 (unless (syntax-definition? form)
-                   (emit-program (lower cps opts))))
+               (if (syntax-definition? form)
+                   (compile form #:from 'scheme #:to 'cps #:env env
+                            #:optimization-level level)
+                   (set! forms (cons form forms)))
                (lp))))))
-     files)))
+     files)
+    (emit-program
+     (lower (compile `(begin ,@(reverse forms) (if #f #f))
+                     #:from 'scheme #:to 'cps #:env env
+                     #:optimization-level level)
+            opts))))
 
 (define level
   (let ((v (getenv "RVM_OPT_LEVEL")))

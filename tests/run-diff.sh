@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 pass=0; fail=0
 for f in "$@"; do
   GUILE_AUTO_COMPILE=0 guile --no-auto-compile "$f" >"$tmp/expected" 2>/dev/null; e1=$?
-  "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
+  timeout 60 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ]; then
     pass=$((pass+1))
   else

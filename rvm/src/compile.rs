@@ -911,6 +911,23 @@ impl<'a> FnC<'a> {
             "tag-char" => op1!(TagChar),
             "u64->s64" | "s64->u64" | "assume-u64" | "assume-s64" => op1!(Identity),
             "s64->f64" => op1!(S64ToF64),
+            "fadd/immediate" | "fmul/immediate" => {
+                // param is the constant operand (a real number)
+                let f = if param.is_fix() {
+                    param.fix_val() as f64
+                } else {
+                    match param.heap() {
+                        Some(Obj::Flonum(f)) => *f,
+                        _ => return Err(format!("{}: bad param", name)),
+                    }
+                };
+                let t = self.scratch;
+                self.emit(I::Raw(t, f.to_bits()));
+                let op = if name == "fadd/immediate" { O2::FAdd } else { O2::FMul };
+                self.emit(I::Op2 { op, d, a: arg(0)?, b: t });
+            }
+            "slsh" => op2!(ULsh),
+            "slsh/immediate" => opi!(ULshImm),
             "fadd" => op2!(FAdd),
             "fsub" => op2!(FSub),
             "fmul" => op2!(FMul),

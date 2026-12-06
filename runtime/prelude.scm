@@ -22,6 +22,9 @@
               (apply f (let cars ((ls ls)) (if (null? ls) '() (cons (car (car ls)) (cars (cdr ls))))))
               (lp (let cdrs ((ls ls)) (if (null? ls) '() (cons (cdr (car ls)) (cdrs (cdr ls)))))))))))
 
+;; First-class call-with-values.  The body refers to Guile's primitive
+;; explicitly, which the compiler open-codes; a plain reference would be
+;; this very definition once the whole program is one compilation unit.
 (define (call-with-values producer consumer)
-  (call-with-values producer consumer))
+  ((@ (guile) call-with-values) producer (lambda args (apply consumer args))))
 
