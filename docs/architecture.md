@@ -355,31 +355,45 @@ array graph is a small data structure.
 
 ### 8.2 Components
 
-```
-stock Guile
-    | export/export.scm
-    v
- CPS text ---> [ir: reader + parser] ---> CPS store (per function, retained)
-                                              |
-                 +----------------------------+--------------------+
-                 v                            v                    v
-        [passes: analyses +          (later) kernel          (later) JIT
-         transforms, a list]          compiler, 8.3
-                 v
-        [backend: slots, stack maps, bytecode]
-                 v
-        code table (shared, append-only)
-                 |
-                 v
-   [interp] one per thread: stack, frames, dynamic state
-       |            \
-       v             v
-   [runtime: primitive table + prelude.scm]      [arrays: buffers, graph, kernels]
-       |                                              |
-       v                                              v
-   [object: tags, layouts, accessors] --------> [heap: alloc, barriers, roots, safepoints]
-                                                      |
-                                                    MMTk
+```mermaid
+flowchart TD
+    guile["stock Guile"] -->|"export/export.scm"| text["CPS text"]
+    text --> ir["ir: reader + parser"]
+    ir --> store[("CPS store<br/>per function, retained")]
+
+    subgraph compiler["Compiler (dataflow)"]
+        passes["passes: analyses + transforms<br/>(a list)"]
+        backend["backend: slots, stack maps, bytecode"]
+        passes --> backend
+    end
+
+    store --> passes
+    store -.->|later| kernel["kernel compiler (8.3)"]
+    store -.->|later| jit["JIT"]
+    backend --> code[("code table<br/>shared, append-only")]
+    jit -.-> code
+
+    subgraph vm["VM core (not dataflow)"]
+        interp["interp, one per thread:<br/>stack, frames, dynamic state"]
+        runtime["runtime: primitive table + prelude.scm"]
+        object["object: tags, layouts, accessors"]
+        heap["heap: alloc, barriers, roots, safepoints"]
+        interp --> runtime
+        interp --> object
+        runtime --> object
+        object --> heap
+    end
+
+    subgraph arr["arrays (expression graph is dataflow)"]
+        arrays["buffers, graph, kernel backends"]
+    end
+
+    code --> interp
+    interp --> arrays
+    arrays --> object
+    arrays -.->|"asks for CPS by function id"| store
+    kernel -.-> arrays
+    heap --> mmtk["MMTk"]
 ```
 
 One crate, one module (or directory) per component. Split into crates only
