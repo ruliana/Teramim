@@ -1,6 +1,8 @@
-# Rust VM for Guile CPS: architecture proposal
+# Rust VM for Guile CPS: architecture
 
 Status: approved 2026-12-06. Milestone 1 is done; see [milestone-1.md](milestone-1.md).
+Reviewed for consistency and extended with the component architecture
+(section 8) on 2026-12-06.
 
 ## Goal
 
@@ -8,6 +10,22 @@ An alternate Guile implementation (Bun/JRuby style). Stock Guile's front end
 (reader, psyntax expander, Tree-IL, CPS optimizer) produces CPS. We own
 everything after that: a CPS-to-bytecode compiler, a bytecode format, and a
 Rust VM with a modern GC. No libguile C API compatibility.
+
+## Requirements
+
+Every later section refers to these by number.
+
+| #  | Requirement | Where |
+|----|-------------|-------|
+| R1 | Guaranteed tail calls | 3 (done in M1) |
+| R2 | `call/cc` and delimited continuations | 3 |
+| R3 | `dynamic-wind`, fluids, parameters, catchable exceptions | 3 |
+| R4 | MMTk GC: generational Immix, then LXR | 4 |
+| R5 | Allocation avoidance as the main GC lever (scalar replacement, unboxing) | 4 |
+| R6 | Multithreading groundwork: no global lock, per-thread VM state, relaxed atomic fields, per-thread allocation buffers, safepoints, immutable literals | 5 |
+| R7 | SIMD and GPU groundwork: typed pointer-free buffers behind a handle with a residency flag, per-function CPS kept at run time, array ops as a fusable expression graph | 6 |
+| R8 | Differential testing against stock Guile | 7 |
+| R9 | Simple, extensible component structure | 8 |
 
 ## The honest scope problem
 
@@ -19,89 +37,148 @@ structs/records, modules, fluids, syntax objects. Every one we use must be
 rewritten in Rust or Scheme. That runtime is most of the work. The compiler
 and VM are maybe a fifth of it.
 
-Also: until our VM can run Guile's own compiler (self-hosting), there is no
-`eval`, no REPL, and no runtime macro expansion. Compilation happens on stock
-Guile.
+Until our VM can run Guile's own compiler (self-hosting, M5), compilation
+happens on stock Guile, so there is no fast `eval`, no REPL, and no run-time
+macro expansion. A slow `eval` may be reachable earlier: see open decision 3.
 
 ## 1. CPS export (runs on stock Guile)
 
-Verified on Guile 3.0.9: `(compile form #:to 'cps)` plus Guile's own
-`make-cps-lowerer` gives first-order CPS (closures converted, optimized) as an
-intmap of labeled continuations. `unparse-cps` prints it as s-expressions.
-That works today in about ten lines of Scheme.
+Verified on Guile 3.0.9: `(compile form #:to 'cps)` gives higher-order CPS as
+an intmap of labeled continuations, and `unparse-cps` prints it as
+s-expressions.
 
-Problem found: Guile's CPS is **not representation-neutral**. `compile-cps.scm`
-already bakes in Guile's object layout: vector headers as `tc7 | size<<8`,
-raw `word-ref`, `scm-ref/immediate` with fixed field offsets, tc7 type tests.
-Consuming that as-is locks us into Guile's heap layout, which fights our own
-GC and SIMD-friendly arrays.
+Guile's CPS is **not representation-neutral**. `compile-cps.scm` bakes in
+Guile's object layout: vector headers as `tc7 | size<<8`, raw `word-ref`,
+`scm-ref/immediate` with fixed field offsets, tc7 type tests. Consuming that
+as-is would lock us into Guile's heap layout.
 
-Plan:
-- Ship our own copy of the lowering pipeline (`lower-cps`) and an override of
-  the primitive lowering in `compile-cps.scm` so CPS keeps abstract ops
-  (`vector-ref`, `car`, `struct-ref`, ...). The VM then picks the layout.
-- Skip Guile's `reify-primitives`; use our own primitive table.
-- Pin one Guile 3.0.x release. The CPS format is internal and changes between
-  releases.
-- Serialization: s-expression text first (debuggable), binary later. This
-  format is the contract between Guile and us.
+What `export/export.scm` does (implemented in M1):
+- Removes Guile's converters for pairs, vectors, boxes, structs, strings,
+  chars and atomic boxes from `*primcall-converters*`, so those reach us as
+  abstract primcalls (`car`, `vector-ref`, ...). This reaches into a private
+  Guile table with `@@`. It is the fragile point of the whole design.
+- Runs our own lowering: `split-rec`, higher-order optimization, closure
+  conversion, first-order optimization, `renumber`. It skips
+  `reify-primitives` (we have our own primitive table) and
+  `add-loop-instrumentation` (returns in M2.3 for safepoints).
+- Guile's closure conversion still emits raw memory ops, but each carries a
+  kind annotation such as `(closure . 2)`. The Rust compiler maps those to
+  closure, environment and variable operations and drops header-word writes.
+  No Guile tag bits reach the VM.
+- Output: s-expression text, one program per top-level form. Macro
+  definitions are expanded by Guile and not emitted.
+
+Rules:
+- Pin one Guile 3.0.x release (currently 3.0.9). The CPS format and the
+  converter table are internal and change between releases.
+- The text format is the contract between Guile and us. A binary form and a
+  compiled-code cache come in M4, when `boot-9.scm` makes load time matter.
 
 ## 2. CPS to bytecode (Rust)
 
-The compiler lives in Rust, inside the VM, and loads serialized CPS directly.
-Reasons: fast loading, one language for the backend, and it keeps working once
-we self-host.
+The compiler lives in Rust, inside the VM. It reads CPS as s-expression
+values, so the same entry point works for text from stock Guile today and
+for in-memory CPS from a self-hosted compiler in M5.
 
-- Register machine: CPS variables map to frame slots. Liveness analysis and
-  slot allocation are ours (Guile's `slot-allocation.scm` is the reference).
-- Keep Guile's unboxed representations from `specialize-numbers`
-  (f64/u64/s64 slots). Every call site gets a stack map saying which slots
-  hold GC references.
-- Compact fixed-width instructions (8-bit opcode, small operands), dispatched
-  with a `match` loop. Tail-call threaded dispatch and superinstructions come
-  later, only when a benchmark shows the gain.
+Target:
+- Register machine: CPS variables map to frame slots.
+- Liveness analysis drives slot reuse **and** stack maps: every call site
+  and safepoint records which slots hold GC references. Guile's unboxed
+  f64/u64/s64 slots (from `specialize-numbers`) sit in the same frame, so the
+  GC cannot guess; it needs the maps.
+- Compact fixed-width instructions, dispatched with a `match` loop.
+  Threaded dispatch and superinstructions only when a benchmark shows the
+  gain.
+
+State after M1: one slot per CPS variable with no reuse, no liveness
+analysis, **no stack maps**, 40-byte instructions, and one monolithic
+`compile.rs` with no pass structure. Liveness and stack maps are a hard
+prerequisite for the GC, so they are scheduled first in M2 (M2.1). The
+16-byte instruction format and superinstructions stay optional tuning (M4).
 
 ## 3. VM core
 
-- **Values:** 64-bit tagged word. Low-bit tags: fixnum, immediates (char,
-  bool, `'()`, unspecified, eof), heap pointer.
-- **Calls:** contiguous VM stack of frames (return ip, saved fp, slots).
-  CPS `call` with a `ktail` continuation compiles to a frame-reusing tail
-  call, so tail calls are guaranteed. Multiple values via `kreceive` with
-  arity checks.
-- **Delimited continuations:** prompts live on a dynamic stack, as in Guile.
-  `abort-to-prompt` captures by copying the stack slice above the prompt to
-  the heap; reinstating copies it back. Cost is linear in captured depth.
-  Segmented stacks (Chez-style, O(1) capture) are a later option.
-- **call/cc:** a full-stack capture through the same mechanism.
-- **dynamic-wind, fluids, parameters, exceptions:** Guile implements these in
-  `boot-9.scm` over a few VM primitives (`wind`/`unwind`, push/pop fluid,
-  prompts). We implement the dynamic stack and those primitives, and reuse
-  Guile's Scheme code.
-- **Rust natives calling back into Scheme** (e.g. `sort` with a Scheme
-  comparator) create a continuation barrier, same as in Guile. Rule: natives
-  that take Scheme callbacks are written in Scheme.
+- **Values:** 64-bit tagged word. Low-bit tags: fixnum (62-bit, same range
+  as Guile), immediates (char, bool, `'()`, unspecified, eof), heap pointer.
+  Flonums are heap-boxed outside number-specialized code (open decision 1).
+- **Calls (R1):** contiguous VM stack of frames. CPS `call` with a `ktail`
+  continuation compiles to a frame-reusing tail call. Multiple values via
+  `kreceive` with arity checks.
+- **Delimited continuations (R2):** prompts live on a dynamic stack, as in
+  Guile. `abort-to-prompt` captures by copying the stack slice above the
+  prompt into a heap object; reinstating copies it back. Cost is linear in
+  the captured depth.
+- **call/cc (R2):** a full-stack capture through the same mechanism.
+- **Constraints the copy mechanism imposes** (each one is relied on later):
+  1. Nothing ever points into the VM stack. No stack-allocated objects, no
+     interior pointers between frames beyond the saved frame pointer, which
+     is stored as an offset.
+  2. A captured slice is a heap object the GC scans with the same stack maps
+     as a live stack.
+  3. A captured slice holds no thread-specific pointer, so a delimited
+     continuation can resume on another thread (needed by Fibers).
+  4. The stack is an object separate from the thread's other state, so a
+     fiber can later own its own stack and switch in O(1) instead of
+     copying. Not built now; the separation is what keeps it possible.
+- **dynamic-wind, fluids, parameters, exceptions (R3):** Guile implements
+  the user-facing parts in `boot-9.scm` over a few VM primitives (`wind`,
+  `unwind`, push/pop fluid, prompts). We implement the dynamic stack and
+  those primitives. `boot-9.scm` itself does not load until M3, so M2 ships
+  the needed excerpts in `runtime/prelude.scm` and M3 replaces them with the
+  real file.
+- **Errors from Rust primitives** must become Guile exceptions (key plus
+  arguments) so Scheme code can catch them. M1 returns Rust strings.
+- **Rust natives calling back into Scheme** would create a continuation
+  barrier, as in Guile. Rule: natives that take Scheme callbacks are written
+  in Scheme (`map` and `for-each` live in the prelude).
 
 ## 4. GC
 
-Target: [MMTk](https://www.mmtk.io/) (Rust, pluggable collectors). It offers
-NoGC, MarkSweep, Immix, generational Immix, and LXR (reference counting plus
-concurrent tracing for cycles, built for low pause times; PLDI 2022).
+Target (R4): [MMTk](https://www.mmtk.io/). Checked 2026-12-06: mmtk-core
+master (0.33.0) offers NoGC, MarkSweep, Immix, GenImmix, StickyImmix,
+ConcurrentImmix and LXR. The crates.io release (0.32.0) does not include LXR
+yet.
 
 - Pure `Rc` does not work for Guile: mutable pairs, vectors, letrec closures
-  and modules make cycles everywhere. LXR is "RC plus a cycle collector" done
-  properly.
-- Precise roots are easy because we own the VM stack and emit stack maps.
-  Rust natives hold references through handles.
-- Cost: write barriers on every heap store, and an object-model binding.
-- Risk: LXR maturity in mainline mmtk-core is unverified. Start with
-  NoGC/Immix and move to a low-pause plan once the binding works.
-- Order: generational Immix first (bump allocation, short nursery pauses),
-  then LXR for pause times. A ZGC-style fully concurrent collector only pays
-  off for sub-millisecond pauses on very large heaps; not planned.
-- The bigger lever is allocating less: escape analysis on CPS (stack-allocate
-  non-escaping closures and frames, keep numbers unboxed, remove short-lived
-  pairs). Planned as compiler work alongside the GC.
+  and modules make cycles everywhere. LXR is reference counting plus
+  concurrent cycle tracing, built for short pauses (PLDI 2022).
+- **No plan here is pause-free.** GenImmix stops the world for nursery and
+  full collections. LXR stops the world briefly and does the rest
+  concurrently. A ZGC-style fully concurrent collector is not planned.
+- **Order:**
+  1. Immix built non-moving (`immix_non_moving`). Validates the object
+     model, stack maps and root finding without stale-pointer bugs.
+  2. GenImmix (copying nursery). Requires everything in "what moving
+     requires" below.
+  3. LXR, once it is in a release and proven outside OpenJDK. Its maturity
+     with other bindings is unverified.
+- **What moving requires** (missing from the first version of this plan):
+  - An object model MMTk can lay out and scan: header word plus inline
+    fields. The M1 `Obj` enum owns Rust `Box`/`Vec` memory and is matched
+    directly all over `prims.rs` and `vm.rs`; it has to go behind an
+    accessor boundary first (M2.1).
+  - A rooting rule for primitives: a primitive either never allocates, or
+    keeps its live values in rooted handles across any allocation.
+  - No address as identity: `eq?` hash tables and the top-level variable
+    table (keyed by symbol address in M1) need a stored hash or rehash on
+    move. Symbols can live in a non-moving space.
+  - Weak references, guardians and finalizers. `boot-9.scm` uses weak
+    tables and guardians, and off-heap buffers (section 6) need finalizers.
+- Cost: a write barrier on every heap store.
+
+**Allocation avoidance (R5)** is the bigger lever, done as compiler passes
+(section 8), and measured, so it lands in M4 after the GC and the benchmarks
+exist:
+- Guile's CPS optimizer already unboxes proven f64/s64/u64 arithmetic,
+  contifies, and removes many closures. What is left for us is unknown until
+  measured.
+- Ours: escape analysis on first-order CPS with **scalar replacement**
+  (fields become slots). Not stack allocation: that would break constraint 1
+  in section 3.
+- Continuation rule: a mutable object may be scalar-replaced only if no call
+  that could capture a continuation happens during its lifetime. A re-entered
+  continuation would otherwise see a private copy of state that must be
+  shared. Immutable objects have no such limit.
 
 ## 5. Multithreading groundwork
 
@@ -110,86 +187,285 @@ boxes, per-thread fluids and parameters, futures and `par-map`. Data races
 are the programmer's problem, as in Guile. The VM's rule is that a race must
 never corrupt VM memory.
 
-Built into the core (cheap now, expensive later):
+Built into the core (R6):
 1. **No global lock.** Per-thread VM state: stack, frames, registers,
    dynamic state. Shared state (symbol table, modules, top-level variables,
    function table) sits behind an `Arc` and uses concurrent structures.
 2. **Relaxed atomic fields** in mutable objects (pairs, vectors, variables,
-   closures). Same machine code as plain loads and stores on x86 and ARM.
+   closures). A load or store compiles to the same instruction as a plain
+   one on x86 and ARM; the GC write barrier is the extra cost, not the
+   atomic.
 3. **Thread-local allocation buffers** (MMTk gives one per mutator).
 4. **Safepoint polls** at loop back-edges and calls, for GC handshakes and
-   asynchronous interrupts. Guile's `add-loop-instrumentation` pass
-   (currently skipped in `export.scm`) marks the places.
+   asynchronous interrupts. Guile's `add-loop-instrumentation` pass marks
+   the back-edges.
 5. **Immutable literals.** Constants are read-only and shared freely.
+6. **Blocking primitives leave the safepoint protocol.** A primitive that
+   can block (I/O, mutex wait, sleep) marks its thread as "in native" so a
+   GC does not wait for it. Added in this review.
 
-Status after M1: items 2 and 5 are in place, and the symbol table is already
-process-wide. Item 1 is partial: `Globals` still lives inside the `Vm`. Items
-3 and 4 come with the GC in M2.
+Status after M1, checked against the code:
+- Item 2: done for pairs, vectors, variables and closures. Strings use a
+  per-object `Mutex`, which is safe but not the final design.
+- Item 5: **not done.** Literals are ordinary mutable objects; nothing
+  rejects `set-car!` on one. Needs a read-only bit in the object header
+  (M2.1).
+- Item 1: partial. The symbol table is process-wide behind a `Mutex`.
+  `Globals` and the function table still live inside `Vm`.
+- Items 3, 4 and 6: come with the GC (M2.3).
 
 Where the speed comes from, later: data-parallel array kernels (no user
-thread code), futures on a work-stealing pool, and Fibers (Guile's
-lightweight threads built on delimited continuations). Fibers need cheap
-continuation capture, which argues for segmented stacks over stack copying.
+thread code), futures on a work-stealing pool, and Fibers. Fibers work on
+stack-copying continuations (that is how they run on stock Guile); the copy
+is the fiber's own stack depth. One stack per fiber (section 3, constraint
+4) is the upgrade if measurement asks for it.
 
 ## 6. SIMD and GPU groundwork
 
 Scheme code never runs on a GPU or in SIMD lanes; array kernels do. The core
-prepares for that, and the backends belong to the "extend Guile" project.
+prepares for that (R7), and the backends belong to the "extend Guile"
+project.
 
 1. **Arrays are typed, contiguous, aligned buffers behind a handle.** The
-   object holds no pointers, so the GC never scans or moves its contents.
-   SIMD kernels need this layout, and later the handle can point to
-   device memory or memory shared between CPU and GPU.
+   heap object holds no Scheme pointers. The data lives off the GC heap, so
+   the GC never scans or moves it, and the handle can later point to device
+   memory. This needs finalizers (section 4).
 2. **Residency flag and version on each buffer** (host, device, or both).
    When Scheme reads a buffer that lives on the device, the VM copies it
-   back. Costs one indirection.
-3. **Keep each function's CPS after bytecode compilation.** A lambda passed
-   to an array `map` can later be compiled to a SIMD or GPU kernel from its
-   CPS, which already carries Guile's unboxed f64/s64 types.
-4. **Array ops as a small expression graph** (map, reduce, scan, broadcast,
-   gather) instead of opaque Rust calls, so chains fuse into one kernel. The
-   same graph drives the SIMD and multicore CPU paths, so it pays off before
-   any GPU backend exists. Decide this shape before the arrays extension.
+   back. Cost: one indirection and one flag test per access from Scheme,
+   unless hoisted out of loops. Bytevectors share the storage type; only
+   buffers created by the array API can ever be device-resident.
+3. **Keep each function's CPS after bytecode compilation** (parsed lazily,
+   from the retained serialized form, so it costs little memory). A lambda
+   passed to an array `map` can later be compiled to a kernel from it.
+   Correction to the first version: that CPS is **not** already typed. Guile
+   unboxes only what it can prove, and a lambda with untyped parameters has
+   generic arithmetic. The kernel compiler needs its own specialization
+   pass, seeded with the array's element type.
+4. **Array ops as an expression graph** (map, reduce, scan, broadcast,
+   gather) instead of opaque Rust calls, so chains fuse into one kernel.
+   Its shape is fixed in section 8.3.
 
 Extension only: GPU backends (wgpu for portability, CUDA for speed), the
 kernel compiler, and the user-facing array API.
 
 ## 7. Test oracle
 
-- **Differential:** run the same program on stock `guile` and on our VM, and
-  compare stdout plus the `write` of the result. Every test is a `.scm` file
-  with no expected output to maintain.
+- **Differential (R8):** run the same program on stock `guile` and on our
+  VM and compare stdout and exit status. Every test is a `.scm` file with no
+  expected output to maintain. Error message text on stderr is not compared.
 - **Corpora, in order:** our own small programs, then R7RS test suites, then
   Guile's `test-suite/tests/*.test` (needs most of the runtime), then the
   r7rs-benchmarks (Gabriel/Larceny set), which also gives speed numbers
   against Guile.
+- **GC stress mode** (from M2.3): collect at every allocation or safepoint
+  and rerun the whole differential set. Differential tests alone do not find
+  missed roots.
+- **Thread tests** (from M3.2) must have schedule-independent output, or the
+  comparison is noise.
+- **Per-pass dumps:** every compiler stage can print its output (section
+  8.2), so a wrong result can be bisected to a pass.
 - Later: random program generation for differential fuzzing.
+
+## 8. Component architecture
+
+### 8.1 Where dataflow fits, and where it does not
+
+Dataflow here means: stages with explicit inputs and outputs, immutable data
+between them, no hidden shared state.
+
+| Part | Dataflow? | Why |
+|------|-----------|-----|
+| Compiler (CPS in, bytecode out) | Yes | A chain of pure stages over immutable per-function IR. After closure conversion, functions are independent units. |
+| Compiler analyses (liveness, escape, types) | Yes, literally | They are dataflow problems over the CPS graph. One fixpoint solver serves all three. |
+| Array expression graph | Yes, natively | A lazy DAG of array ops. Fusion, chunked multicore scheduling and device placement are graph rewrites. |
+| Futures, `par-map`, Fibers | Partly | Task graphs on a scheduler. Library level, not core structure. |
+| Interpreter loop | No | Control flow, a stack discipline, first-class continuations and tail calls. A dataflow or graph-reduction interpreter is slower and has no natural stack slice to capture. |
+| Object model and heap | No | Guile semantics are shared mutable objects with identity (`set-car!`, `eq?`). That is the opposite of values flowing through stages, and it is not ours to change. |
+| Runtime library (the 878 primitives) | No | Plain functions. This is most of the project's work, and dataflow does nothing for it. |
+| Module system, dynamic state | No | Shared mutable namespaces by definition. |
+
+Verdict: dataflow is the right structure for the compiler and the array
+engine, which is where extensibility matters most (new optimizations, new
+backends). It is the wrong structure for the VM core and irrelevant to the
+bulk of the work. No dataflow framework, actor system or channel runtime is
+needed anywhere: the compiler pipeline is function composition, and the
+array graph is a small data structure.
+
+### 8.2 Components
+
+```
+stock Guile
+    | export/export.scm
+    v
+ CPS text ---> [ir: reader + parser] ---> CPS store (per function, retained)
+                                              |
+                 +----------------------------+--------------------+
+                 v                            v                    v
+        [passes: analyses +          (later) kernel          (later) JIT
+         transforms, a list]          compiler, 8.3
+                 v
+        [backend: slots, stack maps, bytecode]
+                 v
+        code table (shared, append-only)
+                 |
+                 v
+   [interp] one per thread: stack, frames, dynamic state
+       |            \
+       v             v
+   [runtime: primitive table + prelude.scm]      [arrays: buffers, graph, kernels]
+       |                                              |
+       v                                              v
+   [object: tags, layouts, accessors] --------> [heap: alloc, barriers, roots, safepoints]
+                                                      |
+                                                    MMTk
+```
+
+One crate, one module (or directory) per component. Split into crates only
+when build time or reuse demands it.
+
+| Component | Owns | Interface | Extension point |
+|-----------|------|-----------|-----------------|
+| `export` (Scheme) | Guile-side lowering | CPS text format, primitive name list | New Guile release: this file only |
+| `ir` | CPS types, parser, per-function CPS store | `Function` values; store lookup by function id | New consumers read the store |
+| `passes` | Fixpoint solver, analyses, CPS-to-CPS transforms | `Pass: Function -> Function`; `Analysis: Function -> Facts` | Add a pass to the list |
+| `backend` | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another backend is another consumer (JIT, kernels) |
+| `code` | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
+| `interp` | Dispatch loop, calls, continuations, dynamic stack | `run(thread, closure, args)` | None wanted: keep it small and closed |
+| `object` | Value tagging, object layouts | Typed accessors and constructors; the only code that knows layouts | New object type: layout, scan function, printer |
+| `heap` | Allocation, write barrier, roots, safepoints | `alloc`, `barrier`, `safepoint`, handles | GC plan is an MMTk option |
+| `runtime` | Primitives | Table rows: name, arity, function, flags | Add a row |
+| `arrays` | Buffers, expression graph, kernel backends | 8.3 | `KernelBackend` implementations |
+| `driver` | CLI, wiring | | |
+
+Rules that keep it simple:
+1. **Dependencies point one way:** `driver -> ir, passes, backend -> code ->
+   interp -> runtime, arrays -> object -> heap`. Nothing below `backend`
+   knows CPS exists, except `arrays`, which asks for a function's CPS by id.
+   The compiler side uses `object` only for constants.
+2. **Only `object` knows layouts; only `heap` knows the collector.** This is
+   what makes the GC swap (leak, Immix, GenImmix, LXR) a local change. M1
+   violates it: `Obj` is matched directly in `prims.rs` and `vm.rs`.
+3. **The pass list is data.** A tier is a list of passes: a short list for
+   fast loading, a longer one for hot functions. Every pass can dump its
+   output.
+4. **Primitive flags carry what other components need to know:**
+   `allocates` (rooting rule and safepoints, section 4), `blocks`
+   (section 5, item 6), `pure` (effect analysis, and whether a lambda can
+   become an array kernel).
+5. **Per-thread state is one struct, shared state is another**, and the
+   stack is a separate object inside the per-thread one (section 3).
+
+How each requirement lands:
+
+| Requirement | Component | Mechanism |
+|-------------|-----------|-----------|
+| R1 tail calls | `backend`, `interp` | `ktail` call reuses the frame |
+| R2 continuations | `interp`, `object` | Stack slice copied into a heap object; constraints 1 to 4 in section 3 |
+| R3 dynamic-wind | `interp`, `runtime` | Dynamic stack plus primitives; Scheme code from `boot-9.scm` |
+| R4 GC | `heap`, `object`, `backend` | MMTk binding; stack maps from liveness |
+| R5 allocation avoidance | `passes` | Escape analysis and scalar replacement as passes on the shared solver |
+| R6 threads | `interp`, `code`, `heap` | Per-thread struct, shared append-only code table, TLABs, safepoints |
+| R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
+| R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
+| R9 extensibility | all | The extension points in the table above |
+
+### 8.3 Array expression graph
+
+The one place where dataflow is the runtime model.
+
+- **Nodes:** `source(buffer)`, `map(fn, inputs...)`, `reduce(fn, init,
+  input)`, `scan`, `broadcast`, `gather`. Each node has an element type and
+  a shape. `fn` is a function id into the CPS store.
+- **Lazy:** an array operation returns a node, not a buffer. The graph is
+  forced when Scheme reads an element, prints the array, or passes it to
+  code that is not an array operation.
+- **Fusion** is a rewrite before forcing: `map` of `map` becomes one `map`,
+  `reduce` of `map` becomes one loop.
+- **Backends** implement one trait, `KernelBackend: (fused node, inputs) ->
+  buffer`. Order of arrival: scalar loop calling the interpreter (always
+  correct, the fallback), compiled scalar kernel, SIMD, multicore chunks,
+  GPU. The residency flag decides where inputs are and where the output
+  goes.
+- **Limits, stated up front:**
+  - Only `pure` functions can be deferred. A lambda with side effects runs
+    eagerly, in order, through the scalar fallback.
+  - Buffers are mutable in Guile. Writing to a buffer that has pending
+    readers forces them first. The buffer version (section 6) detects this.
+  - Errors inside a kernel surface when the graph is forced, not where the
+    operation was written.
+  - Stock Guile's own array procedures (`array-map!`, SRFI-4 accessors)
+    stay eager, so differential tests are unaffected. The lazy graph is
+    reachable only through the extension API.
+
+### 8.4 What changes in the M1 code
+
+The M1 code is about 4,500 lines in a flat crate. It already has the reader,
+parser, bytecode and interpreter as separate files. Three refactors bring it
+in line, all in M2.1, before any new feature:
+1. Put `Obj` behind accessors (`object`), and allocation behind `heap`.
+2. Split `compile.rs` into liveness analysis, slot allocation and emission,
+   with the pass list in between (empty at first).
+3. Move `Globals` and the function table out of `Vm` into a shared struct
+   behind `Arc`.
 
 ## Milestones
 
-**M1: fib and friends** (first deliverable)
-- `export.scm` on stock Guile: Scheme file to lowered CPS text, with our
-  primitive-lowering override.
-- Rust: CPS loader, slot allocation, bytecode compiler, interpreter.
-- Subset: fixnums, booleans, pairs, vectors, closures, known and unknown
-  calls, tail calls, multiple values, loops, top-level defines in one module,
-  `display`/`write` for numbers and lists.
-- No GC yet (MMTk NoGC or a bump arena), but stack maps and the value layout
-  are designed for precise GC from the start.
-- Differential harness with about 30 programs. First speed numbers on fib,
-  tak, and nqueens against stock Guile.
-- Excluded: call/cc, prompts, dynamic-wind, `boot-9.scm`.
+**M1: fib and friends.** Done; see [milestone-1.md](milestone-1.md).
+Delivered: export script, CPS loader, bytecode compiler, interpreter,
+guaranteed tail calls, 29 differential tests, first benchmarks. Not
+delivered, though the first plan implied it: stack maps and slot reuse.
 
-**M1 status:** done; see [milestone-1.md](milestone-1.md).
+**M2: control and GC.** Three steps, in dependency order.
+- **M2.1 Restructure** (no new features; all tests stay green): the three
+  refactors in 8.4; liveness analysis, slot reuse and stack maps; read-only
+  bit for literals; primitive errors as Guile exceptions (key plus
+  arguments).
+- **M2.2 Control:** prompts, `abort-to-prompt`, `call/cc`, `dynamic-wind`,
+  fluids, parameters, catchable exceptions, with the `boot-9.scm` excerpts
+  in the prelude. Done before the GC so the binding is written once,
+  against the final stack and continuation shapes.
+- **M2.3 GC:** MMTk binding with non-moving Immix, then GenImmix. Handles
+  for primitives, safepoint polls (re-enable Guile's loop instrumentation),
+  thread-local allocation buffers, GC stress mode in the test harness.
 
-**M2:** prompts, call/cc, dynamic-wind, exceptions; MMTk Immix with
-precise stack maps. Thread groundwork: `Globals` behind `Arc`, per-thread
-VM state, thread-local allocation buffers, safepoint polls (re-enable
-Guile's loop instrumentation).
-**M3:** `boot-9.scm` loads: strings, chars, symbols, hash tables, ports,
-numeric tower, records, modules. Includes native threads, mutexes, atomic
-boxes, and per-thread fluids, with a multi-threaded differential test set.
-Includes bytevectors and SRFI-4 vectors built as typed pointer-free buffers
-behind a handle with a residency flag, and per-function CPS kept at run time.
-**M4:** a real slice of Guile's test-suite passes; r7rs-benchmarks run.
-**M5:** self-hosting: Guile's expander and compiler run on our VM (`eval`, REPL).
+**M3: `boot-9.scm` loads.** This is the bulk of the project, not one step.
+- **M3.1 Runtime, single-threaded:** strings, chars, symbols, hash tables
+  (including weak ones), guardians and finalizers, ports, numeric tower,
+  records and structs, modules. First task: measure which of the 878
+  primitives `boot-9.scm` actually needs, and size the rest of M3 from that.
+- **M3.2 Threads:** native threads, mutexes, condition variables, atomic
+  boxes, per-thread fluids, "in native" state for blocking primitives, and a
+  multi-threaded differential set with schedule-independent output.
+- **M3.3 Buffers:** bytevectors and SRFI-4 vectors as typed pointer-free
+  buffers behind a handle with a residency flag; per-function CPS store kept
+  at run time.
+
+**M4: correctness at scale, then speed.** A real slice of Guile's test-suite
+passes; r7rs-benchmarks run. Then, each measured on those benchmarks:
+escape analysis with scalar replacement (R5), interpreter tuning (16-byte
+instructions, superinstructions), binary CPS and a compiled-code cache for
+start-up time, LXR if it is ready.
+
+**M5: self-hosting.** Guile's expander and compiler run on our VM (`compile`,
+fast `eval`, REPL).
+
+**Outside this plan ("extend Guile" project):** the array API, the
+expression graph engine of 8.3, the kernel compiler, SIMD and GPU backends.
+This plan only guarantees they need no change to the core.
+
+## Open decisions
+
+1. **Flonum representation.** Boxed on the heap today. Immediate flonums
+   (NaN-boxing or a wider tag) remove that allocation everywhere, which
+   serves R5 directly, but change the fixnum range away from Guile's 62
+   bits. Decide before the object model is rewritten in M2.1.
+2. **Bignum implementation.** Pure Rust crate or GMP. Affects the build and
+   the speed of the numeric tower in M3.1.
+3. **Slow `eval` before M5.** Guile's `primitive-eval` is `ice-9/eval.scm`,
+   a Scheme interpreter over a memoizer written in C, and psyntax is plain
+   Scheme. Porting the memoizer and loading psyntax could give `eval` in M3
+   or M4 without the compiler. Unverified.
+4. **How much allocation Guile's optimizer leaves for us to remove.**
+   Unknown until M4 measures it. R5 calls it the main lever; that is a
+   hypothesis until then.
