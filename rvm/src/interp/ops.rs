@@ -304,6 +304,8 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::VectorRefImm => {
             if o::is_vector(x) && (imm as usize) < o::len_of(x) {
                 o::get(x, imm as usize).0
+            } else if o::is_vector(x) {
+                return Err(Error::out_of_range("vector-ref", 2, Value::fix(imm)));
             } else {
                 return Err(Error::wrong_type("vector-ref", 1, "vector", x));
             }

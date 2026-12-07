@@ -46,6 +46,8 @@ impl Sexp {
     pub fn int(&self) -> Option<i64> {
         match self {
             Sexp::Int(i) => Some(*i),
+            // An i64 outside the fixnum range (s64 immediates).
+            Sexp::BigInt(t) => t.parse::<i64>().ok(),
             _ => None,
         }
     }
