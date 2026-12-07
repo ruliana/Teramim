@@ -110,6 +110,26 @@ fn flags(p: Value) -> i64 {
 fn set_flags(p: Value, f: i64) {
     o::set(p, FLAGS, Value::fix(f));
 }
+/// Guile's port type name and direction (0 input, 1 output, 2 both),
+/// for GOOPS port classes.
+pub fn class_key(p: Value) -> (String, u8) {
+    let f = flags(p);
+    let name = match f & K_MASK {
+        K_STRING => "string".to_string(),
+        K_VOID => "void".to_string(),
+        K_BV => if f & F_IN != 0 { "r6rs-bytevector-input-port" } else { "r6rs-bytevector-output-port" }.to_string(),
+        K_CUSTOM => "r6rs-custom-binary".to_string(),
+        K_SOFT => "soft".to_string(),
+        _ => "file".to_string(),
+    };
+    let dir = match (f & F_IN != 0, f & F_OUT != 0) {
+        (true, true) => 2,
+        (true, false) => 0,
+        _ => 1,
+    };
+    (name, dir)
+}
+
 fn kind(p: Value) -> i64 {
     flags(p) & K_MASK
 }

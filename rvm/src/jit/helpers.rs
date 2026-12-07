@@ -103,7 +103,17 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                         t.native_nargs = nargs;
                         t.can_native = true;
                     }
-                    let r = (pd.f)(&mut t.ctx, args);
+                    let r = match crate::runtime::goops::before_prim(p, args) {
+                                    Some(g) => Err(Error::Redirect(g)),
+                                    None => {
+                                        let r = (pd.f)(&mut t.ctx, args);
+                                        if r.is_ok() && !(args.len() == 2 && r.as_ref().is_ok_and(|v| *v == crate::object::FALSE)) {
+                                            r
+                                        } else {
+                                            crate::runtime::goops::after_prim(p, args, r)
+                                        }
+                                    }
+                                };
                     t.can_native = false;
                     t.fp = sfp;
                     t.func = sfunc;

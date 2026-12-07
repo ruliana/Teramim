@@ -1570,6 +1570,13 @@ impl<'a> FnC<'a> {
             "fabs" => op1!(FAbs),
             "ffloor" => op1!(FFloor),
             "fceiling" => op1!(FCeiling),
+            "fsin" => op1!(FSin),
+            "fcos" => op1!(FCos),
+            "ftan" => op1!(FTan),
+            "fasin" => op1!(FAsin),
+            "facos" => op1!(FAcos),
+            "fatan" => op1!(FAtan),
+            "fatan2" => op2!(FAtan2),
             "uadd" => op2!(UAdd),
             "usub" => op2!(USub),
             "umul" => op2!(UMul),
@@ -1668,7 +1675,7 @@ impl<'a> FnC<'a> {
             "fracnum?" => Some(B1::Fracnum),
             "compnum?" => Some(B1::Compnum),
             "dynamic-state?" | "frame?"
-            | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "smob?"
+            | "weak-table?" | "weak-vector?" | "smob?"
             | "stringbuf?" => Some(B1::Never),
             _ => None,
         };
