@@ -107,6 +107,11 @@ pub fn register(b: &mut Builder) {
         make_prompt_tag: b.add("make-prompt-tag", 0, 1, 0, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
     };
     b.add("%exit-uncaught", 1, 1, 0, exit_uncaught);
+    // Collect at the next safepoint poll (GC only runs at polls).
+    b.add("gc", 0, 0, 0, |_, _| {
+        crate::heap::request_collection();
+        Ok(o::UNSPECIFIED)
+    });
     b.add("%make-parameter", 3, 3, 0, |_, a| Ok(o::make_struct(o::intern("<parameter>"), a, true)));
     b.add("%parameter?", 1, 1, 0, |_, a| {
         Ok(Value::bool(o::is_struct(a[0]) && o::get(a[0], 0) == o::intern("<parameter>")))

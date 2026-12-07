@@ -1,0 +1,203 @@
+//! The safepoint handshake between the collector and mutator threads, as
+//! modeled in `spec/Safepoint.tla`. One mutex and one condition variable;
+//! every state change happens under the mutex, which is what makes each
+//! TLA+ action atomic. Poll flags are set by the caller of `stop_all`.
+//!
+//! Under `cfg(test)` the primitives come from `shuttle`, so the tests
+//! below run this exact code under a randomized deterministic scheduler.
+
+#[cfg(test)]
+use shuttle::sync::{Condvar, Mutex};
+#[cfg(not(test))]
+use std::sync::{Condvar, Mutex};
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Phase {
+    Idle,
+    Stopping,
+    Collecting,
+}
+
+struct State {
+    phase: Phase,
+    /// Threads parked: stopped at a poll, blocked for a GC, or in native.
+    parked: usize,
+    /// Collections completed.
+    done: u64,
+    /// A thread asked for a collection at its next poll.
+    user_request: bool,
+}
+
+pub struct Handshake {
+    m: Mutex<State>,
+    cv: Condvar,
+}
+
+impl Default for Handshake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Handshake {
+    pub fn new() -> Handshake {
+        Handshake {
+            m: Mutex::new(State {
+                phase: Phase::Idle,
+                parked: 0,
+                done: 0,
+                user_request: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Collector (`Request` then `StartCollect`): ask every thread to stop,
+    /// then wait until all `n` are parked.
+    pub fn stop_all(&self, n: usize, set_polls: impl Fn()) {
+        let mut g = self.m.lock().unwrap();
+        g.phase = Phase::Stopping;
+        set_polls();
+        while g.parked < n {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.phase = Phase::Collecting;
+    }
+
+    /// Collector (`Finish`): stopped threads resume.
+    pub fn resume(&self) {
+        let mut g = self.m.lock().unwrap();
+        g.phase = Phase::Idle;
+        g.done += 1;
+        self.cv.notify_all();
+    }
+
+    /// Mutator at a poll (`Poll`): park if a pause is under way.
+    pub fn park_at_poll(&self) {
+        let mut g = self.m.lock().unwrap();
+        if g.phase == Phase::Idle {
+            return;
+        }
+        g.parked += 1;
+        self.cv.notify_all();
+        while g.phase != Phase::Idle {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.parked -= 1;
+    }
+
+    /// Mutator that requested a collection from a safepoint: park until
+    /// one more collection has completed.
+    pub fn block_for_gc(&self) {
+        let mut g = self.m.lock().unwrap();
+        let start = g.done;
+        g.parked += 1;
+        self.cv.notify_all();
+        while g.done == start {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.parked -= 1;
+    }
+
+    /// `EnterNative`: the thread will not touch the heap until
+    /// `leave_native`.
+    pub fn enter_native(&self) {
+        let mut g = self.m.lock().unwrap();
+        g.parked += 1;
+        self.cv.notify_all();
+    }
+
+    /// `LeaveNative1` and `LeaveNative2`: wait out a pause under way.
+    pub fn leave_native(&self) {
+        let mut g = self.m.lock().unwrap();
+        while g.phase != Phase::Idle {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.parked -= 1;
+    }
+
+    pub fn set_user_request(&self) {
+        self.m.lock().unwrap().user_request = true;
+    }
+
+    pub fn take_user_request(&self) -> bool {
+        std::mem::take(&mut self.m.lock().unwrap().user_request)
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.m.lock().unwrap().phase
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The safepoint test under a deterministic scheduler (section 7.3):
+    //! the properties of `Safepoint.tla`, checked on this code.
+    use super::*;
+    use shuttle::sync::Arc;
+    use shuttle::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use shuttle::thread;
+
+    const MUTATORS: usize = 3;
+
+    fn scenario() {
+        let hs = Arc::new(Handshake::new());
+        let polls: Arc<Vec<AtomicBool>> = Arc::new((0..MUTATORS).map(|_| AtomicBool::new(false)).collect());
+        let collecting = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicUsize::new(0));
+        let mut hs_threads = vec![];
+        for i in 0..MUTATORS {
+            let (hs, polls, collecting, running) = (hs.clone(), polls.clone(), collecting.clone(), running.clone());
+            hs_threads.push(thread::spawn(move || {
+                for step in 0..4 {
+                    // Run Scheme code: never during a collection.
+                    running.fetch_add(1, SeqCst);
+                    assert!(!collecting.load(SeqCst), "mutator {} ran during a pause", i);
+                    running.fetch_sub(1, SeqCst);
+                    if (step + i) % 3 == 0 {
+                        hs.enter_native();
+                        thread::yield_now();
+                        hs.leave_native();
+                    } else if polls[i].swap(false, SeqCst) {
+                        hs.park_at_poll();
+                    }
+                }
+                // A finished thread stays parked (like a thread in native).
+                hs.enter_native();
+            }));
+        }
+        let collector = {
+            let (hs, polls, collecting, running) = (hs.clone(), polls.clone(), collecting.clone(), running.clone());
+            thread::spawn(move || {
+                for _ in 0..2 {
+                    hs.stop_all(MUTATORS, || {
+                        for p in polls.iter() {
+                            p.store(true, SeqCst);
+                        }
+                    });
+                    collecting.store(true, SeqCst);
+                    assert_eq!(running.load(SeqCst), 0, "a mutator is running during the pause");
+                    thread::yield_now();
+                    collecting.store(false, SeqCst);
+                    hs.resume();
+                }
+            })
+        };
+        // Liveness: every pause starts and ends, every thread finishes.
+        collector.join().unwrap();
+        for t in hs_threads {
+            t.join().unwrap();
+        }
+        assert_eq!(hs.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn safepoint_random_schedules() {
+        shuttle::check_random(scenario, 20_000);
+    }
+
+    #[test]
+    fn safepoint_pct_schedules() {
+        shuttle::check_pct(scenario, 20_000, 3);
+    }
+}

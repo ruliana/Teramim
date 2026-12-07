@@ -6,10 +6,29 @@ use super::thread::Thread;
 use crate::heap;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// GC stress mode (`RVM_GC_STRESS=N`): collect at every N-th safepoint
+/// poll. Every poll takes the slow path.
+pub fn stress() -> Option<u64> {
+    static S: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("RVM_GC_STRESS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|&n: &u64| n > 0)
+    })
+}
+
 #[cold]
 #[inline(never)]
 pub fn poll_slow(t: &mut Thread) {
     t.poll.store(0, Relaxed);
+    if let Some(n) = stress() {
+        t.poll.store(1, Relaxed);
+        t.polls += 1;
+        if t.polls % n == 0 {
+            heap::request_collection();
+        }
+    }
     heap::safepoint(t as *mut Thread as *mut u8);
 }
 

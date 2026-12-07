@@ -26,25 +26,8 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
     }
     let c = chunk(CHUNK);
     m.allocated += CHUNK as u64;
-    m.cursor = c + bytes;
-    m.limit = c + CHUNK;
+    m.local = [c + bytes, c + CHUNK];
     c as *mut u64
-}
-
-static IMMORTAL: Mutex<(usize, usize)> = Mutex::new((0, 0));
-
-pub fn alloc_immortal(bytes: usize) -> *mut u64 {
-    let mut g = IMMORTAL.lock().unwrap();
-    if g.0 + bytes > g.1 {
-        if bytes > CHUNK / 4 {
-            return chunk(bytes) as *mut u64;
-        }
-        let c = chunk(CHUNK);
-        *g = (c, c + CHUNK);
-    }
-    let p = g.0;
-    g.0 += bytes;
-    p as *mut u64
 }
 
 #[inline(always)]

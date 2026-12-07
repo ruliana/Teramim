@@ -20,3 +20,11 @@ jobs:
         run: cargo test --release --manifest-path rvm/Cargo.toml
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: TLA+ specs (TLC)
+        run: |
+          curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          cd spec
+          for cfg in *.cfg; do
+            java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -deadlock "${cfg%.cfg}" | tee /tmp/tlc.out
+            grep -q "No error has been found" /tmp/tlc.out
+          done

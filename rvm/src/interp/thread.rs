@@ -53,6 +53,8 @@ pub struct Thread {
     pub max_sp: usize,
     /// Machine stack limit for native code.
     pub native_limit: usize,
+    /// Slow-path polls taken (GC stress mode).
+    pub polls: u64,
 }
 
 pub const STACK_WORDS: usize = 1 << 25;
@@ -88,7 +90,11 @@ impl Thread {
             next_id: 1,
             max_sp: 0,
             native_limit: 0,
+            polls: 0,
         });
+        if super::safepoint::stress().is_some() {
+            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let tp = &mut *t as *mut Thread as *mut u8;
         heap::bind_mutator(&mut t.mutator, tp);
         t
