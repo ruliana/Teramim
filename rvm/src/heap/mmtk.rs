@@ -63,7 +63,9 @@ pub fn init() {
     });
     // Defaults; MMTK_* environment variables override them.
     b.set_option("plan", "Immix");
-    b.set_option("gc_trigger", "DynamicHeapSize:33554432,8589934592");
+    // Our own heap sizing (LiveRatioTrigger) unless MMTK_GC_TRIGGER says
+    // otherwise.
+    b.set_option("gc_trigger", "Delegated");
     b.options.read_env_var_settings();
     let plan = format!("{:?}", *b.options.plan);
     GENERATIONAL.store(plan.starts_with("Gen") || plan.contains("Sticky"), Relaxed);
@@ -243,17 +245,103 @@ pub fn request_collection() {
     }
 }
 
+static PAUSE_START: AtomicU64 = AtomicU64::new(0);
+static PAUSE_NS: AtomicU64 = AtomicU64::new(0);
+static FULL_GCS: AtomicU64 = AtomicU64::new(0);
+
+/// "N collections (F full), P ms paused" (RVM_GC_STATS).
+pub fn stats() -> String {
+    format!(
+        "{} collections ({} full), {} ms paused",
+        COLLECTIONS.load(Relaxed),
+        FULL_GCS.load(Relaxed),
+        PAUSE_NS.load(Relaxed) / 1_000_000
+    )
+}
+
 pub fn collections() -> u64 {
     COLLECTIONS.load(Relaxed)
 }
 
 pub struct Coll;
 
+/// Heap sizing as Guile's collector (BDW) behaves: after a full
+/// collection the heap limit is `RVM_HEAP_FACTOR` (default 3) times the
+/// live data, between 32 MiB and 8 GiB; nursery collections only grow it.
+/// MMTk's MemBalancer kept the limit close to the live size, so a program
+/// with a large live set ran full collections back to back (paraffins:
+/// 125 full GCs, 47 s of pauses, against Guile's 0.9 s total).
+pub struct LiveRatioTrigger {
+    min: usize,
+    max: usize,
+    cur: std::sync::atomic::AtomicUsize,
+    pending: std::sync::atomic::AtomicUsize,
+    factor: f64,
+}
+
+impl LiveRatioTrigger {
+    fn new() -> Self {
+        let page = 4096;
+        let min = 32usize << 20;
+        let max = 8usize << 30;
+        let factor = std::env::var("RVM_HEAP_FACTOR").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0f64).max(1.1);
+        LiveRatioTrigger {
+            min: min / page,
+            max: max / page,
+            cur: std::sync::atomic::AtomicUsize::new(min / page),
+            pending: std::sync::atomic::AtomicUsize::new(0),
+            factor,
+        }
+    }
+}
+
+impl mmtk::util::heap::GCTriggerPolicy<Rvm> for LiveRatioTrigger {
+    fn is_gc_required(
+        &self,
+        space_full: bool,
+        space: Option<mmtk::util::heap::SpaceStats<Rvm>>,
+        plan: &dyn mmtk::Plan<VM = Rvm>,
+    ) -> bool {
+        plan.collection_required(space_full, space)
+    }
+    fn on_pending_allocation(&self, pages: usize) {
+        self.pending.fetch_add(pages, SeqCst);
+    }
+    fn on_gc_end(&self, mmtk: &'static MMTK<Rvm>) {
+        let plan = mmtk.get_plan();
+        let full = match plan.generational() {
+            Some(g) => !g.is_current_gc_nursery(),
+            None => true,
+        };
+        let live = plan.get_reserved_pages();
+        let pending = self.pending.swap(0, SeqCst);
+        let want = (live as f64 * self.factor) as usize + pending;
+        let cur = self.cur.load(Relaxed);
+        // A nursery collection leaves the limit alone: when promotion
+        // fills it, the next collection is a full one, which resizes.
+        let next = if full { want } else { cur };
+        self.cur.store(next.clamp(self.min, self.max).max((live + pending).min(self.max)), Relaxed);
+    }
+    fn is_heap_full(&self, plan: &dyn mmtk::Plan<VM = Rvm>) -> bool {
+        plan.get_reserved_pages() > self.cur.load(Relaxed)
+    }
+    fn get_current_heap_size_in_pages(&self) -> usize {
+        self.cur.load(Relaxed)
+    }
+    fn get_max_heap_size_in_pages(&self) -> usize {
+        self.max
+    }
+    fn can_heap_size_grow(&self) -> bool {
+        true
+    }
+}
+
 impl Collection<Rvm> for Coll {
     fn stop_all_mutators<F>(_tls: VMWorkerThread, mut visitor: F)
     where
         F: FnMut(&'static mut Mutator<Rvm>),
     {
+        PAUSE_START.store(crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64), Relaxed);
         hs().stop_all(
             || THREADS.lock().unwrap().len(),
             || {
@@ -271,8 +359,17 @@ impl Collection<Rvm> for Coll {
 
     fn resume_mutators(_tls: VMWorkerThread) {
         COLLECTIONS.fetch_add(1, Relaxed);
+        let now = crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        PAUSE_NS.fetch_add(now.saturating_sub(PAUSE_START.load(Relaxed)), Relaxed);
+        if mmtk().get_plan().last_collection_was_exhaustive() {
+            FULL_GCS.fetch_add(1, Relaxed);
+        }
         GC_REQUESTED.store(false, SeqCst);
         hs().resume();
+    }
+
+    fn create_gc_trigger() -> Box<dyn mmtk::util::heap::GCTriggerPolicy<Rvm>> {
+        Box::new(LiveRatioTrigger::new())
     }
 
     /// A thread waiting for a collection it requested from a safepoint.

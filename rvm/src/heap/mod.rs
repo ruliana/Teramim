@@ -213,6 +213,15 @@ pub fn collections() -> u64 {
 }
 
 #[cfg(not(feature = "gc-leak"))]
+pub fn gc_stats() -> String {
+    backend::stats()
+}
+#[cfg(feature = "gc-leak")]
+pub fn gc_stats() -> String {
+    format!("{} collections", backend::collections())
+}
+
+#[cfg(not(feature = "gc-leak"))]
 use mmtk as backend;
 #[cfg(feature = "gc-leak")]
 use leak as backend;

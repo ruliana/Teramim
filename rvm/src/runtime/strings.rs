@@ -69,41 +69,44 @@ pub fn register(b: &mut Builder) {
         Ok(o::UNSPECIFIED)
     });
     prim!(b, "string-append", 0, VARIADIC, ALLOCATES, |_c, a| {
-        let mut out = Vec::new();
+        let mut parts = Vec::with_capacity(a.len());
         for (i, &s) in a.iter().enumerate() {
-            out.extend(chars(s, "string-append", i + 1)?);
+            let s = str_arg(s, "string-append", i + 1)?;
+            parts.push((s, 0, o::string_len(s)));
         }
-        Ok(o::string_from_chars(&out))
+        Ok(o::string_concat(&parts))
     });
     prim!(b, "substring", 2, 3, ALLOCATES, |_c, a| {
-        let s = chars(a[0], "substring", 1)?;
+        let sv = str_arg(a[0], "substring", 1)?;
+        let len = o::string_len(sv);
         let start = int_arg(a[1], "substring", 2)?;
         let end = match a.get(2) {
             Some(&e) => int_arg(e, "substring", 3)?,
-            None => s.len() as i64,
+            None => len as i64,
         };
-        if end < 0 || end as usize > s.len() {
+        if end < 0 || end as usize > len {
             return Err(Error::out_of_range("substring", 3, a.get(2).copied().unwrap_or(Value::fix(end))));
         }
         if start < 0 || start > end {
             return Err(Error::out_of_range("substring", 2, a[1]));
         }
-        Ok(o::string_from_chars(&s[start as usize..end as usize]))
+        Ok(o::string_concat(&[(sv, start as usize, end as usize)]))
     });
     prim!(b, "string-copy", 1, 3, ALLOCATES, |_c, a| {
-        let s = chars(a[0], "string-copy", 1)?;
+        let sv = str_arg(a[0], "string-copy", 1)?;
+        let len = o::string_len(sv);
         let start = match a.get(1) {
             Some(&x) => int_arg(x, "string-copy", 2)? as usize,
             None => 0,
         };
         let end = match a.get(2) {
             Some(&x) => int_arg(x, "string-copy", 3)? as usize,
-            None => s.len(),
+            None => len,
         };
-        if start > end || end > s.len() {
+        if start > end || end > len {
             return Err(Error::out_of_range("string-copy", 2, a[1]));
         }
-        Ok(o::string_from_chars(&s[start..end]))
+        Ok(o::string_concat(&[(sv, start, end)]))
     });
     prim!(b, "string=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string=?", false, |o| o.is_eq()));
     prim!(b, "string<?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string<?", false, |o| o.is_lt()));

@@ -863,6 +863,36 @@ impl<'a> Gen<'a> {
                 let f = self.iconst(I64, FALSE.0 as i64);
                 self.b.ins().select(c, t, f)
             }
+            O2::Quo | O2::Rem | O2::Mod => {
+                // Fixnums with a non-zero divisor; the rest (and a
+                // quotient that leaves the fixnum range) in the runtime.
+                let g = self.both_fix(x, y);
+                self.guard(g, slow);
+                let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, y, Value::fix(0).0 as i64);
+                self.guard(nz, slow);
+                let a = self.b.ins().sshr_imm_s(x, 2);
+                let d = self.b.ins().sshr_imm_s(y, 2);
+                let r = match op {
+                    O2::Quo => self.b.ins().sdiv(a, d),
+                    O2::Rem => self.b.ins().srem(a, d),
+                    _ => {
+                        // Floor modulo: add the divisor when the signs
+                        // of a non-zero remainder and the divisor differ.
+                        let m = self.b.ins().srem(a, d);
+                        let x1 = self.b.ins().bxor(m, d);
+                        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x1, 0);
+                        let nzm = self.b.ins().icmp_imm_s(IntCC::NotEqual, m, 0);
+                        let adj = self.b.ins().band(neg, nzm);
+                        let md = self.b.ins().iadd(m, d);
+                        self.b.ins().select(adj, md, m)
+                    }
+                };
+                let t = self.b.ins().ishl_imm_s(r, 2);
+                let back = self.b.ins().sshr_imm_s(t, 2);
+                let fits = self.b.ins().icmp(IntCC::Equal, back, r);
+                self.guard(fits, slow);
+                self.b.ins().bor_imm_s(t, 1)
+            }
             O2::Mul | O2::Div => {
                 let merge = self.b.create_block();
                 self.b.append_block_param(merge, I64);
@@ -978,6 +1008,9 @@ impl<'a> Gen<'a> {
                     | O2::Eq
                     | O2::Mul
                     | O2::Div
+                    | O2::Quo
+                    | O2::Rem
+                    | O2::Mod
                     | O2::VectorRef
                     | O2::Cons
             ),
