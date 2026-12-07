@@ -135,7 +135,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         .unwrap_or(0);
     static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let exp = *EXP.get_or_init(|| fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325));
-    let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "2".into());
+    let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
     let mut h = exp;
     h = fnv(level.as_bytes(), h);
     h = fnv(env.as_bytes(), h);

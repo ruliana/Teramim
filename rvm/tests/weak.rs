@@ -64,8 +64,11 @@ fn weak_tables_and_guardians() {
 (set! keep #f)
 (gc)
 (write (list (count t) (count v) (count d))) (newline)
+;; Keeps `a` live past the last (gc): user programs compile as declarative
+;; modules, so an unreferenced top-level binding may die early.
+(write (car a)) (newline)
 "#;
-    let expect = "(4 1 1)\n(yes (kept) symval (kept))\nreached-through-a\n((1 2) #f)\nwrong-type-arg\n(3 0 0)\n";
+    let expect = "(4 1 1)\n(yes (kept) symval (kept))\nreached-through-a\n((1 2) #f)\nwrong-type-arg\n(3 0 0)\na\n";
     run_all(src, expect);
 }
 
