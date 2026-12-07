@@ -368,7 +368,7 @@ pub unsafe extern "C" fn recv(t: *mut Thread, fp: usize, func: u32, f: u32, rest
     }
     let base = fp + f as usize;
     let mut l = NIL;
-    if rest != NO_REST {
+    if rest < DROP_REST {
         for i in (n..nret).rev() {
             l = o::cons(t.val(base + i), l);
         }
@@ -377,7 +377,7 @@ pub unsafe extern "C" fn recv(t: *mut Thread, fp: usize, func: u32, f: u32, rest
         let v = t.word(base + i);
         t.set_word(fp + d as usize, v);
     }
-    if rest != NO_REST {
+    if rest < DROP_REST {
         t.set_word(fp + rest as usize, l.0);
     }
     0

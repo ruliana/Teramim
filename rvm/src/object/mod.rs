@@ -1030,6 +1030,17 @@ pub fn root(v: Value) -> &'static Root {
     r
 }
 
+/// Release a root made by `root` (by a running thread: a collection is
+/// not scanning the list).
+pub fn unroot(r: &'static Root) {
+    let mut g = ROOTS.lock().unwrap();
+    if let Some(i) = g.iter().position(|x| std::ptr::eq(*x, r)) {
+        g.swap_remove(i);
+        drop(g);
+        unsafe { drop(Box::from_raw(r as *const Root as *mut Root)) };
+    }
+}
+
 /// Visit every registered root (the world is stopped).
 pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
     for r in ROOTS.lock().unwrap().iter() {

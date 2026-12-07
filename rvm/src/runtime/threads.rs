@@ -83,7 +83,7 @@ fn thread_main(s: Start) {
     crate::heap::leave_native();
     t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
     let f = thunk.get();
-    thunk.set(FALSE);
+    o::unroot(thunk);
     if let Err(e) = crate::interp::call_closure(&mut t, f, &[]) {
         t.ctx.flush();
         eprintln!("In thread {}: {}", o::get(me, 1).fix_val(), e.message());

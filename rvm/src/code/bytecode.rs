@@ -24,6 +24,9 @@ use crate::object::Value;
 pub type S = u16;
 pub const NO_ALT: u32 = u32::MAX;
 pub const NO_REST: S = S::MAX;
+/// `Recv` rest marker: extra values are allowed and dropped (Guile's
+/// single-value receive binds a rest list that nothing reads).
+pub const DROP_REST: S = S::MAX - 1;
 
 /// Return-address flag: the caller is native code waiting on the Rust stack.
 pub const RA_NATIVE: u64 = 1 << 31;
