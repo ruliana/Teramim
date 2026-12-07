@@ -6,7 +6,8 @@
 //! closures, itself), primitives, and procedures fetched from top-level
 //! bindings. The whole-program top-level immutability pass runs alongside:
 //! a binding is immutable when no `set!` targets it and it is defined at
-//! most once, over every unit loaded so far (valid until M6 brings `eval`).
+//! most once, over every unit loaded so far. Since M6, `eval`'d
+//! definitions and assignments are recorded too (`note_mutations`).
 //!
 //! A function's full summary is the union over its call graph, computed on
 //! demand (`code::effects`): callees through immutable top-level bindings
@@ -14,7 +15,7 @@
 //!
 //! Not tracked (documented gaps): divergence (by design); mutation through
 //! the reflective module API (`variable-set!`, `module-define!` called on
-//! a variable obtained at run time).
+//! a variable obtained at run time) outside `eval`.
 
 use crate::ir::cps::*;
 use crate::ir::sexp::Sexp;
@@ -200,13 +201,35 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
         s.callees.dedup();
         out.insert(me, s);
     }
-    let mut g = FACTS.lock().unwrap();
-    let f = g.get_or_insert_with(|| TopFacts { assigned: HashSet::default(), defines: HashMap::default() });
-    f.assigned.extend(assigned);
-    for d in defined {
-        *f.defines.entry(d).or_insert(0) += 1;
-    }
+    note_mutations(assigned, defined);
     out
+}
+
+/// Record top-level assignments and definitions (from a compiled unit, or
+/// from `eval` and the module API at run time, M6). When a binding that
+/// was immutable stops being so, every memoized summary that may depend
+/// on it is dropped (10.6: a redefinition invalidates the facts of its
+/// dependents). Summaries are asked for at run time (auto-parallelism),
+/// never compiled into code, so nothing needs recompiling.
+pub fn note_mutations(assigned: Vec<String>, defined: Vec<String>) {
+    let mut changed = false;
+    {
+        let mut g = FACTS.lock().unwrap();
+        let f = g.get_or_insert_with(|| TopFacts { assigned: HashSet::default(), defines: HashMap::default() });
+        for a in assigned {
+            let was = !f.assigned.contains(&a) && f.defines.get(&a).copied().unwrap_or(0) <= 1;
+            changed |= was;
+            f.assigned.insert(a);
+        }
+        for d in defined {
+            let n = f.defines.entry(d).or_insert(0);
+            *n += 1;
+            changed |= *n == 2;
+        }
+    }
+    if changed {
+        crate::code::invalidate_effects();
+    }
 }
 
 /// `(box . 1)`: the value field of a variable.

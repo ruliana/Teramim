@@ -251,6 +251,30 @@ pub fn hash_equal(v: Value) -> (u64, bool) {
                 h
             }
             _ if crate::runtime::foreign::is_pointer(v) => mix(crate::runtime::foreign::address(v)),
+            // Hashes must agree with `equal?`, which compares these by
+            // content: structs by vtable and fields, syntax objects by
+            // expression, wrap and module.
+            T_STRUCT => {
+                let (vt, a) = hash_eq(get(v, 0));
+                *addr |= a;
+                let n = len_of(v);
+                let mut h = mix(vt ^ n as u64);
+                for i in 1..n.min(5) {
+                    let x = get(v, i);
+                    if x != v {
+                        h = mix(h ^ go(x, depth - 1, addr));
+                    }
+                }
+                h
+            }
+            t if crate::runtime::system::is_syntax(v) => {
+                let mut h = mix(t as u64);
+                for i in 0..3 {
+                    h = mix(h ^ go(get(v, i), depth - 1, addr));
+                }
+                h
+            }
+            t if crate::object::desc(t).is_some_and(|d| d.equal.is_some()) => mix(t as u64),
             _ => {
                 let (h, a) = hash_eqv(v);
                 *addr |= a;

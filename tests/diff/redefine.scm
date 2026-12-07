@@ -1,0 +1,20 @@
+;;; Redefinition through eval invalidates purity facts (docs/architecture.md
+;;; 10.6, M6).  rvm-only: %pure? is rvm's auto-parallelism query.  A
+;;; callee through a top-level binding counts once the call site resolved it.
+(use-modules (system base compile))
+(define (show x) (write x) (newline))
+(define m (make-fresh-user-module))
+(compile '(define (h x) (* x x)) #:env m)
+(compile '(define (ff x) (+ 1 (h x))) #:env m)
+(define ff (module-ref m 'ff))
+(show (ff 3))
+(show (%pure? ff))
+(eval '(define (h x) (display "!") x) m)
+(show (ff 3))
+(show (%pure? ff))
+(compile '(define (k x) (- x)) #:env m)
+(compile '(define (g x) (k x)) #:env m)
+(show ((module-ref m 'g) 2))
+(show (%pure? (module-ref m 'g)))
+(eval '(set! k (lambda (x) x)) m)
+(show (%pure? (module-ref m 'g)))
