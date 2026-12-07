@@ -1103,6 +1103,11 @@ impl<'a> Gen<'a> {
                 self.st(d, c);
                 fallthrough!();
             }
+            I::Code(d, v) => {
+                let c = self.iconst(I64, v as i64);
+                self.st(d, c);
+                fallthrough!();
+            }
             I::Jmp(tg) => {
                 self.b.ins().jump(self.blocks[tg as usize], &[]);
             }

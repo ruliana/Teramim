@@ -673,7 +673,9 @@ impl<'a> FnC<'a> {
                             .iter()
                             .position(|x| x == v)
                             .ok_or("keyword variable not in clause body")?;
-                        keys.push((object::keyword(object::intern(k)), (1 + i) as S));
+                        let kv = object::keyword(object::intern(k));
+                        crate::code::cache::note(kv, || crate::code::cache::Recipe::Lit(Sexp::Keyword(k.as_str().into())));
+                        keys.push((kv, (1 + i) as S));
                     }
                     self.kwargs.push(KwSpec {
                         keys: keys.into(),
@@ -801,6 +803,7 @@ impl<'a> FnC<'a> {
             Term::Throw { op, param, args } => {
                 let args = self.ss(args)?;
                 let key = object::intern(op);
+                crate::code::cache::note(key, || crate::code::cache::Recipe::Lit(Sexp::Sym(op.as_str().into())));
                 let p = param.to_literal();
                 if p.is_heap() {
                     self.consts.push(p);
@@ -1007,7 +1010,11 @@ impl<'a> FnC<'a> {
         *self
             .const_funs
             .entry(l)
-            .or_insert_with(|| object::immortal_closure(id))
+            .or_insert_with(|| {
+                let v = object::immortal_closure(id);
+                crate::code::cache::note(v, || crate::code::cache::Recipe::Closure(id));
+                v
+            })
     }
 
     /// Emit an expression whose result (if any) goes to `d`.
@@ -1049,7 +1056,7 @@ impl<'a> FnC<'a> {
             }
             Exp::Code(l) => {
                 let id = self.fid[l];
-                self.emit(I::Raw(d, id as u64));
+                self.emit(I::Code(d, id));
             }
             Exp::Primcall { name, param, args } => {
                 return self.emit_primcall(name, param, args, d);

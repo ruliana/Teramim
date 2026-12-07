@@ -3,6 +3,7 @@
 //! and tier-up counter (J3).
 
 pub mod bytecode;
+pub mod cache;
 
 use crate::ir::cps::{Label, Program};
 use crate::object::Value;

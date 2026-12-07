@@ -279,6 +279,9 @@ pub enum I {
     Mov(S, S),
     Const(S, Value),
     Raw(S, u64),
+    /// A function id as a raw word (`Exp::Code`): like `Raw`, but marked
+    /// so the compiled-code cache can relocate it.
+    Code(S, u32),
     Jmp(u32),
     /// Loop back-edge: safepoint poll, tier-up counter, then jump.
     Loop(u32),

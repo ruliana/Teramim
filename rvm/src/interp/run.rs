@@ -17,6 +17,30 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// Compile a program and return its entry thunk as a closure.
 pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
+    load_program_into(prog, opts, None)
+}
+
+/// `load_program`, also adding the compiled unit to a code-cache writer.
+pub fn load_program_into(
+    prog: Program,
+    opts: Options,
+    mut cache: Option<&mut code::cache::Writer>,
+) -> Result<Value, String> {
+    if cache.is_some() {
+        code::cache::start_recording();
+    }
+    let r = load_program_inner(prog, opts, &mut cache);
+    if cache.is_some() {
+        code::cache::stop_recording();
+    }
+    r
+}
+
+fn load_program_inner(
+    prog: Program,
+    opts: Options,
+    cache: &mut Option<&mut code::cache::Writer>,
+) -> Result<Value, String> {
     let mut prog = prog;
     let t0 = std::time::Instant::now();
     let eff = crate::passes::effects::analyze(&prog);
@@ -49,6 +73,12 @@ pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
             };
         } else {
             f.eff.local = crate::passes::effects::UNKNOWN;
+        }
+    }
+    if let Some(w) = cache.as_mut() {
+        let rec = code::cache::stop_recording();
+        if !w.unit(&funcs, entry, &rec) {
+            w.ok = false;
         }
     }
     for f in funcs {
@@ -458,6 +488,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     I::Mov(d, s) => setraw!(d, raw!(s)),
                     I::Const(d, v) => set!(d, v),
                     I::Raw(d, v) => setraw!(d, v),
+                    I::Code(d, v) => setraw!(d, v as u64),
                     I::Jmp(tg) => pc = tg as usize,
                     I::Loop(tg) => {
                         let loop_pc = pc - 1;
