@@ -1,0 +1,19 @@
+hello
+(1 2 3)
+1999000
+1999000
+102300
+3000
+((a from-a) (b from-b))
+(got put)
+((0 1 2 3 4) #f again)
+timeout
+#t
+(4 3 2 1 0)
+((spawner inner) top)
+(caught oops 1)
+(init-failed 7)
+4950
+3001
+42
+7888

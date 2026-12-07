@@ -18,7 +18,8 @@ pub const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
 /// Guile's default load path for the pinned release.
 pub fn default_load_path() -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
+    // Modules of ours that replace Guile's (ice-9 futures: section 10.5).
+    let mut v: Vec<String> = vec![format!("{}/runtime/modules", HOME)];
     if let Ok(p) = std::env::var("GUILE_LOAD_PATH") {
         v.extend(p.split(':').filter(|s| !s.is_empty()).map(String::from));
     }

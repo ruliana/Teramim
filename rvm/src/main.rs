@@ -34,6 +34,8 @@ pub fn init_heap() {
         scan_thread: interp::roots::scan_thread,
         scan_globals: interp::roots::scan_globals,
         process_weak: object::weak::process,
+        scan_task: interp::roots::scan_thread,
+        scan_tasks: runtime::tasks::scan_queues,
     });
     object::register_kernel_types();
     object::hashtab::register_type();
@@ -62,6 +64,8 @@ pub fn init_runtime() {
     runtime::ports::register(&mut b);
     runtime::system::register(&mut b);
     runtime::threads::register(&mut b);
+    runtime::tasks::register(&mut b);
+    interp::fiber::register(&mut b);
     runtime::random::register(&mut b);
     runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);
@@ -149,7 +153,10 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, argv: Vec<String>) -> i32 {
     interp::load::start_prefetch();
-    let mut t = interp::thread::Thread::new();
+    jit::warm();
+    // Leaked: other threads (workers, the collector) may look at this
+    // thread's stack until the process exits.
+    let mut t: &'static mut interp::thread::Thread = Box::leak(interp::thread::Thread::new());
     t.activate();
     init_runtime();
     if std::env::var_os("RVM_TIME").is_some() {
@@ -240,6 +247,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     if std::env::var("RVM_GC_STATS").is_ok() {
         eprintln!("gc: {} collections", heap::collections());
         eprintln!("jit: {} functions compiled", jit::compiled());
+        eprintln!("[tasks] {}", runtime::tasks::stats());
     }
     0
 }

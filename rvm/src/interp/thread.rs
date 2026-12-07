@@ -82,6 +82,65 @@ pub struct Thread {
     pub native_nargs: usize,
     /// Random scheduler state (`RVM_SCHED_SEED`).
     pub rng: u64,
+    /// Tasks (section 10.5; `runtime::tasks`). Latent forks made by this
+    /// thread, oldest first (future objects; roots).
+    pub latent: Vec<u64>,
+    /// `latent[latent_base..]` are the forks of the task now running
+    /// (below: those of tasks suspended under a stolen fork);
+    /// `latent[latent_head..]` are the ones not promoted yet.
+    pub latent_base: usize,
+    pub latent_head: usize,
+    /// `latent.len() - latent_head`, for the heartbeat thread.
+    pub latent_n: AtomicU32,
+    /// Size of the unpromoted part after its last clean-up.
+    pub latent_floor: usize,
+    /// A heartbeat arrived: promote a fork at the next poll.
+    pub beat: AtomicU32,
+    /// This thread's queue of promoted forks (a `tasks::Queue`), or 0.
+    pub queue: usize,
+    /// Tasks suspended under the stolen fork this thread is running.
+    pub tasks: Vec<TaskSave>,
+    pub steal_rng: u64,
+    /// Every poll takes the slow path (heartbeat interval 0).
+    pub sticky_poll: bool,
+    /// The fiber this thread is running (a fiber object), or 0
+    /// (`interp::fiber`, section 10.7).
+    pub fiber: u64,
+    /// The value a fiber passed to `%fiber-suspend`, on its way to the
+    /// resumer.
+    pub fiber_val: u64,
+    /// What `%fiber-resume` set aside, innermost last: the resumer's
+    /// stack and dynamic state.
+    pub fiber_saves: Vec<FiberSave>,
+}
+
+/// A resumer's context while the fiber it resumed runs.
+pub struct FiberSave {
+    pub stack: *mut u64,
+    pub stack_words: usize,
+    pub limit: usize,
+    pub limit_ptr: usize,
+    pub dynstack: Vec<Entry>,
+    pub fluids: Vec<u64>,
+    pub next_id: u64,
+    /// Frame pointer of the `%fiber-resume` call: its callers are below.
+    pub nfp: usize,
+    /// The fiber the resumer was itself running, or 0.
+    pub fiber: u64,
+    /// `tasks.len()` at the resume: a fiber cannot suspend inside a
+    /// stolen fork it started since.
+    pub tasks_len: usize,
+}
+
+/// What a thread keeps of the task it suspended to run a stolen fork: its
+/// heap (opaque, from `heap::task_begin`) and its dynamic state (roots).
+pub struct TaskSave {
+    pub heap: [usize; 2],
+    pub fluids: Vec<u64>,
+    pub latent_base: usize,
+    pub latent_head: usize,
+    /// The stolen fork this entry runs (0: a fork run by its joiner).
+    pub fut: u64,
 }
 
 /// `Thread::func` while a blocking primitive runs: the top frame is the
@@ -153,6 +212,8 @@ pub const STACK_MARGIN: usize = 1 << 16;
 
 pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
+/// The running fiber suspends: every activation on its stack returns.
+pub const UNWIND_SUSPEND: u8 = 3;
 
 /// VM stack size in words: `RVM_STACK_WORDS` or the default. A small
 /// stack makes property P1 (tail calls run in constant space) observable.
@@ -221,10 +282,24 @@ impl Thread {
             can_native: false,
             native_nargs: 0,
             rng: 0,
+            latent: Vec::new(),
+            latent_base: 0,
+            latent_head: 0,
+            latent_n: AtomicU32::new(0),
+            latent_floor: 0,
+            beat: AtomicU32::new(0),
+            queue: 0,
+            tasks: Vec::new(),
+            steal_rng: 0x9E37_79B9_7F4A_7C15,
+            sticky_poll: false,
+            fiber: 0,
+            fiber_val: 0,
+            fiber_saves: Vec::new(),
         });
+        t.steal_rng ^= &*t as *const Thread as u64;
         t.limit = words - STACK_MARGIN.min(words / 4);
         t.limit_ptr = t.stack as usize + t.limit * 8;
-        if super::safepoint::stress().is_some() {
+        if super::safepoint::stress().is_some() || super::safepoint::local_stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(seed) = super::safepoint::sched_seed() {

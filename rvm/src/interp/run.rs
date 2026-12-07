@@ -120,6 +120,9 @@ pub enum Start {
     Dispatch,
     /// Enter this function at pc 0 (a known call: slot 0 may not hold it).
     Func(u32),
+    /// Return the `t.nret` values at `t.fp` to the frame below (a fiber
+    /// resumes where it suspended).
+    Resume,
 }
 
 #[inline(always)]
@@ -144,6 +147,18 @@ pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> 
     };
     if std::env::var_os("RVM_TRACE_ERRORS").is_some() {
         eprintln!("[raise] {} (in {:?}, pc {})", e.message(), code::get(func).name, pc & 0xffffffff);
+        if std::env::var("RVM_TRACE_ERRORS").as_deref() == Ok("2") && e.message().contains("overflow") {
+            let mut f = fp;
+            let mut names = vec![];
+            for _ in 0..80 {
+                let d = t.word(f - 2) as usize;
+                let r = t.word(f - 1);
+                if d == 0 || d > f { break; }
+                names.push(format!("{:?}", code::get(ra_func(r)).name));
+                f -= d;
+            }
+            eprintln!("[frames] {}", names.join(" < "));
+        }
     }
     let proc_ = match globals().lookup(name) {
         Some(r) if o::is_procedure(r) => r,
@@ -224,10 +239,11 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
     nfp = fp;
     let mut tail = true;
     // The initial procedure is dispatched like a tail call into fp0.
-    let mut pending_dispatch = true;
+    let mut resume = matches!(start, Start::Resume);
+    let mut pending_dispatch = !resume;
     // A known callee (CallK-like) for the next dispatch, or u32::MAX.
     let mut pending_known: u32 = match start {
-        Start::Dispatch => u32::MAX,
+        Start::Dispatch | Start::Resume => u32::MAX,
         Start::Func(f) => f,
     };
     loop {
@@ -267,7 +283,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             // by `t.unwind_*`.
             macro_rules! unwind {
                 () => {{
-                    if t.unwind_base + 2 < fp0 {
+                    if t.unwind_kind == UNWIND_SUSPEND || t.unwind_base + 2 < fp0 {
                         return Ok(Exit::Unwind);
                     }
                     fp = t.fp;
@@ -320,6 +336,13 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             // --- call dispatch -------------------------------------------
             // Dispatch the procedure at stack[nfp] with `nargs` arguments.
             // `tail`: the callee frame replaces the frame at `fp`.
+            if resume {
+                resume = false;
+                fp = t.fp;
+                nret = t.nret;
+                ret_from!();
+                continue 'run;
+            }
             if pending_dispatch {
                 pending_dispatch = false;
                 loop {

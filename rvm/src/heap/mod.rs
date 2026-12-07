@@ -11,8 +11,10 @@
 //! handles: no collection can run while a primitive executes.
 
 pub mod handshake;
-#[cfg(not(feature = "gc-leak"))]
+#[cfg(not(any(feature = "gc-leak", feature = "heap-tree")))]
 pub mod mmtk;
+#[cfg(feature = "heap-tree")]
+pub mod tree;
 #[cfg(feature = "gc-leak")]
 mod leak;
 
@@ -32,6 +34,8 @@ pub struct Mutator {
     pub backend: *mut u8,
     /// Bytes allocated by this thread (statistics).
     pub allocated: u64,
+    /// Heap tree: the base heap of the task this thread is running.
+    pub base: *mut u8,
 }
 
 impl Mutator {
@@ -41,6 +45,7 @@ impl Mutator {
             local: [0, 0],
             backend: std::ptr::null_mut(),
             allocated: 0,
+            base: std::ptr::null_mut(),
         }
     }
 }
@@ -105,23 +110,59 @@ pub fn task() -> Task {
     Task(current())
 }
 
-/// Start a child task of the current one (a promoted fork). MMTk: the
-/// child allocates in the same heap.
-#[inline(always)]
-pub fn fork() -> Task {
-    task()
+/// Task heaps (section 10.2). The scheduler calls these around a promoted
+/// fork; the heap tree gives the fork its own heap, MMTk has one heap for
+/// everyone and does nothing.
+///
+/// `task_promote(f)`: fork object `f` of the calling task becomes
+/// stealable. `task_unpromote(f)`: the calling task runs it itself after
+/// all. `task_begin(f)` / `task_end(saved)`: bracket the run of a stolen
+/// fork on the calling thread. `task_collapse()`: after a join.
+#[cfg(feature = "heap-tree")]
+pub use tree::{
+    detach_next_thread, detach_pending, fiber_shared, is_published, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
+    task_unpromote,
+};
+
+#[cfg(not(feature = "heap-tree"))]
+mod no_tasks {
+    use crate::object::Value;
+    #[inline(always)]
+    pub fn task_promote(_f: Value) {}
+    #[inline(always)]
+    pub fn task_unpromote(_f: Value) {}
+    #[inline(always)]
+    pub fn task_begin(_f: Value) -> [usize; 2] {
+        [0, 0]
+    }
+    #[inline(always)]
+    pub fn task_end(_saved: [usize; 2]) {}
+    /// The next thread registered is a scheduler worker.
+    #[inline(always)]
+    pub fn detach_next_thread() {}
+    #[inline(always)]
+    pub fn detach_pending() -> bool {
+        false
+    }
+    #[inline(always)]
+    pub fn fiber_shared(_f: Value) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub fn task_collapse() {}
+    /// Publish `x` to other tasks (the write-barrier slow path of the
+    /// heap tree: pin on publish, 10.3).
+    #[inline(always)]
+    pub fn publish(_x: Value) {}
+    #[inline(always)]
+    pub fn request_local_collection() {}
+    #[inline(always)]
+    pub fn is_published(_v: Value) -> bool {
+        false
+    }
 }
-
-/// The child task has finished: merge its heap into the parent's. MMTk:
-/// nothing to merge.
-#[inline(always)]
-pub fn join(_child: Task) {}
-
-/// Write-barrier slow-path hook: `x` was stored into `obj`. With per-task
-/// heaps a store of a more local object into a more global one publishes
-/// (copies) it; MMTk has one heap, so there is nothing to do.
-#[inline(always)]
-pub fn publish(_obj: Value, _x: Value) {}
+#[cfg(not(feature = "heap-tree"))]
+pub use no_tasks::*;
 
 /// Allocate in the non-moving, never-collected space (outside the
 /// collector's spaces: literals, symbols, top-level variables, code
@@ -192,7 +233,7 @@ pub fn leave_native() {
 
 /// Whether collections may move objects (generational plans).
 pub fn moving() -> bool {
-    unsafe { *(barrier_flag() as *const bool) }
+    !cfg!(feature = "heap-tree") && unsafe { *(barrier_flag() as *const bool) }
 }
 
 /// Force a full collection at the next safepoint (`(gc)`).
@@ -223,8 +264,10 @@ pub fn gc_stats() -> String {
     format!("{} collections", backend::collections())
 }
 
-#[cfg(not(feature = "gc-leak"))]
+#[cfg(not(any(feature = "gc-leak", feature = "heap-tree")))]
 use mmtk as backend;
+#[cfg(feature = "heap-tree")]
+use tree as backend;
 #[cfg(feature = "gc-leak")]
 use leak as backend;
 
@@ -240,6 +283,12 @@ pub struct VmHooks {
     /// it kept something new alive (the collector then closes over it and
     /// calls again); when it returns false it has cleared what died.
     pub process_weak: fn(&mut dyn WeakTracer) -> bool,
+    /// Visit the root slots of the task running on a thread stopped at a
+    /// poll: the part of the thread's state above the task's base (a
+    /// local collection of the heap tree).
+    pub scan_task: fn(*mut u8, &mut dyn FnMut(*mut u64)),
+    /// Visit the scheduler's own roots (promoted forks waiting in deques).
+    pub scan_tasks: fn(&mut dyn FnMut(*mut u64)),
 }
 
 /// What weak processing may ask of the collector.
@@ -249,6 +298,11 @@ pub trait WeakTracer {
     fn is_live(&self, v: Value) -> bool;
     /// Keep `v` alive; returns its address after the collection.
     fn trace(&mut self, v: Value) -> Value;
+    /// Whether this collection may process weak object `v` (a local
+    /// collection handles only its own heap's).
+    fn owns(&self, _v: Value) -> bool {
+        true
+    }
 }
 
 static HOOKS: std::sync::OnceLock<VmHooks> = std::sync::OnceLock::new();

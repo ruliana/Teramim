@@ -1,0 +1,1418 @@
+//! The heap tree (docs/architecture.md section 10; `--features heap-tree`):
+//! our own collector, one heap per task, after MPL.
+//!
+//! Memory. One reserved address range, cut into 4 MiB chunks of 32 KiB
+//! blocks of 256-byte lines (Immix's layout). The first three blocks of a
+//! chunk hold its metadata: a mark bit per word, a mark byte per line and
+//! a record per block (owner heap, kind). Objects larger than half a
+//! block get a run of whole blocks, or of whole chunks.
+//!
+//! Heaps. A heap (`HeapRec`) is a list of blocks. Heaps form a tree that
+//! mirrors the task tree: a promoted fork gets a child heap, a finished
+//! task's heap is merged into its parent (block lists are appended, no
+//! object moves; `uf` is a union-find link from the merged record to the
+//! parent, so a block finds its heap without being rewritten).
+//!
+//! Collection is mark-region and never moves an object.
+//! - Sequential mode (one task in the process): every collection is a
+//!   global one, there is no write barrier (`PAR` is off).
+//! - Parallel mode: a task collects its own leaf heap at a poll without
+//!   stopping anyone (`local_collect`); roots are its stack and the
+//!   heap's pinned objects. A global collection (all mutators stopped)
+//!   reclaims internal heaps and dead pinned objects.
+//!
+//! The invariant (disentanglement): a task holds pointers only into its
+//! own heap, its ancestors' heaps and pinned objects. The write barrier
+//! keeps it: a store that makes an object reachable from a shallower heap
+//! or from a pinned object pins everything reachable from it (pin on
+//! publish, 10.3). Pinned objects are roots of local collections.
+//!
+//! Safepoints are `spec/Safepoint.tla` as for MMTk; the tree itself is
+//! `spec/HeapTree.tla`.
+
+use super::Mutator as VmMutator;
+use super::handshake::Handshake;
+use crate::object::{self, Scan, Value};
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Mutex, OnceLock};
+
+// ---------------------------------------------------------------- layout
+
+const BASE: usize = 0x10_0000_0000;
+const SIZE: usize = 1 << 38;
+const CHUNK: usize = 1 << 22;
+const BLOCK: usize = 1 << 15;
+const LINE: usize = 256;
+const BLOCKS: usize = CHUNK / BLOCK;
+const LINES: usize = BLOCK / LINE;
+const META_BLOCKS: usize = 3;
+const MARK_BYTES_PER_BLOCK: usize = BLOCK / 64;
+const LINE_OFF: usize = CHUNK / 64;
+const BMETA_OFF: usize = LINE_OFF + CHUNK / LINE;
+/// Objects above this size get their own blocks.
+const LOS_MIN: usize = BLOCK / 2;
+/// Payload capacity of the first chunk of a run.
+const CHUNK_PAYLOAD: usize = CHUNK - META_BLOCKS * BLOCK;
+
+const K_FREE: u8 = 0;
+const K_SMALL: u8 = 1;
+/// First block of a large object; `n` is its block count.
+const K_LARGE: u8 = 2;
+/// First block of a huge object (whole chunks); `n` is its chunk count.
+const K_HUGE: u8 = 3;
+
+#[repr(C)]
+struct BlockMeta {
+    owner: AtomicPtr<HeapRec>,
+    kind: AtomicU8,
+    /// Lines below this index are in use whatever their mark says (the
+    /// block was allocated into since its last sweep).
+    line: AtomicU8,
+    n: AtomicU32,
+}
+
+const _: () = assert!(std::mem::size_of::<BlockMeta>() <= 32);
+const _: () = assert!(BMETA_OFF + BLOCKS * 32 <= META_BLOCKS * BLOCK);
+
+#[inline(always)]
+fn in_region(a: usize) -> bool {
+    a.wrapping_sub(BASE) < SIZE
+}
+
+#[inline(always)]
+fn chunk_of(a: usize) -> usize {
+    a & !(CHUNK - 1)
+}
+
+#[inline(always)]
+fn block_of(a: usize) -> usize {
+    a & !(BLOCK - 1)
+}
+
+#[inline(always)]
+fn meta(a: usize) -> &'static BlockMeta {
+    let c = chunk_of(a);
+    let i = (a - c) / BLOCK;
+    unsafe { &*((c + BMETA_OFF + i * 32) as *const BlockMeta) }
+}
+
+#[inline(always)]
+fn mark_cell(a: usize) -> (&'static AtomicU64, u64) {
+    let c = chunk_of(a);
+    let i = (a - c) / 8;
+    (unsafe { &*((c + (i / 64) * 8) as *const AtomicU64) }, 1u64 << (i % 64))
+}
+
+#[inline(always)]
+fn is_marked(a: usize) -> bool {
+    let (c, m) = mark_cell(a);
+    c.load(Relaxed) & m != 0
+}
+
+/// Set the mark bit; true if this call set it.
+#[inline(always)]
+fn try_mark(a: usize) -> bool {
+    let (c, m) = mark_cell(a);
+    c.load(Relaxed) & m == 0 && c.fetch_or(m, Relaxed) & m == 0
+}
+
+#[inline(always)]
+fn line_marks(block: usize) -> &'static [AtomicU8; LINES] {
+    let c = chunk_of(block);
+    unsafe { &*((c + LINE_OFF + (block - c) / LINE) as *const [AtomicU8; LINES]) }
+}
+
+fn clear_block_marks(block: usize) {
+    let c = chunk_of(block);
+    unsafe {
+        std::ptr::write_bytes((c + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
+        std::ptr::write_bytes((c + LINE_OFF + (block - c) / LINE) as *mut u8, 0, LINES);
+    }
+}
+
+#[inline(always)]
+fn size_of(a: usize) -> usize {
+    8 * (1 + (unsafe { *(a as *const u64) } >> 32) as usize)
+}
+
+// ---------------------------------------------------------------- block pool
+
+/// Free blocks of the whole process. Chunk `i` is at `BASE + i * CHUNK`.
+struct Pool {
+    /// Per chunk: free-block bitmap, or `HUGE` for a chunk inside a huge
+    /// object.
+    chunks: Vec<u128>,
+    /// Chunks that may have a free block (stale entries are skipped).
+    avail: Vec<u32>,
+    free_blocks: usize,
+}
+
+const HUGE: u128 = 1;
+const ALL_FREE: u128 = !0u128 << META_BLOCKS;
+
+static POOL: Mutex<Pool> = Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0 });
+/// Blocks handed out and not returned.
+static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+
+impl Pool {
+    fn grow(&mut self, n: usize) -> usize {
+        let i = self.chunks.len();
+        assert!((i + n) * CHUNK <= SIZE, "out of memory: heap address range exhausted");
+        for _ in 0..n {
+            self.chunks.push(ALL_FREE);
+        }
+        self.free_blocks += n * (BLOCKS - META_BLOCKS);
+        i
+    }
+
+    fn take(&mut self, ci: usize, first: usize, n: usize) -> usize {
+        let mask = if n == 128 { !0u128 } else { ((1u128 << n) - 1) << first };
+        debug_assert!(self.chunks[ci] & mask == mask);
+        self.chunks[ci] &= !mask;
+        self.free_blocks -= n;
+        USED_BLOCKS.fetch_add(n, Relaxed);
+        BASE + ci * CHUNK + first * BLOCK
+    }
+
+    /// One block.
+    fn block(&mut self) -> usize {
+        while let Some(&ci) = self.avail.last() {
+            let f = self.chunks[ci as usize];
+            if f == HUGE || f == 0 {
+                self.avail.pop();
+                continue;
+            }
+            return self.take(ci as usize, f.trailing_zeros() as usize, 1);
+        }
+        let ci = self.grow(1);
+        self.avail.push(ci as u32);
+        self.take(ci, META_BLOCKS, 1)
+    }
+
+    /// `n` contiguous blocks within one chunk.
+    fn run(&mut self, n: usize) -> usize {
+        debug_assert!(n <= BLOCKS - META_BLOCKS);
+        let want = (1u128 << n) - 1;
+        for ci in 0..self.chunks.len() {
+            let f = self.chunks[ci];
+            if f == HUGE || (f.count_ones() as usize) < n {
+                continue;
+            }
+            // Positions where n consecutive bits are set.
+            let mut m = f;
+            for s in 1..n {
+                m &= f >> s;
+                if m == 0 {
+                    break;
+                }
+            }
+            if m != 0 {
+                let first = m.trailing_zeros() as usize;
+                debug_assert!(f >> first & want == want);
+                return self.take(ci, first, n);
+            }
+        }
+        let ci = self.grow(1);
+        self.avail.push(ci as u32);
+        self.take(ci, META_BLOCKS, n)
+    }
+
+    /// `n` contiguous, wholly free chunks; the first keeps its metadata.
+    fn huge(&mut self, n: usize) -> usize {
+        let mut start = None;
+        let mut run = 0;
+        for ci in 0..self.chunks.len() {
+            if self.chunks[ci] == ALL_FREE {
+                run += 1;
+                if run == n {
+                    start = Some(ci + 1 - n);
+                    break;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        let ci = match start {
+            Some(ci) => ci,
+            None => {
+                // Extend a free tail if there is one.
+                let tail = self.chunks.iter().rev().take_while(|&&f| f == ALL_FREE).count();
+                let have = tail.min(n);
+                let at = self.chunks.len() - have;
+                self.grow(n - have);
+                at
+            }
+        };
+        for k in ci..ci + n {
+            self.chunks[k] = HUGE;
+        }
+        self.free_blocks -= n * (BLOCKS - META_BLOCKS);
+        USED_BLOCKS.fetch_add(n * (BLOCKS - META_BLOCKS), Relaxed);
+        BASE + ci * CHUNK + META_BLOCKS * BLOCK
+    }
+
+    fn free(&mut self, block: usize, n: usize) {
+        let ci = (block - BASE) / CHUNK;
+        let first = (block - chunk_of(block)) / BLOCK;
+        for k in 0..n {
+            meta(block + k * BLOCK).kind.store(K_FREE, Relaxed);
+        }
+        self.chunks[ci] |= ((1u128 << n) - 1) << first;
+        self.free_blocks += n;
+        USED_BLOCKS.fetch_sub(n, Relaxed);
+        self.avail.push(ci as u32);
+    }
+
+    fn free_huge(&mut self, addr: usize, n: usize) {
+        let ci = (chunk_of(addr) - BASE) / CHUNK;
+        // The payload covered the later chunks' metadata areas: give the
+        // pages back so they read as zero again.
+        unsafe { libc::madvise((BASE + ci * CHUNK) as *mut libc::c_void, n * CHUNK, libc::MADV_DONTNEED) };
+        for k in ci..ci + n {
+            self.chunks[k] = ALL_FREE;
+            self.avail.push(k as u32);
+        }
+        self.free_blocks += n * (BLOCKS - META_BLOCKS);
+        USED_BLOCKS.fetch_sub(n * (BLOCKS - META_BLOCKS), Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- heaps
+
+/// Owner-only allocation state of a heap.
+#[derive(Clone, Copy)]
+struct Alloc {
+    /// The active hole (saved from the mutator's bump pointer while the
+    /// heap's task is not running).
+    bp: [usize; 2],
+    /// Block being filled hole by hole, and the next line to look at.
+    cur: usize,
+    line: usize,
+    /// Fresh block for objects of more than a line that fit no hole.
+    ov: [usize; 2],
+}
+
+const NO_ALLOC: Alloc = Alloc { bp: [0, 0], cur: 0, line: 0, ov: [0, 0] };
+
+#[derive(Default)]
+struct Inner {
+    /// Every block of the heap (first blocks of large objects included).
+    blocks: Vec<usize>,
+    /// Blocks with free lines that no hole search is in.
+    avail: Vec<usize>,
+    /// Pinned objects in this heap: roots of its local collections.
+    pinned: Vec<u64>,
+}
+
+pub struct HeapRec {
+    /// Merged into this heap (null: this record is a heap).
+    uf: AtomicPtr<HeapRec>,
+    parent: AtomicPtr<HeapRec>,
+    depth: AtomicU32,
+    /// Child heaps not yet merged, plus promoted forks whose heap has not
+    /// been created yet. Zero: a leaf, which its task may collect.
+    children: AtomicUsize,
+    inner: Mutex<Inner>,
+    alloc: UnsafeCell<Alloc>,
+    /// Bytes handed to the allocator since the last collection of this
+    /// heap, and the amount that triggers the next local one.
+    since_gc: AtomicUsize,
+    budget: AtomicUsize,
+}
+
+unsafe impl Sync for HeapRec {}
+unsafe impl Send for HeapRec {}
+
+/// Every heap record (merged ones until the next global collection).
+static HEAPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Heaps below a root (depth > 0) that are not merged yet. Nonzero is
+/// parallel mode.
+static TASK_HEAPS: AtomicUsize = AtomicUsize::new(0);
+/// Parallel mode: stores take the barrier (native code tests this byte).
+static PAR: AtomicBool = AtomicBool::new(false);
+
+const LOCAL_MIN: usize = 8 << 20;
+
+/// Depth of the base heap of a worker thread: below everything, so a
+/// store of one of its objects anywhere else publishes it (the barrier
+/// compares depths, which is only right along one chain of ancestors).
+const DETACHED: u32 = 1 << 30;
+
+fn new_heap(parent: *mut HeapRec) -> *mut HeapRec {
+    new_heap_at(parent, if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } })
+}
+
+fn new_heap_at(parent: *mut HeapRec, depth: u32) -> *mut HeapRec {
+    let h = Box::into_raw(Box::new(HeapRec {
+        uf: AtomicPtr::new(std::ptr::null_mut()),
+        parent: AtomicPtr::new(parent),
+        depth: AtomicU32::new(depth),
+        children: AtomicUsize::new(0),
+        inner: Mutex::new(Inner::default()),
+        alloc: UnsafeCell::new(NO_ALLOC),
+        since_gc: AtomicUsize::new(0),
+        budget: AtomicUsize::new(LOCAL_MIN),
+    }));
+    HEAPS.lock().unwrap().push(h as usize);
+    if !parent.is_null() {
+        TASK_HEAPS.fetch_add(1, SeqCst);
+        PAR.store(true, SeqCst);
+    }
+    h
+}
+
+/// The heap a record stands for.
+#[inline]
+fn find(mut h: *mut HeapRec) -> *mut HeapRec {
+    loop {
+        let up = unsafe { (*h).uf.load(Relaxed) };
+        if up.is_null() {
+            return h;
+        }
+        h = up;
+    }
+}
+
+/// Lock the heap `h` stands for (it cannot be merged while locked).
+fn lock_heap(h: *mut HeapRec) -> (&'static HeapRec, std::sync::MutexGuard<'static, Inner>) {
+    loop {
+        let r: &'static HeapRec = unsafe { &*find(h) };
+        let g = r.inner.lock().unwrap();
+        if r.uf.load(SeqCst).is_null() {
+            return (r, g);
+        }
+    }
+}
+
+/// Add `d` to the child count of the heap `h` stands for.
+fn add_children(h: *mut HeapRec, d: isize) {
+    let (r, _g) = lock_heap(h);
+    if d >= 0 { r.children.fetch_add(d as usize, SeqCst) } else { r.children.fetch_sub((-d) as usize, SeqCst) };
+}
+
+/// The heap that owns the object at `a` (in the region).
+#[inline]
+fn owner(a: usize) -> *mut HeapRec {
+    let m = meta(a);
+    let o = m.owner.load(Relaxed);
+    let r = find(o);
+    if r != o {
+        m.owner.store(r, Relaxed);
+    }
+    r
+}
+
+#[inline(always)]
+fn heap_of(m: &VmMutator) -> &'static HeapRec {
+    unsafe { &*(m.backend as *const HeapRec) }
+}
+
+fn alloc_of(h: &HeapRec) -> &mut Alloc {
+    unsafe { &mut *h.alloc.get() }
+}
+
+/// Lines `[0, line)` of `block` are in use: record it so a later hole
+/// search starts there.
+fn retire(inner: &mut Inner, block: usize, line: usize) {
+    if block != 0 && line < LINES {
+        meta(block).line.store(line as u8, Relaxed);
+        inner.avail.push(block);
+    }
+}
+
+/// Give up the heap's allocation areas (their free parts go back to the
+/// heap's list). The mutator's bump pointer must be saved in `a.bp`.
+fn retire_all(h: &HeapRec) {
+    let a = alloc_of(h);
+    let mut g = h.inner.lock().unwrap();
+    if a.cur != 0 {
+        // The active hole ends at a line boundary or the block's end.
+        let used = if a.bp[1] > a.bp[0] { (a.bp[0] - a.cur).div_ceil(LINE) } else { a.line };
+        // Free lines between the hole and `a.line` do not exist: the hole
+        // was the first one from the previous position.
+        retire(&mut g, a.cur, used.max(if a.bp[1] > a.bp[0] { 0 } else { a.line }));
+    }
+    if a.ov[1] > a.ov[0] {
+        let b = block_of(a.ov[0].min(a.ov[1] - 1));
+        retire(&mut g, b, (a.ov[0] - b).div_ceil(LINE));
+    }
+    *a = NO_ALLOC;
+}
+
+// ---------------------------------------------------------------- allocation
+
+fn poll_flag(tp: usize) -> &'static AtomicU32 {
+    unsafe { &*(tp as *const AtomicU32) }
+}
+
+/// The thread that owns mutator `m` (`heap::Mutator` is at offset 8 of
+/// `interp::thread::Thread`).
+fn thread_of(m: &VmMutator) -> usize {
+    m as *const VmMutator as usize - 8
+}
+
+fn vm_mutator(tp: usize) -> &'static mut VmMutator {
+    unsafe { &mut *((tp + 8) as *mut VmMutator) }
+}
+
+/// Bytes handed out since the last global collection, and the limit.
+static SINCE_GLOBAL: AtomicUsize = AtomicUsize::new(0);
+static GLOBAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
+const MIN_HEAP: usize = 32 << 20;
+
+/// Account `bytes` of fresh allocation area; ask for a collection at the
+/// next poll when a budget is spent (never collect here: section 4).
+fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
+    m.allocated += bytes as u64;
+    let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
+    let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
+    if g > GLOBAL_BUDGET.load(Relaxed) {
+        if !GLOBAL_REQ.swap(true, Relaxed) {
+            poll_flag(thread_of(m)).store(1, Relaxed);
+        }
+    } else if PAR.load(Relaxed) && l > h.budget.load(Relaxed) {
+        poll_flag(thread_of(m)).store(1, Relaxed);
+    }
+}
+
+fn fresh_block(h: &HeapRec) -> usize {
+    let b = POOL.lock().unwrap().block();
+    let m = meta(b);
+    m.owner.store(h as *const HeapRec as *mut HeapRec, Relaxed);
+    m.kind.store(K_SMALL, Relaxed);
+    m.line.store(0, Relaxed);
+    clear_block_marks(b);
+    h.inner.lock().unwrap().blocks.push(b);
+    b
+}
+
+pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
+    let h = heap_of(m);
+    if bytes > LOS_MIN {
+        return alloc_large(m, h, bytes);
+    }
+    let a = alloc_of(h);
+    // A medium object that does not fit the hole goes to a fresh block,
+    // so the hole is not wasted.
+    if bytes > LINE {
+        let bp = unsafe { &mut *m.bp };
+        if bp[0] + bytes <= bp[1] {
+            let p = bp[0];
+            bp[0] += bytes;
+            return p as *mut u64;
+        }
+        if a.ov[0] + bytes > a.ov[1] {
+            if a.ov[1] > a.ov[0] {
+                let b = block_of(a.ov[0]);
+                retire(&mut h.inner.lock().unwrap(), b, (a.ov[0] - b).div_ceil(LINE));
+            }
+            let b = fresh_block(h);
+            a.ov = [b, b + BLOCK];
+            account(m, h, BLOCK);
+        }
+        let p = a.ov[0];
+        a.ov[0] += bytes;
+        return p as *mut u64;
+    }
+    loop {
+        if a.cur != 0 {
+            // Next hole: a run of unmarked lines from `a.line`.
+            let lm = line_marks(a.cur);
+            let mut i = a.line;
+            while i < LINES && lm[i].load(Relaxed) != 0 {
+                i += 1;
+            }
+            if i < LINES {
+                let mut j = i + 1;
+                while j < LINES && lm[j].load(Relaxed) == 0 {
+                    j += 1;
+                }
+                a.line = j;
+                let start = a.cur + i * LINE;
+                m.local = [start + bytes, a.cur + j * LINE];
+                account(m, h, (j - i) * LINE);
+                return start as *mut u64;
+            }
+        }
+        let next = h.inner.lock().unwrap().avail.pop();
+        match next {
+            Some(b) => {
+                a.cur = b;
+                a.line = meta(b).line.load(Relaxed) as usize;
+            }
+            None => {
+                a.cur = fresh_block(h);
+                a.line = 0;
+            }
+        }
+    }
+}
+
+fn alloc_large(m: &mut VmMutator, h: &HeapRec, bytes: usize) -> *mut u64 {
+    let (a, kind, n, charged) = if bytes <= CHUNK_PAYLOAD {
+        let n = bytes.div_ceil(BLOCK);
+        (POOL.lock().unwrap().run(n), K_LARGE, n, n * BLOCK)
+    } else {
+        let n = (bytes + META_BLOCKS * BLOCK).div_ceil(CHUNK);
+        (POOL.lock().unwrap().huge(n), K_HUGE, n, n * CHUNK)
+    };
+    let bm = meta(a);
+    bm.owner.store(h as *const HeapRec as *mut HeapRec, Relaxed);
+    bm.kind.store(kind, Relaxed);
+    bm.n.store(n as u32, Relaxed);
+    clear_block_marks(a);
+    h.inner.lock().unwrap().blocks.push(a);
+    account(m, h, charged);
+    a as *mut u64
+}
+
+// ---------------------------------------------------------------- mutators
+
+static THREADS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static HS: OnceLock<Handshake> = OnceLock::new();
+
+fn hs() -> &'static Handshake {
+    HS.get_or_init(Handshake::new)
+}
+
+pub fn init() {
+    let p = unsafe {
+        libc::mmap(
+            BASE as *mut libc::c_void,
+            SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        )
+    };
+    assert!(p as usize == BASE, "cannot reserve the heap address range");
+}
+
+/// Use `h` as the allocation heap of `m` (whose current heap's state has
+/// been saved).
+fn install(m: &mut VmMutator, h: *mut HeapRec) {
+    m.backend = h as *mut u8;
+    m.local = alloc_of(unsafe { &*h }).bp;
+}
+
+/// Save the bump pointer of `m` into its heap's allocation state.
+fn save(m: &mut VmMutator) -> &'static HeapRec {
+    let h = heap_of(m);
+    alloc_of(h).bp = m.local;
+    m.local = [0, 0];
+    h
+}
+
+/// The current heap of `m` gets children: its task continues in a fresh
+/// child. (The task that runs in a heap is the only one that splits it.)
+fn split(m: &mut VmMutator) {
+    let h = save(m);
+    retire_all(h);
+    add_children(h as *const HeapRec as *mut HeapRec, 1);
+    let c = new_heap(h as *const HeapRec as *mut HeapRec);
+    install(m, c);
+}
+
+/// Merge finished heap `c` into its parent. The caller owns `c` and has
+/// saved and retired its allocation state.
+fn merge(c: &HeapRec) -> *mut HeapRec {
+    let pr = {
+        let mut ci = c.inner.lock().unwrap();
+        let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
+        pi.blocks.append(&mut ci.blocks);
+        pi.avail.append(&mut ci.avail);
+        pi.pinned.append(&mut ci.pinned);
+        pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
+        // Children of `c` that are still running become children of `p`
+        // (their depth stays one too deep, which keeps depths increasing
+        // along every chain: all the barrier needs).
+        pr.children.fetch_add(c.children.load(SeqCst), SeqCst);
+        pr.children.fetch_sub(1, SeqCst);
+        c.uf.store(pr as *const HeapRec as *mut HeapRec, SeqCst);
+        pr
+    };
+    let p = pr as *const HeapRec as *mut HeapRec;
+    if TASK_HEAPS.fetch_sub(1, SeqCst) == 1 {
+        // Back to one task: nothing is shared any more, pins start over
+        // (sequential-mode stores do not keep them closed).
+        PAR.store(false, SeqCst);
+        let mut g = pr.inner.lock().unwrap();
+        for &o in g.pinned.iter() {
+            unsafe { (*(o as *const AtomicU64)).fetch_and(!F_PINNED, Relaxed) };
+        }
+        g.pinned.clear();
+    }
+    p
+}
+
+/// While the current heap is its parent's only child, fold it into the
+/// parent: the task continues there.
+fn collapse(m: &mut VmMutator) {
+    loop {
+        let h = heap_of(m);
+        let p = h.parent.load(Relaxed);
+        if p.is_null() || h.children.load(SeqCst) != 0 {
+            return;
+        }
+        let p = find(p);
+        if unsafe { (*p).children.load(SeqCst) } != 1 {
+            return;
+        }
+        save(m);
+        retire_all(h);
+        let p = merge(h);
+        install(m, p);
+    }
+}
+
+/// Register thread `tls`. A new thread (`parked`) is made by its parent
+/// thread: its heap is a child of the parent's, which becomes internal.
+pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
+    m.bp = &mut m.local;
+    let parent = super::current();
+    let h = if parked && DETACH_NEXT.with(|d| d.replace(false)) {
+        new_heap_at(std::ptr::null_mut(), DETACHED)
+    } else if parked && !parent.is_null() {
+        let pm = unsafe { &mut *parent };
+        if heap_of(pm).children.load(SeqCst) == 0 {
+            split(pm);
+        }
+        let p = find(heap_of(pm).parent.load(Relaxed));
+        add_children(p, 1);
+        new_heap(p)
+    } else {
+        new_heap(std::ptr::null_mut())
+    };
+    m.backend = h as *mut u8;
+    m.base = h as *mut u8;
+    hs().register(parked, || {
+        init();
+        THREADS.lock().unwrap().push(tls as usize);
+    });
+}
+
+pub fn unbind_mutator(tls: *mut u8) {
+    let m = vm_mutator(tls as usize);
+    hs().unregister(|| {
+        THREADS.lock().unwrap().retain(|&t| t != tls as usize);
+        finish_task(m);
+        save(m);
+        m.backend = std::ptr::null_mut();
+    });
+}
+
+thread_local! {
+    static DETACH_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The next thread the calling thread registers is a worker: its base
+/// heap is a root of its own, not a child of the caller's heap.
+pub fn detach_next_thread() {
+    DETACH_NEXT.with(|d| d.set(true));
+}
+
+/// Whether the next thread this thread registers will be detached.
+pub fn detach_pending() -> bool {
+    DETACH_NEXT.with(|d| d.get())
+}
+
+/// The task whose base heap is `m.base` is over: merge its heaps, from
+/// the current one up to the base, into the base's parent. A base that
+/// has no parent (a thread's root heap) stays.
+fn finish_task(m: &mut VmMutator) {
+    let base = m.base as *mut HeapRec;
+    let stop = unsafe {
+        if (*base).uf.load(SeqCst).is_null() { find_or_null((*base).parent.load(Relaxed)) } else { find(base) }
+    };
+    loop {
+        let h = heap_of(m);
+        if std::ptr::eq(h, stop) || h.parent.load(Relaxed).is_null() {
+            return;
+        }
+        save(m);
+        retire_all(h);
+        let p = merge(h);
+        install(m, p);
+    }
+}
+
+fn find_or_null(h: *mut HeapRec) -> *mut HeapRec {
+    if h.is_null() { h } else { find(h) }
+}
+
+pub fn enter_native() {
+    hs().enter_native();
+}
+
+pub fn leave_native() {
+    hs().leave_native();
+}
+
+pub fn barrier_flag() -> usize {
+    &PAR as *const AtomicBool as usize
+}
+
+// ---------------------------------------------------------------- tasks
+
+/// A promoted fork `f` (an object of the promoting task): the heap that
+/// holds `f` will be the parent of the fork's heap, so it becomes
+/// internal now. Called by the task that made `f`.
+pub fn task_promote(f: Value) {
+    let m = unsafe { &mut *super::current() };
+    let fa = f.0 as usize;
+    let p = if in_region(fa) { owner(fa) } else { find_root(heap_of(m)) };
+    if std::ptr::eq(p, heap_of(m)) {
+        split(m);
+    }
+    add_children(p, 1);
+}
+
+fn find_root(h: &HeapRec) -> *mut HeapRec {
+    let mut h = h as *const HeapRec as *mut HeapRec;
+    loop {
+        let p = unsafe { (*h).parent.load(Relaxed) };
+        if p.is_null() {
+            return h;
+        }
+        h = find(p);
+    }
+}
+
+fn parent_for(m: &VmMutator, f: Value) -> *mut HeapRec {
+    let fa = f.0 as usize;
+    if in_region(fa) { owner(fa) } else { find_root(heap_of(m)) }
+}
+
+/// The promoting task runs `f` itself after all: release the reservation
+/// `task_promote` made.
+pub fn task_unpromote(f: Value) {
+    let m = unsafe { &mut *super::current() };
+    let p = parent_for(m, f);
+    add_children(p, -1);
+    collapse(m);
+}
+
+/// Start running promoted fork `f` on the calling thread: allocate in a
+/// new child of the heap that holds `f`. Returns the suspended task's
+/// heap and base, for `task_end`.
+pub fn task_begin(f: Value) -> [usize; 2] {
+    let m = unsafe { &mut *super::current() };
+    let p = parent_for(m, f);
+    let saved = [save(m) as *const HeapRec as usize, m.base as usize];
+    let h = new_heap(p);
+    install(m, h);
+    m.base = h as *mut u8;
+    saved
+}
+
+/// The task started by `task_begin` is done: merge its heap into its
+/// parent and resume the suspended task.
+pub fn task_end(saved: [usize; 2]) {
+    let m = unsafe { &mut *super::current() };
+    finish_task(m);
+    save(m);
+    install(m, saved[0] as *mut HeapRec);
+    m.base = saved[1] as *mut u8;
+}
+
+/// Fold the calling task's heap into its parent if it is the only child
+/// left (after a join).
+pub fn task_collapse() {
+    let m = super::current();
+    if !m.is_null() && PAR.load(Relaxed) {
+        collapse(unsafe { &mut *m });
+    }
+}
+
+// ---------------------------------------------------------------- barrier
+
+/// Pinned: reachable from outside its heap's subtree (10.3). Set once,
+/// cleared by a sequential-mode collection.
+pub const F_PINNED: u64 = 1 << 20;
+
+static PINS: AtomicU64 = AtomicU64::new(0);
+
+#[inline(always)]
+pub fn write_barrier(obj: Value, _i: usize, x: Value) {
+    if PAR.load(Relaxed) && x.is_heap() {
+        barrier_slow(obj, x);
+    }
+}
+
+#[inline(never)]
+fn barrier_slow(obj: Value, x: Value) {
+    let xa = x.0 as usize;
+    if !in_region(xa) {
+        return;
+    }
+    if object::header(x) & F_PINNED != 0 {
+        return;
+    }
+    if pin_all() {
+        return pin(x, 0);
+    }
+    let oa = obj.0 as usize;
+    let mut above = -1;
+    if in_region(oa) {
+        if object::header(obj) & F_PINNED == 0 {
+            if block_of(oa) == block_of(xa) {
+                return;
+            }
+            // Both are on the storing task's chain of heaps (anything
+            // else it can hold is pinned), where depth orders ancestors.
+            let (ho, hx) = (owner(oa), owner(xa));
+            let d = unsafe { (*ho).depth.load(Relaxed) };
+            if ho == hx {
+                return;
+            }
+            if d == DETACHED {
+                // A detached thread's base heap (a worker, a fiber
+                // scheduler) is on no other task's chain, and its objects
+                // were shared without pins in sequential mode: any task
+                // may hold `obj`.
+            } else {
+                if unsafe { (*hx).depth.load(Relaxed) } <= d {
+                    return;
+                }
+                above = d as i64;
+            }
+        }
+    }
+    // `obj` is immortal (a top-level variable), pinned, or in a shallower
+    // heap than `x`: other tasks can reach `x` from now on. Root-heap
+    // objects (depth 0) are never pinned (see `pin`, HeapTree.tla).
+    pin(x, above.max(0));
+}
+
+/// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
+fn pin_all() -> bool {
+    static P: OnceLock<bool> = OnceLock::new();
+    *P.get_or_init(|| std::env::var_os("RVM_PIN_ALL").is_some())
+}
+
+/// Publish `x` to every task (as a store into a pinned object would):
+/// nothing to do while no task heap exists.
+pub fn publish(x: Value) {
+    if PAR.load(Relaxed) {
+        pin(x, 0);
+    }
+}
+
+/// Whether a fiber object must publish what its stack holds when it
+/// suspends: task heaps exist, and the fiber is not private to the heap
+/// the calling thread allocates in (another task may resume it, and a
+/// local collection of this heap would not see its stack).
+pub fn fiber_shared(f: Value) -> bool {
+    if !PAR.load(Relaxed) {
+        return false;
+    }
+    let m = super::current();
+    object::header(f) & F_PINNED != 0
+        || m.is_null()
+        || !in_region(f.0 as usize)
+        || find(owner(f.0 as usize)) != heap_of(unsafe { &*m }) as *const HeapRec as *mut HeapRec
+}
+
+/// Whether other tasks may hold `v` (it is pinned).
+pub fn is_published(v: Value) -> bool {
+    v.is_heap() && object::header(v) & F_PINNED != 0
+}
+
+/// Publish `x`: pin it and everything in the heap reachable from it.
+/// Pin `x` and what it reaches in heaps deeper than depth `above` (-1:
+/// everything). `x` became reachable from an object at that depth (or,
+/// with -1, from one any task may hold). Objects at that depth or
+/// shallower need no pin: every task that can now reach them through `x`
+/// has its heap below theirs, so its own stores into them pin by depth,
+/// and such a heap is only collected locally once the heaps below it
+/// have merged into it, when the pinned `x` is one of its roots.
+pub fn pin(x: Value, above: i64) {
+    if !x.is_heap() || !in_region(x.0 as usize) {
+        return;
+    }
+    let mut stack = vec![x.0];
+    let mut batch: Vec<(usize, u64)> = Vec::new();
+    while let Some(a) = stack.pop() {
+        let hdr = unsafe { &*(a as *const AtomicU64) };
+        if hdr.load(Relaxed) & F_PINNED != 0 {
+            continue;
+        }
+        let h = owner(a as usize);
+        let d = unsafe { (*find(h)).depth.load(Relaxed) };
+        // Heaps that only global collections touch (the root heap, the
+        // base heaps of detached threads) hold no pins: a store into one
+        // of their objects from another heap publishes by itself.
+        if d as i64 <= above || d == DETACHED {
+            continue;
+        }
+        if hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
+            continue;
+        }
+        batch.push((h as usize, a));
+        let mut visit = |p: *mut u64| {
+            let w = unsafe { (*(p as *const AtomicU64)).load(Relaxed) };
+            if w & 7 == 0 && w != 0 && in_region(w as usize) {
+                stack.push(w);
+            }
+        };
+        let v = Value(a);
+        if !object::weak::scan_weak(v, &mut visit) {
+            object::scan_object(v, &mut visit);
+        }
+    }
+    PINS.fetch_add(batch.len() as u64, Relaxed);
+    batch.sort_unstable();
+    let mut i = 0;
+    while i < batch.len() {
+        let h = batch[i].0;
+        // The record may have been merged since `owner` ran: lock the
+        // heap it stands for now, and check again under the lock.
+        loop {
+            let r = find(h as *mut HeapRec);
+            let mut g = unsafe { (*r).inner.lock().unwrap() };
+            if !unsafe { (*r).uf.load(SeqCst) }.is_null() {
+                continue;
+            }
+            let mut j = i;
+            while j < batch.len() && batch[j].0 == h {
+                g.pinned.push(batch[j].1);
+                j += 1;
+            }
+            i = j;
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- marking
+
+/// Which objects a collection traces: everything in the region (global)
+/// or one heap (local).
+struct Marker {
+    stack: Vec<usize>,
+    only: *mut HeapRec,
+    live_large: usize,
+}
+
+impl Marker {
+    #[inline(always)]
+    fn visit(&mut self, w: u64) {
+        let a = w as usize;
+        if w & 7 != 0 || !in_region(a) {
+            return;
+        }
+        if !self.only.is_null() && owner(a) != self.only {
+            return;
+        }
+        if try_mark(a) {
+            self.stack.push(a);
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Some(a) = self.stack.pop() {
+            let h = unsafe { *(a as *const u64) };
+            let len = (h >> 32) as usize;
+            let bytes = 8 * (1 + len);
+            if bytes <= LOS_MIN {
+                let b = block_of(a);
+                let lm = line_marks(b);
+                let (first, last) = ((a - b) / LINE, (a - b + bytes - 1) / LINE);
+                for l in first..=last {
+                    if lm[l].load(Relaxed) == 0 {
+                        lm[l].store(1, Relaxed);
+                    }
+                }
+            } else {
+                self.live_large += bytes;
+            }
+            match object::desc(h as u16).map(|d| d.scan) {
+                Some(Scan::From(from)) => {
+                    let p = a as *const u64;
+                    for i in from..len {
+                        self.visit(unsafe { (*(p.add(1 + i) as *const AtomicU64)).load(Relaxed) });
+                    }
+                }
+                Some(Scan::Custom(scan)) => scan(Value(a as u64), &mut |p| self.visit(unsafe { *p })),
+                Some(Scan::None) => {}
+                None => panic!("scan of object with unknown type {}", h as u16),
+            }
+        }
+    }
+}
+
+impl super::WeakTracer for Marker {
+    fn is_live(&self, v: Value) -> bool {
+        let a = v.0 as usize;
+        !v.is_heap() || !in_region(a) || (!self.only.is_null() && owner(a) != self.only) || is_marked(a)
+    }
+    fn trace(&mut self, v: Value) -> Value {
+        if v.is_heap() {
+            self.visit(v.0);
+        }
+        v
+    }
+    fn owns(&self, v: Value) -> bool {
+        // A local collection processes only its own unpinned weak objects:
+        // a pinned one may be in use by another task right now (its
+        // entries are pinned too, so they stay).
+        self.only.is_null()
+            || (in_region(v.0 as usize) && owner(v.0 as usize) == self.only && object::header(v) & F_PINNED == 0)
+    }
+}
+
+/// Close over the roots traced so far, weak processing included.
+fn close(mk: &mut Marker) {
+    mk.drain();
+    while (super::hooks().process_weak)(mk) {
+        mk.drain();
+    }
+    mk.drain();
+}
+
+/// Sweep the blocks of one heap after marking; returns its live bytes.
+fn sweep(h: &HeapRec) -> usize {
+    let me = h as *const HeapRec as *mut HeapRec;
+    let mut g = h.inner.lock().unwrap();
+    let blocks = std::mem::take(&mut g.blocks);
+    g.avail.clear();
+    let mut live = 0;
+    let mut free: Vec<(usize, usize, u8)> = Vec::new();
+    for b in blocks {
+        let m = meta(b);
+        m.owner.store(me, Relaxed);
+        match m.kind.load(Relaxed) {
+            K_SMALL => {
+                let n = line_marks(b).iter().filter(|l| l.load(Relaxed) != 0).count();
+                if n == 0 {
+                    free.push((b, 1, K_SMALL));
+                    continue;
+                }
+                live += n * LINE;
+                m.line.store(0, Relaxed);
+                if n < LINES {
+                    g.avail.push(b);
+                }
+            }
+            k => {
+                let n = m.n.load(Relaxed) as usize;
+                if !is_marked(b) {
+                    free.push((b, n, k));
+                    continue;
+                }
+                live += size_of(b);
+            }
+        }
+        g.blocks.push(b);
+    }
+    drop(g);
+    if !free.is_empty() {
+        let mut pool = POOL.lock().unwrap();
+        for (b, n, k) in free {
+            if k == K_HUGE { pool.free_huge(b, n) } else { pool.free(b, n) }
+        }
+    }
+    live
+}
+
+fn clear_marks(h: &HeapRec) {
+    for &b in h.inner.lock().unwrap().blocks.iter() {
+        clear_block_marks(b);
+    }
+}
+
+// ---------------------------------------------------------------- collections
+
+static GLOBAL_REQ: AtomicBool = AtomicBool::new(false);
+static COLLECTOR: Mutex<()> = Mutex::new(());
+static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
+static LOCAL_GCS: AtomicU64 = AtomicU64::new(0);
+static PAUSE_NS: AtomicU64 = AtomicU64::new(0);
+static LOCAL_NS: AtomicU64 = AtomicU64::new(0);
+static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
+
+fn now_ns() -> u64 {
+    crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64)
+}
+
+fn env_f64(name: &str, default: f64, min: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default).max(min)
+}
+
+fn heap_factor() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 3.0, 1.1))
+}
+
+fn max_boost() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| env_f64("RVM_HEAP_BOOST", 2.0, 1.0))
+}
+
+pub fn request_collection() {
+    GLOBAL_REQ.store(true, SeqCst);
+    for &tp in THREADS.lock().unwrap().iter() {
+        poll_flag(tp).store(1, Relaxed);
+    }
+}
+
+pub fn request_full_collection() {
+    request_collection();
+}
+
+/// The calling thread wants a local collection at its next poll.
+pub fn request_local_collection() {
+    let m = super::current();
+    if !m.is_null() {
+        let m = unsafe { &*m };
+        heap_of(m).since_gc.store(usize::MAX / 2, Relaxed);
+        poll_flag(thread_of(m)).store(1, Relaxed);
+    }
+}
+
+/// Thread side of the safepoint protocol: the thread is at a poll with
+/// its top frame published.
+pub fn safepoint(tls: *mut u8) {
+    if GLOBAL_REQ.load(SeqCst) {
+        global_collect();
+    } else if PAR.load(Relaxed) {
+        let m = vm_mutator(tls as usize);
+        collapse(m);
+        let h = heap_of(m);
+        if h.since_gc.load(Relaxed) > h.budget.load(Relaxed) {
+            if h.depth.load(Relaxed) == DETACHED || h.parent.load(Relaxed).is_null() {
+                // A worker's base heap is only collected globally: the
+                // worker stored into shared objects while the process
+                // was in sequential mode, with no barrier. The same goes
+                // for the root heap: detached threads hold its objects
+                // without pins (it can be a leaf in parallel mode when
+                // every task heap is below a detached thread's).
+                h.since_gc.store(0, Relaxed);
+            } else if PAR.load(SeqCst) && h.children.load(SeqCst) == 0 {
+                local_collect(tls as usize, m);
+            } else if !PAR.load(SeqCst) {
+                // Back in sequential mode with a heap past its local
+                // budget: the global budget decides from here on.
+                h.since_gc.store(0, Relaxed);
+            }
+        }
+    }
+    hs().park_at_poll();
+}
+
+/// A global collection by the calling mutator, which is at a poll: stop
+/// the others, mark from every root, sweep every heap.
+fn global_collect() {
+    let Ok(_guard) = COLLECTOR.try_lock() else {
+        // Another thread is collecting: it will stop this one at a poll.
+        return;
+    };
+    if !GLOBAL_REQ.load(SeqCst) {
+        return;
+    }
+    let start = now_ns();
+    // This thread counts as parked for the handshake.
+    hs().enter_native();
+    hs().stop_all(
+        || THREADS.lock().unwrap().len(),
+        || {
+            for &tp in THREADS.lock().unwrap().iter() {
+                poll_flag(tp).store(1, SeqCst);
+            }
+        },
+    );
+    GLOBAL_REQ.store(false, SeqCst);
+    let par = PAR.load(SeqCst);
+    let threads: Vec<usize> = THREADS.lock().unwrap().clone();
+    let recs: Vec<usize> = HEAPS.lock().unwrap().clone();
+    let heaps: Vec<&HeapRec> =
+        recs.iter().map(|&h| unsafe { &*(h as *const HeapRec) }).filter(|h| h.uf.load(Relaxed).is_null()).collect();
+    for h in &heaps {
+        clear_marks(h);
+    }
+    let mut mk = Marker { stack: Vec::with_capacity(1 << 12), only: std::ptr::null_mut(), live_large: 0 };
+    for &tp in &threads {
+        (super::hooks().scan_thread)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));
+    }
+    (super::hooks().scan_globals)(&mut |p| mk.visit(unsafe { *p }));
+    (super::hooks().scan_tasks)(&mut |p| mk.visit(unsafe { *p }));
+    close(&mut mk);
+    let mut live = 0;
+    for h in &heaps {
+        h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize));
+        *alloc_of(h) = NO_ALLOC;
+        let l = sweep(h);
+        h.since_gc.store(0, Relaxed);
+        h.budget.store(LOCAL_MIN.max(l), Relaxed);
+        live += l;
+    }
+    for &tp in &threads {
+        vm_mutator(tp).local = [0, 0];
+    }
+    // Merged records: nothing refers to them any more (`sweep` rewrote
+    // the block owners).
+    for h in &heaps {
+        let p = h.parent.load(Relaxed);
+        if !p.is_null() {
+            h.parent.store(find(p), Relaxed);
+        }
+    }
+    HEAPS.lock().unwrap().retain(|&h| {
+        let merged = !unsafe { (*(h as *const HeapRec)).uf.load(Relaxed) }.is_null();
+        if merged {
+            drop(unsafe { Box::from_raw(h as *mut HeapRec) });
+        }
+        !merged
+    });
+    // Next limit (as the MMTk trigger, M4.9): live x (factor - 1), more
+    // when the pause was long against the mutator time before it.
+    let end = now_ns();
+    let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
+    let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
+    let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
+    GLOBAL_BUDGET.store(budget, Relaxed);
+    SINCE_GLOBAL.store(0, Relaxed);
+    COLLECTIONS.fetch_add(1, Relaxed);
+    PAUSE_NS.fetch_add(end - start, Relaxed);
+    if std::env::var_os("RVM_GC_TRACE").is_some() {
+        eprintln!(
+            "[gc] #{} {} ms, {} MiB live, {} MiB in use, next after {} MiB{}",
+            COLLECTIONS.load(Relaxed),
+            (end - start) / 1_000_000,
+            live >> 20,
+            USED_BLOCKS.load(Relaxed) * BLOCK >> 20,
+            budget >> 20,
+            if par { " (parallel mode)" } else { "" }
+        );
+    }
+    hs().resume();
+    hs().leave_native();
+}
+
+/// A local collection of the calling task's leaf heap; nobody else stops.
+fn local_collect(tp: usize, m: &mut VmMutator) {
+    let start = now_ns();
+    let h = save(m);
+    *alloc_of(h) = NO_ALLOC;
+    clear_marks(h);
+    let mut mk =
+        Marker { stack: Vec::with_capacity(1 << 10), only: h as *const HeapRec as *mut HeapRec, live_large: 0 };
+    (super::hooks().scan_task)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));
+    let pinned: Vec<u64> = h.inner.lock().unwrap().pinned.clone();
+    for p in pinned {
+        mk.visit(p);
+    }
+    close(&mut mk);
+    if check_enabled() {
+        check_local(tp, h);
+    }
+    let live = sweep(h);
+    h.since_gc.store(0, Relaxed);
+    h.budget.store(LOCAL_MIN.max(live * 2), Relaxed);
+    LOCAL_GCS.fetch_add(1, Relaxed);
+    LOCAL_NS.fetch_add(now_ns() - start, Relaxed);
+}
+
+pub fn collections() -> u64 {
+    COLLECTIONS.load(Relaxed) + LOCAL_GCS.load(Relaxed)
+}
+
+pub fn stats() -> String {
+    format!(
+        "{} collections, {} ms paused; {} local, {} ms; {} pinned",
+        COLLECTIONS.load(Relaxed),
+        PAUSE_NS.load(Relaxed) / 1_000_000,
+        LOCAL_GCS.load(Relaxed),
+        LOCAL_NS.load(Relaxed) / 1_000_000,
+        PINS.load(Relaxed)
+    )
+}
+
+fn check_enabled() -> bool {
+    static C: OnceLock<bool> = OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("RVM_HEAP_CHECK").is_some())
+}
+
+/// Debugging aid (`RVM_HEAP_CHECK`): after the marking of a local
+/// collection of `h`, walk everything the task can reach through every
+/// heap and report objects of `h` that were not marked, with the object
+/// that refers to them (a store that missed the barrier).
+fn check_local(tp: usize, h: &HeapRec) {
+    let me = h as *const HeapRec as *mut HeapRec;
+    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut roots = Vec::new();
+    (super::hooks().scan_task)(tp as *mut u8, &mut |p| roots.push(unsafe { *p }));
+    (super::hooks().scan_globals)(&mut |p| roots.push(unsafe { *p }));
+    for w in roots {
+        if w & 7 == 0 && in_region(w as usize) {
+            stack.push((w as usize, 0));
+        }
+    }
+    let mut bad = 0;
+    while let Some((a, from)) = stack.pop() {
+        if !seen.insert(a) {
+            continue;
+        }
+        if meta(a).kind.load(Relaxed) == K_FREE {
+            eprintln!("[check] {:#x} is in a free block, referred to by {:#x}", a, from);
+            bad += 1;
+            continue;
+        }
+        if owner(a) == me && !is_marked(a) {
+            let hdr = |x: usize| if x == 0 { 0 } else { unsafe { *(x as *const u64) } };
+            eprintln!(
+                "[check] unmarked {:#x} (type {}) referred to by {:#x} (type {}, {}, pinned {})",
+                a,
+                hdr(a) as u16,
+                from,
+                hdr(from) as u16,
+                if from == 0 {
+                    "root"
+                } else if !in_region(from) {
+                    "immortal"
+                } else if owner(from) == me {
+                    "same heap"
+                } else {
+                    "other heap"
+                },
+                hdr(from) & F_PINNED != 0
+            );
+            if from != 0 && std::env::var_os("RVM_HEAP_CHECK_SHOW").is_some() {
+                let mut t = crate::printer::to_string(Value(from as u64), true);
+                t.truncate(600);
+                eprintln!("[check]   referrer: {}", t);
+                let mut t = crate::printer::to_string(Value(a as u64), true);
+                t.truncate(300);
+                eprintln!("[check]   object: {}", t);
+                let d = |x: usize| unsafe { (*find(owner(x))).depth.load(Relaxed) };
+                eprintln!(
+                    "[check]   depths: object {} referrer {} collecting {} (parent null {}), par {}, task heaps {}",
+                    d(a),
+                    d(from),
+                    h.depth.load(Relaxed),
+                    h.parent.load(Relaxed).is_null(),
+                    PAR.load(Relaxed),
+                    TASK_HEAPS.load(Relaxed)
+                );
+            }
+            bad += 1;
+            continue;
+        }
+        let v = Value(a as u64);
+        let mut visit = |p: *mut u64| {
+            let w = unsafe { *p };
+            if w & 7 == 0 && in_region(w as usize) {
+                stack.push((w as usize, a));
+            }
+        };
+        if !object::weak::scan_weak(v, &mut visit) {
+            object::scan_object(v, &mut visit);
+        }
+    }
+    if bad > 0 {
+        panic!("heap check failed: {} dangling references", bad);
+    }
+}

@@ -1,0 +1,5 @@
+((0 inner fluid-inner) (1 inner fluid-inner) (2 inner fluid-inner) (3 inner fluid-inner) (4 inner fluid-inner) (5 inner fluid-inner))
+(outer fluid-outer)
+made
+(outer fluid-outer)
+(((0 0) (0 1) (0 2)) ((1 0) (1 1) (1 2)) ((2 0) (2 1) (2 2)) ((3 0) (3 1) (3 2)))

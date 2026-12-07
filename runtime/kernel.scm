@@ -179,6 +179,21 @@
     (if hook (hook path)))
   ((%compile-file path "guile-user")))
 
+;; Automatic parallelism (docs/architecture.md 10.6): once a module that
+;; defines the one-vector `vector-map' is loaded, its binding is wrapped
+;; so that pure procedures run as latent forks ((rvm parallel)).
+;; (srfi srfi-43)'s variant passes the index and is left alone.
+(define (%after-load name)
+  (let ((mod (cond ((string=? name "rnrs/base") '(rnrs base))
+                   ((string=? name "scheme/base") '(scheme base))
+                   (else #f))))
+    (if (and mod (not (getenv "RVM_NO_AUTOPAR")))
+        (let* ((m (resolve-module mod))
+               (v (module-local-variable m 'vector-map)))
+          (if (and v (variable-bound? v))
+              (variable-set! v ((module-ref (resolve-interface '(rvm parallel)) 'vector-map/auto)
+                                (variable-ref v))))))))
+
 (define* (primitive-load-path name #:optional (exception-on-not-found #t))
   (let ((path (%search-load-path name)))
     (cond
@@ -187,7 +202,9 @@
         (if hook (hook path)))
       (if (getenv "RVM_TRACE_LOAD")
           (begin (%write-error "[load] ") (%write-error path) (%write-error "\n")))
-      ((%compile-file path "guile")))
+      (let ((r ((%compile-file path "guile"))))
+        (%after-load name)
+        r))
      ((procedure? exception-on-not-found) (exception-on-not-found))
      (exception-on-not-found
       (scm-error 'system-error "primitive-load-path"

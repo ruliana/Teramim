@@ -100,6 +100,9 @@ static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
 pub fn compile(id: u32) {
     static SYNC: OnceLock<bool> = OnceLock::new();
     if *SYNC.get_or_init(|| std::env::var_os("RVM_JIT_SYNC").is_some()) {
+        if id == WARM {
+            return;
+        }
         return compile_now(id);
     }
     static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<u32>>> = OnceLock::new();
@@ -109,13 +112,45 @@ pub fn compile(id: u32) {
             .name("jit".into())
             .spawn(move || {
                 while let Ok(id) = rx.recv() {
-                    compile_now(id);
+                    if id == WARM {
+                        warm_now();
+                    } else {
+                        compile_now(id);
+                    }
                 }
             })
             .expect("jit thread");
         Mutex::new(tx)
     });
     let _ = q.lock().unwrap().send(id);
+}
+
+const WARM: u32 = u32::MAX;
+
+/// Warm the compiler up while the program boots: the first compilation
+/// costs 10 to 50 ms (Cranelift's own cold start), and until it ends
+/// the first hot function of the program stays interpreted. Short
+/// parallel programs lost a tenth of their run to it.
+pub fn warm() {
+    if enabled() {
+        compile(WARM);
+    }
+}
+
+/// Compile one mid-sized boot function and throw the code away.
+fn warm_now() {
+    for _ in 0..200 {
+        for id in 0..2048u32 {
+            if let Some(f) = code::try_get(id) {
+                if (100..=400).contains(&f.code.len()) {
+                    let jit = JIT.get_or_init(|| Mutex::new(codegen::Jit::new()));
+                    let _ = jit.lock().unwrap().compile(f);
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Compile function `id` and publish its entry point. Functions the JIT

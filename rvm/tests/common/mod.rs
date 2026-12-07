@@ -409,6 +409,32 @@ pub fn rvm(src: &str, env: &[(&str, &str)]) -> Outcome {
     run(&mut c)
 }
 
+/// As `guile`, killed after `secs` (exit 124). Guile 3.0.9's futures can
+/// deadlock (docs/guile-bugs.md), so parallel programs need the limit.
+pub fn guile_timeout(src: &str, secs: u32) -> Outcome {
+    let f = write_temp(src);
+    run(Command::new("timeout")
+        .arg("-s")
+        .arg("KILL")
+        .arg(secs.to_string())
+        .arg("guile")
+        .env("GUILE_AUTO_COMPILE", "0")
+        .arg("--no-auto-compile")
+        .arg(&f.0))
+}
+
+/// As `rvm`, killed after `secs` (exit 124): a hang fails the property
+/// instead of blocking the suite.
+pub fn rvm_timeout(src: &str, env: &[(&str, &str)], secs: u32) -> Outcome {
+    let f = write_temp(src);
+    let mut c = Command::new("timeout");
+    c.arg("-s").arg("KILL").arg(secs.to_string()).arg(env!("CARGO_BIN_EXE_rvm")).arg(&f.0);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    run(&mut c)
+}
+
 /// Compare two outcomes; on mismatch, a report with the program.
 pub fn same(src: &str, a: &Outcome, an: &str, b: &Outcome, bn: &str) -> Result<(), String> {
     if a.stdout == b.stdout && a.status == b.status {
@@ -647,5 +673,154 @@ pub fn purity_program(c: &mut Choices) -> String {
     for i in 0..n {
         s.push_str(&format!("(display (f{} {}))\n(newline)\n", i, c.int(-5, 5)));
     }
+    s
+}
+
+/// Properties P11, P12, P14, P15: a parallel program with a
+/// schedule-independent output. Tasks (par-map bodies, nested futures,
+/// `parallel`) allocate, mutate shared structures under a mutex, publish
+/// fresh objects into shared vectors and `eq?`-keyed tables, bump an
+/// atomic counter, raise errors that the joiner catches, and collect.
+/// `dynamic`: also read parameters bound around forks (rvm runs a fork in
+/// the dynamic state it was made in; Guile's futures do not, so programs
+/// compared with Guile leave it out).
+pub fn par_program(c: &mut Choices, dynamic: bool) -> String {
+    let mut s = String::from(
+        "(use-modules (ice-9 futures) (ice-9 threads) (ice-9 atomic) (srfi srfi-1))
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(define shared (make-vector 8 '()))
+(define tbl (make-hash-table))
+(define etbl (make-hash-table))
+(define keys (list->vector (map (lambda (i) (list 'k i)) (iota 8))))
+(define m (make-mutex))
+(define counter (make-atomic-box 0))
+(define p (make-parameter 'p0))
+(define (bump!)
+  (let loop ((old (atomic-box-ref counter)))
+    (let ((seen (atomic-box-compare-and-swap! counter old (+ old 1))))
+      (if (eqv? seen old) old (loop seen)))))
+(define (push! k v) (with-mutex m (vector-set! shared k (cons v (vector-ref shared k)))))
+(define (show x) (call-with-output-string (lambda (port) (write x port))))
+",
+    );
+    struct G<'a, 'b> {
+        c: &'a mut Choices<'b>,
+        site: usize,
+        dynamic: bool,
+    }
+    impl G<'_, '_> {
+        /// An expression over the loop variables `vars` (integers).
+        fn body(&mut self, vars: &[String], depth: u32, pure: bool) -> String {
+            let v = vars[self.c.pick(vars.len())].clone();
+            let k = self.c.pick(8);
+            self.site += 1;
+            let site = self.site;
+            let all = vars.join(" ");
+            let leaf = depth == 0;
+            // Siblings of a fork that throws may or may not run: they must
+            // have no effects (`pure`).
+            let pick = self.c.pick(if leaf { 6 } else { 19 });
+            let pick = match pick {
+                5 if pure => 4,
+                9..=12 | 14 if pure => 6 + pick % 3,
+                _ => pick,
+            };
+            match pick {
+                0 => format!("(fib (+ {} (modulo {} 5)))", 6 + k, v),
+                1 => format!("(iota {} {})", 1 + k * 3, v),
+                2 => format!("(make-string (modulo (+ {} {}) 7) #\\a)", v, k),
+                3 => format!("(list->vector (map (lambda (x) (* x x)) (iota {} {})))", 2 + k, v),
+                4 => format!("(number->string (* {} {}))", v, 1 + k),
+                5 => format!("(begin (bump!) (cons {} '{}))", v, k),
+                6 => {
+                    let j = format!("j{}", site);
+                    let mut vs = vars.to_vec();
+                    vs.push(j.clone());
+                    format!("(par-map (lambda ({}) {}) (iota {}))", j, self.body(&vs, depth - 1, pure), 2 + k)
+                }
+                7 => format!(
+                    "(let ((f (future {}))) (let ((x {})) (cons x (touch f))))",
+                    self.body(vars, depth - 1, pure),
+                    self.body(vars, depth - 1, pure)
+                ),
+                8 => format!(
+                    "(call-with-values (lambda () (parallel {} {})) list)",
+                    self.body(vars, depth - 1, pure),
+                    self.body(vars, depth - 1, pure)
+                ),
+                9 => format!("(let ((x {})) (push! {} x) (eq? x x))", self.body(vars, depth - 1, pure), k),
+                10 => format!(
+                    "(let ((x {})) (with-mutex m (hash-set! tbl (list {} {}) x)) (length (list x)))",
+                    self.body(vars, depth - 1, pure),
+                    site,
+                    all
+                ),
+                11 => format!(
+                    "(let ((key (vector-ref keys {}))) (with-mutex m (hashq-set! etbl key (+ 1 (hashq-ref etbl key 0)))) {})",
+                    k,
+                    self.body(vars, depth - 1, pure)
+                ),
+                12 => format!(
+                    "(let* ((key (list {})) (x {})) (with-mutex m (hashq-set! etbl key x)) (push! {} key) (eq? x (with-mutex m (hashq-ref etbl key))))",
+                    v,
+                    self.body(vars, depth - 1, pure),
+                    k
+                ),
+                13 => {
+                    let j = format!("j{}", site);
+                    let mut vs = vars.to_vec();
+                    vs.push(j.clone());
+                    format!(
+                        "(catch 'boom (lambda () (par-map (lambda ({j}) (if (= {j} {}) (throw 'boom (list {j} {})) {})) (iota {}))) (lambda (key x) (list 'caught x)))",
+                        k % 4,
+                        v,
+                        self.body(&vs, depth - 1, true),
+                        4 + k % 3,
+                        j = j
+                    )
+                }
+                14 => format!("(let ((x {})) (gc) x)", self.body(vars, depth - 1, pure)),
+                // Automatic parallelism (10.6): a pure body runs as forks,
+                // an impure one in order; the output must not tell.
+                17 | 18 => {
+                    let j = format!("j{}", site);
+                    let mut vs = vars.to_vec();
+                    vs.push(j.clone());
+                    format!(
+                        "(vector->list ((@ (scheme base) vector-map) (lambda ({}) {}) (list->vector (iota {} {}))))",
+                        j,
+                        self.body(&vs, depth - 1, pick == 17 || pure),
+                        2 + k * 5,
+                        v
+                    )
+                }
+                15 if self.dynamic => format!(
+                    "(parameterize ((p (list 'p {} {}))) (list (p) {}))",
+                    site,
+                    v,
+                    self.body(vars, depth - 1, pure)
+                ),
+                15 => format!("(length (list {}))", self.body(vars, depth - 1, pure)),
+                _ if self.dynamic => format!("(list (p) {})", self.body(vars, depth - 1, pure)),
+                _ => format!("(vector {})", self.body(vars, depth - 1, pure)),
+            }
+        }
+    }
+    let mut g = G { c, site: 0, dynamic };
+    let n = 2 + g.c.pick(3);
+    for t in 0..n {
+        let depth = 1 + g.c.pick(3) as u32;
+        let body = g.body(&["i".to_string()], depth, false);
+        let len = 2 + g.c.pick(10);
+        s.push_str(&format!("(define (work{} i) {})\n", t, body));
+        s.push_str(&format!("(write (par-map work{} (iota {})))\n(newline)\n", t, len));
+    }
+    s.push_str(
+        "(write (atomic-box-ref counter)) (newline)
+(write (map (lambda (l) (sort (map show l) string<?)) (vector->list shared))) (newline)
+(write (sort (hash-map->list (lambda (k v) (show (cons k v))) tbl) string<?)) (newline)
+(write (sort (hash-map->list (lambda (k v) (show (cons k v))) etbl) string<?)) (newline)
+",
+    );
     s
 }

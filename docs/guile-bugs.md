@@ -68,6 +68,47 @@ Status values:
 - **Expected:** The manual says the contents are unspecified, so this is allowed, but the output is not reproducible.
 - **Workaround:** rvm zero-fills. The diff test `tests/diff/arrays-basic.scm` avoids printing such an array.
 
+## G8. Futures deadlock when a `par-map` body throws next to bodies that use futures (confirmed)
+
+- **Guile version:** 3.0.9 (4 cores)
+- **Repro:** hangs forever with no CPU use on 15 of 30 runs:
+
+  ```scheme
+  (use-modules (ice-9 threads) (ice-9 futures))
+  (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+  (define (work i)
+    (catch 'boom
+      (lambda ()
+        (par-map (lambda (j)
+                   (if (= j 2) (throw 'boom j) (touch (future (fib 12)))))
+                 (iota 4)))
+      (lambda (key x) x)))
+  (write (par-map work (iota 10)))
+  ```
+
+  All threads wait on condition variables (gdb). Nested `par-map` without a throw did not hang in 30 runs.
+- **Expected:** `(2 2 2 2 2 2 2 2 2 2)`.
+- **Found by:** properties P12 and P14 (generated parallel programs compared with Guile); the M4 baseline `bench/par/futures.scm` hang is likely the same family.
+- **Workaround:** the property tests and `tests/run-diff.sh` run Guile under a time limit; the properties fall back to rvm's sequential form as the model when Guile hangs. rvm's scheduler does not have the problem (a waiting joiner runs other forks on its own stack; nothing is suspended).
+
+## G9. A future's dynamic state depends on which thread runs it (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:**
+
+  ```scheme
+  (use-modules (ice-9 futures))
+  (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+  (define p (make-parameter 'outer))
+  (define fs (parameterize ((p 'inner))
+               (map (lambda (i) (future (begin (fib 20) (p)))) (iota 6))))
+  (write (map touch fs))
+  ```
+
+  Six runs printed three different lists, mixing `inner` and `outer`.
+- **Expected:** The manual does not say. One answer on every run would be the least surprising.
+- **Workaround:** rvm runs a fork in the dynamic state it was made in, on every schedule (`tests/diff/futures-dynamic-state.scm`, with a recorded expected output since Guile cannot be the reference).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

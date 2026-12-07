@@ -11,7 +11,7 @@ for B in ${@:-parmap futures alloc}; do
   $RVM $B.scm >/dev/null 2>&1
   for C in 1 2 4; do
     m=$(seq 0 $((C-1)) | paste -sd,)
-    g=$(for i in 1 2 3; do t taskset -c $m guile -c "(load-compiled \"$D/$B.go\")"; done | med)
+    g=$(for i in 1 2 3; do t timeout 120 taskset -c $m guile -c "(load-compiled \"$D/$B.go\")"; done | med)
     r=$(for i in 1 2 3; do t taskset -c $m $RVM $B.scm; done | med)
     printf "%-8s cores=%d guile %6.2f rvm %6.2f\n" $B $C $g $r
   done

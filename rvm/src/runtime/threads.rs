@@ -98,6 +98,7 @@ fn thread_main(s: Start) {
     o::set_raw(me, 0, TRUE.0);
     ALL.lock().unwrap().retain(|&x| x != me.0);
     t.func = u32::MAX;
+    super::tasks::thread_exit(&mut t);
     t.dynstack.clear();
     t.fluids.clear();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
@@ -109,13 +110,25 @@ fn thread_main(s: Start) {
 
 const CHILD_STACK: usize = 256 << 20;
 
-fn spawn(thunk: Value) -> R<Value> {
+pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
     let me = make_thread_object();
     let root = o::root(thunk);
+    // A detached thread (a fiber scheduler) is not below this thread's
+    // heap in the heap tree: what it is handed is published to it.
+    let detached = crate::heap::detach_pending();
+    if detached {
+        crate::heap::publish(thunk);
+        crate::heap::publish(me);
+    }
     // Registration may wait for a pause to end: a blocking region (the
     // primitive rereads nothing afterwards).
     let t = vt::blocking(true, Thread::new_child);
+    if detached {
+        for &w in t.fluids.iter() {
+            crate::heap::publish(Value(w));
+        }
+    }
     ALL.lock().unwrap().push(me.0);
     let s = Start { t, thunk: root, me };
     std::thread::Builder::new()

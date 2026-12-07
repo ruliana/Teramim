@@ -91,6 +91,41 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
             f(w as *mut u64);
         }
     }
+    for w in t.latent.iter_mut() {
+        f(w as *mut u64);
+    }
+    // Fibers: the one running, and the resumers suspended under it.
+    if t.fiber != 0 {
+        f(&mut t.fiber as *mut u64);
+    }
+    if t.fiber_val != 0 {
+        f(&mut t.fiber_val as *mut u64);
+    }
+    for s in t.fiber_saves.iter_mut() {
+        let st = s.stack;
+        visit_frames(st, s.nfp, 0, &mut |i| f(unsafe { st.add(i) }));
+        for e in s.dynstack.iter_mut() {
+            f(&mut e.a as *mut _ as *mut u64);
+            if e.kind != DS_PROMPT {
+                f(&mut e.b as *mut u64);
+            }
+        }
+        for w in s.fluids.iter_mut() {
+            if *w != 0 {
+                f(w as *mut u64);
+            }
+        }
+        if s.fiber != 0 {
+            f(&mut s.fiber as *mut u64);
+        }
+    }
+    for s in t.tasks.iter_mut() {
+        for w in s.fluids.iter_mut() {
+            if *w != 0 {
+                f(w as *mut u64);
+            }
+        }
+    }
 }
 
 /// Process-wide roots: top-level variables. Code constants are immortal.

@@ -750,6 +750,21 @@ impl<'a> Gen<'a> {
     /// M5 entanglement spike is one change.
     #[inline]
     fn load_field(&mut self, base: CV, off: i32) -> CV {
+        // M5.1 spike, entanglement candidate 2 (10.3): the read barrier
+        // MPL uses, a test of a header bit of the object loaded from.
+        // Measured and rejected; kept behind the feature for re-measuring.
+        if cfg!(feature = "read-barrier") {
+            let hd = self.b.ins().load(I64, mf(), base, 0);
+            let t = self.b.ins().band_imm_s(hd, 1 << 22);
+            let slow = self.b.create_block();
+            self.b.set_cold_block(slow);
+            let done = self.b.create_block();
+            self.b.ins().brif(t, slow, &[], done, &[]);
+            self.b.switch_to_block(slow);
+            self.call(h::read_barrier as usize, &[I64], None, &[base]);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        }
         self.b.ins().load(I64, mf(), base, off)
     }
 

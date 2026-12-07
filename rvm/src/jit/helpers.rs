@@ -491,3 +491,7 @@ pub extern "C" fn cons(a: u64, b: u64) -> u64 {
 pub extern "C" fn eq_slow(a: u64, b: u64) -> u8 {
     o::eq_slow(Value(a), Value(b)) as u8
 }
+
+/// M5.1 spike: slow path of the read barrier (never taken in the
+/// measurement: no object has the bit set).
+pub extern "C" fn read_barrier(_obj: u64) {}

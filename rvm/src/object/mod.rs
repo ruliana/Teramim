@@ -148,8 +148,18 @@ pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
 /// plain load, and a race cannot tear it (R6, item 2).
 #[inline(always)]
 pub fn get(v: Value, i: usize) -> Value {
+    #[cfg(feature = "read-barrier")]
+    if header(v) & (1 << 22) != 0 {
+        read_barrier_slow(v);
+    }
     Value(slot(v, i).load(Relaxed))
 }
+
+/// M5.1 spike (10.3, candidate 2): see `jit::codegen::load_field`.
+#[cfg(feature = "read-barrier")]
+#[cold]
+#[inline(never)]
+fn read_barrier_slow(_v: Value) {}
 
 /// Store a value into payload word `i`, through the write barrier.
 #[inline(always)]
@@ -860,6 +870,18 @@ pub fn inherit_dynamic_state() -> Vec<u64> {
         }
     }
     v
+}
+
+/// Copy the thread-local fluids of `cur` into dynamic state `dst`.
+pub fn keep_thread_locals(dst: &mut Vec<u64>, cur: &[u64]) {
+    for &i in THREAD_LOCAL_FLUIDS.lock().unwrap().iter() {
+        if i < cur.len() && cur[i] != 0 {
+            if i >= dst.len() {
+                dst.resize(i + 1, 0);
+            }
+            dst[i] = cur[i];
+        }
+    }
 }
 
 fn new_fluid(v: Value, init_val: Value, flags: i64) -> Value {

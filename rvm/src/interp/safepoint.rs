@@ -22,6 +22,15 @@ pub fn stress() -> Option<u64> {
     })
 }
 
+/// Local-collection stress (`RVM_LOCAL_GC_STRESS=N`, property P15): in
+/// parallel mode a task collects its own heap at every N-th poll.
+pub fn local_stress() -> Option<u64> {
+    static S: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("RVM_LOCAL_GC_STRESS").ok().and_then(|s| s.parse().ok()).filter(|&n: &u64| n > 0)
+    })
+}
+
 /// Seeded random scheduler (`RVM_SCHED_SEED=N`, property P8): every poll
 /// takes the slow path, which yields or sleeps briefly at random, so thread
 /// interleavings vary with the seed.
@@ -45,13 +54,30 @@ fn sched_step(t: &mut Thread) {
     }
 }
 
+/// Called at every slow-path poll (the scheduler's heartbeat, 10.5).
+static POLL_HOOK: std::sync::OnceLock<fn(&mut Thread)> = std::sync::OnceLock::new();
+
+pub fn set_poll_hook(f: fn(&mut Thread)) {
+    let _ = POLL_HOOK.set(f);
+}
+
 #[cold]
 #[inline(never)]
 pub fn poll_slow(t: &mut Thread) {
-    t.poll.store(0, Relaxed);
+    t.poll.store(if t.sticky_poll { 1 } else { 0 }, Relaxed);
+    if let Some(h) = POLL_HOOK.get() {
+        h(t);
+    }
     if sched_seed().is_some() {
         t.poll.store(1, Relaxed);
         sched_step(t);
+    }
+    if let Some(n) = local_stress() {
+        t.poll.store(1, Relaxed);
+        t.polls += 1;
+        if t.polls % n == 0 {
+            heap::request_local_collection();
+        }
     }
     if let Some(n) = stress() {
         t.poll.store(1, Relaxed);
