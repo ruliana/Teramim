@@ -38,7 +38,11 @@ proptest! {
         let src = gen_program(&bytes, Features { control: true, exceptions: true });
         let g = guile(&src);
         let r = rvm(&src, &[("RVM_CHECK", "1")]);
-        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") {
+            // Operand order is unspecified: the reference is compiled Guile.
+            let gc = guile_compiled(&src);
+            if same(&src, &gc, "guile -O2", &r, "rvm").is_err() { prop_assert!(false, "{}", e); }
+        }
     }
 
     /// Numeric tower: bignum, rational and flonum expressions print the
