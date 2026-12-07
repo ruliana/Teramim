@@ -71,6 +71,13 @@ pub fn init_runtime() {
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    // A panic on any thread (a GC worker included) leaves the VM
+    // inconsistent: report it, then abort instead of hanging.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        hook(i);
+        std::process::abort();
+    }));
     // MMTk reserves its fixed address range first: mimalloc's hinted
     // mappings start at the same address (2 TiB) and must land elsewhere.
     init_heap();
@@ -125,6 +132,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, argv: Vec<String>) -> i32 {
     interp::load::start_prefetch();
     let mut t = interp::thread::Thread::new();
+    t.activate();
     init_runtime();
     if std::env::var_os("RVM_GC_STRESS_BOOT").is_some() {
         interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);

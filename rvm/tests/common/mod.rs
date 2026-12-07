@@ -532,3 +532,86 @@ pub fn number_program(c: &mut Choices) -> String {
     }
     s
 }
+
+/// Property P8: a multi-threaded program whose output does not depend on
+/// the schedule. Threads update shared state only through a mutex, an
+/// atomic box, a condition-variable handoff or their own results; the
+/// main thread prints after joining. Each thread also does private work
+/// (loops, fluids, parameters, nested threads, allocation).
+pub fn thread_program(c: &mut Choices) -> String {
+    let mut out = String::from(
+        "(use-modules (ice-9 threads) (ice-9 atomic) (srfi srfi-1))
+(define m (make-mutex))
+(define cv (make-condition-variable))
+(define counter 0)
+(define box (make-atomic-box 0))
+(define table (make-hash-table))
+(define queue '())
+(define p (make-parameter 'top))
+(define f (make-fluid 0))
+(define (bump! k) (with-mutex m (set! counter (+ counter k))))
+(define (cas-add! k)
+  (let lp () (let ((old (atomic-box-ref box)))
+               (unless (eq? old (atomic-box-compare-and-swap! box old (+ old k))) (lp)))))
+(define (put! key v) (with-mutex m (hash-set! table key v)))
+(define (send! v) (with-mutex m (set! queue (cons v queue)) (signal-condition-variable cv)))
+(define (receive!)
+  (with-mutex m
+    (let lp ()
+      (if (null? queue) (begin (wait-condition-variable cv m) (lp))
+          (let ((v (car queue))) (set! queue (cdr queue)) v)))))
+(define (churn n) (let lp ((i 0) (acc '())) (if (= i n) (length acc) (lp (+ i 1) (cons (make-vector 4 i) acc)))))
+",
+    );
+    let nthreads = 2 + c.pick(3);
+    let mut sends = 0;
+    for t in 0..nthreads {
+        let mut body = Vec::new();
+        for _ in 0..(1 + c.pick(5)) {
+            let k = c.int(1, 50);
+            body.push(match c.pick(8) {
+                0 => format!("(do ((i 0 (+ i 1))) ((= i {})) (bump! {}))", c.int(1, 200), k),
+                1 => format!("(do ((i 0 (+ i 1))) ((= i {})) (cas-add! {}))", c.int(1, 200), k),
+                2 => format!("(put! '(t{} . {}) (* {} {}))", t, k, k, t + 1),
+                3 => {
+                    sends += 1;
+                    format!("(send! {})", k)
+                }
+                4 => format!("(bump! (churn {}))", c.int(10, 2000)),
+                5 => format!(
+                    "(bump! (parameterize ((p {})) (with-fluids ((f {})) (+ (p) (fluid-ref f)))))",
+                    k,
+                    t
+                ),
+                6 => format!(
+                    "(bump! (join-thread (call-with-new-thread (lambda () (+ {} (fluid-ref f))))))",
+                    k
+                ),
+                _ => format!("(yield) (cas-add! {})", k),
+            });
+        }
+        out.push_str(&format!(
+            "(define t{} (call-with-new-thread (lambda () (with-fluids ((f {})) {} (list 'done {} (fluid-ref f))))))\n",
+            t,
+            t * 10,
+            body.join(" "),
+            t
+        ));
+    }
+    // The main thread consumes every value sent (order-independent sum).
+    out.push_str(&format!(
+        "(define received (let lp ((n {}) (acc 0)) (if (= n 0) acc (lp (- n 1) (+ acc (receive!))))))\n",
+        sends
+    ));
+    let joins: Vec<String> = (0..nthreads).map(|t| format!("(join-thread t{})", t)).collect();
+    out.push_str(&format!("(write (list {}))\n(newline)\n", joins.join(" ")));
+    out.push_str(
+        "(write (list counter (atomic-box-ref box) received (fluid-ref f) (p)))
+(newline)
+(write (sort (hash-map->list (lambda (k v) (list (car k) (cdr k) v)) table)
+             (lambda (a b) (string<? (object->string a) (object->string b)))))
+(newline)
+",
+    );
+    out
+}

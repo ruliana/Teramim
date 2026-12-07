@@ -32,6 +32,16 @@ static T_GUARDIAN: OnceLock<u16> = OnceLock::new();
 /// the lock, and by the collector while mutators are stopped.
 static REGISTRY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
+/// Objects that own Rust memory (mutexes, condition variables, threads):
+/// (object, data, free). When the object dies, `free(data)` runs.
+type Finalizer = (u64, usize, fn(usize));
+static FINALIZERS: Mutex<Vec<Finalizer>> = Mutex::new(Vec::new());
+
+/// Run `free(data)` once `obj` is unreachable.
+pub fn add_finalizer(obj: Value, data: usize, free: fn(usize)) {
+    FINALIZERS.lock().unwrap().push((obj.0, data, free));
+}
+
 pub fn register_types() {
     T_WEAK_ENTRY.get_or_init(|| {
         register_type(TypeDesc { name: "weak-entry", scan: Scan::None, print: None, equal: None, finalize: None })
@@ -295,5 +305,22 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
         }
     }
     *reg = live.iter().map(|v| v.0).collect();
+    // Step 5: finalizers of dead objects (Rust memory only).
+    let mut fins = FINALIZERS.lock().unwrap();
+    let mut dead = Vec::new();
+    fins.retain_mut(|(o, data, free)| {
+        let v = Value(*o);
+        if tr.is_live(v) {
+            *o = tr.trace(v).0;
+            true
+        } else {
+            dead.push((*data, *free));
+            false
+        }
+    });
+    drop(fins);
+    for (data, free) in dead {
+        free(data);
+    }
     false
 }

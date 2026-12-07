@@ -128,4 +128,22 @@ proptest! {
         prop_assert_eq!(r.status, 0, "{}", src);
         prop_assert_eq!(r.stdout.trim(), expect.to_string());
     }
+
+    /// P8: multi-threaded programs with schedule-independent results print
+    /// the same as stock Guile, under the seeded random scheduler and GC
+    /// stress on a moving plan.
+    #[test]
+    fn p8_threads_match_guile(bytes in prop::collection::vec(any::<u8>(), 0..300), seed in 1u64..1_000_000, stress in any::<bool>()) {
+        let mut c = Choices::new(&bytes);
+        let src = thread_program(&mut c);
+        let g = guile(&src);
+        let seed = seed.to_string();
+        let mut env = vec![("RVM_SCHED_SEED", seed.as_str())];
+        if stress {
+            env.push(("RVM_GC_STRESS", "211"));
+            env.push(("MMTK_PLAN", "GenImmix"));
+        }
+        let r = rvm(&src, &env);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+    }
 }

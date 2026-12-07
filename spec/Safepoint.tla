@@ -12,40 +12,65 @@
 (* Code mapping (rvm/src):                                                 *)
 (*   Request      heap::mmtk  stop_all_mutators: phase, then poll flags    *)
 (*   Poll         interp::safepoint::poll_slow -> heap::safepoint          *)
+(*                (handshake::park_at_poll)                                *)
+(*   RequestGC    heap::safepoint: a thread asks MMTk for a collection     *)
+(*                and blocks (handshake::block_for_gc)                     *)
+(*   Wake/WakeRequester  the waits in park_at_poll / block_for_gc return   *)
 (*   StartCollect heap::mmtk  stop_all_mutators returns (all parked)       *)
 (*   Finish       heap::mmtk  resume_mutators                              *)
 (*   Enter/LeaveNative  heap::enter_native / heap::leave_native            *)
+(*   Spawn        heap::bind_mutator: a new thread registers parked        *)
+(*                ("native") and starts by leaving native code             *)
+(*   Exit         heap::unbind_mutator: from native code, once no pause is *)
+(*                under way                                                *)
 (* All state changes except poll-flag reads happen under one mutex, which *)
 (* is what makes each action atomic.                                       *)
 (***************************************************************************)
 EXTENDS FiniteSets
 
-CONSTANT Threads
+CONSTANTS Threads, Main
 
 VARIABLES phase,   \* "idle" | "stopping" | "collecting"
           poll,    \* [Threads -> BOOLEAN]: take the slow path at the next poll
-          st       \* [Threads -> {"run", "stopped", "native", "leaving"}]
+          st,      \* [Threads -> States]
+          fin      \* [Threads -> BOOLEAN]: a collection finished since the
+                   \* thread blocked as requester (handshake `done` moved)
 
-vars == <<phase, poll, st>>
+vars == <<phase, poll, st, fin>>
 
-Parked == {"stopped", "native", "leaving"}
+States == {"absent", "run", "stopped", "blocked", "native", "leaving", "dead"}
+Parked == {"stopped", "blocked", "native", "leaving"}
+\* Threads the collector waits for: registered and alive.
+Gone == {"absent", "dead"}
 
 TypeOK ==
   /\ phase \in {"idle", "stopping", "collecting"}
   /\ poll \in [Threads -> BOOLEAN]
-  /\ st \in [Threads -> {"run", "stopped", "native", "leaving"}]
+  /\ st \in [Threads -> States]
+  /\ fin \in [Threads -> BOOLEAN]
 
 Init ==
   /\ phase = "idle"
   /\ poll = [t \in Threads |-> FALSE]
-  /\ st = [t \in Threads |-> "run"]
+  /\ st = [t \in Threads |-> IF t = Main THEN "run" ELSE "absent"]
+  /\ fin = [t \in Threads |-> FALSE]
 
-\* Any thread (or the collector) asks for a collection.
+\* An allocation that over-commits asks for a collection.
 Request ==
   /\ phase = "idle"
   /\ phase' = "stopping"
   /\ poll' = [t \in Threads |-> TRUE]
-  /\ UNCHANGED st
+  /\ UNCHANGED <<st, fin>>
+
+\* A thread at a poll asks for a collection (`(gc)`, GC stress) and blocks
+\* until one has finished.
+RequestGC(t) ==
+  /\ st[t] = "run"
+  /\ phase = "idle"
+  /\ phase' = "stopping"
+  /\ poll' = [u \in Threads |-> u # t]
+  /\ st' = [st EXCEPT ![t] = "blocked"]
+  /\ fin' = [fin EXCEPT ![t] = FALSE]
 
 \* A running thread reaches a poll (Enter or Loop) with its flag set.
 Poll(t) ==
@@ -53,43 +78,81 @@ Poll(t) ==
   /\ poll[t]
   /\ poll' = [poll EXCEPT ![t] = FALSE]
   /\ st' = [st EXCEPT ![t] = IF phase = "idle" THEN "run" ELSE "stopped"]
-  /\ UNCHANGED phase
+  /\ UNCHANGED <<phase, fin>>
 
 \* Every thread is parked: the collector runs.
 StartCollect ==
   /\ phase = "stopping"
-  /\ \A t \in Threads : st[t] \in Parked
+  /\ \A t \in Threads : st[t] \in Parked \cup Gone
   /\ phase' = "collecting"
-  /\ UNCHANGED <<poll, st>>
+  /\ UNCHANGED <<poll, st, fin>>
 
-\* The collector is done: stopped threads resume.
+\* The collector is done (handshake::resume): the phase is idle and the
+\* requesters' `done` has moved. Stopped threads wake up later, one by one,
+\* and a new pause may start before they do.
 Finish ==
   /\ phase = "collecting"
   /\ phase' = "idle"
-  /\ st' = [t \in Threads |-> IF st[t] = "stopped" THEN "run" ELSE st[t]]
+  /\ fin' = [t \in Threads |-> IF st[t] = "blocked" THEN TRUE ELSE fin[t]]
   /\ poll' = [t \in Threads |-> FALSE]
+  /\ UNCHANGED st
+
+\* park_at_poll returns once no pause is under way.
+Wake(t) ==
+  /\ st[t] = "stopped"
+  /\ phase = "idle"
+  /\ st' = [st EXCEPT ![t] = "run"]
+  /\ UNCHANGED <<phase, poll, fin>>
+
+\* block_for_gc returns once its collection finished and no other pause
+\* is under way. (Returning on `fin` alone let a requester that woke late
+\* run during the next pause, which still counted it as parked.)
+WakeRequester(t) ==
+  /\ st[t] = "blocked"
+  /\ fin[t]
+  /\ phase = "idle"
+  /\ st' = [st EXCEPT ![t] = "run"]
+  /\ UNCHANGED <<phase, poll, fin>>
 
 EnterNative(t) ==
   /\ st[t] = "run"
   /\ st' = [st EXCEPT ![t] = "native"]
-  /\ UNCHANGED <<phase, poll>>
+  /\ UNCHANGED <<phase, poll, fin>>
 
 \* Leaving native code is two steps: clear the flag, then look at the
 \* phase. Between them the collector may start (the thread is still parked).
 LeaveNative1(t) ==
   /\ st[t] = "native"
   /\ st' = [st EXCEPT ![t] = "leaving"]
-  /\ UNCHANGED <<phase, poll>>
+  /\ UNCHANGED <<phase, poll, fin>>
 
 LeaveNative2(t) ==
   /\ st[t] = "leaving"
   /\ st' = [st EXCEPT ![t] = IF phase = "idle" THEN "run" ELSE "stopped"]
-  /\ UNCHANGED <<phase, poll>>
+  /\ UNCHANGED <<phase, poll, fin>>
+
+\* A running thread starts thread t. Registration is atomic (under the
+\* handshake mutex) and the new thread counts as parked until it leaves
+\* native code, so it may register in any phase.
+Spawn(t) ==
+  /\ st[t] = "absent"
+  /\ \E u \in Threads : st[u] = "run"
+  /\ st' = [st EXCEPT ![t] = "native"]
+  /\ UNCHANGED <<phase, poll, fin>>
+
+\* A thread that finished enters native code, then deregisters, waiting
+\* for any pause under way to end.
+Exit(t) ==
+  /\ st[t] = "native"
+  /\ phase = "idle"
+  /\ st' = [st EXCEPT ![t] = "dead"]
+  /\ UNCHANGED <<phase, poll, fin>>
 
 Next ==
   \/ Request \/ StartCollect \/ Finish
   \/ \E t \in Threads :
-       Poll(t) \/ EnterNative(t) \/ LeaveNative1(t) \/ LeaveNative2(t)
+       Poll(t) \/ RequestGC(t) \/ Wake(t) \/ WakeRequester(t) \/ EnterNative(t) \/ LeaveNative1(t) \/ LeaveNative2(t)
+       \/ Spawn(t) \/ Exit(t)
 
 \* Running threads keep reaching polls; the collector and threads leaving
 \* native code make progress. A thread may stay in native code forever.
@@ -97,6 +160,9 @@ Fairness ==
   /\ WF_vars(StartCollect)
   /\ WF_vars(Finish)
   /\ \A t \in Threads : WF_vars(Poll(t)) /\ WF_vars(LeaveNative2(t))
+  \* A woken waiter gets the mutex while the phase is idle, even if new
+  \* pauses keep starting (the condition variable is fair).
+  /\ \A t \in Threads : SF_vars(Wake(t)) /\ SF_vars(WakeRequester(t))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -110,5 +176,5 @@ LeaveWaits == \A t \in Threads :
 
 \* Liveness: every requested pause starts, and every stopped thread resumes.
 PauseStarts == (phase = "stopping") ~> (phase = "collecting")
-ThreadsResume == \A t \in Threads : (st[t] = "stopped") ~> (st[t] = "run")
+ThreadsResume == \A t \in Threads : (st[t] \in {"stopped", "blocked"}) ~> (st[t] = "run")
 =============================================================================

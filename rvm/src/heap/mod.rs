@@ -134,10 +134,30 @@ pub fn init() {
 
 /// Set up a mutator for the calling thread. `tls` is the thread's
 /// `interp::thread::Thread` (opaque here), whose roots the hooks scan.
-pub fn bind_mutator(m: &mut Mutator, tls: *mut u8) {
+/// `parked` and `init`: see `mmtk::bind_mutator`. The caller makes the
+/// mutator current on the thread that runs it (`set_current`).
+pub fn bind_mutator(m: &mut Mutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
     m.bp = &mut m.local;
-    backend::bind_mutator(m, tls);
-    set_current(m);
+    backend::bind_mutator(m, tls, parked, init);
+}
+
+pub fn unbind_mutator(tls: *mut u8) {
+    backend::unbind_mutator(tls);
+}
+
+/// Blocking region of a thread whose roots are published (see
+/// `interp::thread::blocking`): the collector does not wait for it.
+pub fn enter_native() {
+    backend::enter_native();
+}
+
+pub fn leave_native() {
+    backend::leave_native();
+}
+
+/// Whether collections may move objects (generational plans).
+pub fn moving() -> bool {
+    unsafe { *(barrier_flag() as *const bool) }
 }
 
 /// Force a full collection at the next safepoint (`(gc)`).

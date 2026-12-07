@@ -34,9 +34,11 @@ pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
 
 /// What a primitive may touch besides its arguments: per-thread runtime
 /// state. Allocation goes through `object`/`heap` directly.
+/// Buffered standard output (bytes in the port's encoding), shared by
+/// every thread so output keeps its order.
+pub static STDOUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
 pub struct Ctx {
-    /// Buffered standard output (bytes in the port's encoding).
-    pub out: Vec<u8>,
     /// Set by `exit`: the process exit status requested.
     pub exit: Option<i32>,
     /// A port whose output must be handed to Scheme (custom and soft
@@ -49,7 +51,7 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { out: Vec::new(), exit: None, drain: FALSE, slow_port: FALSE }
+        Ctx { exit: None, drain: FALSE, slow_port: FALSE }
     }
     /// Flush standard output and every buffered file port (at exit).
     pub fn flush_all(&mut self) {
@@ -57,12 +59,20 @@ impl Ctx {
         self.flush();
     }
     pub fn flush(&mut self) {
-        use std::io::Write;
-        let mut so = std::io::stdout().lock();
-        let _ = so.write_all(&self.out);
-        let _ = so.flush();
-        self.out.clear();
+        flush_stdout(&mut STDOUT.lock().unwrap());
     }
+}
+
+/// Write out a locked standard-output buffer.
+pub fn flush_stdout(buf: &mut Vec<u8>) {
+    use std::io::Write;
+    if buf.is_empty() {
+        return;
+    }
+    let mut so = std::io::stdout().lock();
+    let _ = so.write_all(buf);
+    let _ = so.flush();
+    buf.clear();
 }
 
 impl Default for Ctx {

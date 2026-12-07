@@ -272,24 +272,29 @@ pub fn register(b: &mut Builder) {
     });
 
     // --- fluids (fluids.c); fluid-ref* is a control primitive.
-    prim!(b, "make-thread-local-fluid", 0, 1, ALLOCATES, |c, a| Ok(o::make_fluid(
+    prim!(b, "make-thread-local-fluid", 0, 1, ALLOCATES, |c, a| Ok(o::make_thread_local_fluid(
         a.first().copied().unwrap_or(FALSE)
     )));
     prim!(b, "make-unbound-fluid", 0, 0, ALLOCATES, |c, a| Ok(o::make_fluid(UNDEFINED)));
     prim!(b, "fluid?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is_fluid(a[0]))));
-    prim!(b, "fluid-thread-local?", 1, 1, PURE, |c, a| Ok(FALSE));
+    prim!(b, "fluid-thread-local?", 1, 1, PURE, |c, a| {
+        if !o::is_fluid(a[0]) {
+            return Err(Error::wrong_type("fluid-thread-local?", 1, "fluid", a[0]));
+        }
+        Ok(Value::bool(o::fluid_is_thread_local(a[0])))
+    });
     prim!(b, "fluid-unset!", 1, 1, 0, |c, a| {
         if !o::is_fluid(a[0]) {
             return Err(Error::wrong_type("fluid-unset!", 1, "fluid", a[0]));
         }
-        o::set(a[0], 0, UNDEFINED);
+        o::fluid_set(a[0], UNDEFINED);
         Ok(UNSPECIFIED)
     });
     prim!(b, "fluid-bound?", 1, 1, 0, |c, a| {
         if !o::is_fluid(a[0]) {
             return Err(Error::wrong_type("fluid-bound?", 1, "fluid", a[0]));
         }
-        Ok(Value::bool(o::get(a[0], 0) != UNDEFINED))
+        Ok(Value::bool(o::fluid_ref(a[0]) != UNDEFINED))
     });
     // Exceptions from Rust go through boot-9's `throw` (setup_raise), so
     // the exception types are not needed on this side.

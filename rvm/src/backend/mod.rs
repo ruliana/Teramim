@@ -90,6 +90,14 @@ pub fn dump(f: &Func) {
     for (pc, ins) in f.code.iter().enumerate() {
         eprintln!("  {:3} {:?}", pc, ins);
     }
+    for &(pc, _) in &f.maps.calls {
+        let sl: Vec<usize> = crate::code::StackMaps::slots(f.maps.at_call(pc).unwrap()).collect();
+        eprintln!("  call-map ret {} {:?}", pc, sl);
+    }
+    for &(pc, _) in &f.maps.polls {
+        let sl: Vec<usize> = crate::code::StackMaps::slots(f.maps.at_poll(pc).unwrap()).collect();
+        eprintln!("  poll-map {} {:?}", pc, sl);
+    }
 }
 
 /// Label targets during emission: a CPS label, or (high bit) a stub.
@@ -1617,7 +1625,7 @@ impl<'a> FnC<'a> {
             "bignum?" => Some(B1::Bignum),
             "fracnum?" => Some(B1::Fracnum),
             "compnum?" => Some(B1::Compnum),
-            "atomic-box?" | "dynamic-state?" | "frame?"
+            "dynamic-state?" | "frame?"
             | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "smob?"
             | "stringbuf?" => Some(B1::Never),
             _ => None,

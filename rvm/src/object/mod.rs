@@ -365,10 +365,17 @@ pub fn is_heap_number(v: Value) -> bool {
 
 // ---------------------------------------------------------------- symbols
 
-struct SymbolTable {
-    map: HashMap<Box<str>, Value>,
+/// The symbol table (spec/Intern.tla): open addressing over atomic slots
+/// holding symbols. Readers probe without a lock; inserts and growth run
+/// under `INTERN_LOCK`, re-probe, and publish a fully built symbol with a
+/// release store. A grown table is published last; old tables are kept
+/// (leaked), so a reader holding one still sees every symbol it had.
+struct SymTable {
+    mask: usize,
+    slots: Box<[AtomicU64]>,
 }
-static SYMBOLS: OnceLock<Mutex<SymbolTable>> = OnceLock::new();
+static SYMTAB: std::sync::atomic::AtomicPtr<SymTable> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static INTERN_LOCK: Mutex<usize> = Mutex::new(0); // guards inserts; holds the count
 
 /// Guile's string hash (libguile/hash.c: Jenkins lookup3 `hashword2`
 /// over the code points). Symbols store it: compiled `case` dispatch reads
@@ -424,24 +431,83 @@ fn hash_str(s: &str) -> u64 {
 /// is a stable identity (section 4, "no address as identity" is satisfied
 /// by keeping symbols in a non-moving space).
 pub fn intern(name: &str) -> Value {
-    let mut t = SYMBOLS
-        .get_or_init(|| {
-            Mutex::new(SymbolTable {
-                map: HashMap::default(),
-            })
-        })
-        .lock()
-        .unwrap();
-    if let Some(v) = t.map.get(name) {
-        return *v;
+    let h = hash_str(name);
+    let t = SYMTAB.load(std::sync::atomic::Ordering::Acquire);
+    if !t.is_null() {
+        if let Some(v) = probe(unsafe { &*t }, name, h) {
+            return v;
+        }
     }
-    let owned: Box<str> = name.into();
-    let leaked: &'static str = Box::leak(owned.clone());
+    intern_slow(name, h)
+}
+
+/// Spec action ReadProbe: acquire loads until the name or an empty slot.
+#[inline]
+fn probe(t: &SymTable, name: &str, h: u64) -> Option<Value> {
+    let mut i = h as usize & t.mask;
+    loop {
+        let v = t.slots[i].load(std::sync::atomic::Ordering::Acquire);
+        if v == 0 {
+            return None;
+        }
+        let sv = Value(v);
+        if get_raw(sv, 0) == h && symbol_name(sv) == Some(name) {
+            return Some(sv);
+        }
+        i = (i + 1) & t.mask;
+    }
+}
+
+fn new_symtab(cap: usize) -> *mut SymTable {
+    Box::into_raw(Box::new(SymTable {
+        mask: cap - 1,
+        slots: (0..cap).map(|_| AtomicU64::new(0)).collect(),
+    }))
+}
+
+/// Spec actions Lock, LockedProbe, Alloc and Publish.
+#[cold]
+fn intern_slow(name: &str, h: u64) -> Value {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    let mut count = INTERN_LOCK.lock().unwrap();
+    let mut t = SYMTAB.load(Acquire);
+    if t.is_null() {
+        t = new_symtab(1 << 12);
+        SYMTAB.store(t, Release);
+    }
+    if let Some(v) = probe(unsafe { &*t }, name, h) {
+        return v;
+    }
+    // Grow at half full: copy into a new table, then publish it.
+    let tab = unsafe { &*t };
+    if (*count + 1) * 2 > tab.slots.len() {
+        let nt = new_symtab(tab.slots.len() * 2);
+        let n = unsafe { &*nt };
+        for s in tab.slots.iter() {
+            let v = s.load(Relaxed);
+            if v != 0 {
+                let mut i = get_raw(Value(v), 0) as usize & n.mask;
+                while n.slots[i].load(Relaxed) != 0 {
+                    i = (i + 1) & n.mask;
+                }
+                n.slots[i].store(v, Relaxed);
+            }
+        }
+        SYMTAB.store(nt, Release);
+        t = nt;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
     let v = new_immortal(T_SYMBOL, F_RO, 3);
-    set_raw(v, 0, hash_str(name));
+    set_raw(v, 0, h);
     set_raw(v, 1, leaked.as_ptr() as u64);
     set_raw(v, 2, leaked.len() as u64);
-    t.map.insert(owned, v);
+    let tab = unsafe { &*t };
+    let mut i = h as usize & tab.mask;
+    while tab.slots[i].load(Relaxed) != 0 {
+        i = (i + 1) & tab.mask;
+    }
+    tab.slots[i].store(v.0, Release);
+    *count += 1;
     v
 }
 
@@ -670,10 +736,121 @@ pub fn is_struct(v: Value) -> bool {
 // ---------------------------------------------------------------- fluids
 
 /// A fluid: payload [current value]. Per-thread values arrive with M3.2.
-pub fn make_fluid(init_val: Value) -> Value {
-    let v = new_obj(T_FLUID, 0, 1);
-    init(v, 0, init_val);
+// ---------------------------------------------------------------- fluids
+//
+// A fluid is [default, index, flags]. Each thread owns a dynamic state:
+// a vector indexed by fluid index, 0 where the thread has no value (the
+// default applies). `with-fluids` saves and restores the thread's raw slot
+// (shallow binding per thread), so threads never see each other's
+// bindings. A new thread starts with a copy of its parent's state, minus
+// thread-local fluids (Guile's semantics).
+
+pub const FLUID_THREAD_LOCAL: i64 = 1;
+static NEXT_FLUID: AtomicU64 = AtomicU64::new(0);
+static THREAD_LOCAL_FLUIDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static DYN: std::cell::Cell<*mut Vec<u64>> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Make `state` the calling OS thread's dynamic state (it must outlive
+/// the thread's use of fluids; VM threads own it in `Thread`).
+pub fn set_dynamic_state(state: *mut Vec<u64>) {
+    DYN.with(|d| d.set(state));
+}
+
+/// A copy of the calling thread's dynamic state for a new thread.
+pub fn inherit_dynamic_state() -> Vec<u64> {
+    let mut v = DYN.with(|d| {
+        let p = d.get();
+        if p.is_null() { Vec::new() } else { unsafe { (*p).clone() } }
+    });
+    for &i in THREAD_LOCAL_FLUIDS.lock().unwrap().iter() {
+        if i < v.len() {
+            v[i] = 0;
+        }
+    }
     v
+}
+
+fn new_fluid(v: Value, init_val: Value, flags: i64) -> Value {
+    let i = NEXT_FLUID.fetch_add(1, Relaxed) as usize;
+    init(v, 0, init_val);
+    init(v, 1, Value::fix(i as i64));
+    init(v, 2, Value::fix(flags));
+    if flags & FLUID_THREAD_LOCAL != 0 {
+        THREAD_LOCAL_FLUIDS.lock().unwrap().push(i);
+    }
+    v
+}
+
+pub fn make_fluid(init_val: Value) -> Value {
+    new_fluid(new_obj(T_FLUID, 0, 3), init_val, 0)
+}
+
+pub fn make_thread_local_fluid(init_val: Value) -> Value {
+    new_fluid(new_obj(T_FLUID, 0, 3), init_val, FLUID_THREAD_LOCAL)
+}
+
+pub fn fluid_is_thread_local(fl: Value) -> bool {
+    get(fl, 2).fix_val() & FLUID_THREAD_LOCAL != 0
+}
+
+#[inline(always)]
+fn fluid_index(fl: Value) -> usize {
+    (get_raw(fl, 1) >> 2) as usize
+}
+
+/// The calling thread's raw slot for `fl`: 0 when it has no value of its
+/// own.
+#[inline]
+pub fn fluid_raw(fl: Value) -> u64 {
+    let i = fluid_index(fl);
+    DYN.with(|d| {
+        let p = d.get();
+        if p.is_null() {
+            return 0;
+        }
+        let v: &Vec<u64> = unsafe { &*p };
+        v.get(i).copied().unwrap_or(0)
+    })
+}
+
+/// Set the calling thread's raw slot (0 clears it). Without a dynamic
+/// state (before the first VM thread exists) this sets the default.
+#[inline]
+pub fn fluid_set_raw(fl: Value, raw: u64) {
+    let i = fluid_index(fl);
+    DYN.with(|d| {
+        let p = d.get();
+        if p.is_null() {
+            if raw != 0 {
+                set(fl, 0, Value(raw));
+            }
+            return;
+        }
+        let v = unsafe { &mut *p };
+        if i >= v.len() {
+            if raw == 0 {
+                return;
+            }
+            v.resize((i + 1).next_power_of_two().max(16), 0);
+        }
+        v[i] = raw;
+    })
+}
+
+#[inline]
+pub fn fluid_ref(fl: Value) -> Value {
+    match fluid_raw(fl) {
+        0 => get(fl, 0),
+        r => Value(r),
+    }
+}
+
+#[inline]
+pub fn fluid_set(fl: Value, v: Value) {
+    fluid_set_raw(fl, v.0)
 }
 pub fn is_fluid(v: Value) -> bool {
     is(v, T_FLUID)
@@ -801,7 +978,39 @@ pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
 /// slot is not traced by the collector: the caller must keep it in a
 /// root cell list (`interp::globals`).
 pub fn immortal_fluid(init_val: Value) -> Value {
-    let v = new_immortal(T_FLUID, 0, 1);
-    init(v, 0, init_val);
-    v
+    new_fluid(new_immortal(T_FLUID, 0, 3), init_val, 0)
+}
+
+#[cfg(test)]
+mod intern_tests {
+    use super::*;
+
+    /// spec/Intern.tla, OneSymbolPerName and PublishedComplete, on the real
+    /// table: threads intern overlapping names (forcing growth) in
+    /// different orders.
+    #[test]
+    fn concurrent_intern_one_symbol_per_name() {
+        const N: usize = 1 << 14; // odd strides permute it
+        let handles: Vec<_> = (0..8)
+            .map(|k| {
+                std::thread::spawn(move || {
+                    let mut out = vec![0u64; N];
+                    for j in 0..N {
+                        let i = if k % 2 == 0 { j } else { N - 1 - j };
+                        let i = (i * (2 * k + 1)) % N;
+                        let name = format!("intern-test-{}", i);
+                        let v = intern(&name);
+                        assert_eq!(symbol_name(v), Some(name.as_str()));
+                        out[i] = v.0;
+                    }
+                    out
+                })
+            })
+            .collect();
+        let results: Vec<Vec<u64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for i in 0..N {
+            assert!(results.iter().all(|r| r[i] == results[0][i]), "name {} interned twice", i);
+            assert_eq!(intern(&format!("intern-test-{}", i)).0, results[0][i]);
+        }
+    }
 }

@@ -204,7 +204,7 @@ fn new_fd_port(fl: i64, fd: i64, name: Value) -> Value {
 }
 
 fn fluid_val(r: &o::Root) -> Value {
-    o::get(r.get(), 0)
+    o::fluid_ref(r.get())
 }
 
 pub fn current_output() -> Value {
@@ -386,16 +386,17 @@ fn compact(p: Value, min_cap: usize) -> Value {
 /// Read more bytes from a file port; 0 at end of file.
 fn refill_fd(c: &mut Ctx, p: Value) -> R<usize> {
     let fd = o::get(p, FD).fix_val() as i32;
-    if !c.out.is_empty() {
-        c.flush(); // prompts appear before a blocking read
-    }
+    c.flush(); // prompts appear before a blocking read
     flush_out(c, p)?;
     let have = fx(p, REND) - fx(p, RPOS);
     let b = compact(p, (have + 1).max(FD_BUF));
     let rend = fx(p, REND);
     let room = bv::len(b) - rend;
     loop {
-        let n = unsafe { libc::read(fd, bv::data(b).add(rend) as *mut _, room) };
+        // Reads straight into the buffer, so only as a native region when
+        // the collector does not move it.
+        let dst = unsafe { bv::data(b).add(rend) } as usize;
+        let n = crate::interp::thread::blocking(false, || unsafe { libc::read(fd, dst as *mut _, room) });
         if n < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
@@ -722,9 +723,10 @@ fn put_bytes(c: &mut Ctx, p: Value, bytes: &[u8], newline: bool) -> R<()> {
         K_FD => {
             let fd = o::get(p, FD).fix_val();
             if fd == 1 {
-                c.out.extend_from_slice(bytes);
-                if c.out.len() > 1 << 16 || f & F_UNBUF != 0 || (newline && f & F_LINEBUF != 0) {
-                    c.flush();
+                let mut out = super::STDOUT.lock().unwrap();
+                out.extend_from_slice(bytes);
+                if out.len() > 1 << 16 || f & F_UNBUF != 0 || (newline && f & F_LINEBUF != 0) {
+                    super::flush_stdout(&mut out);
                 }
             } else if fd == 2 || f & F_UNBUF != 0 {
                 c.flush();
