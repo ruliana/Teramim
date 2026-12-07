@@ -113,3 +113,4 @@ Status values:
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
 - **Uncaught exceptions:** An uncaught exception runs the `dynamic-wind` unwinders before the program exits. The rvm prelude does the same.
+- **Operand order:** Guile's evaluator (`--no-auto-compile`) and its compiler can evaluate the operands of a call in different orders. Seen on one generated program with two `dynamic-wind` traces inside `(values A B)` (proptest seed in `rvm/tests/props.proptest-regressions`): the evaluator printed the trace of A first, compiled code that of B. Scheme leaves the order unspecified. rvm runs Guile's compiled CPS and matches the compiler; the control property (P2, P3) checks against compiled Guile when the evaluator's trace differs.

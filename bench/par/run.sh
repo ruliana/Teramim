@@ -6,7 +6,7 @@ cd "$(dirname "$0")"; RVM=${RVM:-../../rvm/target/release/rvm}; D=${OUT:-/tmp/pa
 export LANG=C.UTF-8
 med() { sort -n | sed -n 2p; }
 t() { local s=$(date +%s.%N); "$@" >/dev/null 2>&1; echo "$(date +%s.%N) - $s" | bc; }
-for B in ${@:-parmap futures alloc}; do
+for B in ${@:-parmap futures alloc vmap finefib}; do
   [ -f $D/$B.go ] || guile -c "(compile-file \"$PWD/$B.scm\" #:output-file \"$D/$B.go\" #:optimization-level 3)" >/dev/null 2>&1
   $RVM $B.scm >/dev/null 2>&1
   for C in 1 2 4; do

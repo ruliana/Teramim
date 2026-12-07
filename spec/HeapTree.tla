@@ -59,6 +59,11 @@ Close(S) == LET N == S \cup UNION {fields[o] : o \in S}
 \* below the root heap only. Root-heap objects need no pin: every task's
 \* heap is below the root, so a store into them publishes by depth, and
 \* the root heap is only collected with every task stopped.
+\* The base heap of a raw thread or of a fiber scheduler thread (depth
+\* DETACHED in tree.rs) is part of "r" in this model: it is collected
+\* only with every task stopped, its objects are never pinned, and a
+\* store into one of them from another heap publishes like a store into
+\* the root heap.
 RECURSIVE CloseDeep(_)
 CloseDeep(S) ==
   LET D == {o \in S : home[o] # "r"}

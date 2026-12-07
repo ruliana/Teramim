@@ -1211,6 +1211,87 @@ properties green, its benchmark curve recorded and two optimization passes.
 - **M5.5 Fibers:** one stack per fiber, M:N on the workers, the Fibers
   library API as the compatibility test.
 
+**M5 status, 2026-12-07: done** (PRs 30 to 32). All five steps shipped.
+Measured on a 4-vCPU cloud VM where no runtime got past about 3.5x on 4
+cores, timing noise about 10%.
+- **Gate (10.9):** the heap-tree build runs the 56 r7rs programs in 0.93x
+  the time of the M4 MMTk build (geometric mean, one run each; slowest:
+  array1 1.25x, cat 1.20x, fibfp 1.16x). All 56 print their result. Against
+  Guile's JIT: faster on 35 of 55, 1.40x geometric mean (M4: 34, 1.34x).
+- **Guile test-suite:** 37,571 pass lines; no file does worse than with
+  the M4 build run through the same harness. Known issue: `threads.test`
+  hung once in 10 runs, in "don't hang when joined thread terminates in
+  SCM_TICK" (`join-thread` with a pending async). Not reproduced in 36
+  runs of that case alone; whether it predates M5 is unknown.
+- **Speedup** (`bench/par/run.sh`, wall seconds on 1, 2, 4 cores):
+
+  | Program | Guile 3.0.9 | rvm |
+  |---------|-------------|-----|
+  | `par-map`, 64 x fib 30 | 1.02, 0.56, 0.29 | 0.98, 0.63, 0.33 |
+  | futures tree, fib 36 | 0.28, 0.16, 0.10 | 0.34, 0.24, 0.15 |
+  | allocating `par-map` | 2.83, 2.18, 3.74 | 3.52, 1.99, 0.99 |
+  | plain `vector-map` of a pure function (10.6) | 1.05, 1.10, 0.98 | 1.10, 0.72, 0.44 |
+  | a future at every call of fib 27 | 1.81, -, 15.1 | 0.23, -, 0.12 |
+
+  On coarse CPU-bound forks rvm scales like Guile and no better (3.0x
+  against 3.5x on `par-map`; 2.9x both on the futures tree at fib 39),
+  and like the M4 thread baseline. The gains are where Guile does not
+  scale at all: allocation (3.6x against 0.8x), fine-grained forks (a
+  latent fork costs about 0.3 microseconds; Guile's futures take 15 s for
+  what rvm does in 0.12 s) and unannotated `vector-map`.
+- **Fibers** (`bench/fibers`, 4 threads, incl. start-up): 200,000 channel
+  round trips 0.92 s (about 2 microseconds a message), 60,000 fibers
+  spawned and joined 1.15 s, a chain of 10,000 fibers x 20 messages
+  0.75 s. A bare fiber switch is 0.07 microseconds; the rest is the
+  operations layer in Scheme. No reference numbers: the Fibers library
+  could not be installed in the build environment.
+- **Open decision 1, settled: pin on publish.** The read barrier
+  (feature `read-barrier`: a header test on every field load, no slow
+  path) costs 2.6% geometric mean on 11 r7rs programs and up to 22%
+  (graphs); pin on publish costs sequential code nothing.
+- **Open decision 2, settled: immutable records are not enforced.**
+  Guile allows `struct-set!` on them and compatibility wins; they are not
+  deep-immutable.
+
+Deviations from section 10, all deliberate:
+- **No publish by copy (10.3).** The collector does not move objects, so
+  a pin is one header bit and a list entry; copying would add forwarding
+  to `eq?` and the hash tables for no gain. Every published object is
+  pinned, deep or not. P14 runs with a pin forced on every store instead.
+  `F_DEEP` is maintained as in 10.4; nothing is copied on its account.
+- **Pin rule.** Only objects in task heaps are pinned. Objects of the
+  root heap and of a raw thread's base heap are never collected locally,
+  so they need no pin; those heaps are collected with the world stopped.
+- **Parallel marking is not built.** A global collection marks on one
+  thread.
+- **Dynamic state of a fork (10.6):** a fork always runs in the dynamic
+  state of the point where it was made. Guile's futures see whatever
+  state the thread that runs them has (docs/guile-bugs.md, G9).
+- **Cancellation is cooperative:** a cancelled task stops when it next
+  starts a leaf of the fork tree. An element that never terminates is
+  not interrupted if it already runs on another worker.
+- **Automatic parallelism covers `vector-map` with one vector** from
+  `(rnrs base)` and `(scheme base)`. `(srfi srfi-43)`, several vectors,
+  array kernels and reordered reductions are not done. `RVM_NO_AUTOPAR=1`
+  turns it off.
+- **Fibers (10.7):** the scheduler is its own set of threads, not the
+  task workers; a fiber has no heap of its own (scheduler threads use
+  base heaps collected globally); no preemption (a fiber runs until it
+  waits or yields); port I/O blocks the thread; stacks have a fixed size
+  (`RVM_FIBER_STACK_WORDS`, default 128 Ki words of address space). The
+  prompt-based first version was skipped. Tested with our own cases
+  only: the Fibers test-suite was not available.
+- **Workers** are the default: cores minus one, plus the main thread.
+  `RVM_WORKERS=0` gives the sequential runtime.
+- **Known cost:** `RVM_HEARTBEAT_US=0` (promote at every poll, a test
+  setting) is about 75x slower than the default on the futures tree.
+
+Knobs added in M5: `RVM_WORKERS`, `RVM_HEARTBEAT_US` (100),
+`RVM_LOCAL_GC_STRESS=N`, `RVM_HEAP_CHECK=1`, `RVM_PIN_ALL=1`,
+`RVM_NO_AUTOPAR=1`, `RVM_FIBER_STACK_WORDS`, `RVM_PROP_TIMEOUT`,
+`RVM_TRACE_ERRORS=2`. `RVM_GC_STATS=1` also prints fork, steal and wait
+counts. The MMTk build is `--no-default-features`.
+
 **M6: self-hosting.** First `eval`, run-time `load` and run-time macros, the
 way stock Guile does them: psyntax plus `eval.scm` plus a port of the
 memoizer. Then Guile's compiler on our VM: `compile` and a compiling REPL.
@@ -1261,10 +1342,5 @@ This plan only guarantees they need no change to the core.
 
 ## Open decisions
 
-1. **Entanglement of mutable objects: pin on publish or read barrier**
-   (10.3). Decided by the M5.1 spike against the single-thread gate.
-2. **Enforce immutable records or not.** Rejecting `struct-set!` on a
-   `define-immutable-record-type` record would let those records be
-   deep-immutable (10.4) and would diverge from Guile 3.0.9, which allows
-   it. Decide in M5.1 with a count of how much code in Guile's own tree
-   does that.
+None. Decisions 1 (pin on publish) and 2 (immutable records are not
+enforced) were settled in M5; see "M5 status".
