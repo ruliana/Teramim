@@ -58,6 +58,9 @@ pub fn init_runtime() {
     runtime::ports::register(&mut b);
     runtime::system::register(&mut b);
     runtime::threads::register(&mut b);
+    runtime::random::register(&mut b);
+    runtime::posix::register(&mut b);
+    runtime::regex::register(&mut b);
     b.finish();
 }
 

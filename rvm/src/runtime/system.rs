@@ -128,7 +128,89 @@ pub fn procedure_name(v: Value) -> Value {
     FALSE
 }
 
-fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {
+/// `(req opt rest?)` as Guile's `find-program-minimum-arity`: a single
+/// clause gives its own arity; a case-lambda gives the lowest required
+/// count, no optionals, and "rest" if any clause takes more than its
+/// required arguments.
+pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
+    use crate::code::bytecode::{I, NO_ALT};
+    if o::is_closure(p) {
+        let f = crate::code::get(o::closure_code(p));
+        let mut pc = f.code.iter().position(|i| matches!(i, I::Arity { .. } | I::ArityKw { .. }))?;
+        let mut clauses = Vec::new();
+        loop {
+            let (req, opt, rest, kw, alt) = match f.code[pc] {
+                I::Arity { req, opt, rest, alt } => (req as usize, opt as usize, rest, false, alt),
+                I::ArityKw { req, opt, rest, alt, .. } => (req as usize, opt as usize, rest, true, alt),
+                _ => return None,
+            };
+            clauses.push((req, opt, rest, kw));
+            if alt == NO_ALT {
+                break;
+            }
+            pc = alt as usize;
+        }
+        if clauses.len() == 1 {
+            let (req, opt, rest, _) = clauses[0];
+            return Some((req, opt, rest));
+        }
+        let lo = clauses.iter().map(|c| c.0).min()?;
+        let more = clauses.iter().any(|&(_, opt, rest, kw)| opt > 0 || rest || kw);
+        return Some((lo, 0, more));
+    }
+    if o::is(p, o::T_PRIM) {
+        let d = &super::registry().prims[o::prim_id(p) as usize];
+        let rest = d.max == VARIADIC;
+        return Some((d.min, if rest { 0 } else { d.max - d.min }, rest));
+    }
+    None
+}
+
+/// Guile's stat vector.
+pub(crate) fn stat_vector(m: &std::fs::Metadata) -> Value {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let ft = m.file_type();
+        let ty = if ft.is_dir() {
+            "directory"
+        } else if ft.is_symlink() {
+            "symlink"
+        } else if ft.is_file() {
+            "regular"
+        } else if ft.is_block_device() {
+            "block-special"
+        } else if ft.is_char_device() {
+            "char-special"
+        } else if ft.is_fifo() {
+            "fifo"
+        } else if ft.is_socket() {
+            "socket"
+        } else {
+            "unknown"
+        };
+        let f = |x: i64| Value::fix(x);
+        o::vector(&[
+            f(m.dev() as i64),
+            f(m.ino() as i64),
+            f(m.mode() as i64),
+            f(m.nlink() as i64),
+            f(m.uid() as i64),
+            f(m.gid() as i64),
+            f(m.rdev() as i64),
+            f(m.size() as i64),
+            f(m.atime()),
+            f(m.mtime()),
+            f(m.ctime()),
+            f(m.blksize() as i64),
+            f(m.blocks() as i64),
+            sym(ty),
+            f((m.mode() & 0o7777) as i64),
+            f(m.atime_nsec()),
+            f(m.mtime_nsec()),
+            f(m.ctime_nsec()),
+        ])
+}
+
+pub(crate) fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {
     if o::is_string(v) {
         Ok(o::string_to_rust(v))
     } else {
@@ -136,7 +218,7 @@ fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {
     }
 }
 
-fn sys_error(who: &str, e: std::io::Error, args: Vec<Value>) -> Error {
+pub(crate) fn sys_error(who: &str, e: std::io::Error, args: Vec<Value>) -> Error {
     let errno = e.raw_os_error().unwrap_or(0);
     let msg = e.to_string();
     let msg = match msg.find(" (os error") {
@@ -435,6 +517,11 @@ pub fn register(b: &mut Builder) {
             o::cons(sym("gc-times"), Value::fix(crate::heap::collections() as i64)),
         ]))
     });
+    prim!(b, "%procedure-minimum-arity", 1, 1, ALLOCATES, |c, a| Ok(match minimum_arity(a[0]) {
+        Some((req, opt, rest)) => o::list(&[Value::fix(req as i64), Value::fix(opt as i64), Value::bool(rest)]),
+        None => FALSE,
+    }));
+    prim!(b, "%get-stack-size", 0, 0, PURE, |c, a| Ok(Value::fix(0)));
     prim!(b, "%make-guardian", 0, 0, ALLOCATES, |c, a| Ok(o::weak::make_guardian()));
     prim!(b, "%guardian-add!", 2, 2, ALLOCATES, |c, a| {
         o::weak::guard(a[0], a[1]);
@@ -491,7 +578,6 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&base))
     });
     prim!(b, "stat", 1, 2, ALLOCATES, |c, a| {
-        use std::os::unix::fs::MetadataExt;
         let p = str_arg(a[0], "stat", 1)?;
         let m = match std::fs::metadata(&p) {
             Ok(m) => m,
@@ -502,37 +588,7 @@ pub fn register(b: &mut Builder) {
                 return Err(sys_error("stat", e, vec![a[0]]));
             }
         };
-        let ft = m.file_type();
-        let ty = if ft.is_dir() {
-            "directory"
-        } else if ft.is_symlink() {
-            "symlink"
-        } else if ft.is_file() {
-            "regular"
-        } else {
-            "unknown"
-        };
-        let f = |x: i64| Value::fix(x);
-        Ok(o::vector(&[
-            f(m.dev() as i64),
-            f(m.ino() as i64),
-            f(m.mode() as i64),
-            f(m.nlink() as i64),
-            f(m.uid() as i64),
-            f(m.gid() as i64),
-            f(m.rdev() as i64),
-            f(m.size() as i64),
-            f(m.atime()),
-            f(m.mtime()),
-            f(m.ctime()),
-            f(m.blksize() as i64),
-            f(m.blocks() as i64),
-            sym(ty),
-            f((m.mode() & 0o7777) as i64),
-            f(m.atime_nsec()),
-            f(m.mtime_nsec()),
-            f(m.ctime_nsec()),
-        ]))
+        Ok(stat_vector(&m))
     });
     prim!(b, "current-time", 0, 0, PURE, |c, a| {
         let t = std::time::SystemTime::now()

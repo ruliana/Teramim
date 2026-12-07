@@ -1274,6 +1274,7 @@ dependencies = [
  "dashu-base",
  "dashu-int",
  "dashu-ratio",
+ "libc",
  "mimalloc",
  "mmtk",
  "proptest",
