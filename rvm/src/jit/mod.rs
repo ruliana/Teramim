@@ -82,11 +82,45 @@ pub fn compiled() -> usize {
     COMPILED.load(Relaxed)
 }
 
+static JIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// "N functions, T ms" spent compiling (printed under RVM_GC_STATS).
+pub fn stats() -> String {
+    format!("{} functions, {} ms compiling", compiled(), JIT_NS.load(Relaxed) / 1_000_000)
+}
+
 static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
+
+/// Request compilation of function `id`. By default the request goes to a
+/// background compiler thread and the caller keeps interpreting; the
+/// native entry is published when ready (calls and loop heads pick it
+/// up). `RVM_JIT_SYNC=1` compiles on the calling thread. The compiler
+/// reads only the immutable `Func` and the constants it embeds (which
+/// never move), so it needs no mutator.
+pub fn compile(id: u32) {
+    static SYNC: OnceLock<bool> = OnceLock::new();
+    if *SYNC.get_or_init(|| std::env::var_os("RVM_JIT_SYNC").is_some()) {
+        return compile_now(id);
+    }
+    static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<u32>>> = OnceLock::new();
+    let q = QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        std::thread::Builder::new()
+            .name("jit".into())
+            .spawn(move || {
+                while let Ok(id) = rx.recv() {
+                    compile_now(id);
+                }
+            })
+            .expect("jit thread");
+        Mutex::new(tx)
+    });
+    let _ = q.lock().unwrap().send(id);
+}
 
 /// Compile function `id` and publish its entry point. Functions the JIT
 /// cannot compile stay interpreted.
-pub fn compile(id: u32) {
+fn compile_now(id: u32) {
     let f = code::get(id);
     if !f.native.load(Relaxed).is_null() {
         return;
@@ -96,7 +130,14 @@ pub fn compile(id: u32) {
     if !f.native.load(Relaxed).is_null() {
         return;
     }
-    match j.compile(f) {
+    let t0 = std::time::Instant::now();
+    let r = j.compile(f);
+    let dt = t0.elapsed().as_nanos() as u64;
+    JIT_NS.fetch_add(dt, Relaxed);
+    if std::env::var_os("RVM_JIT_TIMES").is_some() {
+        eprintln!("[jit] {} instrs {} us", f.code.len(), dt / 1000);
+    }
+    match r {
         Ok((wrapper, body)) => {
             f.native_body.store(body as *mut u8, Release);
             f.native.store(wrapper as *mut u8, Release);

@@ -24,7 +24,9 @@
 //! hash by their stored name hash, immediates by their bits. Other heap
 //! keys hash by address; a table holding one records the collection count
 //! and rehashes itself on its next use after a collection, since a moving
-//! collector may have changed the address.
+//! collector may have changed the address. Under a non-moving plan
+//! (`heap::moving()` false, the default Immix) addresses are stable and
+//! the rehash is skipped.
 //!
 //! Weak tables chain `weak-entry` objects `[key, value, next]` from a
 //! `weak-buckets` vector, neither scanned by the collector (see
@@ -283,7 +285,7 @@ fn same(kind: Kind, a: Value, b: Value) -> bool {
 /// addresses.
 fn maybe_rehash(t: Value) {
     let f = flags(t);
-    if f & ADDR_KEYS == 0 {
+    if f & ADDR_KEYS == 0 || !crate::heap::moving() {
         return;
     }
     let now = crate::heap::collections() as i64;
