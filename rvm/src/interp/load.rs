@@ -114,8 +114,17 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-/// Exported CPS for `file`, from the cache or a fresh export.
-pub fn exported(file: &Path, env: &str) -> Result<String, String> {
+/// Cache identity of a source file: its canonical path, the stamp a
+/// valid cache entry starts with, the file-name key and the base name.
+struct Stamp {
+    stamp: String,
+    key: u64,
+    /// Hash of the path and start module only.
+    path_key: u64,
+    name: String,
+}
+
+fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {}", file.display(), e))?;
     let meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
     let mtime = meta
@@ -124,31 +133,136 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let exp = std::fs::read(exporter()).unwrap_or_default();
+    static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let exp = *EXP.get_or_init(|| fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325));
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "2".into());
-    let mut h = fnv(&exp, 0xcbf29ce484222325);
+    let mut h = exp;
     h = fnv(level.as_bytes(), h);
     h = fnv(env.as_bytes(), h);
     let stamp = format!("; rvm-cps {} {} {:016x}\n", mtime, meta.len(), h);
     let key = fnv(file.to_string_lossy().as_bytes(), h);
+    let path_key = fnv(env.as_bytes(), fnv(file.to_string_lossy().as_bytes(), 0xcbf29ce484222325));
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok((file, Stamp { stamp, key, path_key, name }))
+}
+
+/// Exported CPS for `file`, from the cache or a fresh export.
+pub fn exported(file: &Path, env: &str) -> Result<String, String> {
+    let (file, st) = stamp(file, env)?;
     let dir = cache_dir();
-    let cached = dir.join(format!("{}-{:016x}.cps", name, key));
+    let cached = dir.join(format!("{}-{:016x}.cps", st.name, st.key));
     if std::env::var("RVM_NO_CACHE").is_err() {
         if let Ok(text) = std::fs::read_to_string(&cached) {
-            if text.starts_with(&stamp) {
+            if text.starts_with(&st.stamp) {
                 return Ok(text);
             }
         }
     }
     let body = export(&file, env)?;
-    let text = format!("{}{}", stamp, body);
-    let _ = std::fs::create_dir_all(&dir);
-    let tmp = dir.join(format!(".{}-{:016x}.{}.tmp", name, key, std::process::id()));
-    if std::fs::write(&tmp, &text).is_ok() {
-        let _ = std::fs::rename(&tmp, &cached);
-    }
+    let text = format!("{}{}", st.stamp, body);
+    write_atomic(&cached, text.as_bytes());
     Ok(text)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let dir = cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let base = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = dir.join(format!(".{}.{}.tmp", base, std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+// ------------------------------------------------------ compiled-code cache
+
+/// Whether the compiled-code cache is in use: off with `RVM_NO_CACHE`,
+/// `RVM_NO_CODE_CACHE`, and the debugging options that change or inspect
+/// the backend's output.
+fn code_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let o = crate::passes::Options::from_env();
+        std::env::var_os("RVM_NO_CACHE").is_none()
+            && std::env::var_os("RVM_NO_CODE_CACHE").is_none()
+            && o.slot_reuse
+            && !o.dump
+            && !o.check
+    })
+}
+
+/// Identity of this rvm build: the executable's size and mtime.
+fn build_id() -> u64 {
+    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        let m = exe.as_ref().and_then(|e| std::fs::metadata(e).ok());
+        let mtime = m
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let len = m.map(|m| m.len()).unwrap_or(0);
+        fnv(format!("{} {}", mtime, len).as_bytes(), 0xcbf29ce484222325)
+    })
+}
+
+/// Cache file of a source file's compiled code: `NAME-FILEKEY-VERSIONKEY.rvc`,
+/// where FILEKEY names the source (path, start module, kernel mode) and
+/// VERSIONKEY its version (stamp and rvm build).
+fn code_cache_path(st: &Stamp, kernel: bool) -> (PathBuf, Vec<u8>) {
+    let header = format!("{}; rvm-code {:016x} {}\n", st.stamp, build_id(), kernel as u8).into_bytes();
+    let k = fnv(&header, st.key);
+    (cache_dir().join(format!("{}-{}-{:016x}.rvc", st.name, file_key(st, kernel), k)), header)
+}
+
+fn file_key(st: &Stamp, kernel: bool) -> String {
+    format!("{:08x}", fnv(&[kernel as u8], st.path_key) as u32)
+}
+
+/// Decoded compiled units of `file`, if a valid cache entry exists.
+fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::cache::Unit>> {
+    if !code_cache_on() {
+        return None;
+    }
+    let (_, st) = stamp(file, env).ok()?;
+    let (path, header) = code_cache_path(&st, kernel);
+    let bytes = std::fs::read(&path).ok()?;
+    let body = bytes.strip_prefix(header.as_slice())?;
+    match crate::code::cache::decode(body) {
+        Ok(u) => Some(u),
+        Err(e) => {
+            if std::env::var_os("RVM_TIME").is_some() {
+                eprintln!("[cache] {}: {}", path.display(), e);
+            }
+            None
+        }
+    }
+}
+
+fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Writer) {
+    if !w.ok {
+        if std::env::var_os("RVM_TIME").is_some() {
+            eprintln!("[cache] {} not cacheable", file.display());
+        }
+        return;
+    }
+    let Ok((_, st)) = stamp(file, env) else { return };
+    let (path, mut bytes) = code_cache_path(&st, kernel);
+    bytes.extend_from_slice(&w.finish());
+    write_atomic(&path, &bytes);
+    // Remove this file's entries for other versions (older sources or
+    // other rvm builds).
+    let prefix = format!("{}-{}-", st.name, file_key(&st, kernel));
+    if let Ok(rd) = std::fs::read_dir(cache_dir()) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(&prefix) && n.ends_with(".rvc") && e.path() != path {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 /// Read and parse exported CPS text (no heap access: runs on any thread).
@@ -172,7 +286,21 @@ fn export_and_parse(file: &Path, env: &str) -> Result<Vec<crate::ir::cps::Progra
 // compiles before the program starts (a manifest in the cache); the next
 // run reads and parses them on worker threads while the kernel boots.
 
-type Parsed = Result<Vec<crate::ir::cps::Program>, String>;
+/// A file ready to compile (CPS) or to install (compiled-code cache).
+pub enum Ready {
+    Cps(Vec<crate::ir::cps::Program>),
+    Code(Vec<crate::code::cache::Unit>),
+}
+
+type Parsed = Result<Ready, String>;
+
+/// Compiled units from the cache, else the parsed CPS.
+fn fetch(file: &Path, env: &str, kernel: bool) -> Parsed {
+    if let Some(u) = load_code(file, env, kernel) {
+        return Ok(Ready::Code(u));
+    }
+    export_and_parse(file, env).map(Ready::Cps)
+}
 type Key = (PathBuf, String);
 
 struct Prefetch {
@@ -226,7 +354,8 @@ pub fn start_prefetch() {
                 }
                 q.remove(0)
             };
-            let r = export_and_parse(&k.0, &k.1);
+            let kernel = k.0.starts_with(HOME_CANON.as_path());
+            let r = fetch(&k.0, &k.1, kernel);
             let mut g = PREFETCH.lock().unwrap();
             if let Some(p) = g.as_mut() {
                 p.ready.insert(k, Some(r));
@@ -238,7 +367,7 @@ pub fn start_prefetch() {
 
 /// The parsed programs of `file`: from the prefetcher when it has (or is
 /// working on) the file, else read here.
-fn parsed(file: &Path, env: &str) -> Parsed {
+fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
     let canon = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let key = (canon, env.to_string());
     if RECORDING.load(std::sync::atomic::Ordering::Relaxed) {
@@ -257,7 +386,7 @@ fn parsed(file: &Path, env: &str) -> Parsed {
         }
     }
     drop(g);
-    export_and_parse(file, env)
+    fetch(file, env, kernel)
 }
 
 /// Boot is over: save the manifest if this run's boot list differs.
@@ -278,12 +407,43 @@ pub fn finish_boot() {
     }
 }
 
-fn compile_programs(progs: Vec<crate::ir::cps::Program>) -> Result<Value, String> {
+/// Compile or install a ready file; returns the entry thunk of its last
+/// unit. Freshly compiled files are added to the compiled-code cache.
+fn compile_ready(ready: Ready, file: Option<(&Path, &str, bool)>) -> Result<Value, String> {
     let t0 = std::time::Instant::now();
-    let opts = crate::passes::Options::from_env();
     let mut thunk = FALSE;
-    for prog in progs {
-        thunk = super::load_program(prog, opts).map_err(|e| format!("compile error: {}", e))?;
+    match ready {
+        Ready::Code(units) => {
+            for u in units {
+                match crate::code::cache::instantiate(u) {
+                    Ok(t) => thunk = t,
+                    // Only before the first unit ran: fall back to the CPS.
+                    Err(e) => match file {
+                        Some((f, env, kernel)) if thunk == FALSE => {
+                            if std::env::var_os("RVM_TIME").is_some() {
+                                eprintln!("[cache] {}: {}", f.display(), e);
+                            }
+                            return compile_ready(Ready::Cps(export_and_parse(f, env)?), Some((f, env, kernel)));
+                        }
+                        _ => return Err(e),
+                    },
+                }
+            }
+        }
+        Ready::Cps(progs) => {
+            let opts = crate::passes::Options::from_env();
+            let mut w = match file {
+                Some(_) if code_cache_on() => Some(crate::code::cache::Writer::new()),
+                _ => None,
+            };
+            for prog in progs {
+                thunk = super::run::load_program_into(prog, opts, w.as_mut())
+                    .map_err(|e| format!("compile error: {}", e))?;
+            }
+            if let (Some(w), Some((f, env, kernel))) = (w, file) {
+                store_code(f, env, kernel, w);
+            }
+        }
     }
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] compile {:?}", t0.elapsed());
@@ -294,28 +454,60 @@ fn compile_programs(progs: Vec<crate::ir::cps::Program>) -> Result<Value, String
 /// Compile exported CPS text; returns the entry thunk of its last
 /// program (there is one per file).
 pub fn compile_text(text: &str) -> Result<Value, String> {
-    compile_programs(parse_text(text)?)
+    compile_ready(Ready::Cps(parse_text(text)?), None)
 }
 
-/// Export (or fetch from the cache) and compile `file`.
+/// Export (or fetch from the caches) and compile `file`.
 pub fn compile_file(file: &Path, env: &str) -> Result<Value, String> {
     let t0 = std::time::Instant::now();
-    let progs = parsed(file, env)?;
+    let ready = parsed(file, env, false)?;
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] {} ready after {:?}", file.display(), t0.elapsed());
     }
-    compile_programs(progs)
+    compile_ready(ready, Some((file, env, false)))
+}
+
+/// The units of the main program, one thunk each, compiled lazily: unit
+/// `i` is compiled only after unit `i - 1` ran, as before the cache.
+pub fn program_units(file: &Path, env: &str) -> Result<Vec<Ready>, String> {
+    Ok(match fetch(file, env, false)? {
+        Ready::Code(units) => units.into_iter().map(|u| Ready::Code(vec![u])).collect(),
+        Ready::Cps(progs) => progs.into_iter().map(|p| Ready::Cps(vec![p])).collect(),
+    })
+}
+
+/// Compile or install one unit of the main program. Compiled units are
+/// collected in `w` and stored once the last one is compiled.
+pub fn program_unit(r: Ready, w: &mut Option<crate::code::cache::Writer>, opts: crate::passes::Options) -> Result<Value, String> {
+    match r {
+        Ready::Code(mut u) => crate::code::cache::instantiate(u.pop().ok_or("empty unit")?),
+        Ready::Cps(mut p) => {
+            let p = p.pop().ok_or("empty unit")?;
+            super::run::load_program_into(p, opts, w.as_mut())
+        }
+    }
+}
+
+pub fn store_program(file: &Path, env: &str, w: crate::code::cache::Writer) {
+    store_code(file, env, false, w)
+}
+
+pub fn code_cache_enabled() -> bool {
+    code_cache_on()
 }
 
 /// Compile runtime/kernel.scm (top-level names resolve in the root module).
 pub fn compile_kernel(file: &Path) -> Result<Value, String> {
     use std::sync::atomic::Ordering::Relaxed;
-    let progs = parsed(file, "guile")?;
+    let ready = parsed(file, "guile", true)?;
     crate::passes::toplevel::KERNEL_MODE.store(true, Relaxed);
-    let r = compile_programs(progs);
+    let r = compile_ready(ready, Some((file, "guile", true)));
     crate::passes::toplevel::KERNEL_MODE.store(false, Relaxed);
     r
 }
+
+static HOME_CANON: std::sync::LazyLock<PathBuf> =
+    std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", HOME)).unwrap_or_default());
 
 pub fn register(b: &mut Builder) {
     use crate::prim;

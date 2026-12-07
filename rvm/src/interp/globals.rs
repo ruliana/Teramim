@@ -141,7 +141,9 @@ impl Env for CompileEnv {
         if reg.prims[i as usize].extension.is_some() {
             return None;
         }
-        Some(reg.objects[i as usize])
+        let v = reg.objects[i as usize];
+        crate::code::cache::note(v, || crate::code::cache::Recipe::Builtin(name.to_string()));
+        Some(v)
     }
     fn prim_index(&self, name: &str) -> Option<u16> {
         let reg = runtime::registry();
@@ -155,16 +157,22 @@ impl Env for CompileEnv {
         Some(i)
     }
     fn toplevel_var(&mut self, name: Value) -> Value {
-        globals().variable(name)
+        let v = globals().variable(name);
+        crate::code::cache::note(v, || crate::code::cache::Recipe::TopVar(object::symbol_name(name).unwrap_or("").to_string()));
+        v
     }
     fn cache_cell(&mut self, key: &str) -> Value {
-        *self
+        let v = *self
             .cells
             .entry(key.to_string())
-            .or_insert_with(|| globals().cell(object::FALSE))
+            .or_insert_with(|| globals().cell(object::FALSE));
+        crate::code::cache::note(v, || crate::code::cache::Recipe::Cell(key.to_string()));
+        v
     }
     fn the_module(&self) -> Value {
-        globals().the_module()
+        let v = globals().the_module();
+        crate::code::cache::note(v, || crate::code::cache::Recipe::TheModule);
+        v
     }
 }
 

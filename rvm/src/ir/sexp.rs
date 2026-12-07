@@ -82,6 +82,12 @@ impl Sexp {
 
     /// Convert to an immortal, read-only heap value.
     pub fn to_literal(&self) -> Value {
+        let v = self.to_literal_inner();
+        crate::code::cache::note(v, || crate::code::cache::Recipe::Lit(self.clone()));
+        v
+    }
+
+    pub(crate) fn to_literal_inner(&self) -> Value {
         match self {
             Sexp::Int(i) => Value::fix(*i),
             Sexp::BigInt(s) => match crate::runtime::numbers::parse(s, 10) {

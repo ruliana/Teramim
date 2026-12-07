@@ -441,7 +441,19 @@ static INTERN_LOCK: Mutex<usize> = Mutex::new(0); // guards inserts; holds the c
 /// it (`word-ref/immediate (symbol . 2)`) and switches on its top bits, so
 /// it must equal Guile's value bit for bit.
 pub fn guile_string_hash(s: &str) -> u64 {
-    let k: Vec<u32> = s.chars().map(|c| c as u32).collect();
+    // Code points: ASCII (the common case) straight from the bytes,
+    // without allocating.
+    let mut buf = [0u32; 48];
+    let heap: Vec<u32>;
+    let k: &[u32] = if s.len() <= buf.len() && s.is_ascii() {
+        for (d, &b) in buf.iter_mut().zip(s.as_bytes()) {
+            *d = b as u32;
+        }
+        &buf[..s.len()]
+    } else {
+        heap = s.chars().map(|c| c as u32).collect();
+        &heap
+    };
     let mut length = k.len();
     let init = 0xdeadbeefu32.wrapping_add((length as u32) << 2).wrapping_add(47);
     let (mut a, mut b, mut c) = (init, init, init);

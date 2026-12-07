@@ -70,7 +70,10 @@ pub fn init_runtime() {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    START.get_or_init(std::time::Instant::now);
     // A panic on any thread (a GC worker included) leaves the VM
     // inconsistent: report it, then abort instead of hanging.
     let hook = std::panic::take_hook();
@@ -100,8 +103,14 @@ fn main() {
     let text = std::thread::spawn({
         let (mode, file) = (mode, file.clone());
         move || match mode {
-            "cps" => std::fs::read_to_string(&file).map_err(|e| e.to_string()),
-            _ => interp::load::exported(Path::new(&file), "guile-user"),
+            "cps" => std::fs::read_to_string(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| interp::load::parse_text(&t))
+                .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
+            "dump" => interp::load::exported(Path::new(&file), "guile-user")
+                .and_then(|t| interp::load::parse_text(&t))
+                .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
+            _ => interp::load::program_units(Path::new(&file), "guile-user"),
         }
     });
     let mut argv = vec![file.clone()];
@@ -129,11 +138,14 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
     Ok(())
 }
 
-fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, argv: Vec<String>) -> i32 {
+fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, argv: Vec<String>) -> i32 {
     interp::load::start_prefetch();
     let mut t = interp::thread::Thread::new();
     t.activate();
     init_runtime();
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] runtime ready at {:?}", START.get().map(|s| s.elapsed()));
+    }
     if std::env::var_os("RVM_GC_STRESS_BOOT").is_some() {
         interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -174,12 +186,11 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
         }
     }
     interp::load::finish_boot();
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] boot done at {:?}", START.get().map(|s| s.elapsed()));
+    }
     interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
-    let text = text.join().unwrap().unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        exit(2)
-    });
-    let forms = ir::sexp::read_all(&text).unwrap_or_else(|e| {
+    let units = text.join().unwrap().unwrap_or_else(|e| {
         eprintln!("{}", e);
         exit(2)
     });
@@ -187,15 +198,20 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
     if mode == "dump" {
         opts.dump = true;
     }
-    for form in &forms {
-        let prog = ir::cps::parse_program(form).unwrap_or_else(|e| {
-            eprintln!("bad CPS: {}", e);
-            exit(2)
-        });
-        let thunk = interp::load_program(prog, opts).unwrap_or_else(|e| {
+    let fresh = units.iter().any(|u| matches!(u, interp::load::Ready::Cps(_)));
+    let mut writer = (mode == "run" && fresh && interp::load::code_cache_enabled()).then(code::cache::Writer::new);
+    let n = units.len();
+    for (i, unit) in units.into_iter().enumerate() {
+        let thunk = interp::load::program_unit(unit, &mut writer, opts).unwrap_or_else(|e| {
             eprintln!("compile error: {}", e);
             exit(2)
         });
+        // Store once the last unit is compiled (the program may exit).
+        if i + 1 == n {
+            if let Some(w) = writer.take() {
+                interp::load::store_program(Path::new(&argv[0]), "guile-user", w);
+            }
+        }
         if mode == "dump" {
             continue;
         }
