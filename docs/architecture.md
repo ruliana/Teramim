@@ -1135,7 +1135,16 @@ cache for start-up time. Also the thread baseline for M5: speedup curves of
   (37,663 at level 2); 57 files match exactly. Most of the rest needs
   `eval` (M6), or checks error message texts and `defined?` on bindings
   that `-O3` removes.
-- r7rs-benchmarks: @@R7RS@@
+- r7rs-benchmarks (`bench/r7rs.sh`, 56 programs, Guile 3.0.9
+  `compile-file -O3` with its JIT vs rvm at level 3, wall seconds incl.
+  start-up, one run each, 2 programs at a time on 4 cores): rvm is faster
+  on 34 (ctak finishes only on rvm: 60 s; Guile times out at 300 s), 1.34x
+  faster by geometric mean over the other 55. Largest gains: sumfp 12x,
+  fibfp 9x, ray 7.8x, nucleic 7x, fft 5x, fibc 4.9x (self-tagged flonums,
+  and continuations captured by copying). Still slower: array1 (5.6 s vs
+  1.4), pi (0.70 vs 0.18) and chudnovsky (bignums on dashu), wc and
+  parsing (character I/O), bv2string, ack, compiler, gcbench, sum, takl
+  and ntakl (calls), between 0.26x and 0.8x.
 - Level 3 is the default (`RVM_OPT_LEVEL=2` for level 2): 6% faster by
   geometric mean over 56 programs, 18 faster by more than 10%, 5 slower.
 - Escape analysis: not built (Decided; measurement in section 4).
@@ -1178,7 +1187,8 @@ Deviations found in the fidelity check:
   inferrers only know the lowered forms.
 - The JIT compiles on a background thread; the interpreter keeps running
   the function until the native code is published. Cranelift runs with
-  `opt_level` none: @@OPT@@
+  `opt_level` none: "speed" measured no faster (fib, nqueens, array1, ack,
+  compiler: equal or up to 12% slower, from compile time).
 - Heap sizing is our own live-ratio trigger with pause-cost feedback
   (section 4), not MMTk's MemBalancer.
 
