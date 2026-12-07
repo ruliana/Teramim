@@ -253,6 +253,18 @@ pub fn closing(t: &mut Thread) {
     }
 }
 
+/// The fiber running on `t` suspends: its latent forks keep the dynamic
+/// state they were made in (`interp::fiber`).
+pub fn fiber_suspending(t: &mut Thread) {
+    for i in t.latent_head..t.latent.len() {
+        let f = Value(t.latent[i]);
+        if state(f) == LATENT && o::get(f, F_DYN) == FALSE {
+            let s = snapshot(t, f);
+            o::set(f, F_DYN, s);
+        }
+    }
+}
+
 fn snapshot_at(t: &Thread, depth: usize) -> Value {
     let mut v = fluids_at(t, depth);
     while v.last() == Some(&0) {

@@ -114,9 +114,21 @@ pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
     let me = make_thread_object();
     let root = o::root(thunk);
+    // A detached thread (a fiber scheduler) is not below this thread's
+    // heap in the heap tree: what it is handed is published to it.
+    let detached = crate::heap::detach_pending();
+    if detached {
+        crate::heap::publish(thunk);
+        crate::heap::publish(me);
+    }
     // Registration may wait for a pause to end: a blocking region (the
     // primitive rereads nothing afterwards).
     let t = vt::blocking(true, Thread::new_child);
+    if detached {
+        for &w in t.fluids.iter() {
+            crate::heap::publish(Value(w));
+        }
+    }
     ALL.lock().unwrap().push(me.0);
     let s = Start { t, thunk: root, me };
     std::thread::Builder::new()

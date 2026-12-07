@@ -293,6 +293,9 @@ fn scan_cont(k: Value, f: &mut dyn FnMut(*mut u64)) {
 /// the frame at `fp` (`t.fp`, `t.func` describe that frame). For a tail
 /// call `nfp == fp`.
 pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ctl {
+    if let Some(c) = super::fiber::call(t, id, nfp, nargs) {
+        return c;
+    }
     let ids = ids();
     let arg = |t: &Thread, i: usize| t.val(nfp + 1 + i);
     if id == ids.apply {

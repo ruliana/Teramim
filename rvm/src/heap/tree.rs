@@ -713,6 +713,11 @@ pub fn detach_next_thread() {
     DETACH_NEXT.with(|d| d.set(true));
 }
 
+/// Whether the next thread this thread registers will be detached.
+pub fn detach_pending() -> bool {
+    DETACH_NEXT.with(|d| d.get())
+}
+
 /// The task whose base heap is `m.base` is over: merge its heaps, from
 /// the current one up to the base, into the base's parent. A base that
 /// has no parent (a thread's root heap) stays.
@@ -859,10 +864,20 @@ fn barrier_slow(obj: Value, x: Value) {
             // else it can hold is pinned), where depth orders ancestors.
             let (ho, hx) = (owner(oa), owner(xa));
             let d = unsafe { (*ho).depth.load(Relaxed) };
-            if ho == hx || unsafe { (*hx).depth.load(Relaxed) } <= d {
+            if ho == hx {
                 return;
             }
-            above = d as i64;
+            if d == DETACHED {
+                // A detached thread's base heap (a worker, a fiber
+                // scheduler) is on no other task's chain, and its objects
+                // were shared without pins in sequential mode: any task
+                // may hold `obj`.
+            } else {
+                if unsafe { (*hx).depth.load(Relaxed) } <= d {
+                    return;
+                }
+                above = d as i64;
+            }
         }
     }
     // `obj` is immortal (a top-level variable), pinned, or in a shallower
@@ -875,6 +890,29 @@ fn barrier_slow(obj: Value, x: Value) {
 fn pin_all() -> bool {
     static P: OnceLock<bool> = OnceLock::new();
     *P.get_or_init(|| std::env::var_os("RVM_PIN_ALL").is_some())
+}
+
+/// Publish `x` to every task (as a store into a pinned object would):
+/// nothing to do while no task heap exists.
+pub fn publish(x: Value) {
+    if PAR.load(Relaxed) {
+        pin(x, 0);
+    }
+}
+
+/// Whether a fiber object must publish what its stack holds when it
+/// suspends: task heaps exist, and the fiber is not private to the heap
+/// the calling thread allocates in (another task may resume it, and a
+/// local collection of this heap would not see its stack).
+pub fn fiber_shared(f: Value) -> bool {
+    if !PAR.load(Relaxed) {
+        return false;
+    }
+    let m = super::current();
+    object::header(f) & F_PINNED != 0
+        || m.is_null()
+        || !in_region(f.0 as usize)
+        || find(owner(f.0 as usize)) != heap_of(unsafe { &*m }) as *const HeapRec as *mut HeapRec
 }
 
 /// Whether other tasks may hold `v` (it is pinned).
@@ -902,7 +940,11 @@ pub fn pin(x: Value, above: i64) {
             continue;
         }
         let h = owner(a as usize);
-        if above >= 0 && unsafe { (*find(h)).depth.load(Relaxed) } as i64 <= above {
+        let d = unsafe { (*find(h)).depth.load(Relaxed) };
+        // Heaps that only global collections touch (the root heap, the
+        // base heaps of detached threads) hold no pins: a store into one
+        // of their objects from another heap publishes by itself.
+        if d as i64 <= above || d == DETACHED {
             continue;
         }
         if hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
@@ -1140,10 +1182,13 @@ pub fn safepoint(tls: *mut u8) {
         collapse(m);
         let h = heap_of(m);
         if h.since_gc.load(Relaxed) > h.budget.load(Relaxed) {
-            if h.depth.load(Relaxed) == DETACHED {
+            if h.depth.load(Relaxed) == DETACHED || h.parent.load(Relaxed).is_null() {
                 // A worker's base heap is only collected globally: the
                 // worker stored into shared objects while the process
-                // was in sequential mode, with no barrier.
+                // was in sequential mode, with no barrier. The same goes
+                // for the root heap: detached threads hold its objects
+                // without pins (it can be a leaf in parallel mode when
+                // every task heap is below a detached thread's).
                 h.since_gc.store(0, Relaxed);
             } else if PAR.load(SeqCst) && h.children.load(SeqCst) == 0 {
                 local_collect(tls as usize, m);
@@ -1335,6 +1380,24 @@ fn check_local(tp: usize, h: &HeapRec) {
                 },
                 hdr(from) & F_PINNED != 0
             );
+            if from != 0 && std::env::var_os("RVM_HEAP_CHECK_SHOW").is_some() {
+                let mut t = crate::printer::to_string(Value(from as u64), true);
+                t.truncate(600);
+                eprintln!("[check]   referrer: {}", t);
+                let mut t = crate::printer::to_string(Value(a as u64), true);
+                t.truncate(300);
+                eprintln!("[check]   object: {}", t);
+                let d = |x: usize| unsafe { (*find(owner(x))).depth.load(Relaxed) };
+                eprintln!(
+                    "[check]   depths: object {} referrer {} collecting {} (parent null {}), par {}, task heaps {}",
+                    d(a),
+                    d(from),
+                    h.depth.load(Relaxed),
+                    h.parent.load(Relaxed).is_null(),
+                    PAR.load(Relaxed),
+                    TASK_HEAPS.load(Relaxed)
+                );
+            }
             bad += 1;
             continue;
         }

@@ -65,6 +65,7 @@ pub fn init_runtime() {
     runtime::system::register(&mut b);
     runtime::threads::register(&mut b);
     runtime::tasks::register(&mut b);
+    interp::fiber::register(&mut b);
     runtime::random::register(&mut b);
     runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);

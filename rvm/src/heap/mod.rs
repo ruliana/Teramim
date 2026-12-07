@@ -120,7 +120,7 @@ pub fn task() -> Task {
 /// fork on the calling thread. `task_collapse()`: after a join.
 #[cfg(feature = "heap-tree")]
 pub use tree::{
-    detach_next_thread, is_published, pin as publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
+    detach_next_thread, detach_pending, fiber_shared, is_published, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
 };
 
@@ -140,6 +140,14 @@ mod no_tasks {
     /// The next thread registered is a scheduler worker.
     #[inline(always)]
     pub fn detach_next_thread() {}
+    #[inline(always)]
+    pub fn detach_pending() -> bool {
+        false
+    }
+    #[inline(always)]
+    pub fn fiber_shared(_f: Value) -> bool {
+        false
+    }
     #[inline(always)]
     pub fn task_collapse() {}
     /// Publish `x` to other tasks (the write-barrier slow path of the

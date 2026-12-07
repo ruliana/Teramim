@@ -2,6 +2,7 @@
 //! dynamic stack, and the stack walking the GC needs.
 
 pub mod control;
+pub mod fiber;
 pub mod globals;
 pub mod load;
 pub mod ops;
