@@ -19,6 +19,7 @@ use std::sync::atomic::Ordering::Relaxed;
 pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
     let mut prog = prog;
     let t0 = std::time::Instant::now();
+    let eff = crate::passes::effects::analyze(&prog);
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] passes {:?}", t0.elapsed());
@@ -31,7 +32,25 @@ pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
         .count();
     let base = code::table().reserve(nfuns);
     let mut env = CompileEnv::default();
-    let (funcs, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
+    let (mut funcs, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
+    // Function ids follow the order of `kfun` labels (backend::compile_program).
+    let fid: rustc_hash::FxHashMap<u32, u32> = funcs
+        .iter()
+        .filter_map(|f| f.cps.as_ref().map(|(_, l)| (*l, f.id)))
+        .collect();
+    for f in funcs.iter_mut() {
+        let Some((_, l)) = f.cps.as_ref() else { continue };
+        if let Some(s) = eff.get(l) {
+            use crate::backend::Env;
+            f.eff = code::EffInfo {
+                local: s.local,
+                callees: s.callees.iter().filter_map(|c| fid.get(c).copied()).collect(),
+                tops: s.tops.iter().map(|(k, n)| (env.cache_cell(k), n.clone())).collect(),
+            };
+        } else {
+            f.eff.local = crate::passes::effects::UNKNOWN;
+        }
+    }
     for f in funcs {
         code::table().install(f);
     }
@@ -296,6 +315,10 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 err_pc = dpc;
                                 break 'run Error::wrong_num_args(p);
                             }
+                            #[cfg(feature = "check")]
+                            if pd.flags & CONTROL != 0 {
+                                fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
+                            }
                             if pd.flags & CONTROL != 0 {
                                 t.fp = fp;
                                 t.func = func;
@@ -328,6 +351,8 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                     t.native_nargs = nargs;
                                     t.can_native = true;
                                 }
+                                #[cfg(feature = "check")]
+                                fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
                                 let r = (pd.f)(&mut t.ctx, args);
                                 t.can_native = false;
                                 t.fp = sfp;
@@ -475,7 +500,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         }
                     }
                     I::BrEq { neg, a, b, t: tg } => {
-                        if (raw!(a) == raw!(b)) != neg {
+                        if o::eq(Value(raw!(a)), Value(raw!(b))) != neg {
                             pc = tg as usize;
                         }
                     }
@@ -761,8 +786,18 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         let r = tryv!(ops::opi(op, get!(a), imm));
                         setraw!(d, r);
                     }
-                    I::Set2 { op, a, b } => tryv!(ops::set2(op, get!(a), get!(b))),
-                    I::Set3 { op, a, b, c } => tryv!(ops::set3(op, get!(a), get!(b), get!(c))),
+                    I::Set2 { op, a, b } => {
+                        #[cfg(feature = "check")]
+                        if op != O2Set::CacheSet {
+                            fun.observed.fetch_or(crate::passes::effects::WRITE, Relaxed);
+                        }
+                        tryv!(ops::set2(op, get!(a), get!(b)))
+                    }
+                    I::Set3 { op, a, b, c } => {
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::WRITE, Relaxed);
+                        tryv!(ops::set3(op, get!(a), get!(b), get!(c)))
+                    }
                     I::SetI { op, a, b, imm } => tryv!(ops::seti(op, get!(a), imm, get!(b))),
                     I::MakeClosure { d, nfree } => {
                         set!(d, o::closure(u32::MAX, nfree as usize));
@@ -774,6 +809,9 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     I::MakePairEnv { d } => set!(d, o::cons(FALSE, FALSE)),
                     I::PrimCall { d, id, f, nargs: n } => {
                         let pd = &reg.prims[id as usize];
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
+
                         let n = n as usize;
                         if n < pd.min || n > pd.max {
                             fail!(Error::wrong_num_args(reg.objects[id as usize]));
@@ -790,6 +828,9 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         fail!(control::throw_error(key, param, &args));
                     }
                     I::Prompt { tag, escape, handler } => {
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
+
                         let id = t.fresh_id();
                         t.dynstack.push(Entry {
                             kind: DS_PROMPT,
@@ -804,6 +845,9 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         control::unwind_one(t);
                     }
                     I::Wind { a, b } => {
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
+
                         let id = t.fresh_id();
                         t.dynstack.push(Entry {
                             kind: DS_WIND,
@@ -815,6 +859,9 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         });
                     }
                     I::PushFluid { a, b } => {
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
+
                         let fl = get!(a);
                         if !o::is_fluid(fl) {
                             fail!(Error::wrong_type("with-fluids", 1, "fluid", fl));

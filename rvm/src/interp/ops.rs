@@ -70,7 +70,7 @@ pub fn br1(op: B1, v: Value) -> R<bool> {
 pub fn br2(op: B2, x: Value, y: Value) -> R<bool> {
     let (rx, ry) = (x.0, y.0);
     Ok(match op {
-        B2::Eq => x == y,
+        B2::Eq => o::eq(x, y),
         B2::Eqv => o::eqv(x, y),
         B2::Equal => o::equal(x, y),
         B2::Lt => num::lt(x, y)?,
@@ -346,6 +346,7 @@ pub fn set2(op: O2Set, x: Value, y: Value) -> R<()> {
             }
             o::set(x, 0, y);
         }
+        O2Set::CacheSet => o::set(x, 0, y),
         O2Set::FluidSet => {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", x));
@@ -444,7 +445,7 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
             }
             o::set(x, i, y)
         }
-        OISet::FreeSet => o::set(x, 1 + i, y),
+        OISet::FreeSet => o::closure_init_free(x, i as usize, y),
         OISet::PairSet => o::set(x, i, y),
         OISet::StructSetImm => {
             if !o::is_struct(x) {

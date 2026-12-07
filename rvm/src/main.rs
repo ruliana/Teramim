@@ -208,9 +208,64 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
         }
     }
     t.ctx.flush();
+    #[cfg(feature = "check")]
+    if std::env::var_os("RVM_P13").is_some() && !check_purity() {
+        return 3;
+    }
     if std::env::var("RVM_GC_STATS").is_ok() {
         eprintln!("gc: {} collections", heap::collections());
         eprintln!("jit: {} functions compiled", jit::compiled());
     }
     0
+}
+
+/// Property P13 (instrumented build): no function the effect analysis
+/// calls pure performed a write, I/O or capture while running.
+#[cfg(feature = "check")]
+fn check_purity() -> bool {
+    use passes::effects::IMPURE;
+    let mut ok = true;
+    let (mut pure, mut ran) = (0, 0);
+    for id in 0..code::table().len() as u32 {
+        let f = code::get(id);
+        let seen = f.observed.load(std::sync::atomic::Ordering::Relaxed);
+        let e = code::effects(id);
+        if e & IMPURE == 0 {
+            pure += 1;
+            if seen & IMPURE != 0 {
+                ok = false;
+                let reg = runtime::registry();
+                let prims: Vec<&str> = f
+                    .code
+                    .iter()
+                    .filter_map(|i| match i {
+                        code::bytecode::I::PrimCall { id, .. } => Some(reg.prims[*id as usize].name),
+                        code::bytecode::I::Const(_, v) if v.is_heap() && object::type_of(*v) == object::T_PRIM => {
+                            Some(reg.prims[object::prim_id(*v) as usize].name)
+                        }
+                        _ => None,
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                eprintln!(
+                    "P13: {} (function {}) is flagged pure but did {:#x}; prims {:?}",
+                    printer::to_string(f.name, true),
+                    id,
+                    seen,
+                    prims
+                );
+            }
+        }
+        if seen != 0 {
+            ran += 1;
+        }
+        if std::env::var_os("RVM_P13_LIST").is_some() {
+            eprintln!("P13: {} {} effects {:#x} seen {:#x}", id, printer::to_string(f.name, true), e, seen);
+        }
+    }
+    if std::env::var_os("RVM_P13_STATS").is_some() {
+        eprintln!("P13: {} pure of {} functions; {} observed effects", pure, code::table().len(), ran);
+    }
+    ok
 }

@@ -474,6 +474,9 @@ impl<'a> FnC<'a> {
             counter: std::sync::atomic::AtomicU32::new(0),
             entries: entries.into(),
             cps: Some((self.prog.clone(), self.info.kfun)),
+            eff: Default::default(),
+            eff_memo: std::sync::atomic::AtomicU8::new(crate::code::NO_EFFECTS_YET),
+            observed: std::sync::atomic::AtomicU8::new(0),
         })
     }
 
@@ -1195,7 +1198,7 @@ impl<'a> FnC<'a> {
                 let cell = self.env.cache_cell(&key);
                 let t = self.scratch;
                 self.konst(t, cell);
-                self.emit(I::Set2 { op: O2Set::VarSet, a: t, b: arg(0)? });
+                self.emit(I::Set2 { op: O2Set::CacheSet, a: t, b: arg(0)? });
                 return Ok(false);
             }
 

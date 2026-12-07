@@ -476,3 +476,8 @@ pub extern "C" fn barrier(obj: u64, i: u64, x: u64) {
 pub extern "C" fn cons(a: u64, b: u64) -> u64 {
     o::cons(Value(a), Value(b)).0
 }
+
+/// `eq?` across forwarding (feature `forwarding`, G1).
+pub extern "C" fn eq_slow(a: u64, b: u64) -> u8 {
+    o::eq_slow(Value(a), Value(b)) as u8
+}
