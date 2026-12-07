@@ -147,7 +147,9 @@ impl Env for CompileEnv {
         let reg = runtime::registry();
         let i = *reg.by_name.get(name)?;
         let p = &reg.prims[i as usize];
-        if p.flags & runtime::CONTROL != 0 || p.extension.is_some() {
+        // Extension primitives count too: a CPS primcall names a Guile
+        // primitive, whichever module binds it (e.g. `bytevector?`).
+        if p.flags & runtime::CONTROL != 0 {
             return None;
         }
         Some(i)

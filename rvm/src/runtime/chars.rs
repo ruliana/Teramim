@@ -4,7 +4,7 @@ use super::{Builder, Error, PURE, R, VARIADIC, int_arg};
 use crate::object::Value;
 use crate::prim;
 
-fn ch(v: Value, who: &str, pos: usize) -> R<char> {
+pub(crate) fn ch(v: Value, who: &str, pos: usize) -> R<char> {
     if v.is_char() {
         Ok(v.char_val())
     } else {

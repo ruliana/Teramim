@@ -53,6 +53,8 @@ pub fn init_runtime() {
     runtime::symbols::register(&mut b);
     runtime::vectors::register(&mut b);
     runtime::bytevectors::register(&mut b);
+    runtime::bitvectors::register(&mut b);
+    runtime::i18n::register(&mut b);
     runtime::hashtab::register(&mut b);
     runtime::structs::register(&mut b);
     runtime::ports::register(&mut b);
@@ -72,6 +74,11 @@ fn main() {
     // MMTk reserves its fixed address range first: mimalloc's hinted
     // mappings start at the same address (2 TiB) and must land elsewhere.
     init_heap();
+    // Like guile's main: install the environment's locale unless
+    // GUILE_INSTALL_LOCALE is 0.
+    if std::env::var("GUILE_INSTALL_LOCALE").map_or(true, |v| v != "0") {
+        unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, file, rest) = match args.as_slice() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
