@@ -96,6 +96,10 @@ pub enum Exp {
 #[derive(Debug)]
 pub struct Program {
     pub conts: Vec<Cont>,
+    /// Variables holding the value of a cached top-level or module
+    /// binding, with the binding's cache key (`passes::toplevel`): call
+    /// hints for the JIT.
+    pub top_procs: rustc_hash::FxHashMap<Var, String>,
 }
 
 type R<T> = Result<T, String>;
@@ -142,7 +146,7 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         .enumerate()
         .map(|(i, c)| c.ok_or_else(|| format!("missing label {}", i)))
         .collect::<R<Vec<_>>>()?;
-    Ok(Program { conts })
+    Ok(Program { conts, top_procs: Default::default() })
 }
 
 fn parse_cont(p: &[Sexp]) -> R<Cont> {

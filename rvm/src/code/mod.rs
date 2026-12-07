@@ -95,6 +95,10 @@ pub struct Func {
     pub throws: Box<[(Value, Value)]>,
     /// Heap constants the code embeds (GC roots; they never move).
     pub consts: Box<[Value]>,
+    /// Calls whose callee is read from a cached top-level binding: (pc of
+    /// the `Call`/`TailCall`, the unit's cache cell). Sorted by pc. The
+    /// JIT calls the binding's current procedure directly behind a guard.
+    pub call_hints: Box<[(u32, Value)]>,
     pub maps: StackMaps,
     /// Native entry point, null until the JIT compiles the function (J3).
     pub native: AtomicPtr<u8>,
@@ -283,6 +287,7 @@ pub fn placeholder() -> &'static Func {
             throws: Box::new([]),
             kwargs: Box::new([]),
             consts: Box::new([]),
+            call_hints: Box::new([]),
             maps: StackMaps::default(),
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),

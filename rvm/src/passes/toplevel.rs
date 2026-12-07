@@ -70,7 +70,46 @@ pub fn key_text(s: &Sexp) -> String {
     out
 }
 
+/// Cache key of a `cached-toplevel-box` / `cached-module-box` primcall.
+fn box_key(name: &str, param: &Sexp) -> Option<String> {
+    let p = param.items()?;
+    match name {
+        "cached-toplevel-box" if p.len() >= 2 => Some(format!("T:{}:{}", key_text(&p[0]), key_text(&p[1]))),
+        "cached-module-box" => Some(format!("B:{}", key_text(param))),
+        _ => None,
+    }
+}
+
+/// Record which variables hold the value of a cached binding (the box,
+/// then `scm-ref/immediate (box . 1)` of it).
+fn find_top_procs(prog: &mut Program) {
+    let mut boxes: rustc_hash::FxHashMap<Var, String> = Default::default();
+    let first_var = |prog: &Program, k: Label| match prog.conts.get(k as usize) {
+        Some(Cont::Kargs { vars, .. }) if vars.len() == 1 => Some(vars[0]),
+        _ => None,
+    };
+    for c in &prog.conts {
+        if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, param, .. } }, .. } = c {
+            if let (Some(key), Some(v)) = (box_key(name, param), first_var(prog, *k)) {
+                boxes.insert(v, key);
+            }
+        }
+    }
+    let mut procs: rustc_hash::FxHashMap<Var, String> = Default::default();
+    for c in &prog.conts {
+        if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, param, args } }, .. } = c {
+            if name == "scm-ref/immediate" && args.len() == 1 && key_text(param) == "(box . 1)" {
+                if let (Some(key), Some(v)) = (boxes.get(&args[0]), first_var(prog, *k)) {
+                    procs.insert(v, key.clone());
+                }
+            }
+        }
+    }
+    prog.top_procs = procs;
+}
+
 pub fn run(prog: &mut Program) {
+    find_top_procs(prog);
     let mut max_var: Var = 0;
     for c in &prog.conts {
         if let Cont::Kargs { vars, term } = c {
@@ -251,7 +290,7 @@ impl Lower {
                 let p = items(param);
                 let (scope, sym, bound) = (p[0].clone(), p[1].clone(), p[2].clone());
                 let scope_key = format!("M:{}", key_text(&scope));
-                let key = format!("T:{}:{}", key_text(&scope), key_text(&sym));
+                let key = box_key(name, param).unwrap();
                 self.cached(&key, k, move |me, finish| {
                     // Module of the scope, then the call.
                     let m = me.var();
@@ -274,7 +313,7 @@ impl Lower {
             "cached-module-box" => {
                 let p = items(param);
                 let (module, sym, public, bound) = (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone());
-                let key = format!("B:{}", key_text(param));
+                let key = box_key(name, param).unwrap();
                 self.cached(&key, k, move |me, finish| {
                     me.call(
                         "%rvm-module-box",

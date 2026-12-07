@@ -40,7 +40,7 @@ fn entry_sig(cc: CallConv) -> Signature {
 impl Jit {
     pub fn new() -> Jit {
         let mut fb = settings::builder();
-        fb.set("opt_level", "speed").unwrap();
+        fb.set("opt_level", &std::env::var("RVM_JIT_OPT").unwrap_or_else(|_| "none".into())).unwrap();
         fb.set("use_colocated_libcalls", "false").unwrap();
         fb.set("is_pic", "false").unwrap();
         fb.set("preserve_frame_pointers", "true").unwrap();
@@ -91,6 +91,7 @@ impl Jit {
                 eprintln!("; function {}\n{}", f.id, cc.vcode.as_deref().unwrap_or(""));
             }
         }
+        let body_len = self.ctx.compiled_code().map_or(0, |c| c.code_buffer().len());
         self.module.clear_context(&mut self.ctx);
 
         // Wrapper with the host calling convention.
@@ -105,7 +106,11 @@ impl Jit {
             let blk = b.create_block();
             b.append_block_params_for_function_params(blk);
             b.switch_to_block(blk);
-            let args = b.block_params(blk).to_vec();
+            let mut args = b.block_params(blk).to_vec();
+            // Frame index (interpreter) to frame address (native bodies).
+            let stack = b.ins().load(I64, mf(), args[0], T_STACK);
+            let off = b.ins().ishl_imm(args[1], 3);
+            args[1] = b.ins().iadd(stack, off);
             let fref = self.module.declare_func_in_func(id, b.func);
             let call = b.ins().call(fref, &args);
             let r = b.inst_results(call)[0];
@@ -118,7 +123,14 @@ impl Jit {
             .map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut self.ctx);
         self.module.finalize_definitions().map_err(|e| e.to_string())?;
-        Ok((self.module.get_finalized_function(wid), self.module.get_finalized_function(id)))
+        let body = self.module.get_finalized_function(id);
+        // RVM_JIT_BIN=DIR: write each body's machine code to
+        // DIR/f<id>-<address>.bin (for `objdump -b binary` and perf).
+        if let Ok(dir) = std::env::var("RVM_JIT_BIN") {
+            let bytes = unsafe { std::slice::from_raw_parts(body, body_len) };
+            let _ = std::fs::write(format!("{}/f{}-{:x}.bin", dir, f.id, body as usize), bytes);
+        }
+        Ok((self.module.get_finalized_function(wid), body))
     }
 }
 
@@ -132,6 +144,7 @@ const T_NARGS: i32 = offset_of!(Thread, nargs) as i32;
 const T_TAIL_FUNC: i32 = offset_of!(Thread, tail_func) as i32;
 const T_NATIVE_LIMIT: i32 = offset_of!(Thread, native_limit) as i32;
 const T_LIMIT: i32 = offset_of!(Thread, limit) as i32;
+const T_LIMIT_PTR: i32 = offset_of!(Thread, limit_ptr) as i32;
 const OFF_NATIVE_BODY: i32 = offset_of!(code::Func, native_body) as i32;
 const OFF_FRAME_LEN: i32 = offset_of!(code::Func, frame_len) as i32;
 
@@ -140,7 +153,6 @@ struct Gen<'a> {
     f: &'static Func,
     cc: CallConv,
     t: CV,
-    fpi: CV,
     fpp: CV,
     nargs: Variable,
     nret: Variable,
@@ -168,7 +180,6 @@ impl<'a> Gen<'a> {
             f,
             cc,
             t: dummy,
-            fpi: dummy,
             fpp: dummy,
             nargs,
             nret,
@@ -245,9 +256,26 @@ impl<'a> Gen<'a> {
     fn all_slots(&self) -> Vec<usize> {
         (0..self.f.nslots as usize).collect()
     }
+    /// The frame's index in the VM stack, computed where needed (slow
+    /// paths and helpers): native code keeps only the frame's address.
+    fn fpi(&mut self) -> CV {
+        let stack = self.tload(I64, T_STACK);
+        let d = self.b.ins().isub(self.fpp, stack);
+        self.b.ins().ushr_imm(d, 3)
+    }
+    /// Index of the frame `fs` slots above this one.
+    fn nfpi(&mut self, fs: S) -> CV {
+        let i = self.fpi();
+        self.b.ins().iadd_imm_s(i, fs as i64)
+    }
+    /// Address of the frame `fs` slots above this one.
+    fn nfpp(&mut self, fs: S) -> CV {
+        self.b.ins().iadd_imm_s(self.fpp, 8 * fs as i64)
+    }
     /// Raise in this frame at `pc` (the frame is current: write-through).
     fn raise_here(&mut self, pc: usize) {
-        self.raise_at(self.fpi, self.f.id, pc as u64);
+        let i = self.fpi();
+        self.raise_at(i, self.f.id, pc as u64);
     }
     fn slot_addr(&mut self, s: S) -> CV {
         self.b.ins().iadd_imm_s(self.fpp, 8 * s as i64)
@@ -284,6 +312,11 @@ impl<'a> Gen<'a> {
 
     /// Jump to the error exit: the error was raised in frame `efp`, in
     /// function `efunc` at `epc`.
+    /// Raise in this frame (index computed here).
+    fn raise_at_fp(&mut self, efunc: u32, epc: u64) {
+        let i = self.fpi();
+        self.raise_at(i, efunc, epc);
+    }
     fn raise_at(&mut self, efp: CV, efunc: u32, epc: u64) {
         let fu = self.iconst(I32, efunc as i64);
         let pc = self.iconst(I32, epc as i64);
@@ -340,7 +373,8 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(slow);
         let fu = self.iconst(I32, self.f.id as i64);
         let pcv = self.iconst(I32, pc as i64);
-        self.call(h::poll as usize, &[I64, I64, I32, I32], None, &[self.t, self.fpi, fu, pcv]);
+        let fi = self.fpi();
+        self.call(h::poll as usize, &[I64, I64, I32, I32], None, &[self.t, fi, fu, pcv]);
         self.cold_reload();
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
@@ -391,6 +425,119 @@ impl<'a> Gen<'a> {
         let n = self.tload(I64, T_NRET);
         self.b.def_var(self.nret, n);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
+    }
+
+    /// The procedure a hinted call site's top-level binding holds now, if
+    /// it is an immortal closure (never moves, so its address can be
+    /// compiled in): (closure, function id).
+    fn hint_target(&self, pc: usize) -> Option<(Value, u32)> {
+        if std::env::var_os("RVM_NO_HINTS").is_some() { return None; }
+        let hs = &self.f.call_hints;
+        let i = hs.binary_search_by_key(&(pc as u32), |&(p, _)| p).ok()?;
+        let cell = hs[i].1;
+        let var = o::get(cell, 0);
+        if !o::is_variable(var) {
+            return None;
+        }
+        let c = o::get(var, 0);
+        if !o::is_closure(c) || o::header(c) & o::F_RO == 0 {
+            return None;
+        }
+        let id = o::closure_code(c);
+        code::try_get(id)?;
+        Some((c, id))
+    }
+
+    /// Call function `target` with the frame at `nfp` (arguments already
+    /// in place); returns the callee's status.
+    fn known_call(&mut self, fs: S, nargs: u16, target: u32) -> CV {
+        let tf = code::get(target);
+        let nfpp = self.nfpp(fs);
+        // Stack overflow check for the callee frame.
+        let top = self.b.ins().iadd_imm_s(nfpp, 8 * tf.frame_len as i64);
+        let lim = self.tload(I64, T_LIMIT_PTR);
+        let over = self.b.ins().icmp(IntCC::UnsignedGreaterThan, top, lim);
+        let ovb = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.set_cold_block(ovb);
+        self.b.ins().brif(over, ovb, &[], go, &[]);
+        self.b.switch_to_block(ovb);
+        let k = self.iconst(I32, h::E_OVERFLOW as i64);
+        let z = self.iconst(I64, 0);
+        self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
+        let nfp = self.nfpi(fs);
+        self.raise_at(nfp, target, RA_PC_MASK);
+        self.b.switch_to_block(go);
+
+        let na = self.iconst(I64, nargs as i64);
+        let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
+        let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
+        let nat = self.b.create_block();
+        let interp = self.b.create_block();
+        let tailb = self.b.create_block();
+        let merge = self.b.create_block();
+        self.b.append_block_param(merge, I32);
+        self.b.ins().brif(p, nat, &[], interp, &[]);
+        // Native callee.
+        self.b.switch_to_block(nat);
+        let sr = self.b.import_signature(entry_sig(CallConv::Tail));
+        let zero = self.iconst(I32, 0);
+        let call = self.b.ins().call_indirect(sr, p, &[self.t, nfpp, na, zero]);
+        let r = self.b.inst_results(call)[0];
+        let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
+        self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
+        self.b.switch_to_block(tailb);
+        let nfp = self.nfpi(fs);
+        let tn = self.tload(I64, T_NARGS);
+        let tk = self.tload(I32, T_TAIL_FUNC);
+        let one = self.iconst(I32, 1);
+        let r2 = self
+            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
+            .unwrap();
+        self.b.ins().jump(merge, &[r2.into()]);
+        // Interpreted callee.
+        self.b.switch_to_block(interp);
+        let nfp = self.nfpi(fs);
+        let kk = self.iconst(I32, target as i64);
+        let tl = self.iconst(I32, 0);
+        let r3 = self
+            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, kk, tl])
+            .unwrap();
+        self.b.ins().jump(merge, &[r3.into()]);
+        self.b.switch_to_block(merge);
+        self.b.block_params(merge)[0]
+    }
+
+    /// Tail call to function `target` (arguments already moved to the
+    /// frame base): jump to its native code if it is compiled and its
+    /// frame fits, else return `TAILCALL` for the trampoline.
+    fn known_tail(&mut self, target: u32, nargs: u16) {
+        let tf = code::get(target);
+        let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
+        let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
+        let top = self.b.ins().iadd_imm_s(self.fpp, 8 * tf.frame_len as i64);
+        let lim = self.tload(I64, T_LIMIT_PTR);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, top, lim);
+        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, p, 0);
+        let go = self.b.ins().band(fits, nz);
+        let jb = self.b.create_block();
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        self.b.ins().brif(go, jb, &[], slow, &[]);
+        self.b.switch_to_block(jb);
+        let sr = self.b.import_signature(entry_sig(CallConv::Tail));
+        let na = self.iconst(I64, nargs as i64);
+        let zero = self.iconst(I32, 0);
+        self.b.ins().return_call_indirect(sr, p, &[self.t, self.fpp, na, zero]);
+        self.b.switch_to_block(slow);
+        let na = self.iconst(I64, nargs as i64);
+        self.tstore(na, T_NARGS);
+        let tk = self.iconst(I32, target as i64);
+        self.tstore(tk, T_TAIL_FUNC);
+        let fu = self.iconst(I32, self.f.id as i64);
+        self.tstore(fu, T_FUNC);
+        let r = self.iconst(I32, TAILCALL as i64);
+        self.b.ins().return_(&[r]);
     }
 
     fn header(&mut self, f: S, pc: usize) {
@@ -472,7 +619,7 @@ impl<'a> Gen<'a> {
     }
 
     /// If `x` is a closure whose code is compiled and whose frame fits
-    /// above `nfp`, continue in a new block with its native body (returned);
+    /// above the frame address `nfp`, continue in a new block with its native body (returned);
     /// otherwise jump to `slow` (marked cold).
     fn native_closure(&mut self, x: CV, nfp: CV, slow: Block) -> CV {
         self.b.set_cold_block(slow);
@@ -492,8 +639,9 @@ impl<'a> Gen<'a> {
         let func = self.b.ins().load(I64, MemFlags::trusted(), a, 0);
         let nb = self.b.ins().load(I64, MemFlags::trusted(), func, OFF_NATIVE_BODY);
         let fl = self.b.ins().uload32(MemFlags::trusted(), func, OFF_FRAME_LEN);
+        let fl = self.b.ins().ishl_imm_s(fl, 3);
         let top = self.b.ins().iadd(nfp, fl);
-        let lim = self.tload(I64, T_LIMIT);
+        let lim = self.tload(I64, T_LIMIT_PTR);
         let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, top, lim);
         let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, nb, 0);
         let go = self.b.ins().band(fits, has);
@@ -1020,12 +1168,11 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(entry);
         let ps = self.b.block_params(entry).to_vec();
         self.t = ps[0];
-        self.fpi = ps[1];
+        // Native bodies take their frame's address (the host wrapper
+        // converts the interpreter's frame index).
+        self.fpp = ps[1];
         self.b.def_var(self.nargs, ps[2]);
         let entry_pc = ps[3];
-        let stack = self.tload(I64, T_STACK);
-        let off = self.b.ins().ishl_imm_s(self.fpi, 3);
-        self.fpp = self.b.ins().iadd(stack, off);
         let nr = self.tload(I64, T_NRET);
         self.b.def_var(self.nret, nr);
         let all = self.all_slots();
@@ -1048,7 +1195,7 @@ impl<'a> Gen<'a> {
         let k = self.iconst(I32, h::E_OVERFLOW as i64);
         let z = self.iconst(I64, 0);
         self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
-        self.raise_at(self.fpi, f.id, RA_PC_MASK);
+        self.raise_at_fp(f.id, RA_PC_MASK);
         self.b.switch_to_block(go);
         let mut sw = Switch::new();
         for &e in f.entries.iter() {
@@ -1245,7 +1392,7 @@ impl<'a> Gen<'a> {
                     let k = self.iconst(I32, h::E_ARGS as i64);
                     let p = self.ld(0);
                     self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
-                    self.raise_at(self.fpi, fid, RA_PC_MASK);
+                    self.raise_at_fp(fid, RA_PC_MASK);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
                 }
@@ -1256,11 +1403,12 @@ impl<'a> Gen<'a> {
                         self.iconst(I32, opt as i64),
                         self.iconst(I32, rest as i64),
                     );
+                    let fpi_v = self.fpi();
                     self.call(
                         h::arity_fill as usize,
                         &[I64, I64, I64, I32, I32, I32],
                         None,
-                        &[self.t, self.fpi, n, r, o, rs],
+                        &[self.t, fpi_v, n, r, o, rs],
                     );
                     let all = self.all_slots();
                     self.reload(&all);
@@ -1278,7 +1426,7 @@ impl<'a> Gen<'a> {
                     let k = self.iconst(I32, h::E_ARGS as i64);
                     let p = self.ld(0);
                     self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
-                    self.raise_at(self.fpi, fid, RA_PC_MASK);
+                    self.raise_at_fp(fid, RA_PC_MASK);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
                 }
@@ -1289,12 +1437,13 @@ impl<'a> Gen<'a> {
                     self.iconst(I32, kw as i64),
                     self.iconst(I32, packed as i64),
                 );
+                let fpi_v = self.fpi();
                 let st = self
                     .call(
                         h::bind_kw as usize,
                         &[I64, I64, I64, I32, I32, I32],
                         Some(I32),
-                        &[self.t, self.fpi, n, fu, kwv, pk],
+                        &[self.t, fpi_v, n, fu, kwv, pk],
                     )
                     .unwrap();
                 let good = self.b.create_block();
@@ -1302,7 +1451,7 @@ impl<'a> Gen<'a> {
                 self.b.set_cold_block(err);
                 self.b.ins().brif(st, err, &[], good, &[]);
                 self.b.switch_to_block(err);
-                self.raise_at(self.fpi, fid, RA_PC_MASK);
+                self.raise_at_fp(fid, RA_PC_MASK);
                 self.b.switch_to_block(good);
                 let all = self.all_slots();
                 self.reload(&all);
@@ -1310,23 +1459,37 @@ impl<'a> Gen<'a> {
             }
             I::Call { f: fs, nargs } => {
                 self.header(fs, pc);
-                let nfp = self.b.ins().iadd_imm_s(self.fpi, fs as i64);
+                let nfpp = self.nfpp(fs);
                 let na = self.iconst(I64, nargs as i64);
+                let merge = self.b.create_block();
+                self.b.append_block_param(merge, I32);
                 // Unknown callee: a compiled closure is called directly
                 // (as `CallK` does); anything else goes through `dispatch`.
                 let x = self.mem_ld(fs);
+                if let Some((c, target)) = self.hint_target(pc) {
+                    // Callee read from a top-level binding: while it still
+                    // holds the procedure it held when this was compiled,
+                    // call that function directly.
+                    let same = self.b.ins().icmp_imm_s(IntCC::Equal, x, c.0 as i64);
+                    let known = self.b.create_block();
+                    let other = self.b.create_block();
+                    self.b.ins().brif(same, known, &[], other, &[]);
+                    self.b.switch_to_block(known);
+                    let r = self.known_call(fs, nargs, target);
+                    self.b.ins().jump(merge, &[r.into()]);
+                    self.b.switch_to_block(other);
+                }
                 let slow = self.b.create_block();
-                let merge = self.b.create_block();
-                self.b.append_block_param(merge, I32);
-                let nb = self.native_closure(x, nfp, slow);
+                let nb = self.native_closure(x, nfpp, slow);
                 let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                 let zero = self.iconst(I32, 0);
-                let call = self.b.ins().call_indirect(sr, nb, &[self.t, nfp, na, zero]);
+                let call = self.b.ins().call_indirect(sr, nb, &[self.t, nfpp, na, zero]);
                 let r = self.b.inst_results(call)[0];
                 let tailb = self.b.create_block();
                 let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
                 self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
                 self.b.switch_to_block(tailb);
+                let nfp = self.nfpi(fs);
                 let tn = self.tload(I64, T_NARGS);
                 let tk = self.tload(I32, T_TAIL_FUNC);
                 let one = self.iconst(I32, 1);
@@ -1335,6 +1498,7 @@ impl<'a> Gen<'a> {
                     .unwrap();
                 self.b.ins().jump(merge, &[r2.into()]);
                 self.b.switch_to_block(slow);
+                let nfp = self.nfpi(fs);
                 let k = self.iconst(I32, u32::MAX as i64);
                 let tl = self.iconst(I32, 0);
                 let r3 = self
@@ -1347,57 +1511,7 @@ impl<'a> Gen<'a> {
             }
             I::CallK { f: fs, nargs, func: target } => {
                 self.header(fs, pc);
-                let nfp = self.b.ins().iadd_imm_s(self.fpi, fs as i64);
-                let tf = code::get(target);
-                // Stack overflow check for the callee frame.
-                let top = self.b.ins().iadd_imm_s(nfp, tf.frame_len as i64);
-                let lim = self.tload(I64, T_LIMIT);
-                let over = self.b.ins().icmp(IntCC::UnsignedGreaterThan, top, lim);
-                let ovb = self.b.create_block();
-                let go = self.b.create_block();
-                self.b.ins().brif(over, ovb, &[], go, &[]);
-                self.b.switch_to_block(ovb);
-                let k = self.iconst(I32, h::E_OVERFLOW as i64);
-                let z = self.iconst(I64, 0);
-                self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
-                self.raise_at(nfp, target, RA_PC_MASK);
-                self.b.switch_to_block(go);
-
-                let na = self.iconst(I64, nargs as i64);
-                let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
-                let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
-                let nat = self.b.create_block();
-                let interp = self.b.create_block();
-                let tailb = self.b.create_block();
-                let merge = self.b.create_block();
-                self.b.append_block_param(merge, I32);
-                self.b.ins().brif(p, nat, &[], interp, &[]);
-                // Native callee.
-                self.b.switch_to_block(nat);
-                let sr = self.b.import_signature(entry_sig(CallConv::Tail));
-                let zero = self.iconst(I32, 0);
-                let call = self.b.ins().call_indirect(sr, p, &[self.t, nfp, na, zero]);
-                let r = self.b.inst_results(call)[0];
-                let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
-                self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
-                self.b.switch_to_block(tailb);
-                let tn = self.tload(I64, T_NARGS);
-                let tk = self.tload(I32, T_TAIL_FUNC);
-                let one = self.iconst(I32, 1);
-                let r2 = self
-                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
-                    .unwrap();
-                self.b.ins().jump(merge, &[r2.into()]);
-                // Interpreted callee.
-                self.b.switch_to_block(interp);
-                let kk = self.iconst(I32, target as i64);
-                let tl = self.iconst(I32, 0);
-                let r3 = self
-                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, kk, tl])
-                    .unwrap();
-                self.b.ins().jump(merge, &[r3.into()]);
-                self.b.switch_to_block(merge);
-                let r = self.b.block_params(merge)[0];
+                let r = self.known_call(fs, nargs, target);
                 self.after_call(r, pc);
             }
             I::TailCall { f: fs, nargs } | I::TailCallK { f: fs, nargs, .. } => {
@@ -1419,16 +1533,35 @@ impl<'a> Gen<'a> {
                     self.b.def_var(self.nargs, na);
                     self.b.ins().jump(self.blocks[0], &[]);
                 } else {
+                    let hinted = if target == u32::MAX { self.hint_target(pc) } else { None };
+                    if let Some((c, ht)) = hinted {
+                        // Callee from a top-level binding still holding
+                        // the procedure seen at compile time: jump to it.
+                        let x = self.mem_ld(0);
+                        let same = self.b.ins().icmp_imm_s(IntCC::Equal, x, c.0 as i64);
+                        let known = self.b.create_block();
+                        let other = self.b.create_block();
+                        self.b.ins().brif(same, known, &[], other, &[]);
+                        self.b.switch_to_block(known);
+                        if ht == fid {
+                            let na = self.iconst(I64, nargs as i64);
+                            self.b.def_var(self.nargs, na);
+                            self.b.ins().jump(self.blocks[0], &[]);
+                        } else {
+                            self.known_tail(ht, nargs);
+                        }
+                        self.b.switch_to_block(other);
+                    }
                     if target == u32::MAX {
                         // Unknown callee: jump straight to a compiled
                         // closure that fits (constant native stack).
                         let x = self.mem_ld(0);
                         let slow = self.b.create_block();
-                        let nb = self.native_closure(x, self.fpi, slow);
+                        let nb = self.native_closure(x, self.fpp, slow);
                         let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                         let na = self.iconst(I64, nargs as i64);
                         let zero = self.iconst(I32, 0);
-                        self.b.ins().return_call_indirect(sr, nb, &[self.t, self.fpi, na, zero]);
+                        self.b.ins().return_call_indirect(sr, nb, &[self.t, self.fpp, na, zero]);
                         self.b.switch_to_block(slow);
                     }
                     if target != u32::MAX {
@@ -1437,8 +1570,8 @@ impl<'a> Gen<'a> {
                         let tf = code::get(target);
                         let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
                         let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
-                        let top = self.b.ins().iadd_imm_s(self.fpi, tf.frame_len as i64);
-                        let lim = self.tload(I64, T_LIMIT);
+                        let top = self.b.ins().iadd_imm_s(self.fpp, 8 * tf.frame_len as i64);
+                        let lim = self.tload(I64, T_LIMIT_PTR);
                         let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, top, lim);
                         let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, p, 0);
                         let go = self.b.ins().band(fits, nz);
@@ -1450,7 +1583,7 @@ impl<'a> Gen<'a> {
                         let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                         let na = self.iconst(I64, nargs as i64);
                         let zero = self.iconst(I32, 0);
-                        self.b.ins().return_call_indirect(sr, p, &[self.t, self.fpi, na, zero]);
+                        self.b.ins().return_call_indirect(sr, p, &[self.t, self.fpp, na, zero]);
                         self.b.switch_to_block(slow);
                     }
                     let na = self.iconst(I64, nargs as i64);
@@ -1504,12 +1637,13 @@ impl<'a> Gen<'a> {
                     self.iconst(I32, rest as i64),
                     self.iconst(I32, list as i64),
                 );
+                let fpi_v = self.fpi();
                 let st = self
                     .call(
                         h::recv as usize,
                         &[I64, I64, I32, I32, I32, I32, I64],
                         Some(I32),
-                        &[self.t, self.fpi, fu, a, r, l, n],
+                        &[self.t, fpi_v, fu, a, r, l, n],
                     )
                     .unwrap();
                 self.check(st, pc);
@@ -1533,7 +1667,8 @@ impl<'a> Gen<'a> {
             I::Ret { list } => {
                 let fu = self.iconst(I32, fid as i64);
                 let l = self.iconst(I32, list as i64);
-                self.call(h::ret_list as usize, &[I64, I64, I32, I32], None, &[self.t, self.fpi, fu, l]);
+                let fpi_v = self.fpi();
+                self.call(h::ret_list as usize, &[I64, I64, I32, I32], None, &[self.t, fpi_v, fu, l]);
                 let r = self.iconst(I32, RETURN as i64);
                 self.b.ins().return_(&[r]);
             }
@@ -1583,12 +1718,13 @@ impl<'a> Gen<'a> {
                     self.iconst(I32, fs as i64),
                     self.iconst(I32, nargs as i64),
                 );
+                let fpi_v = self.fpi();
                 let st = self
                     .call(
                         h::prim_call as usize,
                         &[I64, I64, I32, I32, I32, I32],
                         Some(I32),
-                        &[self.t, self.fpi, dv, iv, fv, nv],
+                        &[self.t, fpi_v, dv, iv, fv, nv],
                     )
                     .unwrap();
                 self.check(st, pc);
@@ -1598,11 +1734,12 @@ impl<'a> Gen<'a> {
             I::Throw { idx, list } => {
                 let fu = self.iconst(I32, fid as i64);
                 let (iv, lv) = (self.iconst(I32, idx as i64), self.iconst(I32, list as i64));
+                let fpi_v = self.fpi();
                 self.call(
                     h::throw as usize,
                     &[I64, I64, I32, I32, I32],
                     Some(I32),
-                    &[self.t, self.fpi, fu, iv, lv],
+                    &[self.t, fpi_v, fu, iv, lv],
                 );
                 self.raise_here(pc);
             }
@@ -1610,11 +1747,12 @@ impl<'a> Gen<'a> {
                 let tv = self.ld(tag);
                 let fu = self.iconst(I32, fid as i64);
                 let (ev, hv) = (self.iconst(I32, escape as i64), self.iconst(I32, handler as i64));
+                let fpi_v = self.fpi();
                 self.call(
                     h::prompt as usize,
                     &[I64, I64, I32, I64, I32, I32],
                     None,
-                    &[self.t, self.fpi, fu, tv, ev, hv],
+                    &[self.t, fpi_v, fu, tv, ev, hv],
                 );
                 fallthrough!();
             }
