@@ -5,6 +5,10 @@
 use crate::object::{self, Value};
 use std::sync::Arc as Rc;
 
+thread_local! {
+    static LIT_INTERN: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sexp {
     Int(i64),
@@ -80,8 +84,27 @@ impl Sexp {
         }
     }
 
+    /// Start a new compilation unit: literals are shared only within one.
+    pub fn new_literal_unit() {
+        LIT_INTERN.with(|t| t.borrow_mut().clear());
+    }
+
     /// Convert to an immortal, read-only heap value.
     pub fn to_literal(&self) -> Value {
+        // Guile interns equal? constants within a compilation unit, so two
+        // occurrences of '(1) are eq?.  Atoms that are immediates or
+        // interned anyway skip the table.
+        let shared = matches!(self, Sexp::List(..) | Sexp::Vector(..) | Sexp::Str(_));
+        if shared {
+            let key = format!("{:?}", self);
+            if let Some(v) = LIT_INTERN.with(|t| t.borrow().get(&key).copied()) {
+                return v;
+            }
+            let v = self.to_literal_inner();
+            crate::code::cache::note(v, || crate::code::cache::Recipe::Lit(self.clone()));
+            LIT_INTERN.with(|t| t.borrow_mut().insert(key, v));
+            return v;
+        }
         let v = self.to_literal_inner();
         crate::code::cache::note(v, || crate::code::cache::Recipe::Lit(self.clone()));
         v
@@ -246,6 +269,111 @@ impl<'a> Reader<'a> {
         Ok(Sexp::List(out, None))
     }
 
+    /// `#2((1 2) (3 4))`, `#0f64(1.0)`, `#1@1(a b)`, `#2u32:0:2()`: becomes
+    /// `(%%rvm:array%% type rank lb0 len0 ... element...)`.
+    fn read_array(&mut self, t: &str) -> RResult<Sexp> {
+        let b = t.as_bytes();
+        let mut i = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let rank: usize = t[..i].parse().map_err(|_| "bad array rank")?;
+        let start = i;
+        while i < b.len() && b[i] != b'@' && b[i] != b':' {
+            i += 1;
+        }
+        let tag = &t[start..i];
+        let mut specs: Vec<(i64, Option<i64>)> = Vec::new();
+        while i < b.len() {
+            let (mut lb, mut len) = (0, None);
+            let num = |i: &mut usize| -> RResult<i64> {
+                let st = *i;
+                if *i < b.len() && (b[*i] == b'-' || b[*i] == b'+') {
+                    *i += 1;
+                }
+                while *i < b.len() && b[*i].is_ascii_digit() {
+                    *i += 1;
+                }
+                t[st..*i].parse::<i64>().map_err(|_| "bad array bound".to_string())
+            };
+            if b[i] == b'@' {
+                i += 1;
+                lb = num(&mut i)?;
+            }
+            if i < b.len() && b[i] == b':' {
+                i += 1;
+                len = Some(num(&mut i)?);
+            }
+            specs.push((lb, len));
+        }
+        if !specs.is_empty() && specs.len() != rank {
+            return self.err("the number of shape specifications must match the array rank");
+        }
+        if self.peek() != Some(b'(') {
+            return self.err("missing '(' in array literal");
+        }
+        self.pos += 1;
+        let contents = self.read_list_tail(b')')?;
+        let mut elems = Vec::new();
+        let mut lens = vec![0i64; rank];
+        if rank == 0 {
+            match contents {
+                Sexp::List(mut items, None) if items.len() == 1 => elems.push(items.pop().unwrap()),
+                _ => return self.err("rank-0 array literal needs one element"),
+            }
+        } else {
+            // Lengths from the first element at each depth.
+            let mut probe = &contents;
+            for l in lens.iter_mut() {
+                match probe {
+                    Sexp::List(items, None) => {
+                        *l = items.len() as i64;
+                        match items.first() {
+                            Some(x) => probe = x,
+                            None => break,
+                        }
+                    }
+                    _ => return self.err("bad array literal"),
+                }
+            }
+            fn flat(x: Sexp, depth: usize, out: &mut Vec<Sexp>) -> Result<(), String> {
+                if depth == 0 {
+                    out.push(x);
+                    return Ok(());
+                }
+                match x {
+                    Sexp::List(items, None) => {
+                        for it in items {
+                            flat(it, depth - 1, out)?;
+                        }
+                        Ok(())
+                    }
+                    _ => Err("bad array literal".into()),
+                }
+            }
+            flat(contents, rank, &mut elems)?;
+        }
+        for (k, (_, len)) in specs.iter().enumerate() {
+            if let Some(n) = len {
+                lens[k] = *n;
+            }
+        }
+        if lens.iter().product::<i64>() != elems.len() as i64 {
+            return self.err("array literal has the wrong number of elements");
+        }
+        let mut out = vec![
+            Sexp::Sym("%%rvm:array%%".into()),
+            if tag.is_empty() { Sexp::Bool(true) } else { Sexp::Sym(tag.into()) },
+            Sexp::Int(rank as i64),
+        ];
+        for k in 0..rank {
+            out.push(Sexp::Int(specs.get(k).map(|s| s.0).unwrap_or(0)));
+            out.push(Sexp::Int(lens[k]));
+        }
+        out.extend(elems);
+        Ok(Sexp::List(out, None))
+    }
+
     fn read_list_tail(&mut self, close: u8) -> RResult<Sexp> {
         let mut items = Vec::new();
         let mut tail = None;
@@ -376,6 +504,10 @@ impl<'a> Reader<'a> {
                 if name.chars().count() == 1 {
                     return Ok(Sexp::Char(first));
                 }
+                // Guile writes a combining mark after a dotted circle.
+                if first == '\u{25cc}' && name.chars().count() == 2 {
+                    return Ok(Sexp::Char(name.chars().nth(1).unwrap()));
+                }
                 let c = match name.as_str() {
                     "space" => ' ',
                     "newline" | "linefeed" | "nl" => '\n',
@@ -436,8 +568,28 @@ impl<'a> Reader<'a> {
                 {
                     self.pos += 1;
                 }
-                let name = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
+                let raw = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
                 self.pos += 2;
+                // Guile's #{...}# escapes: \xHH; and \c for a literal c.
+                let mut name = String::with_capacity(raw.len());
+                let mut it = raw.chars().peekable();
+                while let Some(c) = it.next() {
+                    if c != '\\' {
+                        name.push(c);
+                        continue;
+                    }
+                    match it.next() {
+                        Some('x') => {
+                            let hex: String = it.by_ref().take_while(|&d| d != ';').collect();
+                            match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                                Some(ch) => name.push(ch),
+                                None => return self.err("bad \\x escape in #{...}#"),
+                            }
+                        }
+                        Some(o) => name.push(o),
+                        None => {}
+                    }
+                }
                 Ok(Sexp::Sym(name.into()))
             }
             Some(b'<') => {
@@ -463,6 +615,8 @@ impl<'a> Reader<'a> {
                     "f" | "false" => Ok(Sexp::Bool(false)),
                     "nil" => Ok(Sexp::Special(object::ELISP_NIL)),
                     "eof" => Ok(Sexp::Special(object::EOF)),
+                    _ if t.as_bytes()[0].is_ascii_digit() => self.read_array(&t),
+                    "c32" | "c64" if self.peek() == Some(b'(') => self.read_array(&format!("1{}", t)),
                     _ if self.peek() == Some(b'(') => self.read_uniform(&t),
                     _ => self.err(&format!("unsupported # syntax: #{}", t)),
                 }

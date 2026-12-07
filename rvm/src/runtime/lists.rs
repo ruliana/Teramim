@@ -84,15 +84,51 @@ pub fn register(b: &mut Builder) {
         }
         Ok(acc)
     });
-    prim!(b, "append!", 0, VARIADIC, ALLOCATES, |_c, a| {
-        if a.is_empty() {
-            return Ok(NIL);
+    /// Guile's scm_last_pair, with its circularity check.
+    fn last_pair(l: Value) -> R<Value> {
+        let (mut lst, mut tortoise) = (l, l);
+        loop {
+            let ahead = get(lst, 1);
+            if !is_pair(ahead) {
+                return Ok(lst);
+            }
+            lst = ahead;
+            let ahead = get(lst, 1);
+            if !is_pair(ahead) {
+                return Ok(lst);
+            }
+            lst = ahead;
+            tortoise = get(tortoise, 1);
+            if lst == tortoise {
+                return Err(Error::misc(Some("last-pair"), "Circular structure in position 1: ~S", vec![lst]));
+            }
         }
-        let mut acc = a[a.len() - 1];
-        for (i, &l) in a[..a.len() - 1].iter().enumerate().rev() {
-            acc = list_with_tail(&proper_list(l, "append!", i + 1)?, acc);
+    }
+    prim!(b, "append!", 0, VARIADIC, 0, |_c, a| {
+        // Guile's scm_append_x: splice in place.
+        let Some(&last_arg) = a.last() else { return Ok(NIL) };
+        let mut ret: Option<Value> = None;
+        let mut loc: Option<Value> = None; // pair whose cdr receives the next list
+        let mut put = |x: Value, ret: &mut Option<Value>, loc: Option<Value>| match loc {
+            Some(p) => o::set(p, 1, x),
+            None => *ret = Some(x),
+        };
+        for (i, &l) in a[..a.len() - 1].iter().enumerate() {
+            put(l, &mut ret, loc);
+            if l != NIL && l != o::ELISP_NIL {
+                if !is_pair(l) {
+                    return Err(Error::wrong_type("append!", i + 1, "pair", l));
+                }
+                let lp = last_pair(l)?;
+                let t = get(lp, 1);
+                if t != NIL && t != o::ELISP_NIL {
+                    return Err(Error::wrong_type("append!", i + 1, "empty list", t));
+                }
+                loc = Some(lp);
+            }
         }
-        Ok(acc)
+        put(last_arg, &mut ret, loc);
+        Ok(ret.unwrap())
     });
     prim!(b, "reverse", 1, 1, ALLOCATES, |_c, a| {
         let mut acc = NIL;
@@ -101,10 +137,15 @@ pub fn register(b: &mut Builder) {
         }
         Ok(acc)
     });
-    prim!(b, "reverse!", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "reverse!", 1, 2, 0, |_c, a| {
+        proper_list(a[0], "reverse!", 1)?;
         let mut acc = a.get(1).copied().unwrap_or(NIL);
-        for x in proper_list(a[0], "reverse!", 1)? {
-            acc = cons(x, acc);
+        let mut l = a[0];
+        while is_pair(l) {
+            let next = get(l, 1);
+            o::set(l, 1, acc);
+            acc = l;
+            l = next;
         }
         Ok(acc)
     });
@@ -116,13 +157,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(l)
     });
-    prim!(b, "list-ref", 2, 2, PURE, |_c, a| {
-        let mut l = a[0];
-        for _ in 0..int_arg(a[1], "list-ref", 2)? {
-            l = pair_parts(l, "list-ref")?.1;
-        }
-        Ok(pair_parts(l, "list-ref")?.0)
-    });
+    prim!(b, "list-ref", 2, 2, PURE, |_c, a| Ok(get(kth_pair(a[0], a[1], "list-ref")?, 0)));
     prim!(b, "last-pair", 1, 1, PURE, |_c, a| {
         let mut l = a[0];
         while is_pair(l) && is_pair(get(l, 1)) {
@@ -162,21 +197,42 @@ pub fn register(b: &mut Builder) {
         }
         list(&keep)
     }
+    fn del_x(x: Value, l: Value, eq: fn(Value, Value) -> bool, once: bool) -> Value {
+        let mut head = l;
+        let mut prev: Option<Value> = None;
+        let mut w = l;
+        while is_pair(w) {
+            let next = get(w, 1);
+            if eq(x, get(w, 0)) {
+                match prev {
+                    None => head = next,
+                    Some(p) => o::set(p, 1, next),
+                }
+                if once {
+                    return head;
+                }
+            } else {
+                prev = Some(w);
+            }
+            w = next;
+        }
+        head
+    }
     fn eq_(a: Value, b: Value) -> bool {
         a == b
     }
     prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, false)));
-    prim!(b, "delete!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, false)));
+    prim!(b, "delete!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], equal, false)));
     prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, false)));
-    prim!(b, "delq!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, false)));
+    prim!(b, "delq!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, false)));
     prim!(b, "delv", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, false)));
-    prim!(b, "delv!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, false)));
-    prim!(b, "delq1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, true)));
-    prim!(b, "delv1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, true)));
-    prim!(b, "delete1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, true)));
+    prim!(b, "delv!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, false)));
+    prim!(b, "delq1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, true)));
+    prim!(b, "delv1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, true)));
+    prim!(b, "delete1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], equal, true)));
     prim!(b, "make-list", 1, 2, ALLOCATES, |_c, a| {
         let n = int_arg(a[0], "make-list", 1)?;
-        let fill = a.get(1).copied().unwrap_or(o::UNSPECIFIED);
+        let fill = a.get(1).copied().unwrap_or(NIL);
         Ok(list(&vec![fill; n.max(0) as usize]))
     });
     // --- association lists (alist.c) ---
@@ -249,6 +305,23 @@ pub fn register(b: &mut Builder) {
         }
         Ok(list(&out))
     });
+    /// Guile's list-ref walk: the k-th pair, or out-of-range / wrong-type.
+    fn kth_pair(l0: Value, k: Value, who: &str) -> R<Value> {
+        let mut i = crate::runtime::to_ulong(k)?;
+        let mut l = l0;
+        while is_pair(l) {
+            if i == 0 {
+                return Ok(l);
+            }
+            i -= 1;
+            l = get(l, 1);
+        }
+        if l == NIL || l == o::ELISP_NIL {
+            Err(Error::out_of_range(who, 2, k))
+        } else {
+            Err(Error::wrong_type_pos(who, 1, l0))
+        }
+    }
     fn nth_pair(l: Value, k: Value, who: &str) -> R<Value> {
         let n = int_arg(k, who, 2)?;
         let mut l = l;
@@ -258,25 +331,13 @@ pub fn register(b: &mut Builder) {
         Ok(l)
     }
     prim!(b, "list-set!", 3, 3, 0, |_c, a| {
-        let p = nth_pair(a[0], a[1], "list-set!")?;
-        if !is_pair(p) {
-            return Err(Error::out_of_range("list-set!", 2, a[1]));
-        }
-        o::set(p, 0, a[2]);
+        o::set(kth_pair(a[0], a[1], "list-set!")?, 0, a[2]);
         Ok(o::UNSPECIFIED)
     });
     prim!(b, "list-cdr-ref", 2, 2, PURE, |_c, a| nth_pair(a[0], a[1], "list-cdr-ref"));
     prim!(b, "list-cdr-set!", 3, 3, 0, |_c, a| {
-        let n = int_arg(a[1], "list-cdr-set!", 2)?;
-        if n < 1 {
-            return Err(Error::out_of_range("list-cdr-set!", 2, a[1]));
-        }
-        let p = nth_pair(a[0], Value::fix(n - 1), "list-cdr-set!")?;
-        if !is_pair(p) {
-            return Err(Error::out_of_range("list-cdr-set!", 2, a[1]));
-        }
-        o::set(p, 1, a[2]);
-        Ok(o::UNSPECIFIED)
+        o::set(kth_pair(a[0], a[1], "list-cdr-set!")?, 1, a[2]);
+        Ok(a[2])
     });
     prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_).unwrap_or(FALSE)));
     prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv).unwrap_or(FALSE)));

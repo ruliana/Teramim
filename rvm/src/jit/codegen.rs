@@ -1026,7 +1026,7 @@ impl<'a> Gen<'a> {
                         Some(1 + imm)
                     }
                     OISet::VectorSetImm => {
-                        let hd = self.type_guard(x, o::T_VECTOR, false, slow);
+                        let hd = self.type_guard(x, o::T_VECTOR, true, slow);
                         let len = self.b.ins().ushr_imm_s(hd, 32);
                         let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                         self.guard(c, slow);

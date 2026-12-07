@@ -54,6 +54,7 @@ pub fn init_runtime() {
     runtime::vectors::register(&mut b);
     runtime::bytevectors::register(&mut b);
     runtime::bitvectors::register(&mut b);
+    runtime::arrays::register(&mut b);
     runtime::i18n::register(&mut b);
     runtime::hashtab::register(&mut b);
     runtime::structs::register(&mut b);

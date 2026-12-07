@@ -35,7 +35,14 @@ pub fn register(b: &mut Builder) {
         o::set(a[0], i, a[2]);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "vector->list", 1, 1, ALLOCATES, |_c, a| Ok(o::list(&o::vector_items(vec_arg(a[0], "vector->list")?))));
+    prim!(b, "vector->list", 1, 1, ALLOCATES, |_c, a| {
+        if !o::is_vector(a[0]) {
+            if let Some(items) = super::arrays::rank1_items(a[0]) {
+                return Ok(o::list(&items));
+            }
+        }
+        Ok(o::list(&o::vector_items(vec_arg(a[0], "vector->list")?)))
+    });
     prim!(b, "list->vector", 1, 1, ALLOCATES, |_c, a| Ok(o::vector(&proper_list(a[0], "list->vector", 1)?)));
     prim!(b, "vector-fill!", 2, 2, 0, |_c, a| {
         if !o::is_mut(a[0], o::T_VECTOR) {
@@ -46,5 +53,21 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "vector-copy", 1, 1, ALLOCATES, |_c, a| Ok(o::vector(&o::vector_items(vec_arg(a[0], "vector-copy")?))));
+    prim!(b, "vector-copy", 1, 3, ALLOCATES, |_c, a| {
+        let items = if o::is_vector(a[0]) {
+            o::vector_items(a[0])
+        } else {
+            super::arrays::rank1_items(a[0]).ok_or_else(|| Error::wrong_type("vector-copy", 1, "vector", a[0]))?
+        };
+        let n = items.len();
+        let start = match a.get(1) {
+            Some(&s) => { let k = int_arg(s, "vector-copy", 2)?; if k < 0 || k as usize > n { return Err(Error::out_of_range("vector-copy", 2, s)); } k as usize }
+            None => 0,
+        };
+        let end = match a.get(2) {
+            Some(&e) => { let k = int_arg(e, "vector-copy", 3)?; if k < start as i64 || k as usize > n { return Err(Error::out_of_range("vector-copy", 3, e)); } k as usize }
+            None => n,
+        };
+        Ok(o::vector(&items[start..end]))
+    });
 }

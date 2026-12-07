@@ -296,21 +296,6 @@ pub fn register(b: &mut Builder) {
     });
     o::register_literal_ctor("bytevector", literal);
 
-    // boot-9 needs `array-type` in the root module.
-    prim!(b, "array-type", 1, 1, PURE, |c, a| {
-        let v = a[0];
-        if is_bv(v) {
-            return Ok(o::intern(ETYPES[etype(v)].0));
-        }
-        if o::is_vector(v) {
-            return Ok(TRUE);
-        }
-        if o::is_string(v) {
-            return Ok(o::intern("a"));
-        }
-        Err(Error::wrong_type("array-type", 1, "array", v))
-    });
-
     b.begin_extension("scm_init_bytevectors");
     prim!(b, "bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bv(a[0]))));
     prim!(b, "native-endianness", 0, 0, PURE, |c, a| Ok(o::intern("little")));
@@ -630,7 +615,7 @@ pub fn register(b: &mut Builder) {
                             let x: u128 = if size == 4 { (f as f32).to_bits() as u128 } else { f.to_bits() as u128 };
                             write_uint(&mut bytes(v)[i..i + size], x, End::Little);
                         }
-                        "c32" | "c64" => return Err(Error::unsupported("complex srfi-4 vectors")),
+                        "c32" | "c64" => super::arrays::bv_set(v, et, k, fill)?,
                         _ => {
                             let x = int_val(fill, "make-srfi-4-vector", 3)?;
                             set_int(v, i, size, tag.starts_with('s'), End::Little, x, "make-srfi-4-vector", fill)?;
@@ -642,6 +627,9 @@ pub fn register(b: &mut Builder) {
         Ok(v)
     });
     prim!(b, "srfi-4-vector-type-size", 1, 1, PURE, |c, a| {
+        if is_bv(a[0]) {
+            return Ok(Value::fix(ETYPES[etype(a[0])].1 as i64));
+        }
         let tag = o::symbol_name(a[0]).unwrap_or("");
         Ok(match ETYPES.iter().find(|(n, _)| *n == tag) {
             Some((_, s)) => Value::fix(*s as i64),

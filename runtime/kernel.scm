@@ -490,19 +490,137 @@
       (vector-set! v2 j (vector-ref v1 i))
       (lp (- i 1) (- j 1)))))
 
-(define (array? x) (or (vector? x) (string? x)))
-(define (array-dimensions x)
-  (cond ((vector? x) (list (vector-length x)))
-        ((string? x) (list (string-length x)))
-        (else (scm-error 'wrong-type-arg "array-dimensions"
-                         "Wrong type argument in position ~A: ~S"
-                         (list 1 x) (list x)))))
+;;; ------------------------------------------------------------------
+;;; The procedural half of arrays (arrays.c, array-map.c); the data
+;;; structure and the rest are primitives (rvm/src/runtime/arrays.rs).
+(define (%array-bounds a)
+  (map (lambda (d) (if (pair? d) d (list 0 (- d 1)))) (array-dimensions a)))
+
+(define (make-shared-array oldra mapfunc . dims)
+  (unless (procedure? mapfunc)
+    (scm-error 'wrong-type-arg "make-shared-array"
+               "Wrong type argument in position ~A: ~S" (list 2 mapfunc) (list mapfunc)))
+  (let* ((shape (%array-shape dims))
+         (rank (length shape))
+         (span (%array-span oldra))
+         (root (car span)) (old-base (cadr span))
+         (old-min (caddr span)) (old-max (cadddr span)))
+    (if (or-map (lambda (s) (< (cadr s) (car s))) shape)
+        (let ((empty (make-generalized-vector (array-type oldra) 0)))
+          (if (= rank 1)
+              empty
+              (%make-array-view empty 0 (map (lambda (s) (list (car s) (cadr s) 1)) shape))))
+        (let* ((inds (list->vector (map car shape)))
+               (incs (make-vector rank 0))
+               (call (lambda () (%array-pos oldra (apply mapfunc (vector->list inds)))))
+               (i (call))
+               (base (+ i old-base))
+               (new-min base)
+               (new-max base))
+          (let loop ((k (- rank 1)))
+            (when (>= k 0)
+              (let ((lb (car (list-ref shape k))) (ub (cadr (list-ref shape k))))
+                (if (> ub lb)
+                    (begin
+                      (vector-set! inds k (+ 1 (vector-ref inds k)))
+                      (let ((inc (- (call) i)))
+                        (vector-set! incs k inc)
+                        (set! i (+ i inc))
+                        (if (> inc 0)
+                            (set! new-max (+ new-max (* (- ub lb) inc)))
+                            (set! new-min (+ new-min (* (- ub lb) inc))))))
+                    (vector-set! incs k (+ (- new-max new-min) 1))))
+              (loop (- k 1))))
+          (when (or (> old-min new-min) (< old-max new-max))
+            (scm-error 'misc-error "make-shared-array" "mapping out of range" '() #f))
+          (let ((lb (caar shape)) (ub (cadar shape)))
+            (if (and (= rank 1) (= base 0) (= (vector-ref incs 0) 1) (= lb 0)
+                     (= (array-length root) (+ ub 1)))
+                root
+                (%make-array-view root base
+                                  (map (lambda (s inc) (list (car s) (cadr s) inc))
+                                       shape (vector->list incs)))))))))
+
+(define (%array-check-shapes who ra0 others)
+  (let ((b0 (%array-bounds ra0)))
+    (for-each
+     (lambda (ra1)
+       (let ((b1 (%array-bounds ra1)))
+         (unless (and (= (length b0) (length b1))
+                      (let lp ((a b0) (b b1))
+                        (or (null? a)
+                            (and (>= (caar a) (caar b)) (<= (cadar a) (cadar b))
+                                 (lp (cdr a) (cdr b))))))
+           (scm-error 'misc-error who "array shape mismatch: ~S" (list ra0) #f))))
+     others)
+    b0))
+
+(define (%array-walk bounds proc)
+  (let loop ((s bounds) (acc '()))
+    (if (null? s)
+        (proc (reverse acc))
+        (let ((ub (cadar s)))
+          (let lp ((i (caar s)))
+            (when (<= i ub)
+              (loop (cdr s) (cons i acc))
+              (lp (+ i 1))))))))
+
+(define (array-map! ra0 proc . lra)
+  (unless (procedure? proc)
+    (scm-error 'wrong-type-arg "array-map!" "Wrong type argument in position ~A: ~S"
+               (list 2 proc) (list proc)))
+  (%array-walk (%array-check-shapes "array-map!" ra0 lra)
+               (lambda (idx)
+                 (apply array-set! ra0
+                        (apply proc (map (lambda (a) (apply array-ref a idx)) lra))
+                        idx)))
+  *unspecified*)
+(define array-map-in-order! array-map!)
+
+(define (array-for-each proc ra0 . lra)
+  (unless (procedure? proc)
+    (scm-error 'wrong-type-arg "array-for-each" "Wrong type argument in position ~A: ~S"
+               (list 1 proc) (list proc)))
+  (let ((all (cons ra0 lra)))
+    (%array-walk (%array-check-shapes "array-for-each" ra0 lra)
+                 (lambda (idx)
+                   (apply proc (map (lambda (a) (apply array-ref a idx)) all)))))
+  *unspecified*)
+
+(define (array-index-map! ra proc)
+  (unless (procedure? proc)
+    (scm-error 'wrong-type-arg "array-index-map!" "Wrong type argument in position ~A: ~S"
+               (list 2 proc) (list proc)))
+  (%array-walk (%array-bounds ra)
+               (lambda (idx) (apply array-set! ra (apply proc idx) idx)))
+  *unspecified*)
+
+(define (array-slice-for-each frame-rank op . args)
+  (define (bad msg) (scm-error 'misc-error "array-slice-for-each" msg (cons frame-rank args) #f))
+  (when (< frame-rank 0) (bad "bad frame rank ~S, ~S"))
+  (let ((frame #f))
+    (for-each
+     (lambda (a)
+       (let ((b (%array-bounds a)))
+         (when (< (length b) frame-rank) (bad "frame too large for arguments: ~S, ~S"))
+         (let ((f (list-head b frame-rank)))
+           (if frame
+               (unless (equal? f frame) (bad "mismatched frames: ~S, ~S"))
+               (set! frame f)))))
+     args)
+    (when frame
+      (%array-walk frame
+                   (lambda (idx)
+                     (apply op (map (lambda (a) (apply array-slice a idx)) args))))))
+  *unspecified*)
+(define array-slice-for-each-in-order array-slice-for-each)
+
 (define (file-encoding port) #f)
 
 ;;; ------------------------------------------------------------------
 ;;; Run-time options (options.c).  SPECS: (name kind value) with kind
 ;;; boolean or value; the list form is libguile's.
-(define (%make-options-interface specs)
+(define* (%make-options-interface specs #:optional (on-change #f))
   (define (current)
     (let lp ((s specs) (out '()))
       (if (null? s)
@@ -525,7 +643,10 @@
     (cond
      ((null? args) (current))
      ((or (null? (car args)) (pair? (car args)))
-      (let ((old (current))) (change! (car args)) old))
+      (let ((old (current)))
+        (change! (car args))
+        (when on-change (on-change specs))
+        old))
      (else (map (lambda (s) (list (car s) (caddr s) "")) specs)))))
 
 (define debug-options-interface
@@ -544,7 +665,9 @@
   (%make-options-interface
    (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
          (list 'quote-keywordish-symbols 'value 'reader)
-         (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f))))
+         (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f))
+   (lambda (specs)
+     (%set-print-r7rs-symbols! (caddr (assq 'r7rs-symbols specs))))))
 
 (define (get-print-state port) #f)
 (define (port-with-print-state port . pstate) port)
@@ -634,6 +757,9 @@
   (cond ((pair? seq) (%sort-list seq less))
         ((null? seq) '())
         ((vector? seq) (list->vector (%sort-list (vector->list seq) less)))
+        ((and (array? seq) (= 1 (array-rank seq)))
+         (list->typed-array (array-type seq) (list (car (car (%array-bounds seq))))
+                            (%sort-list (array->list seq) less)))
         (else (scm-error 'wrong-type-arg "sort" "Wrong type argument in position ~A: ~S"
                          (list 1 seq) (list seq)))))
 (define (sort! seq less)
@@ -642,7 +768,12 @@
         (let lp ((i 0) (l l))
           (when (pair? l) (vector-set! seq i (car l)) (lp (+ i 1) (cdr l))))
         seq)
-      (sort seq less)))
+      (if (and (array? seq) (not (pair? seq)) (= 1 (array-rank seq)))
+          (let ((l (%sort-list (array->list seq) less)))
+            (let lp ((i (car (car (%array-bounds seq)))) (l l))
+              (when (pair? l) (array-set! seq (car l) i) (lp (+ i 1) (cdr l))))
+            seq)
+          (sort seq less))))
 (define stable-sort sort)
 (define stable-sort! sort!)
 (define (sort-list l less) (sort l less))
@@ -654,7 +785,7 @@
     (let lp ((i start) (l l))
       (when (pair? l) (vector-set! v i (car l)) (lp (+ i 1) (cdr l))))))
 (define (sorted? seq less)
-  (let ((l (if (vector? seq) (vector->list seq) seq)))
+  (let ((l (if (and (array? seq) (not (string? seq))) (array->list seq) seq)))
     (or (null? l)
         (let lp ((a (car l)) (r (cdr l)))
           (or (null? r)

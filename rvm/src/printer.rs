@@ -195,7 +195,31 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         T_FLONUM => out.push_str(&format_flonum(o::flonum_val(v))),
         T_SYMBOL => {
             let n = o::symbol_name(v).unwrap_or("");
-            if symbol_needs_braces(n) {
+            let r7 = R7RS_SYMBOLS.load(std::sync::atomic::Ordering::Relaxed);
+            if r7 && symbol_needs_braces(n, true) {
+                out.push('|');
+                for c in n.chars() {
+                    match c {
+                        '\u{7}' => out.push_str("\\a"),
+                        '\u{8}' => out.push_str("\\b"),
+                        '\t' => out.push_str("\\t"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '|' => out.push_str("\\|"),
+                        '\\' => out.push_str("\\x5c;"),
+                        _ if c == ' '
+                            || matches!(
+                                crate::runtime::chars::general_category(c).as_bytes()[0],
+                                b'L' | b'M' | b'N' | b'P' | b'S'
+                            ) =>
+                        {
+                            out.push(if ascii() && !c.is_ascii() { '?' } else { c })
+                        }
+                        _ => out.push_str(&format!("\\x{:x};", c as u32)),
+                    }
+                }
+                out.push('|');
+            } else if symbol_needs_braces(n, r7) {
                 out.push_str("#{");
                 for c in n.chars() {
                     if c == ' ' || subsequent_ok(c) {
@@ -306,10 +330,11 @@ fn subsequent_ok(c: char) -> bool {
 
 /// Guile's `symbol_has_extended_read_syntax` (print.c), with the default
 /// keyword style (keyword-looking symbols print bare).
-fn symbol_needs_braces(n: &str) -> bool {
+fn symbol_needs_braces(n: &str, r7: bool) -> bool {
     let Some(c) = n.chars().next() else { return true };
     match c {
         '\'' | '`' | ',' | '"' | ';' | '#' => return true,
+        '|' | '\\' if r7 => return true,
         ':' => return false,
         '.' if n.len() == 1 => return true,
         '.' | '+' | '-' | '0'..='9' => {
@@ -325,5 +350,8 @@ fn symbol_needs_braces(n: &str) -> bool {
     if n.ends_with(':') {
         return false;
     }
-    n.chars().skip(1).any(|c| !subsequent_ok(c) || c == '"' || c == ';' || c == '#')
+    n.chars().skip(1).any(|c| !subsequent_ok(c) || c == '"' || c == ';' || c == '#' || (r7 && (c == '|' || c == '\\')))
 }
+
+/// The `r7rs-symbols` print option.
+pub static R7RS_SYMBOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
