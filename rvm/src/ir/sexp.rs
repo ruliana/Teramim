@@ -8,7 +8,8 @@ use std::sync::Arc as Rc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sexp {
     Int(i64),
-    /// Integer outside the fixnum range, kept as text (bignums are M3).
+    /// Exact number outside the fixnum range, a rational or a complex
+    /// number, kept as text.
     BigInt(String),
     Flo(f64),
     Sym(Rc<str>),
@@ -79,7 +80,10 @@ impl Sexp {
     pub fn to_literal(&self) -> Value {
         match self {
             Sexp::Int(i) => Value::fix(*i),
-            Sexp::BigInt(s) => object::literal_flonum(s.parse::<f64>().unwrap_or(f64::NAN)),
+            Sexp::BigInt(s) => match crate::runtime::numbers::parse(s, 10) {
+                Some(n) => crate::runtime::numbers::literal(n),
+                None => object::literal_flonum(f64::NAN),
+            },
             Sexp::Flo(f) => object::literal_flonum(*f),
             Sexp::Sym(s) => object::intern(s),
             Sexp::Str(s) => object::literal_string(s),
@@ -432,17 +436,20 @@ pub fn parse_number(t: &str) -> Option<Sexp> {
         }
         return Some(Sexp::BigInt(t.into()));
     }
-    if t.bytes().all(|c| c.is_ascii_digit() || c == b'-' || c == b'+')
-        && t.bytes().any(|c| c.is_ascii_digit())
-    {
-        return Some(Sexp::BigInt(t.into()));
-    }
     if t.chars().any(|c| c.is_ascii_digit()) {
         if let Ok(f) = t.parse::<f64>() {
-            return Some(Sexp::Flo(f));
+            if t.bytes().any(|c| matches!(c, b'.' | b'e' | b'E')) && !t.contains("inf") && !t.contains("nan") {
+                return Some(Sexp::Flo(f));
+            }
         }
     }
-    None
+    // Bignums, rationals, complex numbers: kept as text (parsed again,
+    // with heap access, when the literal is made).
+    match crate::runtime::numbers::parse(t, 10) {
+        Some(crate::runtime::numbers::Num::F(f)) => Some(Sexp::Flo(f)),
+        Some(_) => Some(Sexp::BigInt(t.into())),
+        None => None,
+    }
 }
 
 pub fn read_all(s: &str) -> RResult<Vec<Sexp>> {

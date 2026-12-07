@@ -895,7 +895,7 @@ impl<'a> Gen<'a> {
                 let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
                 self.b.ins().band(lo0, nz)
             }
-            B1::Fixnum | B1::ExactInteger => self.is_fix(x),
+            B1::Fixnum => self.is_fix(x),
             B1::Char => {
                 let lo = self.b.ins().band_imm_s(x, 7);
                 self.b.ins().icmp_imm_s(IntCC::Equal, lo, 4)
@@ -907,7 +907,7 @@ impl<'a> Gen<'a> {
             B1::Variable => heap_ty(self, o::T_VARIABLE),
             B1::String => heap_ty(self, o::T_STRING),
             B1::Symbol => heap_ty(self, o::T_SYMBOL),
-            B1::HeapNumber => heap_ty(self, o::T_FLONUM),
+            B1::Bignum => heap_ty(self, o::T_BIGNUM),
             B1::Flonum => {
                 let t = self.b.ins().band_imm_s(x, 6);
                 let imm = self.b.ins().icmp_imm_s(IntCC::Equal, t, 6);

@@ -1,56 +1,295 @@
-//! Numbers plugin: generic arithmetic on fixnums and flonums (the slow
-//! paths behind the interpreter's inline fixnum cases) and the numeric
-//! primitives. Bignums and rationals (dashu) arrive in M3.
+//! Numbers plugin: Guile's numeric tower. Fixnums and flonums are
+//! immediate or kernel objects with inline fast paths in the interpreter
+//! and the JIT; everything else comes here. Bignums (`dashu` IBig),
+//! exact rationals (`dashu` RBig) and complex numbers (two f64s, as Guile
+//! has no exact complex numbers) are kernel types:
+//!
+//! - bignum: pointer-free; payload word 0 is the sign (1 = negative),
+//!   then little-endian 64-bit limbs of the magnitude. Never fits a fixnum.
+//! - fraction: payload [numerator, denominator], each a fixnum or bignum;
+//!   reduced, denominator > 1.
+//! - complex: pointer-free; payload [re bits, im bits]. As in Guile, an
+//!   inexact zero imaginary part stays complex; an exact zero makes a real.
 
-use super::{Builder, Error, PURE, R, VARIADIC, int_arg};
-use crate::object::{self, FALSE, TRUE, Value, flonum, flonum_val, is_flonum};
+use super::{Builder, Error, PURE, R, VARIADIC};
+use crate::object::{self as o, FALSE, TRUE, Value, flonum, flonum_val, is_flonum};
 use crate::prim;
+use dashu_base::{Abs, BitTest, DivRem, Gcd, Signed, SquareRootRem, UnsignedAbs};
+use dashu_int::{IBig, Sign, UBig};
+use dashu_ratio::RBig;
+use std::cmp::Ordering;
 
-#[derive(Clone, Copy)]
-pub enum N {
+// ---------------------------------------------------------------- values
+
+/// A number taken apart for the generic (slow) paths.
+#[derive(Clone, Debug)]
+pub enum Num {
     I(i64),
+    B(IBig),
+    Q(RBig),
     F(f64),
+    C(f64, f64),
 }
 
-impl N {
-    #[inline]
-    pub fn to_f64(self) -> f64 {
+impl Num {
+    fn rank(&self) -> u8 {
         match self {
-            N::I(i) => i as f64,
-            N::F(f) => f,
+            Num::I(_) | Num::B(_) => 0,
+            Num::Q(_) => 1,
+            Num::F(_) => 2,
+            Num::C(..) => 3,
+        }
+    }
+    fn exact(&self) -> bool {
+        self.rank() <= 1
+    }
+    fn ibig(&self) -> IBig {
+        match self {
+            Num::I(i) => IBig::from(*i),
+            Num::B(b) => b.clone(),
+            _ => unreachable!(),
+        }
+    }
+    fn rbig(&self) -> RBig {
+        match self {
+            Num::I(i) => RBig::from(*i),
+            Num::B(b) => RBig::from(b.clone()),
+            Num::Q(q) => q.clone(),
+            _ => unreachable!(),
+        }
+    }
+    pub fn f64(&self) -> f64 {
+        match self {
+            Num::I(i) => *i as f64,
+            Num::B(b) => b.to_f64().value(),
+            Num::Q(q) => q.to_f64().value(),
+            Num::F(f) => *f,
+            Num::C(re, _) => *re,
+        }
+    }
+    fn complex(&self) -> (f64, f64) {
+        match self {
+            Num::C(re, im) => (*re, *im),
+            n => (n.f64(), 0.0),
+        }
+    }
+    fn is_zero(&self) -> bool {
+        match self {
+            Num::I(i) => *i == 0,
+            Num::B(_) | Num::Q(_) => false,
+            Num::F(f) => *f == 0.0,
+            Num::C(re, im) => *re == 0.0 && *im == 0.0,
+        }
+    }
+    fn is_int(&self) -> bool {
+        match self {
+            Num::I(_) | Num::B(_) => true,
+            Num::F(f) => f.is_finite() && f.fract() == 0.0,
+            _ => false,
         }
     }
 }
 
-#[inline]
-pub fn num(v: Value, who: &str, pos: usize) -> R<N> {
-    if v.is_fix() {
-        return Ok(N::I(v.fix_val()));
+fn norm_int(b: IBig) -> Num {
+    match i64::try_from(&b) {
+        Ok(i) if Value::fits_fix(i) => Num::I(i),
+        _ => Num::B(b),
     }
-    if is_flonum(v) {
-        return Ok(N::F(flonum_val(v)));
-    }
-    Err(Error::wrong_type_pos(who, pos, v))
 }
 
-fn f(n: N) -> f64 {
-    match n {
-        N::I(i) => i as f64,
-        N::F(f) => f,
+fn norm_rat(q: RBig) -> Num {
+    if q.denominator().is_one() {
+        norm_int(q.numerator().clone())
+    } else {
+        Num::Q(q)
     }
+}
+
+fn norm_i128(i: i128) -> Num {
+    if i >= o::FIX_MIN as i128 && i <= o::FIX_MAX as i128 {
+        Num::I(i as i64)
+    } else {
+        Num::B(IBig::from(i))
+    }
+}
+
+pub fn is_bignum(v: Value) -> bool {
+    o::is(v, o::T_BIGNUM)
+}
+pub fn is_fraction(v: Value) -> bool {
+    o::is(v, o::T_FRACTION)
+}
+pub fn is_complex(v: Value) -> bool {
+    o::is(v, o::T_COMPLEX)
+}
+
+fn big_of(v: Value) -> IBig {
+    let n = o::len_of(v) - 1;
+    let words: Vec<u64> = (0..n).map(|i| o::get_raw(v, 1 + i)).collect();
+    let mag = UBig::from_words(&words);
+    let sign = if o::get_raw(v, 0) == 1 { Sign::Negative } else { Sign::Positive };
+    IBig::from_parts(sign, mag)
+}
+
+/// The number `v`, if it is one.
+pub fn get(v: Value) -> Option<Num> {
+    if v.is_fix() {
+        return Some(Num::I(v.fix_val()));
+    }
+    if is_flonum(v) {
+        return Some(Num::F(flonum_val(v)));
+    }
+    if !v.is_heap() {
+        return None;
+    }
+    match o::type_of(v) {
+        o::T_BIGNUM => Some(Num::B(big_of(v))),
+        o::T_FRACTION => {
+            let n = get(o::get(v, 0))?.ibig();
+            let d = get(o::get(v, 1))?.ibig();
+            Some(Num::Q(RBig::from_parts(n, d.unsigned_abs())))
+        }
+        o::T_COMPLEX => Some(Num::C(f64::from_bits(o::get_raw(v, 0)), f64::from_bits(o::get_raw(v, 1)))),
+        _ => None,
+    }
+}
+
+pub fn num(v: Value, who: &str, pos: usize) -> R<Num> {
+    get(v).ok_or_else(|| Error::wrong_type_pos(who, pos, v))
+}
+
+fn real(v: Value, who: &str, pos: usize) -> R<Num> {
+    match get(v) {
+        Some(Num::C(..)) | None => Err(Error::wrong_type(who, pos, "real number", v)),
+        Some(n) => Ok(n),
+    }
+}
+
+fn integer(v: Value, who: &str, pos: usize) -> R<Num> {
+    match get(v) {
+        Some(n) if n.is_int() => Ok(n),
+        _ => Err(Error::wrong_type(who, pos, "integer", v)),
+    }
+}
+
+fn exact_int(v: Value, who: &str, pos: usize) -> R<IBig> {
+    match get(v) {
+        Some(n @ (Num::I(_) | Num::B(_))) => Ok(n.ibig()),
+        _ => Err(Error::wrong_type(who, pos, "exact integer", v)),
+    }
+}
+
+fn alloc(ty: u16, len: usize, immortal: bool) -> Value {
+    if immortal { o::alloc_immortal_object(ty, len, Value(0)) } else { o::alloc_object(ty, len, Value(0)) }
+}
+
+fn make(n: Num, immortal: bool) -> Value {
+    match n {
+        Num::I(i) => Value::fix(i),
+        Num::B(b) => {
+            if let Ok(i) = i64::try_from(&b) {
+                if Value::fits_fix(i) {
+                    return Value::fix(i);
+                }
+            }
+            let (sign, mag) = b.into_parts();
+            let words = mag.as_words();
+            let v = alloc(o::T_BIGNUM, 1 + words.len(), immortal);
+            o::set_raw(v, 0, (sign == Sign::Negative) as u64);
+            for (i, &w) in words.iter().enumerate() {
+                o::set_raw(v, 1 + i, w);
+            }
+            v
+        }
+        Num::Q(q) => {
+            if q.denominator().is_one() {
+                return make(Num::B(q.numerator().clone()), immortal);
+            }
+            let (n, d) = q.into_parts();
+            let nv = make(Num::B(n), immortal);
+            let dv = make(Num::B(IBig::from(d)), immortal);
+            let v = alloc(o::T_FRACTION, 2, immortal);
+            o::init(v, 0, nv);
+            o::init(v, 1, dv);
+            v
+        }
+        Num::F(f) => {
+            if immortal { o::immortal_flonum(f) } else { flonum(f) }
+        }
+        Num::C(re, im) => {
+            let v = alloc(o::T_COMPLEX, 2, immortal);
+            o::set_raw(v, 0, re.to_bits());
+            o::set_raw(v, 1, im.to_bits());
+            v
+        }
+    }
+}
+
+/// A heap or immediate value for `n`.
+pub fn val(n: Num) -> Value {
+    make(n, false)
+}
+
+/// As `val`, for literals in code (never collected).
+pub fn literal(n: Num) -> Value {
+    make(n, true)
 }
 
 pub fn from_i128(i: i128) -> R<Value> {
-    if i >= object::FIX_MIN as i128 && i <= object::FIX_MAX as i128 {
-        Ok(Value::fix(i as i64))
-    } else {
-        Err(Error::unsupported("integer overflow into bignums"))
-    }
+    Ok(val(norm_i128(i)))
 }
 
 pub fn to_f64(v: Value, who: &str) -> R<f64> {
-    Ok(f(num(v, who, 1)?))
+    Ok(real(v, who, 1)?.f64())
 }
+
+/// Exact integer value of `v`, if it is one that fits.
+pub fn to_i128(v: Value) -> Option<i128> {
+    match get(v)? {
+        Num::I(i) => Some(i as i128),
+        Num::B(b) => i128::try_from(&b).ok(),
+        _ => None,
+    }
+}
+
+pub fn scm_to_u64(v: Value, who: &str) -> R<u64> {
+    match to_i128(v) {
+        Some(i) if (0..=u64::MAX as i128).contains(&i) => Ok(i as u64),
+        Some(_) => Err(Error::out_of_range(who, 1, v)),
+        None => Err(Error::wrong_type(who, 1, "exact integer", v)),
+    }
+}
+
+pub fn scm_to_s64(v: Value, who: &str) -> R<i64> {
+    match to_i128(v) {
+        Some(i) if (i64::MIN as i128..=i64::MAX as i128).contains(&i) => Ok(i as i64),
+        Some(_) => Err(Error::out_of_range(who, 1, v)),
+        None => Err(Error::wrong_type(who, 1, "exact integer", v)),
+    }
+}
+
+/// The exact value of a finite double.
+fn f64_to_exact(f: f64) -> Num {
+    if f.fract() == 0.0 && f.abs() < 9.0e15 {
+        return Num::I(f as i64);
+    }
+    let bits = f.to_bits();
+    let neg = bits >> 63 == 1;
+    let exp = ((bits >> 52) & 0x7ff) as i64;
+    let frac = bits & ((1 << 52) - 1);
+    let (m, e) = if exp == 0 { (frac, -1074) } else { (frac | (1 << 52), exp - 1075) };
+    let mut m = IBig::from(m);
+    if neg {
+        m = -m;
+    }
+    if e >= 0 {
+        norm_int(m << e as usize)
+    } else {
+        norm_rat(RBig::from_parts(m, UBig::ONE << (-e) as usize))
+    }
+}
+
+// ---------------------------------------------------------------- arithmetic
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -60,44 +299,172 @@ pub enum Op {
     Div,
 }
 
-pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
-    let who = match op {
+fn op_name(op: Op) -> &'static str {
+    match op {
         Op::Add => "+",
         Op::Sub => "-",
         Op::Mul => "*",
         Op::Div => "/",
-    };
-    let x = num(a, who, 1)?;
-    let y = num(b, who, 2)?;
-    match (x, y) {
-        (N::I(x), N::I(y)) => {
-            let (x, y) = (x as i128, y as i128);
-            match op {
-                Op::Add => from_i128(x + y),
-                Op::Sub => from_i128(x - y),
-                Op::Mul => from_i128(x * y),
-                Op::Div => {
-                    if y == 0 {
-                        Err(Error::overflow("/"))
-                    } else if x % y == 0 {
-                        from_i128(x / y)
-                    } else {
-                        Err(Error::unsupported("exact rationals"))
+    }
+}
+
+fn cmul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+fn cdiv(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let d = b.0 * b.0 + b.1 * b.1;
+    ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+}
+
+pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
+    let rank = x.rank().max(y.rank());
+    Ok(match rank {
+        0 => {
+            if let (Num::I(a), Num::I(b)) = (&x, &y) {
+                let (a, b) = (*a as i128, *b as i128);
+                match op {
+                    Op::Add => return Ok(norm_i128(a + b)),
+                    Op::Sub => return Ok(norm_i128(a - b)),
+                    Op::Mul => return Ok(norm_i128(a * b)),
+                    Op::Div => {
+                        if b == 0 {
+                            return Err(Error::overflow("/"));
+                        }
+                        if a % b == 0 {
+                            return Ok(norm_i128(a / b));
+                        }
                     }
                 }
             }
+            let (a, b) = (x.ibig(), y.ibig());
+            match op {
+                Op::Add => norm_int(a + b),
+                Op::Sub => norm_int(a - b),
+                Op::Mul => norm_int(a * b),
+                Op::Div => {
+                    if b.is_zero() {
+                        return Err(Error::overflow("/"));
+                    }
+                    norm_rat(RBig::from_parts_signed(a, b))
+                }
+            }
         }
-        (x, y) => {
-            let (fx, fy) = (f(x), f(y));
-            Ok(flonum(match op {
-                Op::Add => fx + fy,
-                Op::Sub => fx - fy,
-                Op::Mul => fx * fy,
-                Op::Div => fx / fy,
-            }))
+        1 => {
+            let (a, b) = (x.rbig(), y.rbig());
+            match op {
+                Op::Add => norm_rat(a + b),
+                Op::Sub => norm_rat(a - b),
+                Op::Mul => norm_rat(a * b),
+                Op::Div => {
+                    if b.is_zero() {
+                        return Err(Error::overflow("/"));
+                    }
+                    norm_rat(a / b)
+                }
+            }
         }
+        2 => {
+            // As Guile: (- 0 y) is (- y), so (- 0 0.0) is -0.0.
+            if op == Op::Sub && x.exact() && x.is_zero() {
+                return Ok(Num::F(-y.f64()));
+            }
+            if op == Op::Div && y.exact() && y.is_zero() {
+                return Err(Error::overflow("/"));
+            }
+            let (a, b) = (x.f64(), y.f64());
+            Num::F(match op {
+                Op::Add => a + b,
+                Op::Sub => a - b,
+                Op::Mul => a * b,
+                Op::Div => a / b,
+            })
+        }
+        _ => {
+            if op == Op::Sub && x.exact() && x.is_zero() {
+                let (re, im) = y.complex();
+                return Ok(Num::C(-re, -im));
+            }
+            if op == Op::Div && y.exact() && y.is_zero() {
+                return Err(Error::overflow("/"));
+            }
+            let (a, b) = (x.complex(), y.complex());
+            let (re, im) = match op {
+                Op::Add => (a.0 + b.0, a.1 + b.1),
+                Op::Sub => (a.0 - b.0, a.1 - b.1),
+                Op::Mul => cmul(a, b),
+                Op::Div => cdiv(a, b),
+            };
+            Num::C(re, im)
+        }
+    })
+}
+
+pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
+    let who = op_name(op);
+    let x = num(a, who, 1)?;
+    let y = num(b, who, 2)?;
+    Ok(val(arith_num(op, x, y)?))
+}
+
+/// Numeric comparison of reals. None when unordered (NaN).
+fn cmp_num(x: &Num, y: &Num) -> Option<Ordering> {
+    match (x, y) {
+        (Num::I(a), Num::I(b)) => Some(a.cmp(b)),
+        (Num::F(a), Num::F(b)) => a.partial_cmp(b),
+        (Num::F(f), e) if e.exact() => cmp_float_exact(*f, e),
+        (e, Num::F(f)) if e.exact() => cmp_float_exact(*f, e).map(Ordering::reverse),
+        (a, b) if a.rank() == 0 && b.rank() == 0 => Some(a.ibig().cmp(&b.ibig())),
+        (a, b) => Some(a.rbig().cmp(&b.rbig())),
     }
 }
+
+fn cmp_float_exact(f: f64, e: &Num) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if f.is_infinite() {
+        return Some(if f > 0.0 { Ordering::Greater } else { Ordering::Less });
+    }
+    let x = f64_to_exact(f);
+    cmp_num(&x, e)
+}
+
+pub fn compare(a: Value, b: Value, who: &str) -> R<Option<Ordering>> {
+    let x = real(a, who, 1)?;
+    let y = real(b, who, 2)?;
+    Ok(cmp_num(&x, &y))
+}
+
+pub fn lt(a: Value, b: Value) -> R<bool> {
+    if a.is_fix() && b.is_fix() {
+        return Ok(a.fix_val() < b.fix_val());
+    }
+    Ok(compare(a, b, "<")? == Some(Ordering::Less))
+}
+pub fn le(a: Value, b: Value) -> R<bool> {
+    if a.is_fix() && b.is_fix() {
+        return Ok(a.fix_val() <= b.fix_val());
+    }
+    Ok(matches!(compare(a, b, "<=")?, Some(Ordering::Less | Ordering::Equal)))
+}
+pub fn num_eq(a: Value, b: Value) -> R<bool> {
+    if a.is_fix() && b.is_fix() {
+        return Ok(a == b);
+    }
+    let x = num(a, "=", 1)?;
+    let y = num(b, "=", 2)?;
+    if let (Num::C(..), _) | (_, Num::C(..)) = (&x, &y) {
+        return Ok(x.complex() == y.complex());
+    }
+    Ok(cmp_num(&x, &y) == Some(Ordering::Equal))
+}
+
+pub fn is_integer(v: Value) -> bool {
+    v.is_fix() || get(v).is_some_and(|n| n.is_int())
+}
+
+// ---------------------------------------------------------------- division
 
 #[derive(Clone, Copy)]
 pub enum IntDiv {
@@ -106,153 +473,762 @@ pub enum IntDiv {
     Mod,
 }
 
-pub fn int_div(op: IntDiv, a: Value, b: Value) -> R<Value> {
-    let who = match op {
-        IntDiv::Quo => "quotient",
-        IntDiv::Rem => "remainder",
-        IntDiv::Mod => "modulo",
+/// Rounding mode of an integer division.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Round {
+    Floor,
+    Ceiling,
+    Truncate,
+    Round,
+    Euclidean,
+    Centered,
+}
+
+/// Exact quotient rounding: q such that r = x - q*y.
+fn exact_quotient(x: &RBig, y: &RBig, mode: Round) -> IBig {
+    let t = x / y; // exact
+    let (n, d) = (t.numerator().clone(), IBig::from(t.denominator().clone()));
+    let floor = |n: &IBig, d: &IBig| -> IBig {
+        let (q, r) = n.clone().div_rem(d.clone());
+        if !r.is_zero() && (r.signum() != d.signum()) { q - IBig::ONE } else { q }
     };
-    match (num(a, who, 1)?, num(b, who, 2)?) {
-        (N::I(x), N::I(y)) => {
-            if y == 0 {
-                let w = match op {
-                    IntDiv::Quo => "truncate-quotient",
-                    IntDiv::Rem => "truncate-remainder",
-                    IntDiv::Mod => "floor-remainder",
-                };
-                return Err(Error::overflow(w));
-            }
-            let r = match op {
-                IntDiv::Quo => x.wrapping_div(y),
-                IntDiv::Rem => x.wrapping_rem(y),
-                IntDiv::Mod => {
-                    let r = x.wrapping_rem(y);
-                    if r != 0 && (r < 0) != (y < 0) { r + y } else { r }
+    match mode {
+        Round::Floor => floor(&n, &d),
+        Round::Ceiling => -floor(&(-n), &d),
+        Round::Truncate => n.div_rem(d).0,
+        Round::Round => {
+            // Nearest, ties to even.
+            let two = IBig::from(2);
+            let f = floor(&n, &d);
+            let rem2 = (&n - &f * &d) * &two; // 2*(t - floor(t)) * d
+            match rem2.cmp(&d) {
+                Ordering::Less => f,
+                Ordering::Greater => f + IBig::ONE,
+                Ordering::Equal => {
+                    if f.bit(0) { f + IBig::ONE } else { f }
                 }
+            }
+        }
+        Round::Euclidean => {
+            if y.is_positive() { floor(&n, &d) } else { -floor(&(-n), &d) }
+        }
+        Round::Centered => {
+            // q = round-half-up of x/y in the sense of -|y|/2 <= r < |y|/2.
+            let two = IBig::from(2);
+            let shifted = RBig::from_parts_signed(&n * &two + &d, &d * &two);
+            let (sn, sd) = (shifted.numerator().clone(), IBig::from(shifted.denominator().clone()));
+            let q = floor(&sn, &sd);
+            if y.is_positive() { q } else { q }
+        }
+    }
+}
+
+fn float_quotient(x: f64, y: f64, mode: Round) -> f64 {
+    let t = x / y;
+    match mode {
+        Round::Floor => t.floor(),
+        Round::Ceiling => t.ceil(),
+        Round::Truncate => t.trunc(),
+        Round::Round => round_even(t),
+        Round::Euclidean => {
+            if y > 0.0 { t.floor() } else { t.ceil() }
+        }
+        Round::Centered => (t + 0.5).floor(),
+    }
+}
+
+fn round_name(mode: Round) -> &'static str {
+    match mode {
+        Round::Floor => "floor",
+        Round::Ceiling => "ceiling",
+        Round::Truncate => "truncate",
+        Round::Round => "round",
+        Round::Euclidean => "euclidean",
+        Round::Centered => "centered",
+    }
+}
+
+/// (quotient, remainder) of x by y under `mode`.
+pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
+    let x = real(a, who, 1)?;
+    let y = real(b, who, 2)?;
+    if y.is_zero() && y.exact() {
+        return Err(Error::overflow(who));
+    }
+    if x.exact() && y.exact() {
+        if let (Num::I(a), Num::I(b)) = (&x, &y) {
+            let (a, b) = (*a, *b);
+            let (q0, r0) = (a / b, a % b);
+            let q = match mode {
+                Round::Truncate => q0,
+                Round::Floor => if r0 != 0 && ((r0 < 0) != (b < 0)) { q0 - 1 } else { q0 },
+                Round::Ceiling => if r0 != 0 && ((r0 < 0) == (b < 0)) { q0 + 1 } else { q0 },
+                Round::Euclidean => {
+                    if r0 < 0 { if b > 0 { q0 - 1 } else { q0 + 1 } } else { q0 }
+                }
+                _ => exact_quotient(&RBig::from(a), &RBig::from(b), mode).try_into().unwrap_or(0),
             };
-            from_i128(r as i128)
+            let r = a as i128 - q as i128 * b as i128;
+            return Ok((val(norm_i128(q as i128)), val(norm_i128(r))));
         }
-        (x, y) => {
-            let (x, y) = (f(x), f(y));
-            if x.fract() != 0.0 {
-                return Err(Error::wrong_type(who, 1, "integer", a));
-            }
-            if y.fract() != 0.0 {
-                return Err(Error::wrong_type(who, 2, "integer", b));
-            }
-            Ok(flonum(match op {
-                IntDiv::Quo => (x / y).trunc(),
-                IntDiv::Rem => x % y,
-                IntDiv::Mod => {
-                    let r = x % y;
-                    if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r }
-                }
-            }))
-        }
+        let (xr, yr) = (x.rbig(), y.rbig());
+        let q = exact_quotient(&xr, &yr, mode);
+        let r = xr - RBig::from(q.clone()) * yr;
+        return Ok((val(norm_int(q)), val(norm_rat(r))));
     }
+    let (xf, yf) = (x.f64(), y.f64());
+    let q = float_quotient(xf, yf, mode);
+    Ok((flonum(q), flonum(xf - q * yf)))
 }
 
-/// Numeric comparison. None for NaN.
-pub fn compare(a: Value, b: Value, who: &str) -> R<Option<std::cmp::Ordering>> {
-    match (num(a, who, 1)?, num(b, who, 2)?) {
-        (N::I(x), N::I(y)) => Ok(Some(x.cmp(&y))),
-        (x, y) => Ok(f(x).partial_cmp(&f(y))),
+pub fn int_div(op: IntDiv, a: Value, b: Value) -> R<Value> {
+    let (who, mode) = match op {
+        IntDiv::Quo => ("quotient", Round::Truncate),
+        IntDiv::Rem => ("remainder", Round::Truncate),
+        IntDiv::Mod => ("modulo", Round::Floor),
+    };
+    integer(a, who, 1)?;
+    integer(b, who, 2)?;
+    if a.is_fix() && b.fix_val() == 0 && b.is_fix() {
+        let w = match op {
+            IntDiv::Quo => "quotient",
+            IntDiv::Rem => "remainder",
+            IntDiv::Mod => "modulo",
+        };
+        return Err(Error::overflow(w));
     }
+    let (q, r) = divide(mode, a, b, who)?;
+    Ok(match op {
+        IntDiv::Quo => q,
+        _ => r,
+    })
 }
 
-pub fn lt(a: Value, b: Value) -> R<bool> {
-    if a.is_fix() && b.is_fix() {
-        return Ok(a.fix_val() < b.fix_val());
-    }
-    Ok(compare(a, b, "<")? == Some(std::cmp::Ordering::Less))
-}
-pub fn le(a: Value, b: Value) -> R<bool> {
-    if a.is_fix() && b.is_fix() {
-        return Ok(a.fix_val() <= b.fix_val());
-    }
-    Ok(matches!(
-        compare(a, b, "<=")?,
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-    ))
-}
-pub fn num_eq(a: Value, b: Value) -> R<bool> {
-    if a.is_fix() && b.is_fix() {
-        return Ok(a == b);
-    }
-    Ok(compare(a, b, "=")? == Some(std::cmp::Ordering::Equal))
-}
-
-pub fn is_integer(v: Value) -> bool {
-    if v.is_fix() {
-        return true;
-    }
-    is_flonum(v) && {
-        let x = flonum_val(v);
-        x.is_finite() && x.fract() == 0.0
-    }
-}
-
-pub fn sqrt(v: Value) -> R<Value> {
-    match num(v, "sqrt", 1)? {
-        N::I(i) if i >= 0 => {
-            let r = (i as f64).sqrt();
-            if r.fract() == 0.0 && (r as i64) * (r as i64) == i {
-                Ok(Value::fix(r as i64))
-            } else {
-                Ok(flonum(r))
-            }
-        }
-        N::I(_) => Err(Error::unsupported("complex numbers")),
-        N::F(x) if x < 0.0 => Err(Error::unsupported("complex numbers")),
-        N::F(x) => Ok(flonum(x.sqrt())),
-    }
-}
-
-pub fn abs(v: Value) -> R<Value> {
-    match num(v, "abs", 1)? {
-        N::I(i) => from_i128((i as i128).abs()),
-        N::F(x) => Ok(flonum(x.abs())),
-    }
-}
-
-fn to_exact(v: Value) -> R<Value> {
-    match num(v, "inexact->exact", 1)? {
-        N::I(_) => Ok(v),
-        N::F(x) if x.fract() == 0.0 && x.is_finite() => from_i128(x as i128),
-        N::F(_) => Err(Error::unsupported("exact rationals")),
-    }
-}
+// ---------------------------------------------------------------- unary ops
 
 fn round_even(f: f64) -> f64 {
     let r = f.round();
-    if (f - f.trunc()).abs() == 0.5 {
-        2.0 * (f / 2.0).round()
-    } else {
-        r
+    if (f - f.trunc()).abs() == 0.5 { 2.0 * (f / 2.0).round() } else { r }
+}
+
+fn rounding(v: Value, mode: Round) -> R<Value> {
+    let who = round_name(mode);
+    Ok(match real(v, who, 1)? {
+        Num::I(_) | Num::B(_) => v,
+        Num::Q(q) => val(norm_int(exact_quotient(&q, &RBig::ONE, mode))),
+        Num::F(f) => flonum(match mode {
+            Round::Floor => f.floor(),
+            Round::Ceiling => f.ceil(),
+            Round::Truncate => f.trunc(),
+            _ => round_even(f),
+        }),
+        Num::C(..) => unreachable!(),
+    })
+}
+
+pub fn abs(v: Value) -> R<Value> {
+    Ok(match real(v, "abs", 1)? {
+        Num::I(i) => val(norm_i128((i as i128).abs())),
+        Num::B(b) => val(Num::B(b.abs())),
+        Num::Q(q) => val(Num::Q(q.abs())),
+        Num::F(f) => flonum(f.abs()),
+        Num::C(..) => unreachable!(),
+    })
+}
+
+fn to_exact(v: Value, who: &str) -> R<Value> {
+    match num(v, who, 1)? {
+        Num::F(f) if f.is_finite() => Ok(val(f64_to_exact(f))),
+        Num::F(_) => Err(Error::wrong_type(who, 1, "finite real", v)),
+        Num::C(..) => Err(Error::wrong_type(who, 1, "real number", v)),
+        _ => Ok(v),
     }
 }
 
-fn float_op(v: Value, who: &str, op: fn(f64) -> f64) -> R<Value> {
-    match num(v, who, 1)? {
-        N::I(_) => Ok(v),
-        N::F(x) => Ok(flonum(op(x))),
+fn to_inexact(v: Value, who: &str) -> R<Value> {
+    Ok(match num(v, who, 1)? {
+        Num::C(..) => v,
+        n => flonum(n.f64()),
+    })
+}
+
+fn isqrt(b: &IBig) -> (IBig, IBig) {
+    let (s, r) = b.unsigned_abs().sqrt_rem();
+    (IBig::from(s), IBig::from(r))
+}
+
+fn csqrt(re: f64, im: f64) -> (f64, f64) {
+    let m = (re * re + im * im).sqrt();
+    let r = ((m + re) / 2.0).sqrt();
+    let i = ((m - re) / 2.0).sqrt();
+    (r, if im < 0.0 { -i } else { i })
+}
+
+pub fn sqrt(v: Value) -> R<Value> {
+    Ok(match num(v, "sqrt", 1)? {
+        n @ (Num::I(_) | Num::B(_)) => {
+            let b = n.ibig();
+            if b.is_negative() {
+                let (s, r) = isqrt(&b);
+                if r.is_zero() {
+                    // Guile has no exact complex numbers.
+                    return Ok(val(Num::C(0.0, s.to_f64().value())));
+                }
+                return Ok(val(Num::C(0.0, (-n.f64()).sqrt())));
+            }
+            let (s, r) = isqrt(&b);
+            if r.is_zero() { val(norm_int(s)) } else { flonum(n.f64().sqrt()) }
+        }
+        Num::Q(q) => {
+            if q.is_positive() {
+                let (sn, rn) = isqrt(q.numerator());
+                let (sd, rd) = isqrt(&IBig::from(q.denominator().clone()));
+                if rn.is_zero() && rd.is_zero() {
+                    return Ok(val(norm_rat(RBig::from_parts_signed(sn, sd))));
+                }
+                flonum(q.to_f64().value().sqrt())
+            } else {
+                val(Num::C(0.0, (-q.to_f64().value()).sqrt()))
+            }
+        }
+        Num::F(f) if f < 0.0 => val(Num::C(0.0, (-f).sqrt())),
+        Num::F(f) => flonum(f.sqrt()),
+        Num::C(re, im) => {
+            let (a, b) = csqrt(re, im);
+            val(Num::C(a, b))
+        }
+    })
+}
+
+fn exact_integer_sqrt(v: Value) -> R<(Value, Value)> {
+    let b = exact_int(v, "exact-integer-sqrt", 1)?;
+    if b.is_negative() {
+        return Err(Error::wrong_type("exact-integer-sqrt", 1, "exact non-negative integer", v));
+    }
+    let (s, r) = isqrt(&b);
+    Ok((val(norm_int(s)), val(norm_int(r))))
+}
+
+fn cexp(re: f64, im: f64) -> (f64, f64) {
+    let m = re.exp();
+    (m * im.cos(), m * im.sin())
+}
+
+fn clog(re: f64, im: f64) -> (f64, f64) {
+    ((re * re + im * im).sqrt().ln(), im.atan2(re))
+}
+
+fn exp(v: Value) -> R<Value> {
+    Ok(match num(v, "exp", 1)? {
+        Num::I(0) => Value::fix(1),
+        Num::C(re, im) => {
+            let (a, b) = cexp(re, im);
+            val(Num::C(a, b))
+        }
+        n => flonum(n.f64().exp()),
+    })
+}
+
+fn log(v: Value) -> R<Value> {
+    Ok(match num(v, "log", 1)? {
+        Num::I(1) => Value::fix(0),
+        Num::C(re, im) => {
+            let (a, b) = clog(re, im);
+            val(Num::C(a, b))
+        }
+        Num::B(b) if b.is_positive() => {
+            // Big enough to overflow f64: log2 from the bit length.
+            let bits = b.bit_len();
+            if bits > 1000 {
+                let shift = bits - 64;
+                let top = (b >> shift).to_f64().value();
+                return Ok(flonum(top.ln() + shift as f64 * std::f64::consts::LN_2));
+            }
+            flonum(b.to_f64().value().ln())
+        }
+        n => {
+            let f = n.f64();
+            if f < 0.0 {
+                val(Num::C((-f).ln(), std::f64::consts::PI))
+            } else {
+                flonum(f.ln())
+            }
+        }
+    })
+}
+
+fn expt(a: Value, b: Value) -> R<Value> {
+    let x = num(a, "expt", 1)?;
+    let y = num(b, "expt", 2)?;
+    match (&x, &y) {
+        (_, Num::I(e)) if x.exact() => {
+            let e = *e;
+            if e >= 0 {
+                return Ok(val(match &x {
+                    Num::Q(q) => norm_rat(RBig::from_parts(
+                        q.numerator().pow(e as usize),
+                        q.denominator().pow(e as usize),
+                    )),
+                    _ => norm_int(x.ibig().pow(e as usize)),
+                }));
+            }
+            if x.is_zero() {
+                return Err(Error::overflow("expt"));
+            }
+            let p = arith_num(Op::Div, Num::I(1), x.clone())?;
+            let p = val(p);
+            return expt(p, Value::fix(-e));
+        }
+        (_, Num::I(e)) if !matches!(x, Num::C(..)) => {
+            return Ok(flonum(x.f64().powi((*e).clamp(i32::MIN as i64, i32::MAX as i64) as i32)));
+        }
+        (_, Num::B(_)) if x.exact() && matches!(x, Num::I(-1 | 0 | 1)) => {
+            let e = y.ibig();
+            return Ok(match x {
+                Num::I(1) => Value::fix(1),
+                Num::I(0) if e.is_positive() => Value::fix(0),
+                Num::I(0) => return Err(Error::overflow("expt")),
+                _ => Value::fix(if e.bit(0) { -1 } else { 1 }),
+            });
+        }
+        _ => {}
+    }
+    if let (Num::C(..), _) | (_, Num::C(..)) = (&x, &y) {
+        let (lr, li) = clog_num(&x);
+        let (yr, yi) = y.complex();
+        let (er, ei) = cmul((lr, li), (yr, yi));
+        let (a, b) = cexp(er, ei);
+        return Ok(val(Num::C(a, b)));
+    }
+    let (xf, yf) = (x.f64(), y.f64());
+    if xf < 0.0 && yf.fract() != 0.0 {
+        let (lr, li) = clog(xf, 0.0);
+        let (a, b) = cexp(lr * yf, li * yf);
+        return Ok(val(Num::C(a, b)));
+    }
+    Ok(flonum(xf.powf(yf)))
+}
+
+fn clog_num(x: &Num) -> (f64, f64) {
+    let (re, im) = x.complex();
+    clog(re, im)
+}
+
+fn float_fn(v: Value, who: &str, f: fn(f64) -> f64) -> R<Value> {
+    let x = real(v, who, 1)?;
+    Ok(flonum(f(x.f64())))
+}
+
+// ---------------------------------------------------------------- integers
+
+fn gcd2(a: &Num, b: &Num) -> Num {
+    match (a, b) {
+        (Num::I(x), Num::I(y)) => {
+            let (mut x, mut y) = ((*x as i128).abs(), (*y as i128).abs());
+            while y != 0 {
+                (x, y) = (y, x % y);
+            }
+            norm_i128(x)
+        }
+        _ => norm_int(IBig::from(a.ibig().gcd(b.ibig()))),
     }
 }
+
+fn int_args(args: &[Value], who: &str) -> R<(Vec<Num>, bool)> {
+    let mut inexact = false;
+    let mut v = Vec::with_capacity(args.len());
+    for (i, &a) in args.iter().enumerate() {
+        let n = integer(a, who, i + 1)?;
+        if let Num::F(f) = n {
+            inexact = true;
+            v.push(f64_to_exact(f));
+        } else {
+            v.push(n);
+        }
+    }
+    Ok((v, inexact))
+}
+
+fn finish_int(n: Num, inexact: bool) -> Value {
+    if inexact { flonum(n.f64()) } else { val(n) }
+}
+
+fn gcd(args: &[Value]) -> R<Value> {
+    let (ns, inexact) = int_args(args, "gcd")?;
+    let mut acc = Num::I(0);
+    for n in &ns {
+        acc = gcd2(&acc, n);
+    }
+    Ok(finish_int(acc, inexact))
+}
+
+fn lcm(args: &[Value]) -> R<Value> {
+    let (ns, inexact) = int_args(args, "lcm")?;
+    let mut acc = Num::I(1);
+    for n in &ns {
+        if n.is_zero() {
+            return Ok(finish_int(Num::I(0), inexact));
+        }
+        let g = gcd2(&acc, n);
+        let p = arith_num(Op::Mul, acc.clone(), n.clone())?;
+        let q = arith_num(Op::Div, p, g)?;
+        acc = match q {
+            Num::I(i) => norm_i128((i as i128).abs()),
+            Num::B(b) => Num::B(b.abs()),
+            q => q,
+        };
+    }
+    Ok(finish_int(acc, inexact))
+}
+
+/// Two's-complement bit operations, with a fixnum fast path.
+#[derive(Clone, Copy)]
+pub enum Log {
+    And,
+    Ior,
+    Xor,
+    Sub,
+}
+
+pub fn logop(op: Log, a: Value, b: Value, who: &str) -> R<Value> {
+    if a.is_fix() && b.is_fix() {
+        let (i, j) = (a.fix_val(), b.fix_val());
+        return Ok(Value::fix(match op {
+            Log::And => i & j,
+            Log::Ior => i | j,
+            Log::Xor => i ^ j,
+            Log::Sub => i & !j,
+        }));
+    }
+    let x = exact_int(a, who, 1)?;
+    let y = exact_int(b, who, 2)?;
+    Ok(val(norm_int(match op {
+        Log::And => x & y,
+        Log::Ior => x | y,
+        Log::Xor => x ^ y,
+        Log::Sub => x & !y,
+    })))
+}
+
+/// Arithmetic shift: n * 2^s, rounding toward -inf for s < 0.
+pub fn ash(a: Value, s: i64, who: &str) -> R<Value> {
+    if a.is_fix() {
+        let n = a.fix_val();
+        if s <= 0 {
+            return Ok(Value::fix(n >> (-s).min(63)));
+        }
+        if n == 0 {
+            return Ok(a);
+        }
+        if s < 64 {
+            return Ok(val(norm_i128((n as i128) << s)));
+        }
+    }
+    let x = exact_int(a, who, 1)?;
+    if s >= 0 {
+        if s > (1 << 32) {
+            return Err(Error::overflow(who));
+        }
+        Ok(val(norm_int(x << s as usize)))
+    } else {
+        let k = (-s) as usize;
+        if k >= x.bit_len() + 1 {
+            return Ok(Value::fix(if x.is_negative() { -1 } else { 0 }));
+        }
+        // Floor division by 2^k.
+        let d = IBig::from(UBig::ONE << k);
+        let (q, r) = x.div_rem(&d);
+        Ok(val(norm_int(if r.is_negative() { q - IBig::ONE } else { q })))
+    }
+}
+
+fn shift_count(v: Value, who: &str) -> R<i64> {
+    match get(v) {
+        Some(Num::I(i)) => Ok(i),
+        Some(Num::B(b)) => Ok(if b.is_negative() { i64::MIN / 2 } else { i64::MAX / 2 }),
+        _ => Err(Error::wrong_type(who, 2, "exact integer", v)),
+    }
+}
+
+fn integer_length(x: &IBig) -> usize {
+    if x.is_negative() { (!x.clone()).bit_len() } else { x.bit_len() }
+}
+
+fn logcount(x: &IBig) -> usize {
+    if x.is_negative() { (!x.clone()).unsigned_abs().count_ones() } else { x.unsigned_abs().count_ones() }
+}
+
+fn logbit(i: usize, x: &IBig) -> bool {
+    if x.is_negative() { !(!x.clone()).unsigned_abs().bit(i) } else { x.unsigned_abs().bit(i) }
+}
+
+fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
+    let who = "modulo-expt";
+    let n = exact_int(n, who, 1)?;
+    let mut k = exact_int(k, who, 2)?;
+    let m = exact_int(m, who, 3)?;
+    if m.is_zero() {
+        return Err(Error::overflow(who));
+    }
+    let floor_mod = |x: IBig| -> IBig {
+        let r = x % &m;
+        if !r.is_zero() && r.signum() != m.signum() { r + &m } else { r }
+    };
+    let mut base = floor_mod(n);
+    if k.is_negative() {
+        // Inverse modulo m.
+        let (g, s, _) = dashu_base::ExtendedGcd::gcd_ext(base.clone(), m.clone());
+        if !IBig::from(g).is_one() {
+            return Err(Error::misc(Some(who), "No inverse", vec![]));
+        }
+        base = floor_mod(s);
+        k = -k;
+    }
+    let mut acc = floor_mod(IBig::ONE);
+    let mut e = k.unsigned_abs();
+    while !e.is_zero() {
+        if e.bit(0) {
+            acc = floor_mod(&acc * &base);
+        }
+        base = floor_mod(&base * &base);
+        e >>= 1;
+    }
+    Ok(val(norm_int(acc)))
+}
+
+// ---------------------------------------------------------------- printing
+
+fn digits(b: &IBig, radix: u32) -> String {
+    if radix == 10 { b.to_string() } else { format!("{}", b.in_radix(radix)) }
+}
+
+fn float_str(f: f64) -> String {
+    crate::printer::format_flonum(f)
+}
+
+pub fn num_to_string(n: &Num, radix: u32) -> String {
+    match n {
+        Num::I(i) => digits(&IBig::from(*i), radix),
+        Num::B(b) => digits(b, radix),
+        Num::Q(q) => format!("{}/{}", digits(q.numerator(), radix), digits(&IBig::from(q.denominator().clone()), radix)),
+        Num::F(f) => float_str(*f),
+        Num::C(re, im) => {
+            let i = float_str(*im);
+            let sign = if i.starts_with('-') || i.starts_with('+') { "" } else { "+" };
+            format!("{}{}{}i", float_str(*re), sign, i)
+        }
+    }
+}
+
+pub fn number_to_string(v: Value, radix: i64) -> R<String> {
+    let n = num(v, "number->string", 1)?;
+    if !(2..=36).contains(&radix) {
+        return Err(Error::out_of_range("number->string", 2, Value::fix(radix)));
+    }
+    Ok(num_to_string(&n, radix as u32))
+}
+
+fn print_heap(v: Value, _write: bool, out: &mut String) {
+    if let Some(n) = get(v) {
+        out.push_str(&num_to_string(&n, 10));
+    }
+}
+
+fn hash_heap(v: Value) -> Option<u64> {
+    if !v.is_heap() {
+        return None;
+    }
+    let mix = |h: u64, x: u64| (h ^ x).wrapping_mul(0x100000001b3).rotate_left(29);
+    match o::type_of(v) {
+        o::T_BIGNUM | o::T_COMPLEX => {
+            let mut h = 0xcbf29ce484222325u64 ^ o::type_of(v) as u64;
+            for i in 0..o::len_of(v) {
+                h = mix(h, o::get_raw(v, i));
+            }
+            Some(h)
+        }
+        o::T_FRACTION => {
+            let a = hash_heap(o::get(v, 0)).unwrap_or(o::get(v, 0).0);
+            let b = hash_heap(o::get(v, 1)).unwrap_or(o::get(v, 1).0);
+            Some(mix(mix(0x9e3779b97f4a7c15, a), b))
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- reading
+
+/// Parse Scheme number syntax (R7RS with Guile's prefixes). Pure: no heap.
+pub fn parse(s: &str, radix: u32) -> Option<Num> {
+    let mut radix = radix;
+    let mut exactness: Option<bool> = None;
+    let mut t = s;
+    while t.len() >= 2 && t.as_bytes()[0] == b'#' {
+        match t.as_bytes()[1].to_ascii_lowercase() {
+            b'x' => radix = 16,
+            b'b' => radix = 2,
+            b'o' => radix = 8,
+            b'd' => radix = 10,
+            b'e' if exactness.is_none() => exactness = Some(true),
+            b'i' if exactness.is_none() => exactness = Some(false),
+            _ => return None,
+        }
+        t = &t[2..];
+    }
+    let n = parse_complex(t, radix)?;
+    Some(match exactness {
+        Some(true) => match n {
+            Num::F(f) if f.is_finite() => f64_to_exact(f),
+            Num::F(_) | Num::C(..) => return None,
+            n => n,
+        },
+        Some(false) => match n {
+            Num::C(..) | Num::F(_) => n,
+            n => Num::F(n.f64()),
+        },
+        None => n,
+    })
+}
+
+fn parse_complex(t: &str, radix: u32) -> Option<Num> {
+    if t.is_empty() {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    if let Some(body) = lower.strip_suffix('i') {
+        // a+bi, a-bi, +bi, -bi, +i, -i
+        let split = body
+            .char_indices()
+            .skip(1)
+            .filter(|&(i, c)| (c == '+' || c == '-') && !matches!(body.as_bytes()[i - 1], b'e' if radix == 10))
+            .map(|(i, _)| i)
+            .last();
+        let (re, im) = match split {
+            Some(i) => (&body[..i], &body[i..]),
+            None => ("", body),
+        };
+        if !(im.starts_with('+') || im.starts_with('-')) {
+            return None;
+        }
+        let imv = match im {
+            "+" => Num::I(1),
+            "-" => Num::I(-1),
+            _ => parse_real(im, radix)?,
+        };
+        let rev = if re.is_empty() { Num::I(0) } else { parse_real(re, radix)? };
+        if imv.exact() && imv.is_zero() {
+            return Some(rev);
+        }
+        return Some(Num::C(rev.f64(), imv.f64()));
+    }
+    if let Some((m, a)) = lower.split_once('@') {
+        let m = parse_real(m, radix)?.f64();
+        let a = parse_real(a, radix)?.f64();
+        return Some(Num::C(m * a.cos(), m * a.sin()));
+    }
+    parse_real(t, radix)
+}
+
+fn parse_real(t: &str, radix: u32) -> Option<Num> {
+    match t {
+        "+inf.0" => return Some(Num::F(f64::INFINITY)),
+        "-inf.0" => return Some(Num::F(f64::NEG_INFINITY)),
+        "+nan.0" | "-nan.0" => return Some(Num::F(f64::NAN)),
+        _ => {}
+    }
+    if let Some((n, d)) = t.split_once('/') {
+        let n = parse_uint(n, radix, true)?;
+        let d = parse_uint(d, radix, false)?;
+        if d.is_zero() {
+            return None;
+        }
+        return Some(norm_rat(RBig::from_parts_signed(n, d)));
+    }
+    if let Some(i) = parse_uint(t, radix, true) {
+        return Some(norm_int(i));
+    }
+    if radix != 10 {
+        return None;
+    }
+    parse_decimal(t)
+}
+
+fn parse_uint(t: &str, radix: u32, signed: bool) -> Option<IBig> {
+    let (neg, body) = match t.as_bytes().first()? {
+        b'+' if signed => (false, &t[1..]),
+        b'-' if signed => (true, &t[1..]),
+        _ => (false, t),
+    };
+    if body.is_empty() || !body.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let mag = if body.len() <= 18 && radix == 10 {
+        IBig::from(body.parse::<i64>().ok()?)
+    } else {
+        IBig::from(UBig::from_str_radix(body, radix).ok()?)
+    };
+    Some(if neg { -mag } else { mag })
+}
+
+fn parse_decimal(t: &str) -> Option<Num> {
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let s = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == s {
+            return None;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    t.parse::<f64>().ok().map(Num::F)
+}
+
+// ---------------------------------------------------------------- primitives
 
 fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
-    let mut acc = Value::fix(init);
-    for &a in args {
+    if args.is_empty() {
+        return Ok(Value::fix(init));
+    }
+    num(args[0], op_name(op), 1)?;
+    let mut acc = args[0];
+    for (i, &a) in args[1..].iter().enumerate() {
+        num(a, op_name(op), i + 2)?;
         acc = arith(op, acc, a)?;
     }
     Ok(acc)
 }
 
-fn compare_chain(args: &[Value], ok: fn(std::cmp::Ordering) -> bool, who: &str) -> R<Value> {
-    for (i, &a) in args.iter().enumerate() {
-        num(a, who, i + 1)?;
-    }
-    for w in args.windows(2) {
-        match compare(w[0], w[1], who)? {
+fn compare_chain(args: &[Value], ok: fn(Ordering) -> bool, who: &str) -> R<Value> {
+    let ns: Vec<Num> = args.iter().enumerate().map(|(i, &a)| real(a, who, i + 1)).collect::<R<_>>()?;
+    for w in ns.windows(2) {
+        match cmp_num(&w[0], &w[1]) {
             Some(o) if ok(o) => {}
             _ => return Ok(FALSE),
         }
@@ -260,188 +1236,360 @@ fn compare_chain(args: &[Value], ok: fn(std::cmp::Ordering) -> bool, who: &str) 
     Ok(TRUE)
 }
 
-pub fn number_to_string(v: Value, radix: i64) -> R<String> {
-    num(v, "number->string", 1)?;
-    if radix != 10 && v.is_fix() {
-        let mut n = v.fix_val();
-        let neg = n < 0;
-        let mut digits = Vec::new();
-        loop {
-            let d = (n % radix).unsigned_abs() as u32;
-            digits.push(std::char::from_digit(d, radix as u32).unwrap());
-            n /= radix;
-            if n == 0 {
-                break;
-            }
-        }
-        if neg {
-            digits.push('-');
-        }
-        return Ok(digits.iter().rev().collect());
+fn num_eq_chain(args: &[Value]) -> R<Value> {
+    for (i, &a) in args.iter().enumerate() {
+        num(a, "=", i + 1)?;
     }
-    Ok(crate::printer::to_string(v, false))
+    for w in args.windows(2) {
+        if !num_eq(w[0], w[1])? {
+            return Ok(FALSE);
+        }
+    }
+    Ok(TRUE)
+}
+
+fn sign_test(v: Value, who: &str) -> R<Ordering> {
+    let n = real(v, who, 1)?;
+    Ok(match n {
+        Num::I(i) => i.cmp(&0),
+        Num::B(b) => if b.is_negative() { Ordering::Less } else { Ordering::Greater },
+        Num::Q(q) => if q.is_negative() { Ordering::Less } else { Ordering::Greater },
+        Num::F(f) => f.partial_cmp(&0.0).unwrap_or(Ordering::Equal),
+        Num::C(..) => unreachable!(),
+    })
+}
+
+fn parity(v: Value, who: &str) -> R<bool> {
+    Ok(match integer(v, who, 1)? {
+        Num::I(i) => i & 1 == 0,
+        Num::B(b) => !b.bit(0),
+        Num::F(f) => f % 2.0 == 0.0,
+        _ => unreachable!(),
+    })
+}
+
+fn pair(c: &mut super::Ctx, (a, b): (Value, Value)) -> R<Value> {
+    let _ = c;
+    Ok(o::cons(a, b))
 }
 
 pub fn register(b: &mut Builder) {
+    o::register_kernel_type(
+        o::T_BIGNUM,
+        o::TypeDesc { name: "bignum", scan: o::Scan::None, print: Some(print_heap), equal: None, finalize: None },
+    );
+    o::register_kernel_type(
+        o::T_FRACTION,
+        o::TypeDesc { name: "fraction", scan: o::Scan::From(0), print: Some(print_heap), equal: None, finalize: None },
+    );
+    o::register_kernel_type(
+        o::T_COMPLEX,
+        o::TypeDesc { name: "complex", scan: o::Scan::None, print: Some(print_heap), equal: None, finalize: None },
+    );
+    let _ = o::hashtab::NUMBER_HASH.set(hash_heap);
+
     prim!(b, "+", 0, VARIADIC, PURE, |_c, a| fold_arith(a, 0, Op::Add));
     prim!(b, "*", 0, VARIADIC, PURE, |_c, a| fold_arith(a, 1, Op::Mul));
     prim!(b, "-", 1, VARIADIC, PURE, |_c, a| if a.len() == 1 {
+        num(a[0], "-", 1)?;
         arith(Op::Sub, Value::fix(0), a[0])
     } else {
-        let mut acc = a[0];
-        for &x in &a[1..] {
-            acc = arith(Op::Sub, acc, x)?;
-        }
-        Ok(acc)
+        fold_arith(a, 0, Op::Sub)
     });
     prim!(b, "/", 1, VARIADIC, PURE, |_c, a| if a.len() == 1 {
+        num(a[0], "/", 1)?;
         arith(Op::Div, Value::fix(1), a[0])
     } else {
-        let mut acc = a[0];
-        for &x in &a[1..] {
-            acc = arith(Op::Div, acc, x)?;
-        }
-        Ok(acc)
+        fold_arith(a, 1, Op::Div)
     });
     prim!(b, "<", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_lt(), "<"));
     prim!(b, ">", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_gt(), ">"));
     prim!(b, "<=", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_le(), "<="));
     prim!(b, ">=", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_ge(), ">="));
-    prim!(b, "=", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_eq(), "="));
+    prim!(b, "=", 1, VARIADIC, PURE, |_c, a| num_eq_chain(a));
     prim!(b, "quotient", 2, 2, PURE, |_c, a| int_div(IntDiv::Quo, a[0], a[1]));
     prim!(b, "remainder", 2, 2, PURE, |_c, a| int_div(IntDiv::Rem, a[0], a[1]));
     prim!(b, "modulo", 2, 2, PURE, |_c, a| int_div(IntDiv::Mod, a[0], a[1]));
-    fn minmax(a: &[Value], who: &str, take: fn(Value, Value) -> R<bool>) -> R<Value> {
-        let mut m = a[0];
-        num(m, who, 1)?;
-        let mut inexact = is_flonum(a[0]);
-        for (i, &x) in a[1..].iter().enumerate() {
-            num(x, who, i + 2)?;
-            inexact |= is_flonum(x);
-            if take(m, x)? {
-                m = x;
-            }
-        }
-        if inexact { Ok(flonum(to_f64(m, who)?)) } else { Ok(m) }
+    macro_rules! divs {
+        ($mode:expr, $q:literal, $r:literal, $both:literal) => {
+            prim!(b, $q, 2, 2, PURE, |_c, a| Ok(divide($mode, a[0], a[1], $q)?.0));
+            prim!(b, $r, 2, 2, PURE, |_c, a| Ok(divide($mode, a[0], a[1], $r)?.1));
+            prim!(b, $both, 2, 2, PURE, |c, a| pair(c, divide($mode, a[0], a[1], $both)?));
+        };
     }
-    prim!(b, "max", 1, VARIADIC, PURE, |_c, a| minmax(a, "max", lt));
-    prim!(b, "min", 1, VARIADIC, PURE, |_c, a| minmax(a, "min", |m, x| lt(x, m)));
-    prim!(b, "abs", 1, 1, PURE, |_c, a| abs(a[0]));
-    prim!(b, "sqrt", 1, 1, PURE, |_c, a| sqrt(a[0]));
-    prim!(b, "expt", 2, 2, PURE, |_c, a| match (num(a[0], "expt", 1)?, num(a[1], "expt", 2)?) {
-        (N::I(base), N::I(e)) if e >= 0 => {
-            let mut acc: i128 = 1;
-            for _ in 0..e {
-                acc = acc
-                    .checked_mul(base as i128)
-                    .ok_or_else(|| Error::unsupported("integer overflow into bignums"))?;
-                from_i128(acc)?;
+    divs!(Round::Floor, "floor-quotient", "floor-remainder", "%floor/");
+    divs!(Round::Ceiling, "ceiling-quotient", "ceiling-remainder", "%ceiling/");
+    divs!(Round::Truncate, "truncate-quotient", "truncate-remainder", "%truncate/");
+    divs!(Round::Round, "round-quotient", "round-remainder", "%round/");
+    divs!(Round::Euclidean, "euclidean-quotient", "euclidean-remainder", "%euclidean/");
+    divs!(Round::Centered, "centered-quotient", "centered-remainder", "%centered/");
+    fn minmax(a: &[Value], who: &str, take: fn(&Num, &Num) -> bool) -> R<Value> {
+        let mut m = real(a[0], who, 1)?;
+        let mut mv = a[0];
+        let mut inexact = !m.exact();
+        for (i, &x) in a[1..].iter().enumerate() {
+            let n = real(x, who, i + 2)?;
+            inexact |= !n.exact();
+            if n.f64().is_nan() {
+                return Ok(flonum(f64::NAN));
             }
-            from_i128(acc)
+            if take(&m, &n) {
+                m = n;
+                mv = x;
+            }
         }
-        (x, y) => Ok(flonum(x.to_f64().powf(y.to_f64()))),
+        if inexact { Ok(flonum(m.f64())) } else { Ok(mv) }
+    }
+    prim!(b, "max", 1, VARIADIC, PURE, |_c, a| minmax(a, "max", |m, x| cmp_num(m, x) == Some(Ordering::Less)));
+    prim!(b, "min", 1, VARIADIC, PURE, |_c, a| minmax(a, "min", |m, x| cmp_num(x, m) == Some(Ordering::Less)));
+    prim!(b, "abs", 1, 1, PURE, |_c, a| abs(a[0]));
+    prim!(b, "magnitude", 1, 1, PURE, |_c, a| match num(a[0], "magnitude", 1)? {
+        Num::C(re, im) => Ok(flonum(re.hypot(im))),
+        _ => abs(a[0]),
     });
-    prim!(b, "exp", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "exp")?.exp())));
-    prim!(b, "log", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "log")?.ln())));
-    prim!(b, "sin", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "sin")?.sin())));
-    prim!(b, "cos", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "cos")?.cos())));
-    prim!(b, "tan", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "tan")?.tan())));
-    prim!(b, "atan", 1, 2, PURE, |_c, a| Ok(flonum(if a.len() == 2 {
-        to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?)
+    prim!(b, "angle", 1, 1, PURE, |_c, a| match num(a[0], "angle", 1)? {
+        Num::C(re, im) => Ok(flonum(im.atan2(re))),
+        Num::F(f) => Ok(flonum(if f < 0.0 || (f == 0.0 && f.is_sign_negative()) { std::f64::consts::PI } else { 0.0 })),
+        n => Ok(if cmp_num(&n, &Num::I(0)) == Some(Ordering::Less) { flonum(std::f64::consts::PI) } else { Value::fix(0) }),
+    });
+    prim!(b, "real-part", 1, 1, PURE, |_c, a| match num(a[0], "real-part", 1)? {
+        Num::C(re, _) => Ok(flonum(re)),
+        _ => Ok(a[0]),
+    });
+    prim!(b, "imag-part", 1, 1, PURE, |_c, a| match num(a[0], "imag-part", 1)? {
+        Num::C(_, im) => Ok(flonum(im)),
+        Num::F(_) => Ok(flonum(0.0)),
+        _ => Ok(Value::fix(0)),
+    });
+    prim!(b, "make-rectangular", 2, 2, PURE, |_c, a| {
+        let re = real(a[0], "make-rectangular", 1)?;
+        let im = real(a[1], "make-rectangular", 2)?;
+        if im.exact() && im.is_zero() {
+            return Ok(a[0]);
+        }
+        Ok(val(Num::C(re.f64(), im.f64())))
+    });
+    prim!(b, "make-polar", 2, 2, PURE, |_c, a| {
+        let m = real(a[0], "make-polar", 1)?;
+        let t = real(a[1], "make-polar", 2)?;
+        if t.exact() && t.is_zero() {
+            return Ok(a[0]);
+        }
+        let (m, t) = (m.f64(), t.f64());
+        Ok(val(Num::C(m * t.cos(), m * t.sin())))
+    });
+    prim!(b, "sqrt", 1, 1, PURE, |_c, a| sqrt(a[0]));
+    prim!(b, "%exact-integer-sqrt", 1, 1, PURE, |c, a| pair(c, exact_integer_sqrt(a[0])?));
+    prim!(b, "expt", 2, 2, PURE, |_c, a| expt(a[0], a[1]));
+    prim!(b, "integer-expt", 2, 2, PURE, |_c, a| {
+        integer(a[1], "integer-expt", 2)?;
+        expt(a[0], to_exact(a[1], "integer-expt")?)
+    });
+    prim!(b, "exp", 1, 1, PURE, |_c, a| exp(a[0]));
+    prim!(b, "log", 1, 2, PURE, |_c, a| {
+        let l = log(a[0])?;
+        match a.get(1) {
+            Some(&base) => arith(Op::Div, l, log(base)?),
+            None => Ok(l),
+        }
+    });
+    prim!(b, "log10", 1, 1, PURE, |_c, a| arith(Op::Div, log(a[0])?, flonum(std::f64::consts::LN_10)));
+    prim!(b, "sin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "sin", f64::sin) });
+    prim!(b, "cos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(Value::fix(1)) } else { float_fn(a[0], "cos", f64::cos) });
+    prim!(b, "tan", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "tan", f64::tan) });
+    prim!(b, "asin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "asin", f64::asin) });
+    prim!(b, "acos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(1) { Ok(Value::fix(0)) } else { float_fn(a[0], "acos", f64::acos) });
+    prim!(b, "sinh", 1, 1, PURE, |_c, a| float_fn(a[0], "sinh", f64::sinh));
+    prim!(b, "cosh", 1, 1, PURE, |_c, a| float_fn(a[0], "cosh", f64::cosh));
+    prim!(b, "tanh", 1, 1, PURE, |_c, a| float_fn(a[0], "tanh", f64::tanh));
+    prim!(b, "asinh", 1, 1, PURE, |_c, a| float_fn(a[0], "asinh", f64::asinh));
+    prim!(b, "acosh", 1, 1, PURE, |_c, a| float_fn(a[0], "acosh", f64::acosh));
+    prim!(b, "atanh", 1, 1, PURE, |_c, a| float_fn(a[0], "atanh", f64::atanh));
+    prim!(b, "atan", 1, 2, PURE, |_c, a| if a.len() == 2 {
+        Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?)))
+    } else if a[0] == Value::fix(0) {
+        Ok(a[0])
     } else {
-        to_f64(a[0], "atan")?.atan()
-    })));
-    prim!(b, "exact->inexact", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "exact->inexact")?)));
-    prim!(b, "inexact", 1, 1, PURE, |_c, a| Ok(flonum(to_f64(a[0], "inexact")?)));
-    prim!(b, "inexact->exact", 1, 1, PURE, |_c, a| to_exact(a[0]));
-    prim!(b, "exact", 1, 1, PURE, |_c, a| to_exact(a[0]));
-    prim!(b, "floor", 1, 1, PURE, |_c, a| float_op(a[0], "floor", f64::floor));
-    prim!(b, "ceiling", 1, 1, PURE, |_c, a| float_op(a[0], "ceiling", f64::ceil));
-    prim!(b, "truncate", 1, 1, PURE, |_c, a| float_op(a[0], "truncate", f64::trunc));
-    prim!(b, "round", 1, 1, PURE, |_c, a| float_op(a[0], "round", round_even));
-    prim!(b, "zero?", 1, 1, PURE, |_c, a| Ok(Value::bool(num_eq(a[0], Value::fix(0))?)));
-    prim!(b, "positive?", 1, 1, PURE, |_c, a| Ok(Value::bool(lt(Value::fix(0), a[0])?)));
-    prim!(b, "negative?", 1, 1, PURE, |_c, a| Ok(Value::bool(lt(a[0], Value::fix(0))?)));
-    prim!(b, "even?", 1, 1, PURE, |_c, a| {
-        let r = int_div(IntDiv::Rem, a[0], Value::fix(2))?;
-        Ok(Value::bool(num_eq(r, Value::fix(0))?))
+        float_fn(a[0], "atan", f64::atan)
     });
-    prim!(b, "odd?", 1, 1, PURE, |_c, a| {
-        let r = int_div(IntDiv::Rem, a[0], Value::fix(2))?;
-        Ok(Value::bool(!num_eq(r, Value::fix(0))?))
+    prim!(b, "exact->inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "exact->inexact"));
+    prim!(b, "inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "inexact"));
+    prim!(b, "inexact->exact", 1, 1, PURE, |_c, a| to_exact(a[0], "inexact->exact"));
+    prim!(b, "exact", 1, 1, PURE, |_c, a| to_exact(a[0], "exact"));
+    prim!(b, "floor", 1, 1, PURE, |_c, a| rounding(a[0], Round::Floor));
+    prim!(b, "ceiling", 1, 1, PURE, |_c, a| rounding(a[0], Round::Ceiling));
+    prim!(b, "truncate", 1, 1, PURE, |_c, a| rounding(a[0], Round::Truncate));
+    prim!(b, "round", 1, 1, PURE, |_c, a| rounding(a[0], Round::Round));
+    prim!(b, "numerator", 1, 1, PURE, |_c, a| match real(a[0], "numerator", 1)? {
+        Num::Q(q) => Ok(val(norm_int(q.numerator().clone()))),
+        Num::F(f) if f.is_finite() => match f64_to_exact(f) {
+            Num::Q(q) => Ok(flonum(q.numerator().to_f64().value())),
+            _ => Ok(a[0]),
+        },
+        Num::F(_) => Ok(a[0]),
+        _ => Ok(a[0]),
     });
+    prim!(b, "denominator", 1, 1, PURE, |_c, a| match real(a[0], "denominator", 1)? {
+        Num::Q(q) => Ok(val(norm_int(IBig::from(q.denominator().clone())))),
+        Num::F(f) if f.is_finite() => match f64_to_exact(f) {
+            Num::Q(q) => Ok(flonum(q.denominator().to_f64().value())),
+            _ => Ok(flonum(1.0)),
+        },
+        Num::F(_) => Ok(flonum(1.0)),
+        _ => Ok(Value::fix(1)),
+    });
+    prim!(b, "rationalize", 2, 2, PURE, |_c, a| {
+        let x = real(a[0], "rationalize", 1)?;
+        let y = real(a[1], "rationalize", 2)?;
+        let inexact = !x.exact() || !y.exact();
+        if inexact && (x.f64().is_nan() || y.f64().is_nan()) {
+            return Ok(flonum(f64::NAN));
+        }
+        if inexact && y.f64().is_infinite() {
+            return Ok(flonum(if x.f64().is_infinite() { f64::NAN } else { 0.0 }));
+        }
+        let ex = |n: Num| match n {
+            Num::F(f) => f64_to_exact(f).rbig(),
+            n => n.rbig(),
+        };
+        let (xr, yr) = (ex(x), ex(y).abs());
+        let (lo, hi) = (&xr - &yr, &xr + &yr);
+        let r = if lo.is_zero() || hi.is_zero() || (lo.is_negative() != hi.is_negative()) {
+            RBig::ZERO
+        } else if lo == hi {
+            lo
+        } else {
+            simplest_closed(&lo, &hi)
+        };
+        Ok(if inexact { flonum(r.to_f64().value()) } else { val(norm_rat(r)) })
+    });
+    prim!(b, "zero?", 1, 1, PURE, |_c, a| Ok(Value::bool(num(a[0], "zero?", 1)?.is_zero())));
+    prim!(b, "positive?", 1, 1, PURE, |_c, a| Ok(Value::bool(sign_test(a[0], "positive?")? == Ordering::Greater)));
+    prim!(b, "negative?", 1, 1, PURE, |_c, a| Ok(Value::bool(sign_test(a[0], "negative?")? == Ordering::Less)));
+    prim!(b, "even?", 1, 1, PURE, |_c, a| Ok(Value::bool(parity(a[0], "even?")?)));
+    prim!(b, "odd?", 1, 1, PURE, |_c, a| Ok(Value::bool(!parity(a[0], "odd?")?)));
     prim!(b, "1+", 1, 1, PURE, |_c, a| arith(Op::Add, a[0], Value::fix(1)));
     prim!(b, "1-", 1, 1, PURE, |_c, a| arith(Op::Sub, a[0], Value::fix(1)));
-    prim!(b, "number?", 1, 1, PURE, |_c, a| Ok(Value::bool(object::is_number(a[0]))));
-    prim!(b, "real?", 1, 1, PURE, |_c, a| Ok(Value::bool(object::is_number(a[0]))));
-    prim!(b, "rational?", 1, 1, PURE, |_c, a| Ok(Value::bool(
-        a[0].is_fix() || (is_flonum(a[0]) && flonum_val(a[0]).is_finite())
-    )));
+    prim!(b, "number?", 1, 1, PURE, |_c, a| Ok(Value::bool(get(a[0]).is_some())));
+    prim!(b, "complex?", 1, 1, PURE, |_c, a| Ok(Value::bool(get(a[0]).is_some())));
+    prim!(b, "real?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(n) if n.rank() < 3))));
+    prim!(b, "rational?", 1, 1, PURE, |_c, a| Ok(Value::bool(match get(a[0]) {
+        Some(Num::F(f)) => f.is_finite(),
+        Some(n) => n.exact(),
+        None => false,
+    })));
     prim!(b, "integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_integer(a[0]))));
-    prim!(b, "exact?", 1, 1, PURE, |_c, a| {
-        num(a[0], "exact?", 1)?;
-        Ok(Value::bool(a[0].is_fix()))
-    });
-    prim!(b, "inexact?", 1, 1, PURE, |_c, a| {
-        num(a[0], "inexact?", 1)?;
-        Ok(Value::bool(is_flonum(a[0])))
-    });
-    prim!(b, "exact-integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0].is_fix())));
-    prim!(b, "nan?", 1, 1, PURE, |_c, a| Ok(Value::bool(to_f64(a[0], "nan?")?.is_nan())));
+    prim!(b, "exact?", 1, 1, PURE, |_c, a| Ok(Value::bool(num(a[0], "exact?", 1)?.exact())));
+    prim!(b, "inexact?", 1, 1, PURE, |_c, a| Ok(Value::bool(!num(a[0], "inexact?", 1)?.exact())));
+    prim!(b, "exact-integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(Num::I(_) | Num::B(_))))));
+    prim!(b, "exact-rational?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(n) if n.exact()))));
+    prim!(b, "nan?", 1, 1, PURE, |_c, a| Ok(Value::bool(match real(a[0], "nan?", 1)? {
+        Num::F(f) => f.is_nan(),
+        _ => false,
+    })));
+    prim!(b, "inf?", 1, 1, PURE, |_c, a| Ok(Value::bool(match real(a[0], "inf?", 1)? {
+        Num::F(f) => f.is_infinite(),
+        _ => false,
+    })));
+    prim!(b, "finite?", 1, 1, PURE, |_c, a| Ok(Value::bool(match real(a[0], "finite?", 1)? {
+        Num::F(f) => f.is_finite(),
+        _ => true,
+    })));
     prim!(b, "number->string", 1, 2, PURE, |_c, a| {
         let radix = match a.get(1) {
-            Some(&r) => int_arg(r, "number->string", 2)?,
+            Some(&r) => super::int_arg(r, "number->string", 2)?,
             None => 10,
         };
-        Ok(object::string(&number_to_string(a[0], radix)?))
+        Ok(o::string(&number_to_string(a[0], radix)?))
     });
     prim!(b, "string->number", 1, 2, PURE, |_c, a| {
-        if !object::is_string(a[0]) {
+        if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string->number", 1, "string", a[0]));
         }
-        let s = object::string_to_rust(a[0]);
-        Ok(match crate::ir::sexp::parse_number(&s) {
-            Some(crate::ir::sexp::Sexp::Int(i)) => Value::fix(i),
-            Some(crate::ir::sexp::Sexp::Flo(x)) => flonum(x),
-            _ => FALSE,
+        let radix = match a.get(1) {
+            Some(&r) => super::int_arg(r, "string->number", 2)? as u32,
+            None => 10,
+        };
+        let s = o::string_to_rust(a[0]);
+        Ok(match parse(&s, radix) {
+            Some(n) => val(n),
+            None => FALSE,
         })
     });
-    prim!(b, "logand", 0, VARIADIC, PURE, |_c, a| {
-        let mut acc = -1i64;
+    fn logfold(a: &[Value], init: i64, op: Log, name: &str) -> R<Value> {
+        let mut acc = Value::fix(init);
         for (i, &x) in a.iter().enumerate() {
-            acc &= int_arg(x, "logand", i + 1)?;
+            exact_int(x, name, i + 1)?;
+            acc = logop(op, acc, x, name)?;
         }
-        Ok(Value::fix(acc))
-    });
-    prim!(b, "logior", 0, VARIADIC, PURE, |_c, a| {
-        let mut acc = 0i64;
-        for (i, &x) in a.iter().enumerate() {
-            acc |= int_arg(x, "logior", i + 1)?;
+        Ok(acc)
+    }
+    prim!(b, "logand", 0, VARIADIC, PURE, |_c, a| logfold(a, -1, Log::And, "logand"));
+    prim!(b, "logior", 0, VARIADIC, PURE, |_c, a| logfold(a, 0, Log::Ior, "logior"));
+    prim!(b, "logxor", 0, VARIADIC, PURE, |_c, a| logfold(a, 0, Log::Xor, "logxor"));
+    prim!(b, "lognot", 1, 1, PURE, |_c, a| {
+        if a[0].is_fix() {
+            return Ok(Value::fix(!a[0].fix_val()));
         }
-        Ok(Value::fix(acc))
+        Ok(val(norm_int(!exact_int(a[0], "lognot", 1)?)))
     });
-    prim!(b, "logxor", 0, VARIADIC, PURE, |_c, a| {
-        let mut acc = 0i64;
-        for (i, &x) in a.iter().enumerate() {
-            acc ^= int_arg(x, "logxor", i + 1)?;
+    prim!(b, "logtest", 2, 2, PURE, |_c, a| {
+        let r = logop(Log::And, a[0], a[1], "logtest")?;
+        Ok(Value::bool(r != Value::fix(0)))
+    });
+    prim!(b, "logbit?", 2, 2, PURE, |_c, a| {
+        let i = super::int_arg(a[0], "logbit?", 1)?;
+        if i < 0 {
+            return Err(Error::out_of_range("logbit?", 1, a[0]));
         }
-        Ok(Value::fix(acc))
+        Ok(Value::bool(logbit(i as usize, &exact_int(a[1], "logbit?", 2)?)))
     });
-    prim!(b, "ash", 2, 2, PURE, |_c, a| {
-        let n = int_arg(a[0], "ash", 1)?;
-        let s = int_arg(a[1], "ash", 2)?;
+    prim!(b, "logcount", 1, 1, PURE, |_c, a| Ok(Value::fix(logcount(&exact_int(a[0], "logcount", 1)?) as i64)));
+    prim!(b, "integer-length", 1, 1, PURE, |_c, a| {
+        Ok(Value::fix(integer_length(&exact_int(a[0], "integer-length", 1)?) as i64))
+    });
+    prim!(b, "ash", 2, 2, PURE, |_c, a| ash(a[0], shift_count(a[1], "ash")?, "ash"));
+    prim!(b, "round-ash", 2, 2, PURE, |_c, a| {
+        let s = shift_count(a[1], "round-ash")?;
         if s >= 0 {
-            if s >= 64 {
-                return if n == 0 { Ok(Value::fix(0)) } else { Err(Error::unsupported("integer overflow into bignums")) };
-            }
-            from_i128((n as i128) << s)
-        } else {
-            Ok(Value::fix(n >> (-s).min(63)))
+            return ash(a[0], s, "round-ash");
         }
+        let x = exact_int(a[0], "round-ash", 1)?;
+        let q = exact_quotient(&RBig::from(x), &RBig::from(IBig::from(UBig::ONE << (-s) as usize)), Round::Round);
+        Ok(val(norm_int(q)))
     });
+    prim!(b, "bit-extract", 3, 3, PURE, |_c, a| {
+        let x = exact_int(a[0], "bit-extract", 1)?;
+        let s = super::int_arg(a[1], "bit-extract", 2)?;
+        let e = super::int_arg(a[2], "bit-extract", 3)?;
+        if s < 0 || e < s {
+            return Err(Error::out_of_range("bit-extract", 2, a[1]));
+        }
+        let shifted = ash(val(norm_int(x)), -s, "bit-extract")?;
+        let mask = IBig::from((UBig::ONE << (e - s) as usize) - UBig::ONE);
+        Ok(val(norm_int(exact_int(shifted, "bit-extract", 1)? & mask)))
+    });
+    prim!(b, "gcd", 0, VARIADIC, PURE, |_c, a| gcd(a));
+    prim!(b, "lcm", 0, VARIADIC, PURE, |_c, a| lcm(a));
+    prim!(b, "modulo-expt", 3, 3, PURE, |_c, a| modulo_expt(a[0], a[1], a[2]));
 }
 
-/// Exact integer value of `v`, if it is one.
-pub fn to_i128(v: Value) -> Option<i128> {
-    if v.is_fix() { Some(v.fix_val() as i128) } else { None }
+/// Simplest rational in [lo, hi], 0 < lo < hi (Stern-Brocot).
+fn simplest_closed(lo: &RBig, hi: &RBig) -> RBig {
+    if lo.is_negative() {
+        return -simplest_closed(&-hi.clone(), &-lo.clone());
+    }
+    let fl = exact_quotient(lo, &RBig::ONE, Round::Floor);
+    let flr = RBig::from(fl.clone());
+    if flr == *lo {
+        return flr;
+    }
+    if RBig::from(fl.clone() + IBig::ONE) <= *hi {
+        return RBig::from(fl + IBig::ONE);
+    }
+    // Same integer part: recurse on the reciprocals of the fractional parts.
+    let a = lo - &flr;
+    let b = hi - &flr;
+    let r = simplest_closed(&(RBig::ONE / b), &(RBig::ONE / a));
+    flr + RBig::ONE / r
 }

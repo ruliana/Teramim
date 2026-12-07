@@ -21,6 +21,9 @@ cranelift-module = "0.138"
 cranelift-native = "0.138"
 mimalloc = { version = "0.1", default-features = false }
 rustc-hash = "2"
+dashu-int = "0.4"
+dashu-ratio = "0.4"
+dashu-base = "0.4"
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }

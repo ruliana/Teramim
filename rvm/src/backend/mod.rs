@@ -1097,6 +1097,12 @@ impl<'a> FnC<'a> {
             Ok(param.items().ok_or("bad param")?.to_vec())
         };
         match name {
+            // (primcall values #f x): the identity on one value.
+            "values" if a.len() == 1 => {
+                if a[0] != d {
+                    self.emit(I::Mov(d, a[0]));
+                }
+            }
             // --- top level ---
             "current-module" => {
                 let fl = self.env.the_module();
@@ -1524,7 +1530,7 @@ impl<'a> FnC<'a> {
             "fixnum?" => Some(B1::Fixnum),
             "flonum?" => Some(B1::Flonum),
             "heap-number?" => Some(B1::HeapNumber),
-            "number?" | "real?" | "rational?" | "complex?" => Some(B1::Number),
+            "number?" | "complex?" => Some(B1::Number),
             "integer?" => Some(B1::Integer),
             "exact-integer?" => Some(B1::ExactInteger),
             "vector?" | "mutable-vector?" => Some(B1::Vector),
@@ -1538,7 +1544,10 @@ impl<'a> FnC<'a> {
             "zero?" => Some(B1::Zero),
             "struct?" => Some(B1::Struct),
             "fluid?" => Some(B1::Fluid),
-            "bignum?" | "bytevector?" | "bitvector?" | "compnum?" | "fracnum?"
+            "bignum?" => Some(B1::Bignum),
+            "fracnum?" => Some(B1::Fracnum),
+            "compnum?" => Some(B1::Compnum),
+            "bitvector?"
             | "atomic-box?" | "dynamic-state?" | "frame?"
             | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "smob?"
             | "stringbuf?" => Some(B1::Never),
