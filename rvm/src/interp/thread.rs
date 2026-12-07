@@ -112,6 +112,8 @@ pub struct TaskSave {
     pub fluids: Vec<u64>,
     pub latent_base: usize,
     pub latent_head: usize,
+    /// The stolen fork this entry runs (0: a fork run by its joiner).
+    pub fut: u64,
 }
 
 /// `Thread::func` while a blocking primitive runs: the top frame is the

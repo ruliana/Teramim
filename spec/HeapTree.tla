@@ -55,6 +55,16 @@ RECURSIVE Close(_)
 Close(S) == LET N == S \cup UNION {fields[o] : o \in S}
             IN IF N = S THEN S ELSE Close(N)
 
+\* What a publishing store pins (tree::pin): from S, through objects
+\* below the root heap only. Root-heap objects need no pin: every task's
+\* heap is below the root, so a store into them publishes by depth, and
+\* the root heap is only collected with every task stopped.
+RECURSIVE CloseDeep(_)
+CloseDeep(S) ==
+  LET D == {o \in S : home[o] # "r"}
+      N == D \cup {p \in UNION {fields[o] : o \in D} : home[p] # "r"}
+  IN IF N = D THEN D ELSE CloseDeep(N)
+
 \* What a local collection of heap h marks: from S, through objects of h.
 RECURSIVE CloseIn(_, _)
 CloseIn(S, h) ==
@@ -94,7 +104,7 @@ Store(t, a, b) ==
   /\ a \in roots[t]
   /\ b \in roots[t]
   /\ fields' = [fields EXCEPT ![a] = @ \cup {b}]
-  /\ pinned' = IF Barrier /\ Publishes(a, b) THEN pinned \cup Close({b}) ELSE pinned
+  /\ pinned' = IF Barrier /\ Publishes(a, b) THEN pinned \cup CloseDeep({b}) ELSE pinned
   /\ UNCHANGED <<mode, home, roots, fin>>
 
 Erase(t, a, b) ==
@@ -173,6 +183,6 @@ NoDangling == \A o \in Close(UNION {roots[h] : h \in Heaps}) : home[o] # "free"
 Disentangled ==
   \A t \in Running : \A o \in roots[t] : home[o] \in Anc(t) \/ o \in pinned
 
-\* Everything reachable from a pinned object is pinned.
-PinsClosed == \A o \in pinned : fields[o] \subseteq pinned
+\* Everything a pinned object points to is pinned or in the root heap.
+PinsClosed == \A o \in pinned : \A p \in fields[o] : p \in pinned \/ home[p] = "r"
 =======================================================================

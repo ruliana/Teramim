@@ -846,9 +846,10 @@ fn barrier_slow(obj: Value, x: Value) {
         return;
     }
     if pin_all() {
-        return pin(x);
+        return pin(x, 0);
     }
     let oa = obj.0 as usize;
+    let mut above = -1;
     if in_region(oa) {
         if object::header(obj) & F_PINNED == 0 {
             if block_of(oa) == block_of(xa) {
@@ -857,14 +858,17 @@ fn barrier_slow(obj: Value, x: Value) {
             // Both are on the storing task's chain of heaps (anything
             // else it can hold is pinned), where depth orders ancestors.
             let (ho, hx) = (owner(oa), owner(xa));
-            if ho == hx || unsafe { (*hx).depth.load(Relaxed) <= (*ho).depth.load(Relaxed) } {
+            let d = unsafe { (*ho).depth.load(Relaxed) };
+            if ho == hx || unsafe { (*hx).depth.load(Relaxed) } <= d {
                 return;
             }
+            above = d as i64;
         }
     }
     // `obj` is immortal (a top-level variable), pinned, or in a shallower
-    // heap than `x`: other tasks can reach `x` from now on.
-    pin(x);
+    // heap than `x`: other tasks can reach `x` from now on. Root-heap
+    // objects (depth 0) are never pinned (see `pin`, HeapTree.tla).
+    pin(x, above.max(0));
 }
 
 /// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
@@ -879,7 +883,14 @@ pub fn is_published(v: Value) -> bool {
 }
 
 /// Publish `x`: pin it and everything in the heap reachable from it.
-pub fn pin(x: Value) {
+/// Pin `x` and what it reaches in heaps deeper than depth `above` (-1:
+/// everything). `x` became reachable from an object at that depth (or,
+/// with -1, from one any task may hold). Objects at that depth or
+/// shallower need no pin: every task that can now reach them through `x`
+/// has its heap below theirs, so its own stores into them pin by depth,
+/// and such a heap is only collected locally once the heaps below it
+/// have merged into it, when the pinned `x` is one of its roots.
+pub fn pin(x: Value, above: i64) {
     if !x.is_heap() || !in_region(x.0 as usize) {
         return;
     }
@@ -887,10 +898,17 @@ pub fn pin(x: Value) {
     let mut batch: Vec<(usize, u64)> = Vec::new();
     while let Some(a) = stack.pop() {
         let hdr = unsafe { &*(a as *const AtomicU64) };
-        if hdr.load(Relaxed) & F_PINNED != 0 || hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
+        if hdr.load(Relaxed) & F_PINNED != 0 {
             continue;
         }
-        batch.push((owner(a as usize) as usize, a));
+        let h = owner(a as usize);
+        if above >= 0 && unsafe { (*find(h)).depth.load(Relaxed) } as i64 <= above {
+            continue;
+        }
+        if hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
+            continue;
+        }
+        batch.push((h as usize, a));
         let mut visit = |p: *mut u64| {
             let w = unsafe { (*(p as *const AtomicU64)).load(Relaxed) };
             if w & 7 == 0 && w != 0 && in_region(w as usize) {

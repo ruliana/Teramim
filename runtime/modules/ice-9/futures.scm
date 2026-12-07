@@ -31,19 +31,26 @@
       (if g (%run-stolen g) (%task-idle)))
     (loop)))
 
-(%task-set-worker! %worker-loop)
+;; (Not under stock Guile, which loads this file for its interface when
+;; it compiles a program for rvm.)
+(when (defined? '%task-set-worker!)
+  (%task-set-worker! %worker-loop))
+
+(define (future? obj)
+  "Whether OBJ is a future."
+  (%future? obj))
 
 (define (make-future thunk)
-  "Return a new future for THUNK.  Execution may start at any point
-concurrently, or it can start at the time when the returned future is
-touched."
+  "A future for THUNK: a latent fork. THUNK runs when the future is
+touched, or earlier on a worker that steals it."
   (unless %started?
     (%task-start!)
     (set! %started? #t))
   (%task-fork thunk))
 
 (define (touch future)
-  "Return the result of FUTURE, computing it if not already done."
+  "The values of FUTURE's thunk, running it now if nobody has yet. An
+error it raised is raised again by every touch."
   (let loop ()
     (let ((c (%task-claim! future)))
       (cond ((eq? c #t)
@@ -59,5 +66,5 @@ touched."
              (loop))))))
 
 (define-syntax-rule (future body)
-  "Return a new future for BODY."
+  "A future for the expression BODY."
   (make-future (lambda () body)))

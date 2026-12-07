@@ -217,6 +217,9 @@ pub fn class_of(x: Value) -> Value {
     }
 }
 
+/// Set once any primitive generic has methods.
+pub static EXTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn register(b: &mut Builder) {
     // Kernel-side helpers (root module).
     prim!(b, "%goops-class-names", 0, 0, ALLOCATES, |c, a| {
@@ -350,6 +353,9 @@ pub fn register(b: &mut Builder) {
         if !capable(a[0]) {
             return Err(Error::wrong_type("set-primitive-generic!", 1, "primitive generic", a[0]));
         }
+        // A primitive may now run user code: no function that calls one
+        // can be assumed pure any more (10.6).
+        EXTENDED.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut g = GENERICS.lock().unwrap();
         g.retain(|e| e.0 != a[0]);
         g.push((a[0], o::root(a[1]), o::root(a[2])));

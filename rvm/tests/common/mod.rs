@@ -719,7 +719,7 @@ pub fn par_program(c: &mut Choices, dynamic: bool) -> String {
             let leaf = depth == 0;
             // Siblings of a fork that throws may or may not run: they must
             // have no effects (`pure`).
-            let pick = self.c.pick(if leaf { 6 } else { 17 });
+            let pick = self.c.pick(if leaf { 6 } else { 19 });
             let pick = match pick {
                 5 if pure => 4,
                 9..=12 | 14 if pure => 6 + pick % 3,
@@ -780,6 +780,20 @@ pub fn par_program(c: &mut Choices, dynamic: bool) -> String {
                     )
                 }
                 14 => format!("(let ((x {})) (gc) x)", self.body(vars, depth - 1, pure)),
+                // Automatic parallelism (10.6): a pure body runs as forks,
+                // an impure one in order; the output must not tell.
+                17 | 18 => {
+                    let j = format!("j{}", site);
+                    let mut vs = vars.to_vec();
+                    vs.push(j.clone());
+                    format!(
+                        "(vector->list ((@ (scheme base) vector-map) (lambda ({}) {}) (list->vector (iota {} {}))))",
+                        j,
+                        self.body(&vs, depth - 1, pick == 17 || pure),
+                        2 + k * 5,
+                        v
+                    )
+                }
                 15 if self.dynamic => format!(
                     "(parameterize ((p (list 'p {} {}))) (list (p) {}))",
                     site,

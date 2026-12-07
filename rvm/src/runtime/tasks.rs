@@ -52,6 +52,9 @@ const LATENT: Value = Value::fix(0);
 const PROMOTED: Value = Value::fix(1);
 const RUNNING: Value = Value::fix(2);
 const DONE: Value = Value::fix(3);
+/// Running on a thief, and its joiner gave up on it (an earlier element
+/// of an automatically parallel loop raised): it stops at its next check.
+const CANCELLING: Value = Value::fix(4);
 
 fn is_future(v: Value) -> bool {
     o::is(v, *T_FUTURE.get().unwrap())
@@ -388,13 +391,29 @@ pub fn scan_queues(f: &mut dyn FnMut(*mut u64)) {
     }
 }
 
+static CANCELLED: AtomicUsize = AtomicUsize::new(0);
+static WAITS: AtomicUsize = AtomicUsize::new(0);
+static WAIT_US: AtomicUsize = AtomicUsize::new(0);
+
 pub fn stats() -> String {
-    format!("{} forks promoted, {} stolen", PROMOTIONS.load(Relaxed), STEALS.load(Relaxed))
+    format!(
+        "{} forks promoted, {} stolen, {} cancelled, {} waits, {} ms waiting",
+        PROMOTIONS.load(Relaxed),
+        STEALS.load(Relaxed),
+        CANCELLED.load(Relaxed),
+        WAITS.load(Relaxed),
+        WAIT_US.load(Relaxed) / 1000
+    )
 }
 
 /// Wait until something happens that a waiting task cares about (a fork
 /// finished or was promoted), at most `ms` milliseconds.
 fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
+    let t0 = std::time::Instant::now();
+    WAITS.fetch_add(1, Relaxed);
+    let _g = scopeguard(move || {
+        WAIT_US.fetch_add(t0.elapsed().as_micros() as usize, Relaxed);
+    });
     vt::blocking(true, || {
         let mut g = EVENTS.lock().unwrap();
         counter.fetch_add(1, SeqCst);
@@ -409,6 +428,16 @@ fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
         }
         counter.fetch_sub(1, SeqCst);
     });
+}
+
+struct Guard<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Guard<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+fn scopeguard<F: FnMut()>(f: F) -> Guard<F> {
+    Guard(f)
 }
 
 fn me() -> &'static mut Thread {
@@ -490,7 +519,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(f)
     });
-    prim!(b, "future?", 1, 1, PURE, |c, a| Ok(Value::bool(is_future(a[0]))));
+    prim!(b, "%future?", 1, 1, PURE, |c, a| Ok(Value::bool(is_future(a[0]))));
     // The join: the thunk if the caller must run the fork itself, #t if
     // it is done, #f if another thread is running it.
     prim!(b, "%task-claim!", 1, 1, 0, |c, a| {
@@ -500,7 +529,7 @@ pub fn register(b: &mut Builder) {
             if s == DONE {
                 return Ok(TRUE);
             }
-            if s == RUNNING {
+            if s == RUNNING || s == CANCELLING {
                 return Ok(FALSE);
             }
             if cas(f, s, RUNNING) {
@@ -541,6 +570,7 @@ pub fn register(b: &mut Builder) {
                         fluids,
                         latent_base: 0,
                         latent_head: 0,
+                        fut: 0,
                     });
                 }
                 return Ok(o::get(f, F_VALUE));
@@ -573,7 +603,7 @@ pub fn register(b: &mut Builder) {
         let dyn_ = o::get(g, F_DYN);
         let fluids: Vec<u64> = (0..o::len_of(dyn_)).map(|i| o::get_raw(dyn_, i)).collect();
         let fluids = std::mem::replace(&mut t.fluids, fluids);
-        t.tasks.push(TaskSave { heap, fluids, latent_base: t.latent_base, latent_head: t.latent_head });
+        t.tasks.push(TaskSave { heap, fluids, latent_base: t.latent_base, latent_head: t.latent_head, fut: g.0 });
         t.latent_base = t.latent.len();
         t.latent_head = t.latent_base;
         set_latent_n(t);
@@ -618,6 +648,49 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-idle", 0, 0, BLOCKS, |c, a| {
         wait_event(&IDLE, 50, || AVAILABLE.load(SeqCst) > 0);
         Ok(UNSPECIFIED)
+    });
+    // --- automatic parallelism (10.6) ---
+    // Whether calling the procedure has no effect but its result: its
+    // effect summary over the call graph has no write, I/O, control
+    // capture or unknown callee, and no primitive generic has methods.
+    prim!(b, "%pure?", 1, 1, 0, |c, a| {
+        if !o::is_closure(a[0]) || crate::runtime::goops::EXTENDED.load(Relaxed) {
+            return Ok(FALSE);
+        }
+        let e = crate::code::effects(o::closure_code(a[0]));
+        Ok(Value::bool(e & crate::passes::effects::IMPURE == 0))
+    });
+    // The joiner gives up on a fork: it never runs, or if a thief runs
+    // it, it is told to stop (`%task-cancelled?`).
+    prim!(b, "%task-cancel!", 1, 1, 0, |c, a| {
+        let f = future_arg(a[0], "%task-cancel!")?;
+        loop {
+            let s = state(f);
+            if s == LATENT || s == PROMOTED {
+                if cas(f, s, DONE) {
+                    if s == PROMOTED {
+                        unqueue(f);
+                        heap::task_unpromote(f);
+                    }
+                    o::set(f, F_VALUE, FALSE);
+                    CANCELLED.fetch_add(1, Relaxed);
+                    break;
+                }
+            } else if s == RUNNING {
+                if cas(f, RUNNING, CANCELLING) {
+                    CANCELLED.fetch_add(1, Relaxed);
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(UNSPECIFIED)
+    });
+    // Whether the stolen fork this thread runs was cancelled.
+    prim!(b, "%task-cancelled?", 0, 0, 0, |c, a| {
+        let t = me();
+        Ok(Value::bool(t.tasks.last().is_some_and(|s| s.fut != 0 && state(Value(s.fut)) == CANCELLING)))
     });
     prim!(b, "%task-collapse", 0, 0, 0, |c, a| {
         heap::task_collapse();

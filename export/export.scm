@@ -187,6 +187,23 @@
 ;; The output is UTF-8 whatever the locale (symbols cannot be escaped).
 (set-port-encoding! (current-output-port) "UTF-8")
 
+;; rvm's own modules (runtime/modules) come first, as they do at run
+;; time: code must be compiled against the interface it will run with.
+;; (Guile's (ice-9 futures) exports `future?' as an inlinable record
+;; predicate; compiled against it, `future?' tested for Guile's record
+;; type and was #f for every rvm future.) The modules load in stock Guile
+;; for their interface only; they guard what needs rvm's primitives.
+(let* ((home (dirname (dirname (car (command-line)))))
+       (mods (string-append home "/runtime/modules")))
+  (set! %load-path (cons mods %load-path))
+  ;; Modules of ours that replace one of Guile's: Guile would still pick
+  ;; its own compiled file, so load ours from source now.
+  (for-each (lambda (f)
+              (let ((path (string-append mods "/" f)))
+                (when (file-exists? path)
+                  (save-module-excursion (lambda () (primitive-load path))))))
+            '("ice-9/futures.scm")))
+
 (match (command-line)
   ((_ "--env" env file)
    (export-file file (map string->symbol (string-split env #\space))))
