@@ -204,6 +204,42 @@ impl<'a> Reader<'a> {
         Ok(Some(Sexp::List(vec![Sexp::Sym(name.into()), d], None)))
     }
 
+    /// `#vu8(...)`, `#u8(...)`, `#f64(...)`...: becomes the bytevector
+    /// literal constructor's encoding `(%%rvm:bytevector%% etype byte...)`.
+    fn read_uniform(&mut self, t: &str) -> RResult<Sexp> {
+        use crate::runtime::bytevectors::ETYPES;
+        let Some(et) = ETYPES.iter().position(|(n, _)| *n == t) else {
+            return self.err(&format!("unsupported # syntax: #{}", t));
+        };
+        self.pos += 1;
+        let Sexp::List(items, None) = self.read_list_tail(b')')? else {
+            return self.err("dotted uniform vector");
+        };
+        let mut bytes: Vec<u8> = Vec::new();
+        for x in &items {
+            let i = x.int();
+            let f = x.as_f64();
+            match t {
+                "vu8" | "u8" | "s8" => bytes.push(i.ok_or("bad element")? as u8),
+                "u16" | "s16" => bytes.extend((i.ok_or("bad element")? as u16).to_ne_bytes()),
+                "u32" | "s32" => bytes.extend((i.ok_or("bad element")? as u32).to_ne_bytes()),
+                "u64" | "s64" => {
+                    let v = match x {
+                        Sexp::BigInt(s) => s.parse::<u64>().map_err(|e| e.to_string())?,
+                        _ => i.ok_or("bad element")? as u64,
+                    };
+                    bytes.extend(v.to_ne_bytes())
+                }
+                "f32" => bytes.extend((f.ok_or("bad element")? as f32).to_ne_bytes()),
+                "f64" => bytes.extend(f.ok_or("bad element")?.to_ne_bytes()),
+                _ => return self.err(&format!("unsupported literal #{}", t)),
+            }
+        }
+        let mut out = vec![Sexp::Sym("%%rvm:bytevector%%".into()), Sexp::Int(et as i64)];
+        out.extend(bytes.into_iter().map(|b| Sexp::Int(b as i64)));
+        Ok(Sexp::List(out, None))
+    }
+
     fn read_list_tail(&mut self, close: u8) -> RResult<Sexp> {
         let mut items = Vec::new();
         let mut tail = None;
@@ -407,6 +443,7 @@ impl<'a> Reader<'a> {
                     "f" | "false" => Ok(Sexp::Bool(false)),
                     "nil" => Ok(Sexp::Special(object::ELISP_NIL)),
                     "eof" => Ok(Sexp::Special(object::EOF)),
+                    _ if self.peek() == Some(b'(') => self.read_uniform(&t),
                     _ => self.err(&format!("unsupported # syntax: #{}", t)),
                 }
             }

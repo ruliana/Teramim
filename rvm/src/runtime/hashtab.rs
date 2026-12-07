@@ -109,7 +109,6 @@ pub fn register(b: &mut Builder) {
         ht::clear(table(a[0], "hash-clear!")?);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "hash-count-entries", 1, 1, 0, |c, a| Ok(Value::fix(ht::count(table(a[0], "hash-count")?) as i64)));
     prim!(b, "%hash-handles", 1, 1, ALLOCATES, |c, a| Ok(o::list(&ht::handles(table(a[0], "hash-fold")?))));
     prim!(b, "%hash-reverse-lookup", 2, 2, 0, |c, a| {
         let t = table(a[0], "module-reverse-lookup")?;

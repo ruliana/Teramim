@@ -1419,9 +1419,7 @@ pub fn register(b: &mut Builder) {
         float_fn(a[0], "atan", f64::atan)
     });
     prim!(b, "exact->inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "exact->inexact"));
-    prim!(b, "inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "inexact"));
     prim!(b, "inexact->exact", 1, 1, PURE, |_c, a| to_exact(a[0], "inexact->exact"));
-    prim!(b, "exact", 1, 1, PURE, |_c, a| to_exact(a[0], "exact"));
     prim!(b, "floor", 1, 1, PURE, |_c, a| rounding(a[0], Round::Floor));
     prim!(b, "ceiling", 1, 1, PURE, |_c, a| rounding(a[0], Round::Ceiling));
     prim!(b, "truncate", 1, 1, PURE, |_c, a| rounding(a[0], Round::Truncate));
@@ -1488,7 +1486,6 @@ pub fn register(b: &mut Builder) {
     prim!(b, "exact?", 1, 1, PURE, |_c, a| Ok(Value::bool(num(a[0], "exact?", 1)?.exact())));
     prim!(b, "inexact?", 1, 1, PURE, |_c, a| Ok(Value::bool(!num(a[0], "inexact?", 1)?.exact())));
     prim!(b, "exact-integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(Num::I(_) | Num::B(_))))));
-    prim!(b, "exact-rational?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(n) if n.exact()))));
     prim!(b, "nan?", 1, 1, PURE, |_c, a| Ok(Value::bool(match real(a[0], "nan?", 1)? {
         Num::F(f) => f.is_nan(),
         _ => false,

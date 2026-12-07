@@ -314,8 +314,6 @@
     (if (pair? hs)
         (lp (cdr hs) (proc (car (car hs)) (cdr (car hs)) acc))
         acc)))
-(define (hashq-fold proc init table) (hash-fold proc init table))
-(define (hashv-fold proc init table) (hash-fold proc init table))
 (define (hash-for-each proc table)
   (for-each (lambda (h) (proc (car h) (cdr h))) (%hash-handles table)))
 (define (hash-for-each-handle proc table)
@@ -609,13 +607,13 @@
 
 (define (%merge-lists a b less)
   (let lp ((a a) (b b) (acc '()))
-    (cond ((null? a) (append-reverse! acc b))
-          ((null? b) (append-reverse! acc a))
+    (cond ((null? a) (%append-reverse! acc b))
+          ((null? b) (%append-reverse! acc a))
           ((less (car b) (car a)) (lp a (cdr b) (cons (car b) acc)))
           (else (lp (cdr a) b (cons (car a) acc))))))
-(define (append-reverse! rev tail)
+(define (%append-reverse! rev tail)
   (if (pair? rev)
-      (let ((next (cdr rev))) (set-cdr! rev tail) (append-reverse! next rev))
+      (let ((next (cdr rev))) (set-cdr! rev tail) (%append-reverse! next rev))
       tail))
 (define (%sort-list l less)
   ;; Stable bottom-up merge sort.
@@ -1058,6 +1056,97 @@
          (cons 'list->integer list->integer))))
 
 ;;; ------------------------------------------------------------------
+;;; Slow paths of custom and soft ports (runtime/ports.rs): primitives
+;;; cannot call Scheme, so they redirect here.
+
+;; A custom port procedure vector: #(id read! write! get-position
+;; set-position! close).  A soft port vector: Guile's #(put-char
+;; put-string flush get-char close [char-ready?]).
+(define %rvm-bv-length
+  (cdr (assq 'bytevector-length (%extension-bindings "scm_init_bytevectors"))))
+(define %rvm-utf8->string
+  (cdr (assq 'utf8->string (%extension-bindings "scm_init_bytevectors"))))
+(define (%rvm-port-fill! port)
+  (let ((procs (%rvm-port-procs port)))
+    (if (eq? (%rvm-port-kind port) 'custom)
+        (let* ((t (%rvm-port-fill-target port))
+               (bv (car t)) (start (cdr t))
+               (n ((vector-ref procs 1) bv start (- (%rvm-bv-length bv) start))))
+          (%rvm-port-filled! port n))
+        (%rvm-port-push-char! port ((vector-ref procs 3))))))
+(define (%rvm-port-fill-retry prim . args)
+  (%rvm-port-fill! (%rvm-slow-port))
+  (apply prim args))
+(define (%rvm-port-drain port result)
+  (let ((procs (%rvm-port-procs port))
+        (bv (%rvm-port-pending port)))
+    (if (eq? (%rvm-port-kind port) 'custom)
+        (let ((write! (vector-ref procs 2)))
+          (let lp ((start 0))
+            (if (< start (%rvm-bv-length bv))
+                (let ((n (write! bv start (- (%rvm-bv-length bv) start))))
+                  (lp (+ start (max n 1)))))))
+        (if (positive? (%rvm-bv-length bv))
+            ((vector-ref procs 1) (%rvm-utf8->string bv))))
+    result))
+(define (%rvm-port-close-slow prim port)
+  (let ((procs (%rvm-port-procs port)))
+    (%rvm-port-drain port #f)
+    (if (eq? (%rvm-port-kind port) 'custom)
+        (let ((close (vector-ref procs 5)))
+          (if close (close)))
+        (let ((close (vector-ref procs 4)))
+          (if close (close))))
+    (%rvm-port-mark-closed! port)
+    #t))
+(define (%rvm-port-seek-slow prim port offset whence)
+  (let* ((procs (%rvm-port-procs port))
+         (get-pos (vector-ref procs 3))
+         (set-pos! (vector-ref procs 4)))
+    (%rvm-port-drain port #f)
+    (cond
+     ((and (eqv? whence 1) (eqv? offset 0) get-pos)
+      (- (get-pos) (%rvm-port-buffered port)))
+     ((and (eqv? whence 0) set-pos!)
+      (set-pos! offset)
+      (%rvm-port-reset-buffers! port offset)
+      offset)
+     ((and (eqv? whence 1) get-pos set-pos!)
+      (let ((pos (+ (- (get-pos) (%rvm-port-buffered port)) offset)))
+        (set-pos! pos)
+        (%rvm-port-reset-buffers! port pos)
+        pos))
+     (else
+      (scm-error 'wrong-type-arg 'seek "Wrong type argument in position ~A: ~S"
+                 (list 1 port) (list port))))))
+
+(define (make-soft-port pv modes)
+  (%rvm-make-soft-port pv modes))
+
+(%register-extension!
+ "scm_init_r6rs_ports"
+ (let* ((ext (%extension-bindings "scm_init_r6rs_ports"))
+        (open-bv-out (cdr (assq '%open-bytevector-output-port ext)))
+        (extract! (cdr (assq '%bytevector-output-port-extract! ext))))
+ (append
+  (list
+   (cons 'open-bytevector-output-port
+         (lambda* (#:optional transcoder)
+           (let ((port (open-bv-out)))
+             (values port
+                     (lambda () (extract! port))))))
+   (cons 'make-custom-binary-input-port
+         (lambda (id read! get-position set-position! close)
+           (%rvm-make-custom-port (vector id read! #f get-position set-position! close) #t #f)))
+   (cons 'make-custom-binary-output-port
+         (lambda (id write! get-position set-position! close)
+           (%rvm-make-custom-port (vector id #f write! get-position set-position! close) #f #t)))
+   (cons 'make-custom-binary-input/output-port
+         (lambda (id read! write! get-position set-position! close)
+           (%rvm-make-custom-port (vector id read! write! get-position set-position! close) #t #t))))
+  ext)))
+
+;;; ------------------------------------------------------------------
 ;;; The C half of SRFI-1 (srfi-1.c), the "scm_init_srfi_1" extension.
 
 (%register-extension!
@@ -1105,7 +1194,7 @@
    (define (append-reverse rev tail)
      (if (pair? rev) (append-reverse (cdr rev) (cons (car rev) tail)) tail))
    (list (cons 'append-reverse append-reverse)
-         (cons 'append-reverse! append-reverse!)
+         (cons 'append-reverse! %append-reverse!)
          (cons 'concatenate concatenate) (cons 'concatenate! concatenate)
          (cons 'count count) (cons 'delete delete) (cons 'delete! delete)
          (cons 'delete-duplicates delete-duplicates)

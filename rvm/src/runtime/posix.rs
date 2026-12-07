@@ -190,6 +190,71 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], who: &str, args: &[Value]) -> R<Val
     Ok(wait_status(st))
 }
 
+/// Guile's `do_spawn` (posix.c): start `file` with stdin/stdout/stderr
+/// taken from `fds`, closing every other inherited descriptor.
+fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32; 3], use_path: bool) -> Result<libc::pid_t, i32> {
+    unsafe extern "C" {
+        static environ: *const *const libc::c_char;
+    }
+    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    let envp: Vec<*const libc::c_char>;
+    let envptr = match env {
+        Some(e) => {
+            envp = e.iter().map(|s| s.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
+            envp.as_ptr()
+        }
+        None => unsafe { environ },
+    };
+    unsafe {
+        let mut fa: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&mut fa);
+        // Move the fds out of the way first so 0/1/2 don't trample each other.
+        let mut slots = Vec::new();
+        let mut n = 3;
+        while slots.len() < 3 {
+            if !fds.contains(&n) {
+                slots.push(n);
+            }
+            n += 1;
+        }
+        for i in 0..3 {
+            libc::posix_spawn_file_actions_adddup2(&mut fa, fds[i], slots[i]);
+        }
+        for i in 0..3 {
+            libc::posix_spawn_file_actions_adddup2(&mut fa, slots[i], i as i32);
+        }
+        let mut open: Vec<i32> = std::fs::read_dir("/proc/self/fd")
+            .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
+            .unwrap_or_default();
+        for &s in &slots {
+            if !open.contains(&s) {
+                open.push(s);
+            }
+        }
+        for fd in open {
+            if fd > 2 {
+                libc::posix_spawn_file_actions_addclose(&mut fa, fd);
+            }
+        }
+        let mut pid: libc::pid_t = 0;
+        let r = if use_path {
+            libc::posix_spawnp(&mut pid, file.as_ptr(), &fa, std::ptr::null(), ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
+        } else {
+            libc::posix_spawn(&mut pid, file.as_ptr(), &fa, std::ptr::null(), ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
+        };
+        libc::posix_spawn_file_actions_destroy(&mut fa);
+        if r != 0 { Err(r) } else { Ok(pid) }
+    }
+}
+
+fn fd_of(v: Value, out: bool, who: &str, pos: usize) -> R<i32> {
+    if v.is_fix() {
+        return Ok(v.fix_val() as i32);
+    }
+    super::ports::port_fd(v, out).ok_or_else(|| Error::wrong_type(who, pos, "file port", v))
+}
+
 pub fn register(b: &mut Builder) {
     T_DIR.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -334,6 +399,39 @@ pub fn register(b: &mut Builder) {
                 let argv = [CString::new("/bin/sh").unwrap(), CString::new("-c").unwrap(), cstr(cmd, "system", 1)?];
                 spawn_wait(c, &argv, "system", a)
             }
+        }
+    });
+    prim!(b, "spawn", 2, VARIADIC, BLOCKS, |c, a| {
+        let file = cstr(a[0], "spawn", 1)?;
+        let args = super::proper_list(a[1], "spawn", 2)?;
+        if args.is_empty() {
+            return Err(Error::wrong_type("spawn", 2, "non-empty list", a[1]));
+        }
+        let argv: Vec<CString> = args.iter().map(|v| cstr(*v, "spawn", 2)).collect::<R<_>>()?;
+        let (mut env, mut fin, mut fout, mut ferr, mut path) = (None, None, None, None, true);
+        let mut i = 2;
+        while i < a.len() {
+            let k = if o::is_keyword(a[i]) { o::symbol_name(o::get(a[i], 0)).unwrap_or("") } else { "" };
+            let v = *a.get(i + 1).ok_or_else(|| Error::misc(Some("spawn"), "Odd length of keyword argument list", vec![]))?;
+            match k {
+                "environment" => env = Some(strings(v, "spawn")?),
+                "input" => fin = Some(v),
+                "output" => fout = Some(v),
+                "error" => ferr = Some(v),
+                "search-path?" => path = v != o::FALSE,
+                _ => return Err(Error::misc(Some("spawn"), "Unrecognized keyword: ~S", vec![a[i]])),
+            }
+            i += 2;
+        }
+        c.flush_all();
+        let fds = [
+            fd_of(fin.unwrap_or_else(super::ports::current_input), false, "spawn", 3)?,
+            fd_of(fout.unwrap_or_else(super::ports::current_output), true, "spawn", 3)?,
+            fd_of(ferr.unwrap_or_else(super::ports::current_error), true, "spawn", 3)?,
+        ];
+        match do_spawn(&file, &argv, env.as_deref(), fds, path) {
+            Ok(pid) => Ok(fix(pid as i64)),
+            Err(e) => Err(sys_error("spawn", std::io::Error::from_raw_os_error(e), a.to_vec())),
         }
     });
     prim!(b, "system*", 0, VARIADIC, BLOCKS, |c, a| {
@@ -698,6 +796,56 @@ pub fn register(b: &mut Builder) {
     prim!(b, "textdomain", 0, 1, ALLOCATES, |c, a| Ok(a.first().copied().filter(|v| *v != o::UNDEFINED).unwrap_or_else(|| o::string("messages"))));
     prim!(b, "bindtextdomain", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
     prim!(b, "bind-textdomain-codeset", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
+
+    b.begin_extension("scm_init_popen");
+    prim!(b, "piped-process", 2, 4, BLOCKS, |c, a| {
+        let file = cstr(a[0], "piped-process", 1)?;
+        let mut argv = vec![file.clone()];
+        for v in super::proper_list(a[1], "piped-process", 2)? {
+            argv.push(cstr(v, "piped-process", 2)?);
+        }
+        let pair = |v: Option<&Value>| -> Option<(i32, i32)> {
+            let v = *v?;
+            if o::is_pair(v) { Some((o::get(v, 0).fix_val() as i32, o::get(v, 1).fix_val() as i32)) } else { None }
+        };
+        let (from, to) = (pair(a.get(2)), pair(a.get(3)));
+        let err = super::ports::port_fd(super::ports::current_error(), true).unwrap_or(-1);
+        let out = from.map(|p| p.1).or_else(|| super::ports::port_fd(super::ports::current_output(), true)).unwrap_or(-1);
+        let inp = to.map(|p| p.0).or_else(|| super::ports::port_fd(super::ports::current_input(), false)).unwrap_or(-1);
+        c.flush_all();
+        let r = do_spawn(&file, &argv, None, [inp, out, err], true);
+        unsafe {
+            if let Some((_, w)) = from {
+                libc::close(w);
+            }
+            if let Some((r, _)) = to {
+                libc::close(r);
+            }
+        }
+        match r {
+            Ok(pid) => Ok(fix(pid as i64)),
+            Err(e) if e == libc::EAGAIN || e == libc::ENOMEM || e == libc::ENOSYS => {
+                Err(sys_error("piped-process", std::io::Error::from_raw_os_error(e), a.to_vec()))
+            }
+            Err(e) => {
+                let msg = format!("In execvp of {}: {}\n", file.to_string_lossy(), std::io::Error::from_raw_os_error(e)
+                    .to_string().split(" (os error").next().unwrap_or(""));
+                if err >= 0 {
+                    unsafe { libc::write(err, msg.as_ptr() as *const _, msg.len()) };
+                }
+                // Guile's compatibility shim: a child that exits with 127.
+                let pid = unsafe { libc::fork() };
+                if pid == 0 {
+                    unsafe { libc::_exit(127) };
+                }
+                if pid < 0 {
+                    return Err(errno_err("piped-process", a.to_vec()));
+                }
+                Ok(fix(pid as i64))
+            }
+        }
+    });
+    b.end_extension();
     let _ = NIL;
 }
 

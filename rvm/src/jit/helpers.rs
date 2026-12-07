@@ -10,7 +10,7 @@ use crate::interp::ops;
 use crate::interp::run::{Exit, Start, run};
 use crate::interp::safepoint;
 use crate::interp::thread::*;
-use crate::object::{self as o, NIL, UNDEFINED, Value};
+use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::runtime::{self, CONTROL, Error};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -98,9 +98,32 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                         unsafe { std::slice::from_raw_parts(t.stack.add(nfp + 1) as *const Value, nargs) };
                     match (pd.f)(&mut t.ctx, args) {
                         Ok(v) => {
+                            if t.ctx.drain != FALSE {
+                                let port = std::mem::replace(&mut t.ctx.drain, FALSE);
+                                if let Some(d) = crate::runtime::ports::drain_proc() {
+                                    t.set_word(nfp, d.0);
+                                    t.set_word(nfp + 1, port.0);
+                                    t.set_word(nfp + 2, v.0);
+                                    nargs = 2;
+                                    continue;
+                                }
+                            }
                             t.set_word(nfp, v.0);
                             t.nret = 1;
                             return RETURN;
+                        }
+                        Err(Error::Redirect(f)) => {
+                            if nfp + nargs + 66 > t.stack_words {
+                                raise!(Error::stack_overflow());
+                            }
+                            for i in (1..=nargs).rev() {
+                                let w = t.word(nfp + i);
+                                t.set_word(nfp + i + 1, w);
+                            }
+                            t.set_word(nfp + 1, p.0);
+                            t.set_word(nfp, f.0);
+                            nargs += 1;
+                            continue;
                         }
                         Err(e) => raise!(e),
                     }
