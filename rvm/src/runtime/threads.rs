@@ -110,6 +110,7 @@ fn thread_main(s: Start) {
 const CHILD_STACK: usize = 256 << 20;
 
 fn spawn(thunk: Value) -> R<Value> {
+    crate::object::hashtab::enable_locking();
     let me = make_thread_object();
     let root = o::root(thunk);
     // Registration may wait for a pause to end: a blocking region (the
@@ -212,9 +213,12 @@ fn try_take(st: &mut MState, kind: i64, me: u64) -> Option<R<()>> {
 }
 
 /// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout. `a[0]` is
-/// reread after waiting (a moving collection may have run).
+/// reread after waiting (a moving collection may have run), with
+/// `vt::reread`: a plain `a[0]` was served from a register and kept the
+/// pre-collection address.
 fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
-    let m = mutex_arg(a[0], "lock-mutex")?;
+    // Volatile: `wait_cv` calls this after its own blocking region.
+    let m = mutex_arg(vt::reread(a, 0), "lock-mutex")?;
     let kind = o::get(m, M_KIND).fix_val();
     let me = current_thread().0;
     let inner = minner(m);
@@ -246,7 +250,7 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
         }
     });
     if got {
-        let m = a[0];
+        let m = vt::reread(a, 0);
         let _st = minner(m).st.lock().unwrap();
         o::set(m, M_OWNER, current_thread());
     }

@@ -184,7 +184,7 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], who: &str, args: &[Value]) -> R<Val
             break;
         }
         if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Err(errno_err(who, args.to_vec()));
+            return Err(errno_err(who, crate::interp::thread::reread_all(args)));
         }
     }
     Ok(wait_status(st))
@@ -378,7 +378,7 @@ pub fn register(b: &mut Builder) {
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
         let r = crate::interp::thread::blocking(true, || unsafe { libc::waitpid(pid, &mut st, opts) });
-        let r = check(r, "waitpid", a)?;
+        let r = check(r, "waitpid", &crate::interp::thread::reread_all(a))?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {

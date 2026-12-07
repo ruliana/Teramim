@@ -1072,6 +1072,14 @@ found in the fidelity check:
   of one port from several threads is undefined, as in Guile.
 - A GC requester waits for the phase to be idle before running (bug found
   under multi-threaded GC stress); `Safepoint.tla` models it.
+- Blocking primitives reread their stack arguments with a volatile load
+  (`interp::thread::reread`): a plain read through the `&[Value]` slice
+  was served from a register and kept the pre-collection address (P8
+  crash under GenImmix stress).
+- Hash tables lock per table (a spin lock in payload 4) once a second
+  thread exists. Guile locks weak tables; rvm locks all tables because a
+  lookup can rehash after a moving collection. Without it, Guile's
+  `thread-join-data` weak table lost entries (lost joins, hangs).
 - G1: captured closures with free variables never count as deep (a
   `letrec` group is initialized after allocation). Forwarding-aware `eq?`
   is compiled in only with the `forwarding` feature.
