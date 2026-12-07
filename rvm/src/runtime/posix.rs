@@ -179,7 +179,7 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], who: &str, args: &[Value]) -> R<Val
     }
     let mut st = 0;
     loop {
-        let w = unsafe { libc::waitpid(pid, &mut st, 0) };
+        let w = crate::interp::thread::blocking(true, || unsafe { libc::waitpid(pid, &mut st, 0) });
         if w >= 0 {
             break;
         }
@@ -377,7 +377,8 @@ pub fn register(b: &mut Builder) {
         let pid = int_arg(a[0], "waitpid", 1)? as i32;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
-        let r = check(unsafe { libc::waitpid(pid, &mut st, opts) }, "waitpid", a)?;
+        let r = crate::interp::thread::blocking(true, || unsafe { libc::waitpid(pid, &mut st, opts) });
+        let r = check(r, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
@@ -570,18 +571,18 @@ pub fn register(b: &mut Builder) {
     prim!(b, "sleep", 1, 1, BLOCKS, |c, a| {
         c.flush();
         let n = int_arg(a[0], "sleep", 1)?;
-        let left = unsafe { libc::sleep(n.max(0) as u32) };
+        let left = crate::interp::thread::blocking(true, || unsafe { libc::sleep(n.max(0) as u32) });
         Ok(fix(left as i64))
     });
     prim!(b, "usleep", 1, 1, BLOCKS, |c, a| {
         c.flush();
         let n = int_arg(a[0], "usleep", 1)?;
-        std::thread::sleep(std::time::Duration::from_micros(n.max(0) as u64));
+        crate::interp::thread::blocking(true, || std::thread::sleep(std::time::Duration::from_micros(n.max(0) as u64)));
         Ok(fix(0))
     });
     prim!(b, "pause", 0, 0, BLOCKS, |c, a| {
         c.flush();
-        unsafe { libc::pause() };
+        crate::interp::thread::blocking(true, || unsafe { libc::pause() });
         Ok(UNSPECIFIED)
     });
     prim!(b, "alarm", 1, 1, 0, |c, a| Ok(fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));

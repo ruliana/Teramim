@@ -188,7 +188,7 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
 pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
     let e = t.dynstack.pop()?;
     if e.kind == DS_FLUID {
-        o::set(e.a, 0, Value(e.b));
+        o::fluid_set_raw(e.a, e.b);
     }
     Some(e)
 }
@@ -254,7 +254,7 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
         let b = match e.kind {
             DS_PROMPT => e.b - lo as u64,
             // The value inside the extent: restored on rewind.
-            DS_FLUID => o::get(e.a, 0).0,
+            DS_FLUID => o::fluid_raw(e.a),
             _ => e.b,
         };
         o::set_raw(k, at, e.kind as u64 | (e.escape as u64) << 8);
@@ -363,9 +363,9 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
             match e.kind {
                 DS_PROMPT => e.b += base as u64,
                 DS_FLUID => {
-                    let inner = Value(e.b);
-                    e.b = o::get(e.a, 0).0;
-                    o::set(e.a, 0, inner);
+                    let inner = e.b;
+                    e.b = o::fluid_raw(e.a);
+                    o::fluid_set_raw(e.a, inner);
                 }
                 _ => {}
             }
@@ -465,12 +465,12 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
             return Ctl::Err(Error::wrong_type("fluid-ref*", 2, "index", d));
         }
         let depth = d.fix_val() as usize;
-        let mut v = o::get(fl, 0);
+        let mut v = o::fluid_ref(fl);
         let mut n = 0;
         if depth > 0 {
             for e in t.dynstack.iter().rev() {
                 if e.kind == DS_FLUID && e.a == fl {
-                    v = Value(e.b);
+                    v = if e.b == 0 { o::get(fl, 0) } else { Value(e.b) };
                     n += 1;
                     if n == depth {
                         break;

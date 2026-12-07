@@ -63,7 +63,13 @@ pub fn walk_slice(base: *mut u64, n: usize, f: &mut dyn FnMut(usize)) {
 pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
     let t = unsafe { &mut *(tp as *mut Thread) };
     let st = t.stack;
-    if t.func != u32::MAX {
+    if t.func == NATIVE_TOP {
+        // A blocking primitive's frame: its arguments, then its callers.
+        for i in 1..=t.native_nargs {
+            f(unsafe { st.add(t.fp + i) });
+        }
+        visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));
+    } else if t.func != u32::MAX {
         let fun = code::get(t.func);
         let m = fun
             .maps
@@ -78,6 +84,11 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         f(&mut e.a as *mut _ as *mut u64);
         if e.kind != DS_PROMPT {
             f(&mut e.b as *mut u64);
+        }
+    }
+    for w in t.fluids.iter_mut() {
+        if *w != 0 {
+            f(w as *mut u64);
         }
     }
 }

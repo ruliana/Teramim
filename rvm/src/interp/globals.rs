@@ -62,7 +62,7 @@ impl Globals {
 
     /// The current module (#f until the module system has booted).
     pub fn current_module(&self) -> Value {
-        if self.booted() { object::get(self.the_module, 0) } else { object::FALSE }
+        if self.booted() { object::fluid_ref(self.the_module) } else { object::FALSE }
     }
 
     /// A new immortal cell holding `v`, scanned as a root.
@@ -176,15 +176,15 @@ use crate::runtime::{Builder, Error, ALLOCATES, PURE};
 /// Module-system primitives of libguile/modules.c that do not call Scheme
 /// (the rest is in runtime/kernel.scm).
 pub fn register(b: &mut Builder) {
-    prim!(b, "current-module", 0, 0, PURE, |c, a| Ok(object::get(globals().the_module(), 0)));
+    prim!(b, "current-module", 0, 0, PURE, |c, a| Ok(object::fluid_ref(globals().the_module())));
     prim!(b, "set-current-module", 1, 1, 0, |c, a| {
         let m = a[0];
         if !object::is_struct(m) {
             return Err(Error::wrong_type("set-current-module", 1, "module", m));
         }
         let g = globals();
-        let old = object::get(g.the_module(), 0);
-        object::set(g.the_module(), 0, m);
+        let old = object::fluid_ref(g.the_module());
+        object::fluid_set(g.the_module(), m);
         g.set_booted();
         Ok(old)
     });

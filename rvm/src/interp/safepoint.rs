@@ -22,10 +22,37 @@ pub fn stress() -> Option<u64> {
     })
 }
 
+/// Seeded random scheduler (`RVM_SCHED_SEED=N`, property P8): every poll
+/// takes the slow path, which yields or sleeps briefly at random, so thread
+/// interleavings vary with the seed.
+pub fn sched_seed() -> Option<u64> {
+    static S: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("RVM_SCHED_SEED").ok().and_then(|s| s.parse().ok()))
+}
+
+fn sched_step(t: &mut Thread) {
+    // xorshift64*
+    let mut x = t.rng;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    t.rng = x;
+    let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32;
+    if r % 16 == 0 {
+        std::thread::yield_now();
+    } else if r % 251 == 0 {
+        std::thread::sleep(std::time::Duration::from_micros(r % 200));
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub fn poll_slow(t: &mut Thread) {
     t.poll.store(0, Relaxed);
+    if sched_seed().is_some() {
+        t.poll.store(1, Relaxed);
+        sched_step(t);
+    }
     if let Some(n) = stress() {
         t.poll.store(1, Relaxed);
         t.polls += 1;

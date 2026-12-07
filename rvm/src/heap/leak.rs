@@ -18,7 +18,13 @@ fn chunk(bytes: usize) -> usize {
 
 pub fn init() {}
 
-pub fn bind_mutator(_m: &mut Mutator, _tls: *mut u8) {}
+pub fn bind_mutator(_m: &mut Mutator, _tls: *mut u8, _parked: bool, init: &mut dyn FnMut()) {
+    init();
+}
+
+pub fn unbind_mutator(_tls: *mut u8) {}
+pub fn enter_native() {}
+pub fn leave_native() {}
 
 pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
     if bytes > CHUNK / 4 {

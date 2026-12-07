@@ -96,7 +96,18 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                     }
                     let args: &[Value] =
                         unsafe { std::slice::from_raw_parts(t.stack.add(nfp + 1) as *const Value, nargs) };
-                    match (pd.f)(&mut t.ctx, args) {
+                    let (sfp, sfunc) = (t.fp, t.func);
+                    if pd.flags & runtime::BLOCKS != 0 {
+                        t.fp = nfp;
+                        t.func = crate::interp::thread::NATIVE_TOP;
+                        t.native_nargs = nargs;
+                        t.can_native = true;
+                    }
+                    let r = (pd.f)(&mut t.ctx, args);
+                    t.can_native = false;
+                    t.fp = sfp;
+                    t.func = sfunc;
+                    match r {
                         Ok(v) => {
                             if t.ctx.drain != FALSE {
                                 let port = std::mem::replace(&mut t.ctx.drain, FALSE);
@@ -444,8 +455,8 @@ pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
     if !o::is_fluid(fl) {
         return fail(t, Error::wrong_type("with-fluids", 1, "fluid", fl));
     }
-    let old = o::get(fl, 0);
-    o::set(fl, 0, Value(b));
+    let old = Value(o::fluid_raw(fl));
+    o::fluid_set(fl, Value(b));
     let id = t.fresh_id();
     t.dynstack.push(Entry {
         kind: DS_FLUID,

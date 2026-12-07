@@ -200,7 +200,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", x));
             }
-            o::get(x, 0).0
+            o::fluid_ref(x).0
         }
         O1::StructVtable => {
             if !o::is_struct(x) {
@@ -350,7 +350,7 @@ pub fn set2(op: O2Set, x: Value, y: Value) -> R<()> {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", x));
             }
-            o::set(x, 0, y);
+            o::fluid_set(x, y);
         }
     }
     Ok(())

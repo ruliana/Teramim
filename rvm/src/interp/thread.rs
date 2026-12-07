@@ -71,6 +71,62 @@ pub struct Thread {
     pub err: Option<crate::runtime::Error>,
     /// Argument count of the raise call `setup_raise` placed.
     pub nargs_raise: usize,
+    /// Dynamic state: this thread's fluid values (object::fluid_ref).
+    pub fluids: Vec<u64>,
+    /// Set while a blocking primitive called through the general call path
+    /// runs: `fp` is its frame (`func` = NATIVE_TOP), with `native_nargs`
+    /// arguments on the stack, so the thread may enter native code.
+    pub can_native: bool,
+    pub native_nargs: usize,
+    /// Random scheduler state (`RVM_SCHED_SEED`).
+    pub rng: u64,
+}
+
+/// `Thread::func` while a blocking primitive runs: the top frame is the
+/// primitive's (arguments only), its callers have call maps.
+pub const NATIVE_TOP: u32 = u32::MAX - 1;
+
+thread_local! {
+    static CURRENT: std::cell::Cell<*mut Thread> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// The calling OS thread's VM thread (null outside VM threads).
+pub fn current() -> *mut Thread {
+    CURRENT.with(|c| c.get())
+}
+
+/// Undo `activate` on a thread that is done.
+pub fn deactivate() {
+    crate::object::set_dynamic_state(std::ptr::null_mut());
+    heap::set_current(std::ptr::null_mut());
+    CURRENT.with(|c| c.set(std::ptr::null_mut()));
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::array::<u64>(self.stack_words).unwrap();
+        unsafe { std::alloc::dealloc(self.stack as *mut u8, layout) };
+    }
+}
+
+/// Run `f`, which must not touch the heap, as a blocking region: if the
+/// thread's frame is published (a blocking primitive called through the
+/// general call path), it enters native code so collections do not wait
+/// for it (spec/Safepoint.tla EnterNative/LeaveNative). `rereads_args`:
+/// the caller keeps no heap values in Rust locals across `f` (it rereads
+/// its arguments from the stack), which a moving collector requires.
+pub fn blocking<R>(rereads_args: bool, f: impl FnOnce() -> R) -> R {
+    let t = current();
+    if t.is_null() || !unsafe { (*t).can_native } || (!rereads_args && heap::moving()) {
+        return f();
+    }
+    let t = unsafe { &*t };
+    t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
+    heap::enter_native();
+    let r = f();
+    heap::leave_native();
+    t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
+    r
 }
 
 pub const STACK_WORDS: usize = 1 << 25;
@@ -92,7 +148,30 @@ fn stack_words() -> usize {
 }
 
 impl Thread {
+    /// The first VM thread (registered running).
     pub fn new() -> Box<Thread> {
+        let mut t = Self::unbound();
+        let tp = &mut *t as *mut Thread as *mut u8;
+        heap::bind_mutator(&mut t.mutator, tp, false, &mut || {});
+        t
+    }
+
+    /// A thread for `call-with-new-thread`, made by its parent inside a
+    /// blocking region: registered parked, with a copy of the parent's
+    /// dynamic state taken while no collection can run. The new OS thread
+    /// calls `activate` then `heap::leave_native` before running.
+    pub fn new_child() -> Box<Thread> {
+        let mut t = Self::unbound();
+        let tp = &mut *t as *mut Thread as *mut u8;
+        let fl: *mut Vec<u64> = &mut t.fluids;
+        heap::bind_mutator(&mut t.mutator, tp, true, &mut || unsafe {
+            *fl = crate::object::inherit_dynamic_state();
+        });
+        t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
+        t
+    }
+
+    fn unbound() -> Box<Thread> {
         let words = stack_words();
         let layout = std::alloc::Layout::array::<u64>(words).unwrap();
         let stack = unsafe { std::alloc::alloc_zeroed(layout) } as *mut u64;
@@ -104,7 +183,7 @@ impl Thread {
             stack,
             stack_words: words,
             fp: 0,
-            func: 0,
+            func: u32::MAX,
             pc: 0,
             nret: 0,
             ctx: Ctx::new(),
@@ -120,14 +199,30 @@ impl Thread {
             unwind_kind: 0,
             err: None,
             nargs_raise: 1,
+            fluids: Vec::new(),
+            can_native: false,
+            native_nargs: 0,
+            rng: 0,
         });
         t.limit = words - STACK_MARGIN.min(words / 4);
         if super::safepoint::stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let tp = &mut *t as *mut Thread as *mut u8;
-        heap::bind_mutator(&mut t.mutator, tp);
+        if let Some(seed) = super::safepoint::sched_seed() {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            t.rng = (seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
+            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
         t
+    }
+
+    /// Make this the calling OS thread's VM thread: fluids resolve in its
+    /// dynamic state. Call on the thread that runs it, before running.
+    pub fn activate(&mut self) {
+        crate::object::set_dynamic_state(&mut self.fluids);
+        heap::set_current(&mut self.mutator);
+        CURRENT.with(|c| c.set(self));
     }
 
     #[inline(always)]

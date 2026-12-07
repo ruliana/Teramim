@@ -92,7 +92,11 @@ fn mmtk_mutator(tp: usize) -> &'static mut Mutator<Rvm> {
     unsafe { &mut *(vm_mutator(tp).backend as *mut Mutator<Rvm>) }
 }
 
-pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8) {
+/// Register thread `tls` (spec/Safepoint.tla `Spawn`). `parked`: the
+/// thread starts in native code (a new thread, which calls `leave_native`
+/// when it starts running); the first thread starts running. `init` runs
+/// under the handshake mutex with no pause under way.
+pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
     let mutator = Box::leak(mm::bind_mutator(mmtk(), tls_of(tls)));
     m.backend = mutator as *mut Mutator<Rvm> as *mut u8;
     let sel = mm::get_allocator_mapping(mmtk(), AllocationSemantics::Default);
@@ -104,8 +108,30 @@ pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8) {
         // allocation takes the slow path.
         _ => {}
     }
-    THREADS.lock().unwrap().push(tls as usize);
+    hs().register(parked, || {
+        init();
+        THREADS.lock().unwrap().push(tls as usize);
+    });
     COLLECTION_READY.call_once(|| mm::initialize_collection(mmtk(), VMThread(tls_of(tls).0.0)));
+}
+
+/// Deregister a finished thread (spec `Exit`); it must be in native code.
+pub fn unbind_mutator(tls: *mut u8) {
+    hs().unregister(|| {
+        THREADS.lock().unwrap().retain(|&t| t != tls as usize);
+        mm::destroy_mutator(mmtk_mutator(tls as usize));
+    });
+}
+
+/// Spec `EnterNative`: the thread will not touch the heap until
+/// `leave_native`.
+pub fn enter_native() {
+    hs().enter_native();
+}
+
+/// Spec `LeaveNative1/2`: wait out a pause under way.
+pub fn leave_native() {
+    hs().leave_native();
 }
 
 fn max_small() -> usize {
@@ -178,18 +204,26 @@ fn poll_flag(tp: usize) -> &'static std::sync::atomic::AtomicU32 {
 /// Thread side of the protocol (`Poll` in the spec): the thread is at a
 /// poll with its top frame published.
 pub fn safepoint(tls: *mut u8) {
-    if hs().take_user_request() {
+    // One request per collection: MMTk panics on a request made while a
+    // pause is starting (its status moves to InPause before our phase
+    // leaves Idle), so later requesters just wait at the poll.
+    if hs().take_user_request() && !GC_REQUESTED.swap(true, SeqCst) {
         if FULL_REQUEST.swap(false, Relaxed) {
             if let Some(g) = mmtk().get_plan().generational() {
                 g.force_full_heap_collection();
             }
         }
         // Blocks in `block_for_gc` until the collection is done.
-        mm::handle_user_collection_request(mmtk(), tls_of(tls));
+        if !mm::handle_user_collection_request(mmtk(), tls_of(tls)) {
+            GC_REQUESTED.store(false, SeqCst);
+        }
         return;
     }
     hs().park_at_poll();
 }
+
+/// A thread has asked MMTk for a collection that has not finished yet.
+static GC_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 static FULL_REQUEST: AtomicBool = AtomicBool::new(false);
 
@@ -219,12 +253,16 @@ impl Collection<Rvm> for Coll {
     where
         F: FnMut(&'static mut Mutator<Rvm>),
     {
+        hs().stop_all(
+            || THREADS.lock().unwrap().len(),
+            || {
+                for &tp in THREADS.lock().unwrap().iter() {
+                    poll_flag(tp).store(1, SeqCst);
+                }
+            },
+        );
+        // Registration waits for Idle, so the set is stable now.
         let threads: Vec<usize> = THREADS.lock().unwrap().clone();
-        hs().stop_all(threads.len(), || {
-            for &tp in &threads {
-                poll_flag(tp).store(1, SeqCst);
-            }
-        });
         for &tp in &threads {
             visitor(mmtk_mutator(tp));
         }
@@ -232,6 +270,7 @@ impl Collection<Rvm> for Coll {
 
     fn resume_mutators(_tls: VMWorkerThread) {
         COLLECTIONS.fetch_add(1, Relaxed);
+        GC_REQUESTED.store(false, SeqCst);
         hs().resume();
     }
 

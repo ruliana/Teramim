@@ -319,7 +319,20 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 let args: &[Value] = unsafe {
                                     std::slice::from_raw_parts(st.add(nfp + 1) as *const Value, nargs)
                                 };
-                                match (pd.f)(&mut t.ctx, args) {
+                                let (sfp, sfunc) = (t.fp, t.func);
+                                if pd.flags & crate::runtime::BLOCKS != 0 {
+                                    // Publish the frame: the primitive may
+                                    // enter native code (thread::blocking).
+                                    t.fp = nfp;
+                                    t.func = super::thread::NATIVE_TOP;
+                                    t.native_nargs = nargs;
+                                    t.can_native = true;
+                                }
+                                let r = (pd.f)(&mut t.ctx, args);
+                                t.can_native = false;
+                                t.fp = sfp;
+                                t.func = sfunc;
+                                match r {
                                     Ok(v) => {
                                         if t.ctx.drain != FALSE {
                                             // Hand buffered output to Scheme,
@@ -806,8 +819,8 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         if !o::is_fluid(fl) {
                             fail!(Error::wrong_type("with-fluids", 1, "fluid", fl));
                         }
-                        let old = o::get(fl, 0);
-                        o::set(fl, 0, get!(b));
+                        let old = Value(o::fluid_raw(fl));
+                        o::fluid_set(fl, get!(b));
                         let id = t.fresh_id();
                         t.dynstack.push(Entry {
                             kind: DS_FLUID,

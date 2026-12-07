@@ -54,14 +54,44 @@ impl Handshake {
 
     /// Collector (`Request` then `StartCollect`): ask every thread to stop,
     /// then wait until all `n` are parked.
-    pub fn stop_all(&self, n: usize, set_polls: impl Fn()) {
+    /// `n` is read under the mutex, so threads registering or exiting
+    /// (which also hold it) cannot skew the count.
+    pub fn stop_all(&self, n: impl Fn() -> usize, set_polls: impl Fn()) {
         let mut g = self.m.lock().unwrap();
         g.phase = Phase::Stopping;
         set_polls();
-        while g.parked < n {
+        while g.parked < n() {
             g = self.cv.wait(g).unwrap();
         }
         g.phase = Phase::Collecting;
+    }
+
+    /// `Spawn`: register a new thread, counted as parked ("native") until
+    /// it leaves native code. The caller is itself parked (in native) or
+    /// the first thread; `add` runs under the mutex once no pause is under
+    /// way, so a collection never sees a half-registered thread.
+    pub fn register(&self, parked: bool, add: impl FnOnce()) {
+        let mut g = self.m.lock().unwrap();
+        while g.phase != Phase::Idle {
+            g = self.cv.wait(g).unwrap();
+        }
+        if parked {
+            g.parked += 1;
+        }
+        add();
+        self.cv.notify_all();
+    }
+
+    /// `Exit`: the thread is in native code; deregister once no pause is
+    /// under way.
+    pub fn unregister(&self, remove: impl FnOnce()) {
+        let mut g = self.m.lock().unwrap();
+        while g.phase != Phase::Idle {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.parked -= 1;
+        remove();
+        self.cv.notify_all();
     }
 
     /// Collector (`Finish`): stopped threads resume.
@@ -93,7 +123,9 @@ impl Handshake {
         let start = g.done;
         g.parked += 1;
         self.cv.notify_all();
-        while g.done == start {
+        // Also wait out a pause that started before this thread woke:
+        // until it leaves, the new pause counts it as parked.
+        while g.done == start || g.phase != Phase::Idle {
             g = self.cv.wait(g).unwrap();
         }
         g.parked -= 1;
@@ -170,7 +202,7 @@ mod tests {
             let (hs, polls, collecting, running) = (hs.clone(), polls.clone(), collecting.clone(), running.clone());
             thread::spawn(move || {
                 for _ in 0..2 {
-                    hs.stop_all(MUTATORS, || {
+                    hs.stop_all(|| MUTATORS, || {
                         for p in polls.iter() {
                             p.store(true, SeqCst);
                         }
