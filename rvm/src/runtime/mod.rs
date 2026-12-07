@@ -8,6 +8,7 @@
 
 pub mod chars;
 pub mod charsets;
+pub mod arrays;
 pub mod bitvectors;
 pub mod bytevectors;
 pub mod hashtab;
@@ -293,8 +294,8 @@ impl Error {
         Error::throw(
             "out-of-range",
             Some(subr),
-            &format!("Argument {} out of range: ~S", pos),
-            vec![v],
+            "Argument ~A out of range: ~S",
+            vec![Value::fix(pos as i64), v],
             Some(vec![v]),
         )
     }
@@ -404,6 +405,24 @@ pub fn format_message(msg: &str, args: &[Value]) -> String {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// Guile's scm_to_ulong: a non-negative exact integer below 2^64.
+pub fn to_ulong(v: Value) -> R<u64> {
+    if v.is_fix() && v.fix_val() >= 0 {
+        return Ok(v.fix_val() as u64);
+    }
+    if crate::runtime::numbers::is_exact_integer(v) {
+        let max = crate::runtime::numbers::from_u64(u64::MAX);
+        return Err(Error::throw(
+            "out-of-range",
+            None,
+            "Value out of range ~S to< ~S: ~S",
+            vec![Value::fix(0), max, v],
+            Some(vec![v]),
+        ));
+    }
+    Err(Error::throw("wrong-type-arg", None, "Wrong type argument in position ~A: ~S", vec![Value::fix(1), v], Some(vec![v])))
+}
 
 pub fn int_arg(v: Value, who: &str, pos: usize) -> R<i64> {
     if v.is_fix() {

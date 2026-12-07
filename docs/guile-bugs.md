@@ -61,6 +61,13 @@ Status values:
 - **Also:** symbols starting with a digit always need braces (`#{1x}#`), because digits are not in Guile's initial-identifier category mask, even when the name does not parse as a number.
 - **Workaround:** none needed; rvm's printer matches (`symbol_needs_braces` in `rvm/src/printer.rs`).
 
+## G7. `make-typed-array` with an unspecified fill exposes uninitialized memory (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(write (make-typed-array 'f64 *unspecified* 2))`, compiled at -O2 and loaded, printed `#f64(3.814e-321 3.814e-321)`; interpreted it printed zeros. `scm_make_typed_array` turns an unspecified fill into `SCM_UNDEFINED` and `scm_make_generalized_vector` then skips the fill for uniform vectors, so the elements are whatever the allocator returned.
+- **Expected:** The manual says the contents are unspecified, so this is allowed, but the output is not reproducible.
+- **Workaround:** rvm zero-fills. The diff test `tests/diff/arrays-basic.scm` avoids printing such an array.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

@@ -26,6 +26,7 @@ pub fn load_program_into(
     opts: Options,
     mut cache: Option<&mut code::cache::Writer>,
 ) -> Result<Value, String> {
+    crate::ir::sexp::Sexp::new_literal_unit();
     if cache.is_some() {
         code::cache::start_recording();
     }

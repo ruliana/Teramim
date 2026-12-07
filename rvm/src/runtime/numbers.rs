@@ -1037,6 +1037,14 @@ fn logbit(i: usize, x: &IBig) -> bool {
     if x.is_negative() { !(!x.clone()).unsigned_abs().bit(i) } else { x.unsigned_abs().bit(i) }
 }
 
+pub fn is_exact_integer(v: Value) -> bool {
+    matches!(num(v, "", 1), Ok(Num::I(_) | Num::B(_)))
+}
+
+pub fn from_u64(x: u64) -> Value {
+    val(norm_int(IBig::from(x)))
+}
+
 fn integer_expt(n: Value, k: Value) -> R<Value> {
     let who = "integer-expt";
     let kn = num(k, who, 2)?;
@@ -1645,11 +1653,11 @@ pub fn register(b: &mut Builder) {
     } else {
         fold_arith(a, 1, Op::Div)
     });
-    prim!(b, "<", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_lt(), "<"));
-    prim!(b, ">", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_gt(), ">"));
-    prim!(b, "<=", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_le(), "<="));
-    prim!(b, ">=", 1, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_ge(), ">="));
-    prim!(b, "=", 1, VARIADIC, PURE, |_c, a| num_eq_chain(a));
+    prim!(b, "<", 0, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_lt(), "<"));
+    prim!(b, ">", 0, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_gt(), ">"));
+    prim!(b, "<=", 0, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_le(), "<="));
+    prim!(b, ">=", 0, VARIADIC, PURE, |_c, a| compare_chain(a, |o| o.is_ge(), ">="));
+    prim!(b, "=", 0, VARIADIC, PURE, |_c, a| num_eq_chain(a));
     prim!(b, "quotient", 2, 2, PURE, |_c, a| int_div(IntDiv::Quo, a[0], a[1]));
     prim!(b, "remainder", 2, 2, PURE, |_c, a| int_div(IntDiv::Rem, a[0], a[1]));
     prim!(b, "modulo", 2, 2, PURE, |_c, a| int_div(IntDiv::Mod, a[0], a[1]));

@@ -956,7 +956,8 @@ pub fn equal(a: Value, b: Value) -> bool {
     }
     let (ta, tb) = (type_of(a), type_of(b));
     if ta != tb {
-        return false;
+        // Vectors can be equal to one-dimensional arrays (eq.c).
+        return crate::runtime::arrays::mixed_equal(a, b);
     }
     match ta {
         T_PAIR => equal(get(a, 0), get(b, 0)) && equal(get(a, 1), get(b, 1)),

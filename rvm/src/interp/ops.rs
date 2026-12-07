@@ -440,8 +440,8 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
     let i = imm as usize;
     match op {
         OISet::VectorSetImm => {
-            if !o::is_vector(x) || i >= o::len_of(x) {
-                return Err(Error::wrong_type("vector-set!", 1, "vector", x));
+            if !o::is_mut(x, o::T_VECTOR) || i >= o::len_of(x) {
+                return Err(Error::wrong_type("vector-set!", 1, "mutable vector", x));
             }
             o::set(x, i, y)
         }
