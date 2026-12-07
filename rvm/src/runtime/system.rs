@@ -265,8 +265,10 @@ pub fn register(b: &mut Builder) {
     });
     let _ = TABLES.set(Tables {
         symprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
-        srcprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
-        procprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
+        // Weak keys, as in Guile (scm_source_whash, procedure overrides):
+        // the reader records positions for every pair it reads.
+        srcprops: o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 64)),
+        procprops: o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 64)),
         args: o::root(NIL),
         lock: Mutex::new(()),
     });

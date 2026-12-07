@@ -44,6 +44,13 @@ impl Jit {
         fb.set("use_colocated_libcalls", "false").unwrap();
         fb.set("is_pic", "false").unwrap();
         fb.set("preserve_frame_pointers", "true").unwrap();
+        // The IR verifier costs ~4% of run time on large programs; on only
+        // when asked (RVM_JIT_VERIFY=1) or in debug builds.
+        let verify = cfg!(debug_assertions) || std::env::var_os("RVM_JIT_VERIFY").is_some();
+        fb.set("enable_verifier", if verify { "true" } else { "false" }).unwrap();
+        if let Ok(ra) = std::env::var("RVM_JIT_REGALLOC") {
+            fb.set("regalloc_algorithm", &ra).unwrap();
+        }
         let isa = cranelift_native::builder()
             .expect("host ISA not supported by Cranelift")
             .finish(settings::Flags::new(fb))
