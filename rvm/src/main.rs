@@ -127,7 +127,10 @@ fn main() {
     let code = h.join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
         eprintln!("[gc] {}", heap::gc_stats());
+        eprintln!("[jit] {}", jit::stats());
     }
+    #[cfg(feature = "alloc-stats")]
+    eprintln!("alloc-stats {}", heap::stats::report());
     exit(code);
 }
 

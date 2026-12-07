@@ -66,6 +66,7 @@ pub fn init() {
     // Our own heap sizing (LiveRatioTrigger) unless MMTK_GC_TRIGGER says
     // otherwise.
     b.set_option("gc_trigger", "Delegated");
+    b.set_option("count_live_bytes_in_gc", "true");
     b.options.read_env_var_settings();
     let plan = format!("{:?}", *b.options.plan);
     GENERATIONAL.store(plan.starts_with("Gen") || plan.contains("Sticky"), Relaxed);
@@ -272,27 +273,62 @@ pub struct Coll;
 /// with a large live set ran full collections back to back (paraffins:
 /// 125 full GCs, 47 s of pauses, against Guile's 0.9 s total).
 pub struct LiveRatioTrigger {
-    min: usize,
     max: usize,
-    cur: std::sync::atomic::AtomicUsize,
-    pending: std::sync::atomic::AtomicUsize,
-    factor: f64,
+}
+
+const PAGE: usize = 4096;
+const MIN_HEAP: usize = (32 << 20) / PAGE;
+static HEAP_PAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(MIN_HEAP);
+static PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
+
+fn max_boost() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| std::env::var("RVM_HEAP_BOOST").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0f64).max(1.0))
+}
+
+fn heap_factor() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("RVM_HEAP_FACTOR").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0f64).max(1.1)
+    })
 }
 
 impl LiveRatioTrigger {
     fn new() -> Self {
-        let page = 4096;
-        let min = 32usize << 20;
-        let max = 8usize << 30;
-        let factor = std::env::var("RVM_HEAP_FACTOR").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0f64).max(1.1);
-        LiveRatioTrigger {
-            min: min / page,
-            max: max / page,
-            cur: std::sync::atomic::AtomicUsize::new(min / page),
-            pending: std::sync::atomic::AtomicUsize::new(0),
-            factor,
-        }
+        LiveRatioTrigger { max: (8usize << 30) / PAGE }
     }
+}
+
+/// Heap sizing after a collection, with live bytes counted by the trace
+/// (`count_live_bytes_in_gc`). Next limit = pages in use now (Immix keeps
+/// fragmented blocks) + live x (factor - 1) x boost. A nursery collection
+/// leaves the limit alone: when promotion fills it, the next collection
+/// is a full one, which resizes. Boost: when the last pause took more
+/// than a fifth of the mutator time since the previous collection, the
+/// headroom grows in proportion (up to RVM_HEAP_BOOST, default 2x), so a large live heap is
+/// traced less often (a cheap form of MemBalancer's rule). The headroom
+/// is at least the minimum heap (32 MiB), so a small live set in
+/// fragmented blocks does not collect every few blocks.
+fn resize_heap(pause_start: u64, now: u64) {
+    let m = mmtk();
+    let plan = m.get_plan();
+    let reserved = plan.get_reserved_pages();
+    let pending = PENDING.swap(0, SeqCst);
+    let mutator = pause_start.saturating_sub(LAST_GC_END.swap(now, Relaxed)).max(1);
+    if !LAST_FULL.load(Relaxed) {
+        let cur = HEAP_PAGES.load(Relaxed);
+        HEAP_PAGES.store(cur.max(reserved + pending), Relaxed);
+        return;
+    }
+    let live_bytes: usize = mm::live_bytes_in_last_gc(m).values().map(|s| s.live_bytes).sum();
+    let live = live_bytes / PAGE;
+    let ratio = now.saturating_sub(pause_start) as f64 / mutator as f64;
+    let boost = (ratio / 0.2).clamp(1.0, max_boost());
+    let want = reserved + ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP) + pending;
+    let max = (8usize << 30) / PAGE;
+    HEAP_PAGES.store(want.clamp(MIN_HEAP, max).max((reserved + pending).min(max)), Relaxed);
 }
 
 impl mmtk::util::heap::GCTriggerPolicy<Rvm> for LiveRatioTrigger {
@@ -305,28 +341,22 @@ impl mmtk::util::heap::GCTriggerPolicy<Rvm> for LiveRatioTrigger {
         plan.collection_required(space_full, space)
     }
     fn on_pending_allocation(&self, pages: usize) {
-        self.pending.fetch_add(pages, SeqCst);
+        PENDING.fetch_add(pages, SeqCst);
     }
     fn on_gc_end(&self, mmtk: &'static MMTK<Rvm>) {
-        let plan = mmtk.get_plan();
-        let full = match plan.generational() {
+        // Live bytes are aggregated after this hook; the resize happens in
+        // `resume_mutators` (`resize_heap`). Only note the GC kind here.
+        let full = match mmtk.get_plan().generational() {
             Some(g) => !g.is_current_gc_nursery(),
             None => true,
         };
-        let live = plan.get_reserved_pages();
-        let pending = self.pending.swap(0, SeqCst);
-        let want = (live as f64 * self.factor) as usize + pending;
-        let cur = self.cur.load(Relaxed);
-        // A nursery collection leaves the limit alone: when promotion
-        // fills it, the next collection is a full one, which resizes.
-        let next = if full { want } else { cur };
-        self.cur.store(next.clamp(self.min, self.max).max((live + pending).min(self.max)), Relaxed);
+        LAST_FULL.store(full, Relaxed);
     }
     fn is_heap_full(&self, plan: &dyn mmtk::Plan<VM = Rvm>) -> bool {
-        plan.get_reserved_pages() > self.cur.load(Relaxed)
+        plan.get_reserved_pages() > HEAP_PAGES.load(Relaxed)
     }
     fn get_current_heap_size_in_pages(&self) -> usize {
-        self.cur.load(Relaxed)
+        HEAP_PAGES.load(Relaxed)
     }
     fn get_max_heap_size_in_pages(&self) -> usize {
         self.max
@@ -360,7 +390,19 @@ impl Collection<Rvm> for Coll {
     fn resume_mutators(_tls: VMWorkerThread) {
         COLLECTIONS.fetch_add(1, Relaxed);
         let now = crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64);
-        PAUSE_NS.fetch_add(now.saturating_sub(PAUSE_START.load(Relaxed)), Relaxed);
+        let pause = now.saturating_sub(PAUSE_START.load(Relaxed));
+        PAUSE_NS.fetch_add(pause, Relaxed);
+        resize_heap(PAUSE_START.load(Relaxed), now);
+        if std::env::var_os("RVM_GC_TRACE").is_some() {
+            eprintln!(
+                "[gc] #{} {} ms, {} MiB live, {} MiB in use, next limit {} MiB",
+                COLLECTIONS.load(Relaxed),
+                pause / 1_000_000,
+                mm::live_bytes_in_last_gc(mmtk()).values().map(|s| s.live_bytes).sum::<usize>() >> 20,
+                mmtk().get_plan().get_reserved_pages() * PAGE >> 20,
+                HEAP_PAGES.load(Relaxed) * PAGE >> 20
+            );
+        }
         if mmtk().get_plan().last_collection_was_exhaustive() {
             FULL_GCS.fetch_add(1, Relaxed);
         }
