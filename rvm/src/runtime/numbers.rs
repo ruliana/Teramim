@@ -624,6 +624,19 @@ pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
 }
 
 pub fn int_div(op: IntDiv, a: Value, b: Value) -> R<Value> {
+    if a.is_fix() && b.is_fix() && b.fix_val() != 0 {
+        // Fixnums: no overflow except MIN / -1, which fits in i128.
+        let (x, y) = (a.fix_val() as i128, b.fix_val() as i128);
+        let r = match op {
+            IntDiv::Quo => x / y,
+            IntDiv::Rem => x % y,
+            IntDiv::Mod => {
+                let m = x % y;
+                if m != 0 && (m < 0) != (y < 0) { m + y } else { m }
+            }
+        };
+        return Ok(val(norm_i128(r)));
+    }
     let (who, mode) = match op {
         IntDiv::Quo => ("quotient", Round::Truncate),
         IntDiv::Rem => ("remainder", Round::Truncate),

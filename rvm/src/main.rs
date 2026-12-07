@@ -73,7 +73,7 @@ pub fn init_runtime() {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 fn main() {
     START.get_or_init(std::time::Instant::now);
@@ -125,6 +125,9 @@ fn main() {
         .spawn(move || vm_main(mode, text, argv))
         .unwrap();
     let code = h.join().unwrap_or(70);
+    if std::env::var_os("RVM_GC_STATS").is_some() {
+        eprintln!("[gc] {}", heap::gc_stats());
+    }
     exit(code);
 }
 

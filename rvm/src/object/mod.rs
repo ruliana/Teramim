@@ -635,9 +635,8 @@ pub fn vector(items: &[Value]) -> Value {
 }
 pub fn make_vector(n: usize, fill: Value) -> Value {
     let v = new_obj(T_VECTOR, 0, n);
-    for i in 0..n {
-        init(v, i, fill);
-    }
+    // Fresh and unpublished: a plain (vectorizable) fill.
+    unsafe { std::slice::from_raw_parts_mut((v.0 as *mut u64).add(1), n).fill(fill.0) };
     v
 }
 #[inline(always)]
@@ -667,6 +666,23 @@ pub fn make_string(n: usize, fill: char) -> Value {
 pub fn string(s: &str) -> Value {
     let cs: Vec<char> = s.chars().collect();
     string_from_chars(&cs)
+}
+/// A new string made of the pieces `(string, start, end)`, copied as
+/// blocks (string-append, substring, string-copy). Indices are trusted.
+pub fn string_concat(parts: &[(Value, usize, usize)]) -> Value {
+    let n: usize = parts.iter().map(|p| p.2 - p.1).sum();
+    let v = new_obj(T_STRING, 0, 1 + n.div_ceil(2));
+    set_raw(v, 0, n as u64);
+    let dst = string_ptr(v);
+    let mut at = 0;
+    for &(s, a, b) in parts {
+        unsafe { std::ptr::copy_nonoverlapping(string_ptr(s).add(a), dst.add(at), b - a) };
+        at += b - a;
+    }
+    if n % 2 == 1 {
+        unsafe { dst.add(n).write(0) };
+    }
+    v
 }
 pub fn string_from_chars(cs: &[char]) -> Value {
     let v = make_string(cs.len(), '\0');
