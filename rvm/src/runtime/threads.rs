@@ -98,6 +98,7 @@ fn thread_main(s: Start) {
     o::set_raw(me, 0, TRUE.0);
     ALL.lock().unwrap().retain(|&x| x != me.0);
     t.func = u32::MAX;
+    super::tasks::thread_exit(&mut t);
     t.dynstack.clear();
     t.fluids.clear();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
@@ -109,7 +110,7 @@ fn thread_main(s: Start) {
 
 const CHILD_STACK: usize = 256 << 20;
 
-fn spawn(thunk: Value) -> R<Value> {
+pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
     let me = make_thread_object();
     let root = o::root(thunk);

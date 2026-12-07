@@ -77,6 +77,20 @@ pub fn make_buckets(n: usize) -> Value {
     alloc_object(*T_WEAK_BUCKETS.get().unwrap(), n, NIL)
 }
 
+/// For publishing (heap tree): visit every payload word of a weak object
+/// (entries, buckets, guardians hold values the collector does not scan).
+/// False if `v` is not one.
+pub fn scan_weak(v: Value, f: &mut dyn FnMut(*mut u64)) -> bool {
+    let t = type_of(v);
+    if t != entry_type() && t != *T_WEAK_BUCKETS.get().unwrap() && t != guardian_type() {
+        return false;
+    }
+    for i in 0..len_of(v) {
+        f(unsafe { ptr(v).add(1 + i) });
+    }
+    true
+}
+
 pub fn register(v: Value) {
     REGISTRY.lock().unwrap().push(v.0);
 }
@@ -85,6 +99,9 @@ pub fn register(v: Value) {
 // every registered table.
 #[inline]
 pub fn put(v: Value, i: usize, x: Value) {
+    // The heap tree still has to see a store that publishes `x`.
+    #[cfg(feature = "heap-tree")]
+    heap::write_barrier(v, i, x);
     init(v, i, x);
 }
 
@@ -266,9 +283,13 @@ fn clear_guardian(tr: &mut dyn WeakTracer, g: Value) {
 pub fn process(tr: &mut dyn WeakTracer) -> bool {
     let mut reg = REGISTRY.lock().unwrap();
     let mut live = Vec::with_capacity(reg.len());
+    // Registrants another task owns (a local collection): kept, untouched.
+    let mut others = Vec::new();
     for &a in reg.iter() {
         let v = Value(a);
-        if tr.is_live(v) {
+        if !tr.owns(v) {
+            others.push(a);
+        } else if tr.is_live(v) {
             live.push(tr.trace(v));
         }
     }
@@ -304,13 +325,13 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
             clear_guardian(tr, g);
         }
     }
-    *reg = live.iter().map(|v| v.0).collect();
+    *reg = live.iter().map(|v| v.0).chain(others).collect();
     // Step 5: finalizers of dead objects (Rust memory only).
     let mut fins = FINALIZERS.lock().unwrap();
     let mut dead = Vec::new();
     fins.retain_mut(|(o, data, free)| {
         let v = Value(*o);
-        if tr.is_live(v) {
+        if !tr.owns(v) || tr.is_live(v) {
             *o = tr.trace(v).0;
             true
         } else {

@@ -91,6 +91,16 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
             f(w as *mut u64);
         }
     }
+    for w in t.latent.iter_mut() {
+        f(w as *mut u64);
+    }
+    for s in t.tasks.iter_mut() {
+        for w in s.fluids.iter_mut() {
+            if *w != 0 {
+                f(w as *mut u64);
+            }
+        }
+    }
 }
 
 /// Process-wide roots: top-level variables. Code constants are immortal.

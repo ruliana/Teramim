@@ -148,6 +148,105 @@ proptest! {
     }
 }
 
+/// Environment of one run of a parallel program: worker count, heartbeat
+/// interval (0: promote at every poll), scheduler seed, collector stress.
+fn par_env(workers: usize, beat0: bool, seed: u64, local: u64, global: bool) -> Vec<(&'static str, String)> {
+    let mut env = vec![("RVM_WORKERS", workers.to_string())];
+    if beat0 {
+        env.push(("RVM_HEARTBEAT_US", "0".into()));
+    }
+    if seed > 0 {
+        env.push(("RVM_SCHED_SEED", seed.to_string()));
+    }
+    if local > 0 {
+        env.push(("RVM_LOCAL_GC_STRESS", local.to_string()));
+    }
+    if global {
+        env.push(("RVM_GC_STRESS", "97".into()));
+    }
+    env
+}
+
+fn rvm_with(src: &str, env: &[(&'static str, String)]) -> Outcome {
+    let e: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let secs = std::env::var("RVM_PROP_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    rvm_timeout(src, &e, secs)
+}
+
+/// The flat model for a parallel program: stock Guile's output, or, when
+/// Guile's futures deadlock on it (docs/guile-bugs.md), rvm's sequential
+/// form.
+fn flat_model(src: &str) -> (Outcome, &'static str) {
+    let g = guile_timeout(src, 20);
+    if g.status == 0 {
+        return (g, "guile");
+    }
+    (rvm_with(src, &par_env(0, false, 0, 0, false)), "rvm sequential")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), max_shrink_iters: 60, .. ProptestConfig::default() })]
+
+    /// P11: a generated parallel program prints the same as its
+    /// sequential form (no workers: every fork runs at its join), for any
+    /// worker count, under the seeded scheduler and with promotion at
+    /// every poll.
+    #[test]
+    fn p11_parallel_matches_sequential(
+        bytes in prop::collection::vec(any::<u8>(), 0..300),
+        workers in 1usize..5,
+        beat0 in any::<bool>(),
+        seed in 0u64..1_000_000,
+    ) {
+        let mut c = Choices::new(&bytes);
+        let src = par_program(&mut c, true);
+        let a = rvm_with(&src, &par_env(0, false, 0, 0, false));
+        prop_assert!(a.status == 0, "sequential form failed:\n{}\n{}", src, a.stderr);
+        let b = rvm_with(&src, &par_env(workers, beat0, seed, 0, false));
+        if let Err(e) = same(&src, &a, "sequential", &b, "parallel") { prop_assert!(false, "{}\nstderr: {}", e, b.stderr); }
+    }
+
+    /// P12: random fork, join, allocate, mutate, publish and collect
+    /// sequences leave the heap tree equal to a flat model heap (stock
+    /// Guile's), with local and global collections forced.
+    #[test]
+    fn p12_heap_tree_matches_flat_model(
+        bytes in prop::collection::vec(any::<u8>(), 0..300),
+        local in 1u64..40,
+        global in any::<bool>(),
+    ) {
+        let mut c = Choices::new(&bytes);
+        let src = par_program(&mut c, false);
+        let (g, gn) = flat_model(&src);
+        let r = rvm_with(&src, &par_env(3, true, 0, local, global));
+        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+    }
+
+    /// P14: `eq?` and `eq?`-keyed tables give the same answers with
+    /// publishing forced on every store (`RVM_PIN_ALL`).
+    #[test]
+    fn p14_eq_with_forced_publish(bytes in prop::collection::vec(any::<u8>(), 0..300), seed in 1u64..1_000_000) {
+        let mut c = Choices::new(&bytes);
+        let src = par_program(&mut c, false);
+        let (g, gn) = flat_model(&src);
+        let mut env = par_env(3, false, seed, 0, false);
+        env.push(("RVM_PIN_ALL", "1".into()));
+        let r = rvm_with(&src, &env);
+        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+    }
+
+    /// P15: same output with local-collection stress on (a task collects
+    /// its heap at every poll).
+    #[test]
+    fn p15_local_collection_stress(bytes in prop::collection::vec(any::<u8>(), 0..300), workers in 1usize..4) {
+        let mut c = Choices::new(&bytes);
+        let src = par_program(&mut c, true);
+        let a = rvm_with(&src, &par_env(workers, false, 0, 0, false));
+        let b = rvm_with(&src, &par_env(workers, true, 0, 1, false));
+        if let Err(e) = same(&src, &a, "no stress", &b, "stress") { prop_assert!(false, "{}\nstderr: {}", e, b.stderr); }
+    }
+}
+
 #[cfg(feature = "check")]
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), max_shrink_iters: 100, .. ProptestConfig::default() })]
@@ -159,8 +258,8 @@ proptest! {
     fn p13_pure_functions_have_no_effects(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
         let mut c = Choices::new(&bytes);
         let src = purity_program(&mut c);
-        let g = guile(&src);
+        let (g, gn) = flat_model(&src);
         let r = rvm(&src, &[("RVM_P13", "1"), ("RVM_JIT", "0")]);
-        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
     }
 }

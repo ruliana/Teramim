@@ -144,6 +144,18 @@ pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> 
     };
     if std::env::var_os("RVM_TRACE_ERRORS").is_some() {
         eprintln!("[raise] {} (in {:?}, pc {})", e.message(), code::get(func).name, pc & 0xffffffff);
+        if std::env::var("RVM_TRACE_ERRORS").as_deref() == Ok("2") && e.message().contains("overflow") {
+            let mut f = fp;
+            let mut names = vec![];
+            for _ in 0..80 {
+                let d = t.word(f - 2) as usize;
+                let r = t.word(f - 1);
+                if d == 0 || d > f { break; }
+                names.push(format!("{:?}", code::get(ra_func(r)).name));
+                f -= d;
+            }
+            eprintln!("[frames] {}", names.join(" < "));
+        }
     }
     let proc_ = match globals().lookup(name) {
         Some(r) if o::is_procedure(r) => r,

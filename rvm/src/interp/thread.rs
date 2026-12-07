@@ -82,6 +82,36 @@ pub struct Thread {
     pub native_nargs: usize,
     /// Random scheduler state (`RVM_SCHED_SEED`).
     pub rng: u64,
+    /// Tasks (section 10.5; `runtime::tasks`). Latent forks made by this
+    /// thread, oldest first (future objects; roots).
+    pub latent: Vec<u64>,
+    /// `latent[latent_base..]` are the forks of the task now running
+    /// (below: those of tasks suspended under a stolen fork);
+    /// `latent[latent_head..]` are the ones not promoted yet.
+    pub latent_base: usize,
+    pub latent_head: usize,
+    /// `latent.len() - latent_head`, for the heartbeat thread.
+    pub latent_n: AtomicU32,
+    /// Size of the unpromoted part after its last clean-up.
+    pub latent_floor: usize,
+    /// A heartbeat arrived: promote a fork at the next poll.
+    pub beat: AtomicU32,
+    /// This thread's queue of promoted forks (a `tasks::Queue`), or 0.
+    pub queue: usize,
+    /// Tasks suspended under the stolen fork this thread is running.
+    pub tasks: Vec<TaskSave>,
+    pub steal_rng: u64,
+    /// Every poll takes the slow path (heartbeat interval 0).
+    pub sticky_poll: bool,
+}
+
+/// What a thread keeps of the task it suspended to run a stolen fork: its
+/// heap (opaque, from `heap::task_begin`) and its dynamic state (roots).
+pub struct TaskSave {
+    pub heap: [usize; 2],
+    pub fluids: Vec<u64>,
+    pub latent_base: usize,
+    pub latent_head: usize,
 }
 
 /// `Thread::func` while a blocking primitive runs: the top frame is the
@@ -221,10 +251,21 @@ impl Thread {
             can_native: false,
             native_nargs: 0,
             rng: 0,
+            latent: Vec::new(),
+            latent_base: 0,
+            latent_head: 0,
+            latent_n: AtomicU32::new(0),
+            latent_floor: 0,
+            beat: AtomicU32::new(0),
+            queue: 0,
+            tasks: Vec::new(),
+            steal_rng: 0x9E37_79B9_7F4A_7C15,
+            sticky_poll: false,
         });
+        t.steal_rng ^= &*t as *const Thread as u64;
         t.limit = words - STACK_MARGIN.min(words / 4);
         t.limit_ptr = t.stack as usize + t.limit * 8;
-        if super::safepoint::stress().is_some() {
+        if super::safepoint::stress().is_some() || super::safepoint::local_stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(seed) = super::safepoint::sched_seed() {

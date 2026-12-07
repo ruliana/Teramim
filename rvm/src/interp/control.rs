@@ -186,6 +186,9 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
 /// Pop the top dynamic-stack entry, restoring a fluid's value. Returns the
 /// entry.
 pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
+    if t.latent.len() > t.latent_head && t.dynstack.last().is_some_and(|e| e.kind == DS_FLUID) {
+        crate::runtime::tasks::closing(t);
+    }
     let e = t.dynstack.pop()?;
     if e.kind == DS_FLUID {
         o::fluid_set_raw(e.a, e.b);
@@ -476,6 +479,12 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
                         break;
                     }
                 }
+            }
+            // Fewer bindings than `depth`: the default value, as Guile.
+            // (A stolen task starts from a snapshot whose values are not
+            // the defaults; the handler chain must still end.)
+            if n < depth {
+                v = o::get(fl, 0);
             }
         }
         if v == o::UNDEFINED {

@@ -13,8 +13,17 @@ for f in "$@"; do
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
   # and the compiler disagree in places (docs/guile-bugs.md).
   # (guild is in guile-3.0-dev; compile through guile itself.)
-  guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
-  guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
+  if [ -f "$f.expected" ]; then
+    # rvm-only behavior: the expected output is recorded.
+    cp "$f.expected" "$tmp/expected"; e1=0
+  else
+    guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
+    # Guile's futures can deadlock (docs/guile-bugs.md): limit and retry.
+    for try in 1 2 3 4 5; do
+      timeout 120 guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
+      [ $e1 -ne 124 ] && break
+    done
+  fi
   timeout 60 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
   timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ] \

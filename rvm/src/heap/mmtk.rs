@@ -175,7 +175,6 @@ pub fn write_barrier(obj: Value, i: usize, x: Value) {
 
 #[inline(never)]
 fn barrier_slow(obj: Value, i: usize, x: Value) {
-    super::publish(obj, x);
     let src = match ObjectReference::from_raw_address(unsafe { Address::from_usize(obj.0 as usize) }) {
         Some(o) if mm::is_in_mmtk_spaces(o) => o,
         // Immortal objects (top-level variables) are roots.
@@ -572,6 +571,7 @@ impl Scanning<Rvm> for Sc {
     fn scan_vm_specific_roots(_tls: VMWorkerThread, mut factory: impl RootsWorkFactory<RvmSlot>) {
         let mut slots = Vec::new();
         (super::hooks().scan_globals)(&mut |p| slots.push(RvmSlot(Address::from_mut_ptr(p))));
+        (super::hooks().scan_tasks)(&mut |p| slots.push(RvmSlot(Address::from_mut_ptr(p))));
         factory.create_process_roots_work(slots);
     }
 

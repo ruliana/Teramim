@@ -24,6 +24,7 @@ pub mod regex;
 pub mod strings;
 pub mod structs;
 pub mod symbols;
+pub mod tasks;
 pub mod system;
 pub mod threads;
 pub mod vectors;
