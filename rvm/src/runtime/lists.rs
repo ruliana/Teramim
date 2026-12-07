@@ -145,4 +145,141 @@ pub fn register(b: &mut Builder) {
     prim!(b, "list?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::list_to_vec(a[0]).is_some())));
     prim!(b, "boolean?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == TRUE || a[0] == FALSE)));
     prim!(b, "procedure?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_procedure(a[0]))));
+
+    // --- deletion (list.c) ---
+    fn del(x: Value, l: Value, eq: fn(Value, Value) -> bool, once: bool) -> Value {
+        let mut keep = Vec::new();
+        let mut l = l;
+        let mut done = false;
+        while is_pair(l) {
+            let e = get(l, 0);
+            if !done && eq(x, e) {
+                done = once;
+            } else {
+                keep.push(e);
+            }
+            l = get(l, 1);
+        }
+        list(&keep)
+    }
+    fn eq_(a: Value, b: Value) -> bool {
+        a == b
+    }
+    prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, false)));
+    prim!(b, "delete!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, false)));
+    prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, false)));
+    prim!(b, "delq!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, false)));
+    prim!(b, "delv", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, false)));
+    prim!(b, "delv!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, false)));
+    prim!(b, "delq1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, true)));
+    prim!(b, "delv1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, true)));
+    prim!(b, "delete1!", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, true)));
+    prim!(b, "make-list", 1, 2, ALLOCATES, |_c, a| {
+        let n = int_arg(a[0], "make-list", 1)?;
+        let fill = a.get(1).copied().unwrap_or(o::UNSPECIFIED);
+        Ok(list(&vec![fill; n.max(0) as usize]))
+    });
+    // --- association lists (alist.c) ---
+    fn assf(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> Option<Value> {
+        let mut l = l;
+        while is_pair(l) {
+            let e = get(l, 0);
+            if is_pair(e) && eq(x, get(e, 0)) {
+                return Some(e);
+            }
+            l = get(l, 1);
+        }
+        None
+    }
+    fn aset(l: Value, k: Value, v: Value, eq: fn(Value, Value) -> bool) -> Value {
+        match assf(k, l, eq) {
+            Some(h) => {
+                o::set(h, 1, v);
+                l
+            }
+            None => cons(cons(k, v), l),
+        }
+    }
+    fn arem(l: Value, k: Value, eq: fn(Value, Value) -> bool) -> Value {
+        match assf(k, l, eq) {
+            Some(h) => del(h, l, eq_, true),
+            None => l,
+        }
+    }
+    prim!(b, "acons", 3, 3, ALLOCATES, |_c, a| Ok(cons(cons(a[0], a[1]), a[2])));
+    prim!(b, "assq-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eq_).map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assv-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eqv).map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assoc-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], equal).map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assq-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], eq_)));
+    prim!(b, "assv-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], eqv)));
+    prim!(b, "assoc-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], equal)));
+    prim!(b, "assq-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], eq_)));
+    prim!(b, "assv-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], eqv)));
+    prim!(b, "assoc-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], equal)));
+    // --- the remaining c[ad]{3,4}r ---
+    prim!(b, "caaar", 1, 1, PURE, |_c, a| cxr(a[0], "aaa", "caaar"));
+    prim!(b, "caadr", 1, 1, PURE, |_c, a| cxr(a[0], "aad", "caadr"));
+    prim!(b, "cadar", 1, 1, PURE, |_c, a| cxr(a[0], "ada", "cadar"));
+    prim!(b, "cdaar", 1, 1, PURE, |_c, a| cxr(a[0], "daa", "cdaar"));
+    prim!(b, "cdadr", 1, 1, PURE, |_c, a| cxr(a[0], "dad", "cdadr"));
+    prim!(b, "cddar", 1, 1, PURE, |_c, a| cxr(a[0], "dda", "cddar"));
+    prim!(b, "caaaar", 1, 1, PURE, |_c, a| cxr(a[0], "aaaa", "caaaar"));
+    prim!(b, "caaadr", 1, 1, PURE, |_c, a| cxr(a[0], "aaad", "caaadr"));
+    prim!(b, "caadar", 1, 1, PURE, |_c, a| cxr(a[0], "aada", "caadar"));
+    prim!(b, "caaddr", 1, 1, PURE, |_c, a| cxr(a[0], "aadd", "caaddr"));
+    prim!(b, "cadaar", 1, 1, PURE, |_c, a| cxr(a[0], "adaa", "cadaar"));
+    prim!(b, "cadadr", 1, 1, PURE, |_c, a| cxr(a[0], "adad", "cadadr"));
+    prim!(b, "caddar", 1, 1, PURE, |_c, a| cxr(a[0], "adda", "caddar"));
+    prim!(b, "cdaaar", 1, 1, PURE, |_c, a| cxr(a[0], "daaa", "cdaaar"));
+    prim!(b, "cdaadr", 1, 1, PURE, |_c, a| cxr(a[0], "daad", "cdaadr"));
+    prim!(b, "cdadar", 1, 1, PURE, |_c, a| cxr(a[0], "dada", "cdadar"));
+    prim!(b, "cdaddr", 1, 1, PURE, |_c, a| cxr(a[0], "dadd", "cdaddr"));
+    prim!(b, "cddaar", 1, 1, PURE, |_c, a| cxr(a[0], "ddaa", "cddaar"));
+    prim!(b, "cddadr", 1, 1, PURE, |_c, a| cxr(a[0], "ddad", "cddadr"));
+    prim!(b, "cdddar", 1, 1, PURE, |_c, a| cxr(a[0], "ddda", "cdddar"));
+    prim!(b, "cddddr", 1, 1, PURE, |_c, a| cxr(a[0], "dddd", "cddddr"));
+    prim!(b, "list-head", 2, 2, ALLOCATES, |_c, a| {
+        let n = int_arg(a[1], "list-head", 2)?;
+        let mut out = Vec::new();
+        let mut l = a[0];
+        for _ in 0..n.max(0) {
+            let (h, t) = pair_parts(l, "list-head")?;
+            out.push(h);
+            l = t;
+        }
+        Ok(list(&out))
+    });
+    fn nth_pair(l: Value, k: Value, who: &str) -> R<Value> {
+        let n = int_arg(k, who, 2)?;
+        let mut l = l;
+        for _ in 0..n.max(0) {
+            l = pair_parts(l, who)?.1;
+        }
+        Ok(l)
+    }
+    prim!(b, "list-set!", 3, 3, 0, |_c, a| {
+        let p = nth_pair(a[0], a[1], "list-set!")?;
+        if !is_pair(p) {
+            return Err(Error::out_of_range("list-set!", 2, a[1]));
+        }
+        o::set(p, 0, a[2]);
+        Ok(o::UNSPECIFIED)
+    });
+    prim!(b, "list-cdr-ref", 2, 2, PURE, |_c, a| nth_pair(a[0], a[1], "list-cdr-ref"));
+    prim!(b, "list-cdr-set!", 3, 3, 0, |_c, a| {
+        let n = int_arg(a[1], "list-cdr-set!", 2)?;
+        if n < 1 {
+            return Err(Error::out_of_range("list-cdr-set!", 2, a[1]));
+        }
+        let p = nth_pair(a[0], Value::fix(n - 1), "list-cdr-set!")?;
+        if !is_pair(p) {
+            return Err(Error::out_of_range("list-cdr-set!", 2, a[1]));
+        }
+        o::set(p, 1, a[2]);
+        Ok(o::UNSPECIFIED)
+    });
+    prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_).unwrap_or(FALSE)));
+    prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv).unwrap_or(FALSE)));
+    prim!(b, "sloppy-assoc", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], equal).unwrap_or(FALSE)));
+    prim!(b, "nil?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == o::ELISP_NIL)));
 }

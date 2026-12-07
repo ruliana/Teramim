@@ -36,6 +36,15 @@ Status values:
   300 generated P7 cases with the `floor` form put back in also all passed. The original failing program was not saved, so this may have been a different bug, including one in our own export.
 - **Workaround still in place:** Generator case 13 avoids `floor` (`rvm/tests/common/mod.rs`). If this shows up again, save the program here and bisect it to Guile or to `export/export.scm` before calling it a Guile bug.
 
+## G4. `error` builds a different format string in compiled and interpreted code (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(write (catch #t (lambda () (error "bad" 1)) (lambda (k . a) a)))`.
+  - Interpreted (`guile --no-auto-compile file.scm`): `(#f "~A ~S" ("bad" 1) #f)`, from boot-9's `error`.
+  - Compiled (`guild compile -O2`, then `load-compiled`): `(#f "bad ~S" (1) #f)`. The compiler folds a literal message into the format string.
+- **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
+- **Workaround:** `tests/run-diff.sh` compares rvm against compiled Guile (`guild compile -O2`), since rvm runs Guile-compiled CPS.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

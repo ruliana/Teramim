@@ -18,7 +18,11 @@ use std::sync::atomic::Ordering::Relaxed;
 /// Compile a program and return its entry thunk as a closure.
 pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
     let mut prog = prog;
+    let t0 = std::time::Instant::now();
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] passes {:?}", t0.elapsed());
+    }
     let prog = Arc::new(prog);
     let nfuns = prog
         .conts
@@ -26,7 +30,7 @@ pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
         .filter(|c| matches!(c, crate::ir::cps::Cont::Kfun { .. }))
         .count();
     let base = code::table().reserve(nfuns);
-    let mut env = CompileEnv;
+    let mut env = CompileEnv::default();
     let (funcs, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
     for f in funcs {
         code::table().install(f);
@@ -77,11 +81,24 @@ fn ra_func(ra: u64) -> u32 {
 /// at `fp`, which raised at `pc` (or `RA_PC_MASK`: frame has no live
 /// slots). Returns the new frame pointer, with the callee set up.
 pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
-    let raise = match globals().lookup("raise-exception") {
-        Some(r) if o::is_closure(r) => r,
+    // As Guile's scm_error: (throw key subr message args rest), or
+    // (raise-exception obj) for a raised object.
+    let (name, args): (&str, Vec<Value>) = match e {
+        Error::Object(v) => ("raise-exception", vec![*v]),
+        _ => {
+            let (key, rest) = e.to_key_args();
+            let mut a = vec![key];
+            a.extend(o::list_to_vec(rest).unwrap_or_default());
+            ("throw", a)
+        }
+    };
+    if std::env::var_os("RVM_TRACE_ERRORS").is_some() {
+        eprintln!("[raise] {} (in {:?}, pc {})", e.message(), code::get(func).name, pc & 0xffffffff);
+    }
+    let proc_ = match globals().lookup(name) {
+        Some(r) if o::is_procedure(r) => r,
         _ => return Err(e.clone()),
     };
-    let exn = control::make_exception(e);
     let f = code::get(func);
     let callee = fp + f.frame_len as usize + 2;
     if callee + 64 > t.stack_words {
@@ -89,8 +106,11 @@ pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> 
     }
     t.set_word(callee - 2, (callee - fp) as u64);
     t.set_word(callee - 1, ra(func, pc as u32) | RA_RAISE);
-    t.set_word(callee, raise.0);
-    t.set_word(callee + 1, exn.0);
+    t.set_word(callee, proc_.0);
+    for (i, a) in args.iter().enumerate() {
+        t.set_word(callee + 1 + i, a.0);
+    }
+    t.nargs_raise = args.len();
     Ok(callee)
 }
 
@@ -482,6 +502,24 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         let tab = &fun.tables[table as usize];
                         pc = tab[i.min(tab.len() - 1)] as usize;
                     }
+                    I::ArityKw { req, opt, rest, alt, kw } => {
+                        if nargs < req as usize {
+                            if alt == NO_ALT {
+                                let p = get!(0);
+                                err_pc = RA_PC_MASK;
+                                break 'run Error::wrong_num_args(p);
+                            }
+                            pc = alt as usize;
+                            continue;
+                        }
+                        let spec = &fun.kwargs[kw as usize];
+                        if let Err(e) =
+                            ops::bind_kwargs(st, fp, nargs, req as usize, opt as usize, rest, spec, get!(0))
+                        {
+                            err_pc = RA_PC_MASK;
+                            break 'run e;
+                        }
+                    }
                     I::Arity { req, opt, rest, alt } => {
                         let (req, opt) = (req as usize, opt as usize);
                         let ok = nargs >= req && (rest || nargs <= req + opt);
@@ -764,7 +802,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
         }
         let callee = setup_raise(t, fp, func, err_pc, &e)?;
         nfp = callee;
-        nargs = 1;
+        nargs = t.nargs_raise;
         tail = false;
         pending_dispatch = true;
         let _ = (&mut pc, &mut code);

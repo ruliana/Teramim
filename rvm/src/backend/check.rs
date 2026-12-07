@@ -15,7 +15,7 @@ use crate::passes::solver::BitSet;
 type S = crate::code::bytecode::S;
 
 fn pairwise(set: &BitSet, slot: &[S], info: &FnInfo, what: &str, l: Label) -> Result<(), String> {
-    let mut owner: std::collections::HashMap<S, usize> = Default::default();
+    let mut owner: rustc_hash::FxHashMap<S, usize> = Default::default();
     for v in set.iter() {
         if let Some(&w) = owner.get(&slot[v]) {
             return Err(format!(
@@ -52,7 +52,7 @@ pub fn check_slots(prog: &Program, info: &FnInfo, slot: &[S]) -> Result<(), Stri
 
 /// Check one recorded map against the live set it was made from.
 pub fn check_map(info: &FnInfo, slot: &[S], live: &BitSet, map: &BitSet, at: u32) -> Result<(), String> {
-    let mut want = std::collections::HashSet::new();
+    let mut want = rustc_hash::FxHashSet::default();
     for v in live.iter() {
         let s = slot[v] as usize;
         if info.raw[v] {

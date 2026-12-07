@@ -47,4 +47,26 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::keyword(a[0]))
     });
+    prim!(b, "make-symbol", 1, 1, ALLOCATES, |_c, a| {
+        if !o::is_string(a[0]) {
+            return Err(Error::wrong_type("make-symbol", 1, "string", a[0]));
+        }
+        Ok(o::make_uninterned_symbol(&o::string_to_rust(a[0])))
+    });
+    prim!(b, "symbol-hash", 1, 1, PURE, |_c, a| {
+        if !o::is_symbol(a[0]) {
+            return Err(Error::wrong_type("symbol-hash", 1, "symbol", a[0]));
+        }
+        Ok(Value::fix(o::symbol_hash(a[0]) as i64))
+    });
+    prim!(b, "symbol-interned?", 1, 1, PURE, |_c, a| {
+        let name = o::symbol_name(a[0]).ok_or_else(|| Error::wrong_type("symbol-interned?", 1, "symbol", a[0]))?;
+        Ok(Value::bool(o::intern(name) == a[0]))
+    });
+    prim!(b, "string-ci->symbol", 1, 1, ALLOCATES, |_c, a| {
+        if !o::is_string(a[0]) {
+            return Err(Error::wrong_type("string-ci->symbol", 1, "string", a[0]));
+        }
+        Ok(o::intern(&o::string_to_rust(a[0]).to_lowercase()))
+    });
 }

@@ -261,17 +261,21 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
                 _ => "ash",
             };
             let i = fix(x, who)?;
-            let j = fix(y, who)?;
+            // Guile's lsh/rsh take the count unboxed (u64).
+            let j = if matches!(op, O2::Lsh | O2::Rsh) { y.0.min(1 << 20) as i64 } else { fix(y, who)? };
             let r: i128 = match op {
                 O2::Logand => (i & j) as i128,
                 O2::Logior => (i | j) as i128,
                 O2::Logxor => (i ^ j) as i128,
                 O2::Logsub => (i & !j) as i128,
                 O2::Lsh => {
-                    if j >= 64 {
+                    if i == 0 {
+                        0
+                    } else if j >= 64 {
                         return Err(Error::unsupported("integer overflow into bignums"));
+                    } else {
+                        (i as i128) << j
                     }
-                    (i as i128) << j
                 }
                 _ => (i >> j.min(63)) as i128,
             };
@@ -319,6 +323,12 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
             }
             o::get(x, 1 + imm as usize).0
+        }
+        OI::AllocStruct => {
+            if !crate::runtime::structs::is_vtable(x) {
+                return Err(Error::wrong_type("allocate-struct", 1, "vtable", x));
+            }
+            crate::runtime::structs::alloc(x, imm as usize).0
         }
     })
 }
@@ -417,4 +427,69 @@ pub fn cmp_imm(op: CmpI, x: Value, imm: i32) -> R<bool> {
         CmpI::Ge => crate::runtime::numbers::le(y, x),
         CmpI::Eq => num_eq(x, y),
     }
+}
+
+/// Bind the arguments of a clause with keyword parameters, after the
+/// arity check (`nargs >= req`). Arguments are at `st[fp+1..]`. Port of
+/// Guile's `bind_kwargs` (libguile/vm.c): optionals take positional
+/// arguments up to the first keyword; the rest list, if any, gets every
+/// argument after the positionals; keyword slots not given are UNDEFINED.
+pub fn bind_kwargs(
+    st: *mut u64,
+    fp: usize,
+    nargs: usize,
+    req: usize,
+    opt: usize,
+    rest: bool,
+    spec: &crate::code::KwSpec,
+    proc_: Value,
+) -> R<()> {
+    let arg = |i: usize| Value(unsafe { *st.add(fp + 1 + i) });
+    let mut npos = req;
+    while npos < nargs && npos < req + opt && !o::is_keyword(arg(npos)) {
+        npos += 1;
+    }
+    let extra: Vec<Value> = (npos..nargs).map(arg).collect();
+    let set = |s: S, v: Value| unsafe { *st.add(fp + s as usize) = v.0 };
+    for i in npos..req + opt {
+        set((1 + i) as S, UNDEFINED);
+    }
+    if rest {
+        set(spec.rest_slot, o::list(&extra));
+    }
+    for &(_, s) in spec.keys.iter() {
+        set(s, UNDEFINED);
+    }
+    let kwerr = |msg: &str, v: Value| {
+        Error::throw(
+            "keyword-argument-error",
+            None,
+            msg,
+            vec![v],
+            Some(vec![proc_]),
+        )
+    };
+    let mut i = 0;
+    while i < extra.len() {
+        let k = extra[i];
+        if o::is_keyword(k) {
+            match spec.keys.iter().find(|&&(kw, _)| kw == k) {
+                Some(&(_, s)) => {
+                    if i + 1 < extra.len() {
+                        set(s, extra[i + 1]);
+                    } else {
+                        return Err(kwerr("Keyword argument has no value", k));
+                    }
+                }
+                None if !spec.allow_other => return Err(kwerr("Unrecognized keyword", k)),
+                None => {}
+            }
+            i += 2;
+        } else if !rest {
+            return Err(kwerr("Invalid keyword", k));
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
 }

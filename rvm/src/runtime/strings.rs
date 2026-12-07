@@ -170,4 +170,399 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string(&parts.join(&sep)))
     });
+
+    // --- srfi-13 subset implemented in C by Guile ---
+    fn range(a: &[Value], i: usize, len: usize, who: &str) -> R<(usize, usize)> {
+        let s = match a.get(i) {
+            Some(v) => int_arg(*v, who, i + 1)? as usize,
+            None => 0,
+        };
+        let e = match a.get(i + 1) {
+            Some(v) => int_arg(*v, who, i + 2)? as usize,
+            None => len,
+        };
+        if s > e || e > len {
+            return Err(Error::out_of_range(who, i + 1, a[i]));
+        }
+        Ok((s, e))
+    }
+    prim!(b, "string-prefix?", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-prefix?", 1)?;
+        let y = chars(a[1], "string-prefix?", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-prefix?")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-prefix?")?;
+        let p = &x[s1..e1];
+        let t = &y[s2..e2];
+        Ok(Value::bool(t.starts_with(p)))
+    });
+    prim!(b, "string-suffix?", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-suffix?", 1)?;
+        let y = chars(a[1], "string-suffix?", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-suffix?")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-suffix?")?;
+        Ok(Value::bool(y[s2..e2].ends_with(&x[s1..e1])))
+    });
+    prim!(b, "string-split", 2, 2, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "string-split", 1)?;
+        let c = char_arg(a[1], "string-split", 2)?;
+        let parts: Vec<Value> = s.split(|&x| x == c).map(o::string_from_chars).collect();
+        Ok(o::list(&parts))
+    });
+    prim!(b, "reverse-list->string", 1, 1, ALLOCATES, |_c, a| {
+        let items = proper_list(a[0], "reverse-list->string", 1)?;
+        let mut cs = Vec::with_capacity(items.len());
+        for v in items.iter().rev() {
+            cs.push(char_arg(*v, "reverse-list->string", 1)?);
+        }
+        Ok(o::string_from_chars(&cs))
+    });
+    prim!(b, "string-contains", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-contains", 1)?;
+        let y = chars(a[1], "string-contains", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-contains")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-contains")?;
+        let (h, n) = (&x[s1..e1], &y[s2..e2]);
+        if n.is_empty() {
+            return Ok(Value::fix(s1 as i64));
+        }
+        Ok(match h.windows(n.len()).position(|w| w == n) {
+            Some(i) => Value::fix((s1 + i) as i64),
+            None => FALSE,
+        })
+    });
+
+    // --- more of srfi-13 (the parts that take no procedure) ---
+    fn sub(a: &[Value], i: usize, who: &str) -> R<Vec<char>> {
+        let s = chars(a[i], who, i + 1)?;
+        let (st, en) = range(a, i + 1, s.len(), who)?;
+        Ok(s[st..en].to_vec())
+    }
+    fn ord_cmp(a: &[Value], who: &str, ci: bool) -> R<(std::cmp::Ordering, usize, usize)> {
+        let x = chars(a[0], who, 1)?;
+        let y = chars(a[1], who, 2)?;
+        let (s1, e1) = range(a, 2, x.len(), who)?;
+        let (s2, e2) = range(a, 4, y.len(), who)?;
+        let fold = |c: char| if ci { c.to_lowercase().next().unwrap_or(c) } else { c };
+        let (p, q) = (&x[s1..e1], &y[s2..e2]);
+        let mut i = 0;
+        while i < p.len() && i < q.len() && fold(p[i]) == fold(q[i]) {
+            i += 1;
+        }
+        let ord = if i < p.len() && i < q.len() {
+            fold(p[i]).cmp(&fold(q[i]))
+        } else {
+            p.len().cmp(&q.len())
+        };
+        Ok((ord, s1 + i, e1))
+    }
+    macro_rules! cmp13 {
+        ($name:expr, $ci:expr, $pred:expr) => {{
+            prim!(b, $name, 2, 6, PURE, |_c, a| {
+                let (ord, mismatch, _) = ord_cmp(a, $name, $ci)?;
+                let ok: fn(std::cmp::Ordering) -> bool = $pred;
+                Ok(if ok(ord) { Value::fix(mismatch as i64) } else { FALSE })
+            });
+        }};
+    }
+    use std::cmp::Ordering as Ord_;
+    cmp13!("string=", false, |o| o == Ord_::Equal);
+    cmp13!("string<>", false, |o| o != Ord_::Equal);
+    cmp13!("string<", false, |o| o == Ord_::Less);
+    cmp13!("string>", false, |o| o == Ord_::Greater);
+    cmp13!("string<=", false, |o| o != Ord_::Greater);
+    cmp13!("string>=", false, |o| o != Ord_::Less);
+    cmp13!("string-ci=", true, |o| o == Ord_::Equal);
+    cmp13!("string-ci<>", true, |o| o != Ord_::Equal);
+    cmp13!("string-ci<", true, |o| o == Ord_::Less);
+    cmp13!("string-ci>", true, |o| o == Ord_::Greater);
+    cmp13!("string-ci<=", true, |o| o != Ord_::Greater);
+    cmp13!("string-ci>=", true, |o| o != Ord_::Less);
+    prim!(b, "string-ci<?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<?", true, |o| o == Ord_::Less));
+    prim!(b, "string-ci>?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>?", true, |o| o == Ord_::Greater));
+    prim!(b, "string-ci<=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<=?", true, |o| o != Ord_::Greater));
+    prim!(b, "string-ci>=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>=?", true, |o| o != Ord_::Less));
+    prim!(b, "string-prefix-length", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-prefix-length", 1)?;
+        let y = chars(a[1], "string-prefix-length", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-prefix-length")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-prefix-length")?;
+        Ok(Value::fix(x[s1..e1].iter().zip(&y[s2..e2]).take_while(|(p, q)| p == q).count() as i64))
+    });
+    prim!(b, "string-prefix-length-ci", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-prefix-length-ci", 1)?;
+        let y = chars(a[1], "string-prefix-length-ci", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-prefix-length-ci")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-prefix-length-ci")?;
+        let l = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+        Ok(Value::fix(x[s1..e1].iter().zip(&y[s2..e2]).take_while(|(p, q)| l(p) == l(q)).count() as i64))
+    });
+    prim!(b, "string-suffix-length", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-suffix-length", 1)?;
+        let y = chars(a[1], "string-suffix-length", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-suffix-length")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-suffix-length")?;
+        Ok(Value::fix(x[s1..e1].iter().rev().zip(y[s2..e2].iter().rev()).take_while(|(p, q)| p == q).count() as i64))
+    });
+    prim!(b, "string-suffix-length-ci", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-suffix-length-ci", 1)?;
+        let y = chars(a[1], "string-suffix-length-ci", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-suffix-length-ci")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-suffix-length-ci")?;
+        let l = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+        Ok(Value::fix(x[s1..e1].iter().rev().zip(y[s2..e2].iter().rev()).take_while(|(p, q)| l(p) == l(q)).count() as i64))
+    });
+    prim!(b, "string-prefix-ci?", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-prefix-ci?", 1)?;
+        let y = chars(a[1], "string-prefix-ci?", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-prefix-ci?")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-prefix-ci?")?;
+        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        Ok(Value::bool(l(&y[s2..e2]).starts_with(&l(&x[s1..e1]))))
+    });
+    prim!(b, "string-suffix-ci?", 2, 6, PURE, |_c, a| {
+        let x = chars(a[0], "string-suffix-ci?", 1)?;
+        let y = chars(a[1], "string-suffix-ci?", 2)?;
+        let (s1, e1) = range(a, 2, x.len(), "string-suffix-ci?")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-suffix-ci?")?;
+        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        Ok(Value::bool(l(&y[s2..e2]).ends_with(&l(&x[s1..e1]))))
+    });
+    prim!(b, "string-contains-ci", 2, 6, PURE, |_c, a| {
+        let l = |v: Vec<char>| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        let x = l(chars(a[0], "string-contains-ci", 1)?);
+        let y = l(chars(a[1], "string-contains-ci", 2)?);
+        let (s1, e1) = range(a, 2, x.len(), "string-contains-ci")?;
+        let (s2, e2) = range(a, 4, y.len(), "string-contains-ci")?;
+        let (h, n) = (&x[s1..e1], &y[s2..e2]);
+        if n.is_empty() {
+            return Ok(Value::fix(s1 as i64));
+        }
+        Ok(match h.windows(n.len()).position(|w| w == n) {
+            Some(i) => Value::fix((s1 + i) as i64),
+            None => FALSE,
+        })
+    });
+    fn count_arg(a: &[Value], who: &str, len: usize) -> R<usize> {
+        let n = int_arg(a[1], who, 2)?;
+        if n < 0 || n as usize > len {
+            return Err(Error::out_of_range(who, 2, a[1]));
+        }
+        Ok(n as usize)
+    }
+    prim!(b, "string-take", 2, 2, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "string-take", 1)?;
+        let n = count_arg(a, "string-take", s.len())?;
+        Ok(o::string_from_chars(&s[..n]))
+    });
+    prim!(b, "string-drop", 2, 2, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "string-drop", 1)?;
+        let n = count_arg(a, "string-drop", s.len())?;
+        Ok(o::string_from_chars(&s[n..]))
+    });
+    prim!(b, "string-take-right", 2, 2, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "string-take-right", 1)?;
+        let n = count_arg(a, "string-take-right", s.len())?;
+        Ok(o::string_from_chars(&s[s.len() - n..]))
+    });
+    prim!(b, "string-drop-right", 2, 2, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "string-drop-right", 1)?;
+        let n = count_arg(a, "string-drop-right", s.len())?;
+        Ok(o::string_from_chars(&s[..s.len() - n]))
+    });
+    fn pad(a: &[Value], who: &str, right: bool) -> R<Value> {
+        let s = chars(a[0], who, 1)?;
+        let n = int_arg(a[1], who, 2)?.max(0) as usize;
+        let c = match a.get(2) {
+            Some(&c) => char_arg(c, who, 3)?,
+            None => ' ',
+        };
+        let (st, en) = range(a, 3, s.len(), who)?;
+        let s = &s[st..en];
+        let out: Vec<char> = if right {
+            if s.len() >= n { s[..n].to_vec() } else { s.iter().copied().chain(std::iter::repeat(c).take(n - s.len())).collect() }
+        } else if s.len() >= n {
+            s[s.len() - n..].to_vec()
+        } else {
+            std::iter::repeat(c).take(n - s.len()).chain(s.iter().copied()).collect()
+        };
+        Ok(o::string_from_chars(&out))
+    }
+    prim!(b, "string-pad", 2, 5, ALLOCATES, |_c, a| pad(a, "string-pad", false));
+    prim!(b, "string-pad-right", 2, 5, ALLOCATES, |_c, a| pad(a, "string-pad-right", true));
+    prim!(b, "string-reverse", 1, 3, ALLOCATES, |_c, a| {
+        let mut s = chars(a[0], "string-reverse", 1)?;
+        let (st, en) = range(a, 1, s.len(), "string-reverse")?;
+        s[st..en].reverse();
+        Ok(o::string_from_chars(&s))
+    });
+    prim!(b, "string-reverse!", 1, 3, 0, |_c, a| {
+        let mut s = chars(a[0], "string-reverse!", 1)?;
+        let (st, en) = range(a, 1, s.len(), "string-reverse!")?;
+        s[st..en].reverse();
+        for (i, c) in s.iter().enumerate() {
+            o::string_set(a[0], i, *c);
+        }
+        Ok(o::UNSPECIFIED)
+    });
+    fn concat(l: Value, who: &str, rev: bool) -> R<Vec<char>> {
+        let mut items = proper_list(l, who, 1)?;
+        if rev {
+            items.reverse();
+        }
+        let mut out = Vec::new();
+        for s in items {
+            out.extend(chars(s, who, 1)?);
+        }
+        Ok(out)
+    }
+    prim!(b, "string-concatenate", 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&concat(a[0], "string-concatenate", false)?)));
+    prim!(b, "string-concatenate/shared", 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&concat(a[0], "string-concatenate/shared", false)?)));
+    fn concat_rev(a: &[Value], who: &str) -> R<Value> {
+        let mut out = concat(a[0], who, true)?;
+        if let Some(&fin) = a.get(1) {
+            let f = chars(fin, who, 2)?;
+            let end = match a.get(2) {
+                Some(&e) => int_arg(e, who, 3)? as usize,
+                None => f.len(),
+            };
+            out.extend_from_slice(&f[..end.min(f.len())]);
+        }
+        Ok(o::string_from_chars(&out))
+    }
+    prim!(b, "string-concatenate-reverse", 1, 3, ALLOCATES, |_c, a| concat_rev(a, "string-concatenate-reverse"));
+    prim!(b, "string-concatenate-reverse/shared", 1, 3, ALLOCATES, |_c, a| concat_rev(a, "string-concatenate-reverse/shared"));
+    prim!(b, "string-append/shared", 0, VARIADIC, ALLOCATES, |_c, a| {
+        let mut out = Vec::new();
+        for (i, &s) in a.iter().enumerate() {
+            out.extend(chars(s, "string-append/shared", i + 1)?);
+        }
+        Ok(o::string_from_chars(&out))
+    });
+    prim!(b, "substring/shared", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/shared")?)));
+    prim!(b, "substring/copy", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/copy")?)));
+    prim!(b, "substring/read-only", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/read-only")?)));
+    prim!(b, "string-copy!", 3, 5, 0, |_c, a| {
+        let t = str_arg(a[0], "string-copy!", 1)?;
+        let at = int_arg(a[1], "string-copy!", 2)? as usize;
+        let src = sub(a, 2, "string-copy!")?;
+        if at + src.len() > o::string_len(t) {
+            return Err(Error::out_of_range("string-copy!", 2, a[1]));
+        }
+        for (i, c) in src.iter().enumerate() {
+            o::string_set(t, at + i, *c);
+        }
+        Ok(o::UNSPECIFIED)
+    });
+    prim!(b, "substring-move!", 5, 5, 0, |_c, a| {
+        let src = chars(a[0], "substring-move!", 1)?;
+        let (s, e) = range(a, 1, src.len(), "substring-move!")?;
+        let t = str_arg(a[3], "substring-move!", 4)?;
+        let at = int_arg(a[4], "substring-move!", 5)? as usize;
+        if at + (e - s) > o::string_len(t) {
+            return Err(Error::out_of_range("substring-move!", 5, a[4]));
+        }
+        for i in 0..(e - s) {
+            o::string_set(t, at + i, src[s + i]);
+        }
+        Ok(o::UNSPECIFIED)
+    });
+    prim!(b, "string-replace", 2, 6, ALLOCATES, |_c, a| {
+        let s1 = chars(a[0], "string-replace", 1)?;
+        let s2 = chars(a[1], "string-replace", 2)?;
+        let (st1, en1) = range(a, 2, s1.len(), "string-replace")?;
+        let (st2, en2) = range(a, 4, s2.len(), "string-replace")?;
+        let mut out = s1[..st1].to_vec();
+        out.extend_from_slice(&s2[st2..en2]);
+        out.extend_from_slice(&s1[en1..]);
+        Ok(o::string_from_chars(&out))
+    });
+    fn case_map(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>, bang: bool) -> R<Value> {
+        let s = chars(a[0], who, 1)?;
+        let (st, en) = range(a, 1, s.len(), who)?;
+        let mapped = f(&s[st..en]);
+        if bang && mapped.len() == en - st {
+            for (i, c) in mapped.iter().enumerate() {
+                o::string_set(a[0], st + i, *c);
+            }
+            return Ok(o::UNSPECIFIED);
+        }
+        let mut out = s[..st].to_vec();
+        out.extend(mapped);
+        out.extend_from_slice(&s[en..]);
+        Ok(o::string_from_chars(&out))
+    }
+    fn up(s: &[char]) -> Vec<char> {
+        s.iter().flat_map(|c| c.to_uppercase()).collect()
+    }
+    fn down(s: &[char]) -> Vec<char> {
+        s.iter().flat_map(|c| c.to_lowercase()).collect()
+    }
+    fn title(s: &[char]) -> Vec<char> {
+        let mut out = Vec::with_capacity(s.len());
+        let mut in_word = false;
+        for &c in s {
+            if c.is_alphabetic() {
+                if in_word {
+                    out.extend(c.to_lowercase());
+                } else {
+                    out.extend(c.to_uppercase());
+                }
+                in_word = true;
+            } else {
+                out.push(c);
+                in_word = false;
+            }
+        }
+        out
+    }
+    prim!(b, "string-upcase!", 1, 3, 0, |_c, a| case_map(a, "string-upcase!", up, true));
+    prim!(b, "string-downcase!", 1, 3, 0, |_c, a| case_map(a, "string-downcase!", down, true));
+    prim!(b, "string-titlecase", 1, 3, ALLOCATES, |_c, a| case_map(a, "string-titlecase", title, false));
+    prim!(b, "string-titlecase!", 1, 3, 0, |_c, a| case_map(a, "string-titlecase!", title, true));
+    prim!(b, "string-capitalize", 1, 1, ALLOCATES, |_c, a| case_map(a, "string-capitalize", title, false));
+    prim!(b, "string-capitalize!", 1, 1, 0, |_c, a| case_map(a, "string-capitalize!", title, true));
+    prim!(b, "string-hash", 1, 4, PURE, |_c, a| {
+        let s = sub(a, 0, "string-hash")?;
+        let s: Vec<Value> = vec![o::string_from_chars(&s)];
+        let h = crate::object::hashtab::hash_equal(s[0]).0;
+        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash", 2)?.max(1) as u64, None => 1 << 40 };
+        Ok(Value::fix((h % bound) as i64))
+    });
+    prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| {
+        let s: Vec<char> = down(&sub(a, 0, "string-hash-ci")?);
+        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&s)).0;
+        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash-ci", 2)?.max(1) as u64, None => 1 << 40 };
+        Ok(Value::fix((h % bound) as i64))
+    });
+    prim!(b, "string-rindex", 2, 4, PURE, |_c, a| {
+        let s = chars(a[0], "string-rindex", 1)?;
+        let c = char_arg(a[1], "string-rindex", 2)?;
+        let (st, en) = range(a, 2, s.len(), "string-rindex")?;
+        Ok(match s[st..en].iter().rposition(|&x| x == c) { Some(i) => Value::fix((st + i) as i64), None => FALSE })
+    });
+    prim!(b, "string-utf8-length", 1, 1, PURE, |_c, a| Ok(Value::fix(
+        chars(a[0], "string-utf8-length", 1)?.iter().map(|c| c.len_utf8()).sum::<usize>() as i64
+    )));
+    prim!(b, "string-bytes-per-char", 1, 1, PURE, |_c, a| {
+        let s = chars(a[0], "string-bytes-per-char", 1)?;
+        Ok(Value::fix(if s.iter().all(|&c| (c as u32) < 256) { 1 } else { 4 }))
+    });
+    for n in ["string-normalize-nfc", "string-normalize-nfd", "string-normalize-nfkc", "string-normalize-nfkd"] {
+        // Identity: no normalization tables yet (recorded deviation).
+        b.add(n, 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&chars(a[0], "string-normalize", 1)?)));
+    }
+    prim!(b, "xsubstring", 2, 6, ALLOCATES, |_c, a| {
+        let s = chars(a[0], "xsubstring", 1)?;
+        let from = int_arg(a[1], "xsubstring", 2)?;
+        let to = match a.get(2) { Some(&v) => int_arg(v, "xsubstring", 3)?, None => from + s.len() as i64 };
+        let (st, en) = range(a, 3, s.len(), "xsubstring")?;
+        let src = &s[st..en];
+        if src.is_empty() {
+            return Err(Error::misc(Some("xsubstring"), "empty string", vec![]));
+        }
+        let n = src.len() as i64;
+        let out: Vec<char> = (from..to).map(|i| src[i.rem_euclid(n) as usize]).collect();
+        Ok(o::string_from_chars(&out))
+    });
+    prim!(b, "%string-dump", 1, 1, ALLOCATES, |_c, a| Ok(o::list(&[o::cons(o::intern("string"), a[0])])));
 }

@@ -17,7 +17,10 @@ pub enum Cont {
         req: usize,
         opt: usize,
         rest: bool,
-        kw: bool,
+        /// Keyword parameters: (keyword name, body variable), and whether
+        /// unknown keywords are allowed.
+        kws: Vec<(String, Var)>,
+        allow_other_keys: bool,
         kbody: Label,
         kalt: Option<Label>,
     },
@@ -171,7 +174,18 @@ fn parse_cont(p: &[Sexp]) -> R<Cont> {
                 req: items(&a[0])?.len(),
                 opt: items(&a[1])?.len(),
                 rest: !a[2].is_false(),
-                kw: !a[3].is_nil(),
+                kws: items(&a[3])?
+                    .iter()
+                    .map(|k| {
+                        let k = items(k)?;
+                        let name = match &k[0] {
+                            Sexp::Keyword(n) => n.to_string(),
+                            other => return Err(format!("expected keyword, got {:?}", other)),
+                        };
+                        Ok((name, int(&k[2])?))
+                    })
+                    .collect::<R<Vec<_>>>()?,
+                allow_other_keys: !a[4].is_false(),
                 kbody: int(&p[2])?,
                 kalt: if p.len() > 3 { Some(int(&p[3])?) } else { None },
             }

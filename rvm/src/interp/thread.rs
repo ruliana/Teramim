@@ -69,6 +69,8 @@ pub struct Thread {
     pub unwind_kind: u8,
     /// Error raised by native code or a helper (status ERROR or FATAL).
     pub err: Option<crate::runtime::Error>,
+    /// Argument count of the raise call `setup_raise` placed.
+    pub nargs_raise: usize,
 }
 
 pub const STACK_WORDS: usize = 1 << 25;
@@ -117,6 +119,7 @@ impl Thread {
             unwind_base: 0,
             unwind_kind: 0,
             err: None,
+            nargs_raise: 1,
         });
         t.limit = words - STACK_MARGIN.min(words / 4);
         if super::safepoint::stress().is_some() {

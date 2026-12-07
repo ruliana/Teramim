@@ -1,5 +1,5 @@
 ;;; export.scm -- compile a Scheme file with stock Guile to lowered CPS
-;;; for the Rust VM.  Usage: guile export/export.scm IN.scm > OUT.cps
+;;; for the Rust VM.  Usage: guile export/export.scm [--env "guile"] IN.scm > OUT.cps
 (use-modules (system base compile)
              (system base language)
              (system base optimize)
@@ -9,7 +9,10 @@
              (language cps split-rec)
              (language cps closure-conversion)
              (language cps renumber)
-             (ice-9 match))
+             (ice-9 match)
+             ((system syntax internal) #:select (syntax? syntax-expression
+                                                syntax-wrap syntax-module
+                                                syntax-sourcev)))
 
 ;;; Keep high-level primcalls.  Guile's tree-il->cps lowers these to raw
 ;;; memory ops on Guile's own heap layout; dropping the converters makes
@@ -81,55 +84,60 @@
          (exp (optimize-first-order-cps exp opts)))
     (renumber exp)))
 
+;; Constants `write' cannot print readably are encoded as lists headed
+;; by a marker symbol; the VM's loader rebuilds them (ir/sexp.rs).
+(define (encode x)
+  (cond
+   ((syntax? x)
+    (list '%%rvm:syntax%%
+          (encode (syntax-expression x)) (encode (syntax-wrap x))
+          (encode (syntax-module x)) (encode (syntax-sourcev x))))
+   ((pair? x)
+    (let ((a (encode (car x))) (d (encode (cdr x))))
+      (if (and (eq? a (car x)) (eq? d (cdr x))) x (cons a d))))
+   ((vector? x)
+    (let* ((l (vector->list x)) (e (map encode l)))
+      (if (equal? e l) x (list->vector e))))
+   (else x)))
+
 (define (emit-program cps)
   (display "(program\n")
   (intmap-fold (lambda (k v _)
-                 (write (cons k (unparse-cps v)))
+                 (write (cons k (encode (unparse-cps v))))
                  (newline))
                cps #f)
   (display ")\n"))
-
-(define (syntax-definition? form)
-  (match form
-    (((or 'define-syntax 'define-syntax-rule 'define-macro) . _) #t)
-    (_ #f)))
-
-;; All files are compiled as ONE unit, like Guile's compile-file does for a
-;; single file.  At -O3 Guile treats top-level definitions in the unit as
-;; declarative: it may inline them or drop unused ones, so compiling form
-;; by form would lose definitions that a later form uses.
-;;
-;; Macro definitions are compiled first, one at a time, for their
-;; expansion-time effect only; they are not emitted (no run-time expander).
-(define (main files level)
-  ;; Not declarative: the runtime looks prelude definitions up by name
-  ;; (raise-exception, %continuation-apply), so -O3 must not drop or
-  ;; inline them away.
-  (user-modules-declarative? #f)
-  (let ((opts (opts-for-level level))
-        (env (make-fresh-user-module))
-        (forms '()))
-    (for-each
-     (lambda (file)
-       (let ((port (open-input-file file)))
-         (let lp ()
-           (let ((form (read port)))
-             (unless (eof-object? form)
-               (if (syntax-definition? form)
-                   (compile form #:from 'scheme #:to 'cps #:env env
-                            #:optimization-level level)
-                   (set! forms (cons form forms)))
-               (lp))))))
-     files)
-    (emit-program
-     (lower (compile `(begin ,@(reverse forms) (if #f #f))
-                     #:from 'scheme #:to 'cps #:env env
-                     #:optimization-level level)
-            opts))))
 
 (define level
   (let ((v (getenv "RVM_OPT_LEVEL")))
     (if v (string->number v) 2)))
 
+;; FILE is compiled the way `compile-file' compiles it: forms are read and
+;; expanded one at a time, so `define-module', `eval-when' and macro
+;; definitions take effect for the forms after them; then the forms are
+;; joined into ONE compilation unit.  Macro definitions are emitted too:
+;; they bind syntax transformers in their module at run time, as in Guile.
+;;
+;; ENV is the module the file starts in: (guile-user) for scripts (like
+;; `guile FILE'), (guile) for files that boot-9.scm loads with
+;; `primitive-load-path'.  The module the code runs in is decided at run
+;; time (`current-module'); ENV only decides which macros the expander
+;; sees.
+(define (export-file file env-name)
+  ;; Not declarative: the VM's kernel and other modules look definitions
+  ;; up by name, so -O3 must not drop or inline them away.
+  (user-modules-declarative? #f)
+  (let* ((env (if (equal? env-name '(guile-user))
+                  (make-fresh-user-module)
+                  (resolve-module env-name)))
+         (cps (call-with-input-file file
+                (lambda (port)
+                  (read-and-compile port #:from 'scheme #:to 'cps #:env env
+                                    #:optimization-level level)))))
+    (emit-program (lower cps (opts-for-level level)))))
+
 (match (command-line)
-  ((_ . files) (main files level)))
+  ((_ "--env" env file)
+   (export-file file (map string->symbol (string-split env #\space))))
+  ((_ file)
+   (export-file file '(guile-user))))
