@@ -16,9 +16,12 @@
 //! hash by their stored name hash, immediates by their bits. Other heap
 //! keys hash by address; a table holding one records the collection count
 //! and rehashes itself on its next use after a collection, since a moving
-//! collector may have changed the address. Weak tables are strong for now
-//! (weak references need collector support; see docs/architecture.md, M3
-//! status).
+//! collector may have changed the address.
+//!
+//! Weak tables chain `weak-entry` objects `[key, value, next]` from a
+//! `weak-buckets` vector, neither scanned by the collector (see
+//! `object::weak`). An entry doubles as the handle internally; Guile
+//! refuses handle access on weak tables, and so do the primitives.
 
 use super::*;
 use std::sync::OnceLock;
@@ -42,11 +45,21 @@ pub fn register_type() {
         super::register_type(TypeDesc {
             name: "hash-table",
             scan: Scan::From(0),
-            print: None,
+            print: Some(print_table),
             equal: None,
             finalize: None,
         })
     });
+}
+
+/// `#<hash-table ADDR n/size>`, or `#<weak-table n/size>`, as Guile.
+fn print_table(t: Value, _write: bool, out: &mut String) {
+    let size = len_of(get(t, 0));
+    if is_weak(t) {
+        out.push_str(&format!("#<weak-table {}/{}>", count(t), size));
+    } else {
+        out.push_str(&format!("#<hash-table {:x} {}/{}>", t.0, count(t), size));
+    }
 }
 
 #[inline]
@@ -78,10 +91,37 @@ pub fn make(kind: Kind, weak: i64, size: usize) -> Value {
     let n = size.max(7).next_power_of_two() - 1;
     let n = n.max(31);
     let t = alloc_object(type_id(), 4, Value::fix(0));
-    init(t, 0, make_vector(n, NIL));
+    init(t, 0, if weak != 0 { super::weak::make_buckets(n) } else { make_vector(n, NIL) });
     init(t, 2, Value::fix(kind as i64 | weak));
     init(t, 3, Value::fix(crate::heap::collections() as i64));
+    if weak != 0 {
+        super::weak::register(t);
+    }
     t
+}
+
+#[inline]
+fn is_weak(t: Value) -> bool {
+    weakness(t) != 0
+}
+
+// Chains: a strong bucket is a list of handles; a weak bucket is a chain
+// of entries that are their own handles.
+#[inline]
+fn link_handle(weak: bool, l: Value) -> Value {
+    if weak { l } else { get(l, 0) }
+}
+#[inline]
+fn link_next(weak: bool, l: Value) -> Value {
+    if weak { get(l, 2) } else { get(l, 1) }
+}
+#[inline]
+fn set_next(weak: bool, l: Value, n: Value) {
+    if weak { super::weak::put(l, 2, n) } else { set(l, 1, n) }
+}
+#[inline]
+fn set_bucket(weak: bool, b: Value, j: usize, l: Value) {
+    if weak { super::weak::put(b, j, l) } else { set(b, j, l) }
 }
 
 pub fn count(t: Value) -> usize {
@@ -210,19 +250,20 @@ fn maybe_rehash(t: Value) {
 fn rehash(t: Value, n: usize) {
     let kind = kind(t);
     let old = get(t, 0);
-    let b = make_vector(n, NIL);
+    let w = is_weak(t);
+    let b = if w { super::weak::make_buckets(n) } else { make_vector(n, NIL) };
     let mut addr = false;
     for i in 0..len_of(old) {
         let mut l = get(old, i);
         while l != NIL {
-            let next = get(l, 1);
-            let h = get(l, 0);
+            let next = link_next(w, l);
+            let h = link_handle(w, l);
             let (hv, a) = hash_for(kind, get(h, 0));
             addr |= a;
             let j = (hv % n as u64) as usize;
-            // Reuse the spine pair: relink it into the new bucket.
-            set(l, 1, get(b, j));
-            set(b, j, l);
+            // Reuse the spine link: relink it into the new bucket.
+            set_next(w, l, get(b, j));
+            set_bucket(w, b, j, l);
             l = next;
         }
     }
@@ -242,14 +283,15 @@ fn bucket_of(t: Value, key: Value) -> (Value, usize, bool) {
 /// The handle `(key . value)` for `key`, if present.
 pub fn get_handle(t: Value, key: Value) -> Option<Value> {
     let kind = kind(t);
+    let w = is_weak(t);
     let (b, j, _) = bucket_of(t, key);
     let mut l = get(b, j);
     while l != NIL {
-        let h = get(l, 0);
+        let h = link_handle(w, l);
         if same(kind, get(h, 0), key) {
             return Some(h);
         }
-        l = get(l, 1);
+        l = link_next(w, l);
     }
     None
 }
@@ -264,8 +306,15 @@ pub fn create_handle(t: Value, key: Value, init_val: Value) -> Value {
         return h;
     }
     let (b, j, a) = bucket_of(t, key);
-    let h = cons(key, init_val);
-    set(b, j, cons(h, get(b, j)));
+    let h = if is_weak(t) {
+        let e = super::weak::make_entry(key, init_val, get(b, j));
+        super::weak::put(b, j, e);
+        e
+    } else {
+        let h = cons(key, init_val);
+        set(b, j, cons(h, get(b, j)));
+        h
+    };
     let n = count(t) + 1;
     set(t, 1, Value::fix(n as i64));
     if a {
@@ -284,53 +333,60 @@ pub fn create_handle(t: Value, key: Value, init_val: Value) -> Value {
 
 pub fn insert(t: Value, key: Value, val: Value) {
     let h = create_handle(t, key, val);
-    set(h, 1, val);
+    if is_weak(t) { super::weak::put(h, 1, val) } else { set(h, 1, val) }
 }
 
 /// Remove `key`; returns its handle if it was present.
 pub fn remove(t: Value, key: Value) -> Option<Value> {
     let kind = kind(t);
+    let w = is_weak(t);
     let (b, j, _) = bucket_of(t, key);
     let mut prev = FALSE;
     let mut l = get(b, j);
     while l != NIL {
-        let h = get(l, 0);
+        let h = link_handle(w, l);
         if same(kind, get(h, 0), key) {
-            let next = get(l, 1);
+            let next = link_next(w, l);
             if prev == FALSE {
-                set(b, j, next);
+                set_bucket(w, b, j, next);
             } else {
-                set(prev, 1, next);
+                set_next(w, prev, next);
             }
             set(t, 1, Value::fix(count(t) as i64 - 1));
-            return Some(h);
+            return Some(if w { cons(get(h, 0), get(h, 1)) } else { h });
         }
         prev = l;
-        l = get(l, 1);
+        l = link_next(w, l);
     }
     None
 }
 
 pub fn clear(t: Value) {
     let b = get(t, 0);
+    let w = is_weak(t);
     for i in 0..len_of(b) {
-        set(b, i, NIL);
+        set_bucket(w, b, i, NIL);
     }
     set(t, 1, Value::fix(0));
 }
 
-/// Every handle, in bucket order.
+/// Every handle, in bucket order (fresh pairs for a weak table).
 pub fn handles(t: Value) -> Vec<Value> {
     let b = get(t, 0);
+    let w = is_weak(t);
     let mut out = Vec::with_capacity(count(t));
     for i in 0..len_of(b) {
         let mut l = get(b, i);
         while l != NIL {
-            out.push(get(l, 0));
-            l = get(l, 1);
+            out.push(if w { cons(get(l, 0), get(l, 1)) } else { get(l, 0) });
+            l = link_next(w, l);
         }
     }
     out
+}
+
+pub fn is_weak_table(t: Value) -> bool {
+    is_table(t) && is_weak(t)
 }
 
 /// Change the table's equality (Guile tables have none of their own: the

@@ -890,8 +890,11 @@
 (define (system-async-mark proc . _) (proc))
 (define (noop . args) #f)
 (define (make-guardian)
-  ;; Objects are never reported as collectable (no finalization yet).
-  (case-lambda (() #f) ((obj) (if #f #f)) ((obj throw?) (if #f #f))))
+  (let ((g (%make-guardian)))
+    (case-lambda
+      (() (%guardian-pop! g))
+      ((obj) (%guardian-add! g obj))
+      ((obj throw?) (%guardian-add! g obj)))))
 (define (current-dynamic-state) #f)
 (define (dynamic-state? x) #f)
 

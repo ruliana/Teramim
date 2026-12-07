@@ -46,3 +46,5 @@ static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 pub fn collections() -> u64 {
     COLLECTIONS.load(Relaxed)
 }
+
+pub fn request_full_collection() {}

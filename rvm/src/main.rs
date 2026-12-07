@@ -33,9 +33,11 @@ pub fn init_heap() {
     heap::set_hooks(heap::VmHooks {
         scan_thread: interp::roots::scan_thread,
         scan_globals: interp::roots::scan_globals,
+        process_weak: object::weak::process,
     });
     object::register_kernel_types();
     object::hashtab::register_type();
+    object::weak::register_types();
 }
 
 pub fn init_runtime() {

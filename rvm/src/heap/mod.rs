@@ -145,6 +145,10 @@ pub fn request_collection() {
     backend::request_collection();
 }
 
+pub fn request_full_collection() {
+    backend::request_full_collection();
+}
+
 /// The thread `tls` is stopped at a safepoint poll: let a pending
 /// collection run (blocks until it is done).
 pub fn safepoint(tls: *mut u8) {
@@ -168,6 +172,19 @@ pub struct VmHooks {
     pub scan_thread: fn(*mut u8, &mut dyn FnMut(*mut u64)),
     /// Visit process-wide roots (top-level variables, code constants).
     pub scan_globals: fn(&mut dyn FnMut(*mut u64)),
+    /// Weak processing, called after the strong closure. Returns true if
+    /// it kept something new alive (the collector then closes over it and
+    /// calls again); when it returns false it has cleared what died.
+    pub process_weak: fn(&mut dyn WeakTracer) -> bool,
+}
+
+/// What weak processing may ask of the collector.
+pub trait WeakTracer {
+    /// Reached in this collection (anything outside the collected heap,
+    /// immediates included, counts as live).
+    fn is_live(&self, v: Value) -> bool;
+    /// Keep `v` alive; returns its address after the collection.
+    fn trace(&mut self, v: Value) -> Value;
 }
 
 static HOOKS: std::sync::OnceLock<VmHooks> = std::sync::OnceLock::new();

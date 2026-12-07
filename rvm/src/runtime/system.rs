@@ -435,6 +435,12 @@ pub fn register(b: &mut Builder) {
             o::cons(sym("gc-times"), Value::fix(crate::heap::collections() as i64)),
         ]))
     });
+    prim!(b, "%make-guardian", 0, 0, ALLOCATES, |c, a| Ok(o::weak::make_guardian()));
+    prim!(b, "%guardian-add!", 2, 2, ALLOCATES, |c, a| {
+        o::weak::guard(a[0], a[1]);
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "%guardian-pop!", 1, 1, 0, |c, a| Ok(o::weak::guardian_pop(a[0]).unwrap_or(FALSE)));
     prim!(b, "object-address", 1, 1, PURE, |c, a| Ok(Value::fix((a[0].0 >> 3) as i64)));
     prim!(b, "system-file-name-convention", 0, 0, PURE, |c, a| Ok(sym("posix")));
     prim!(b, "getcwd", 0, 0, ALLOCATES, |c, a| {
