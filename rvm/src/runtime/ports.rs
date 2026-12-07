@@ -411,6 +411,85 @@ pub fn register(b: &mut Builder) {
         }
         Ok(new_port(f, -1, FALSE, FALSE))
     });
+    prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |_c, a| {
+        let p = in_port(a, 0, "%read-line")?;
+        let mut line = String::new();
+        loop {
+            let c = read_char(p, false)?;
+            if c == EOF {
+                if line.is_empty() {
+                    return Ok(o::cons(EOF, EOF));
+                }
+                return Ok(o::cons(o::string(&line), EOF));
+            }
+            let ch = c.char_val();
+            if ch == '\n' {
+                return Ok(o::cons(o::string(&line), c));
+            }
+            line.push(ch);
+        }
+    });
+    // (%rvm-read-delimited! delims str gobble port start end)
+    prim!(b, "%rvm-read-delimited!", 6, 6, BLOCKS, |_c, a| {
+        let delims = o::string_chars(a[0]);
+        let p = in_port(a, 3, "%read-delimited!")?;
+        let (start, end) = (int_arg(a[4], "%read-delimited!", 5)?, int_arg(a[5], "%read-delimited!", 6)?);
+        let mut j = start;
+        while j < end {
+            let c = read_char(p, false)?;
+            if c == EOF {
+                return Ok(o::cons(EOF, Value::fix(j - start)));
+            }
+            if delims.contains(&c.char_val()) {
+                if a[2] == FALSE {
+                    o::set(p, UNREAD, o::cons(c, o::get(p, UNREAD)));
+                }
+                return Ok(o::cons(c, Value::fix(j - start)));
+            }
+            o::string_set(a[1], j as usize, c.char_val());
+            j += 1;
+        }
+        Ok(o::cons(FALSE, Value::fix(j - start)))
+    });
+    // (%rvm-read-string!/partial str port start end): what is available,
+    // at least one character, #f at end of file.
+    prim!(b, "%rvm-read-string!/partial", 4, 4, BLOCKS, |_c, a| {
+        let p = in_port(a, 1, "read-string!/partial")?;
+        let (start, end) = (int_arg(a[2], "read-string!/partial", 3)?, int_arg(a[3], "read-string!/partial", 4)?);
+        let mut j = start;
+        while j < end {
+            let c = read_char(p, false)?;
+            if c == EOF {
+                return Ok(if j == start { FALSE } else { Value::fix(j - start) });
+            }
+            o::string_set(a[0], j as usize, c.char_val());
+            j += 1;
+        }
+        Ok(Value::fix(j - start))
+    });
+    prim!(b, "%rvm-put-substring", 4, 4, BLOCKS, |c, a| {
+        let p = out_port(a, 0, "write-string/partial")?;
+        let s = o::string_chars(a[1]);
+        let (start, end) = (a[2].fix_val() as usize, a[3].fix_val() as usize);
+        let t: String = s[start.min(s.len())..end.min(s.len())].iter().collect();
+        put_str(c, p, &t)?;
+        Ok(UNSPECIFIED)
+    });
+    // (%rvm-fdopen fd mode name): fdopen for the kernel (fdopen itself is
+    // in (ice-9 ioext)).
+    prim!(b, "%rvm-fdopen", 3, 3, ALLOCATES, |_c, a| {
+        let fd = int_arg(a[0], "fdopen", 1)?;
+        let mode = o::string_or_symbol(a[1]).unwrap_or_default();
+        let mut fl = K_FD;
+        if mode.contains('r') || mode.contains('+') {
+            fl |= F_IN;
+        }
+        if mode.contains('w') || mode.contains('a') || mode.contains('+') {
+            fl |= F_OUT;
+        }
+        Ok(new_port(fl, fd, FALSE, a[2]))
+    });
+    prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "%rvm-flush-stdout", 0, 0, BLOCKS, |c, a| {
         c.flush();
         Ok(UNSPECIFIED)

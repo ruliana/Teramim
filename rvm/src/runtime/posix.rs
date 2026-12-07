@@ -1,0 +1,725 @@
+//! POSIX procedures (libguile/posix.c, filesys.c, stime.c, simpos.c,
+//! gettext.c): processes, users, files and directories, time.
+//!
+//! Each wraps one libc call, raising `system-error` with errno as Guile
+//! does. `primitive-fork` is not offered: forking a process that runs GC
+//! worker threads leaves the child with a heap it cannot collect.
+
+use super::system::{str_arg, sys_error};
+use super::{Builder, Ctx, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC, int_arg};
+use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
+use crate::prim;
+use std::ffi::{CStr, CString};
+use std::sync::OnceLock;
+
+fn errno_err(who: &str, args: Vec<Value>) -> Error {
+    sys_error(who, std::io::Error::last_os_error(), args)
+}
+
+fn cstr(v: Value, who: &str, pos: usize) -> R<CString> {
+    CString::new(str_arg(v, who, pos)?).map_err(|_| Error::wrong_type(who, pos, "string", v))
+}
+
+fn check(r: libc::c_int, who: &str, args: &[Value]) -> R<libc::c_int> {
+    if r < 0 { Err(errno_err(who, args.to_vec())) } else { Ok(r) }
+}
+
+fn fix(x: i64) -> Value {
+    Value::fix(x)
+}
+
+fn opt_int(a: &[Value], i: usize, who: &str, default: i64) -> R<i64> {
+    match a.get(i) {
+        Some(v) if *v != FALSE && *v != o::UNDEFINED => int_arg(*v, who, i + 1),
+        _ => Ok(default),
+    }
+}
+
+fn from_c(p: *const libc::c_char) -> Value {
+    if p.is_null() {
+        FALSE
+    } else {
+        o::string(&unsafe { CStr::from_ptr(p) }.to_string_lossy())
+    }
+}
+
+fn strings(v: Value, who: &str) -> R<Vec<CString>> {
+    super::proper_list(v, who, 1)?.into_iter().map(|s| cstr(s, who, 1)).collect()
+}
+
+// ---------------------------------------------------------------- time
+
+/// Run `f` with the TZ environment variable set to `zone` (Guile's
+/// `setzone`/`restorezone`).
+fn with_zone<T>(zone: Option<String>, f: impl FnOnce() -> T) -> T {
+    unsafe extern "C" {
+        fn tzset();
+    }
+    match zone {
+        None => f(),
+        Some(z) => {
+            let old = std::env::var_os("TZ");
+            unsafe { std::env::set_var("TZ", z) };
+            unsafe { tzset() };
+            let r = f();
+            match old {
+                Some(o) => unsafe { std::env::set_var("TZ", o) },
+                None => unsafe { std::env::remove_var("TZ") },
+            }
+            unsafe { tzset() };
+            r
+        }
+    }
+}
+
+/// `#(sec min hour mday mon year wday yday isdst gmtoff zone)`; gmtoff is
+/// seconds west of UTC, as Guile.
+fn tm_vector(tm: &libc::tm, zone: Value) -> Value {
+    o::vector(&[
+        fix(tm.tm_sec as i64),
+        fix(tm.tm_min as i64),
+        fix(tm.tm_hour as i64),
+        fix(tm.tm_mday as i64),
+        fix(tm.tm_mon as i64),
+        fix(tm.tm_year as i64),
+        fix(tm.tm_wday as i64),
+        fix(tm.tm_yday as i64),
+        fix(tm.tm_isdst as i64),
+        fix(-tm.tm_gmtoff),
+        zone,
+    ])
+}
+
+fn vector_tm(v: Value, who: &str) -> R<libc::tm> {
+    if !o::is_vector(v) || o::len_of(v) < 11 {
+        return Err(Error::wrong_type(who, 1, "vector", v));
+    }
+    let g = |i: usize| -> R<i32> { Ok(int_arg(o::get(v, i), who, 1)? as i32) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_sec = g(0)?;
+    tm.tm_min = g(1)?;
+    tm.tm_hour = g(2)?;
+    tm.tm_mday = g(3)?;
+    tm.tm_mon = g(4)?;
+    tm.tm_year = g(5)?;
+    tm.tm_wday = g(6)?;
+    tm.tm_yday = g(7)?;
+    tm.tm_isdst = g(8)?;
+    tm.tm_gmtoff = -(int_arg(o::get(v, 9), who, 1)?) as libc::c_long;
+    Ok(tm)
+}
+
+fn time_arg(v: Value, who: &str) -> R<libc::time_t> {
+    match super::numbers::to_i128(v) {
+        Some(i) => Ok(i as libc::time_t),
+        None => Err(Error::wrong_type(who, 1, "integer", v)),
+    }
+}
+
+fn zone_arg(a: &[Value], i: usize, who: &str) -> R<Option<String>> {
+    match a.get(i) {
+        Some(v) if *v != o::UNDEFINED => Ok(Some(str_arg(*v, who, i + 1)?)),
+        _ => Ok(None),
+    }
+}
+
+fn localtime(t: libc::time_t, zone: Option<String>) -> Value {
+    with_zone(zone, || {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        let name = from_c(tm.tm_zone);
+        tm_vector(&tm, name)
+    })
+}
+
+// ---------------------------------------------------------------- directories
+
+static T_DIR: OnceLock<u16> = OnceLock::new();
+
+fn dir_type() -> u16 {
+    *T_DIR.get().unwrap()
+}
+
+fn print_dir(v: Value, _w: bool, out: &mut String) {
+    let open = o::get_raw(v, 0) != 0;
+    out.push_str(if open { "#<directory stream " } else { "#<directory stream (closed) " });
+    out.push_str(&format!("{:x}>", v.0));
+}
+
+fn dir_arg(v: Value, who: &str) -> R<*mut libc::DIR> {
+    if !o::is(v, dir_type()) {
+        return Err(Error::wrong_type(who, 1, "directory stream", v));
+    }
+    let d = o::get_raw(v, 0) as *mut libc::DIR;
+    if d.is_null() {
+        return Err(Error::wrong_type(who, 1, "open directory stream", v));
+    }
+    Ok(d)
+}
+
+// ---------------------------------------------------------------- processes
+
+fn wait_status(st: i32) -> Value {
+    fix(st as i64)
+}
+
+fn spawn_wait(c: &mut Ctx, argv: &[CString], who: &str, args: &[Value]) -> R<Value> {
+    c.flush();
+    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    let mut pid: libc::pid_t = 0;
+    unsafe extern "C" {
+        static environ: *const *const libc::c_char;
+    }
+    let r = unsafe {
+        libc::posix_spawnp(&mut pid, ptrs[0], std::ptr::null(), std::ptr::null(), ptrs.as_ptr() as *const *mut _, environ as *const *mut _)
+    };
+    if r != 0 {
+        return Err(sys_error(who, std::io::Error::from_raw_os_error(r), args.to_vec()));
+    }
+    let mut st = 0;
+    loop {
+        let w = unsafe { libc::waitpid(pid, &mut st, 0) };
+        if w >= 0 {
+            break;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return Err(errno_err(who, args.to_vec()));
+        }
+    }
+    Ok(wait_status(st))
+}
+
+pub fn register(b: &mut Builder) {
+    T_DIR.get_or_init(|| {
+        o::register_type(o::TypeDesc {
+            name: "directory-stream",
+            scan: o::Scan::None,
+            print: Some(print_dir),
+            equal: None,
+            finalize: None,
+        })
+    });
+
+    // Processes and users.
+    prim!(b, "getppid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getppid() } as i64)));
+    prim!(b, "getgid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getgid() } as i64)));
+    prim!(b, "getegid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getegid() } as i64)));
+    prim!(b, "getpgrp", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getpgrp() } as i64)));
+    prim!(b, "getsid", 1, 1, 0, |c, a| {
+        let r = unsafe { libc::getsid(int_arg(a[0], "getsid", 1)? as i32) };
+        Ok(fix(check(r, "getsid", a)? as i64))
+    });
+    prim!(b, "setsid", 0, 0, 0, |c, a| Ok(fix(check(unsafe { libc::setsid() }, "setsid", a)? as i64)));
+    prim!(b, "setpgid", 2, 2, 0, |c, a| {
+        check(unsafe { libc::setpgid(int_arg(a[0], "setpgid", 1)? as i32, int_arg(a[1], "setpgid", 2)? as i32) }, "setpgid", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "setuid", 1, 1, 0, |c, a| {
+        check(unsafe { libc::setuid(int_arg(a[0], "setuid", 1)? as u32) }, "setuid", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "setgid", 1, 1, 0, |c, a| {
+        check(unsafe { libc::setgid(int_arg(a[0], "setgid", 1)? as u32) }, "setgid", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "seteuid", 1, 1, 0, |c, a| {
+        check(unsafe { libc::seteuid(int_arg(a[0], "seteuid", 1)? as u32) }, "seteuid", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "setegid", 1, 1, 0, |c, a| {
+        check(unsafe { libc::setegid(int_arg(a[0], "setegid", 1)? as u32) }, "setegid", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "getgroups", 0, 0, ALLOCATES, |c, a| {
+        let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+        let mut g = vec![0 as libc::gid_t; n.max(0) as usize];
+        let n = check(unsafe { libc::getgroups(n, g.as_mut_ptr()) }, "getgroups", a)?;
+        Ok(o::vector(&g[..n as usize].iter().map(|&x| fix(x as i64)).collect::<Vec<_>>()))
+    });
+    prim!(b, "getlogin", 0, 0, ALLOCATES, |c, a| Ok(from_c(unsafe { libc::getlogin() })));
+    prim!(b, "getpw", 0, 1, ALLOCATES, |c, a| {
+        let p = match a.first() {
+            None => return Ok(FALSE), // endpwent
+            Some(v) if v.is_fix() => unsafe { libc::getpwuid(v.fix_val() as u32) },
+            Some(v) => unsafe { libc::getpwnam(cstr(*v, "getpw", 1)?.as_ptr()) },
+        };
+        if p.is_null() {
+            return Err(Error::misc(Some("getpw"), "entry not found", vec![]));
+        }
+        let p = unsafe { &*p };
+        Ok(o::vector(&[
+            from_c(p.pw_name),
+            from_c(p.pw_passwd),
+            fix(p.pw_uid as i64),
+            fix(p.pw_gid as i64),
+            from_c(p.pw_gecos),
+            from_c(p.pw_dir),
+            from_c(p.pw_shell),
+        ]))
+    });
+    prim!(b, "getgr", 0, 1, ALLOCATES, |c, a| {
+        let g = match a.first() {
+            None => return Ok(FALSE),
+            Some(v) if v.is_fix() => unsafe { libc::getgrgid(v.fix_val() as u32) },
+            Some(v) => unsafe { libc::getgrnam(cstr(*v, "getgr", 1)?.as_ptr()) },
+        };
+        if g.is_null() {
+            return Err(Error::misc(Some("getgr"), "entry not found", vec![]));
+        }
+        let g = unsafe { &*g };
+        let mut mem = Vec::new();
+        let mut p = g.gr_mem;
+        while !p.is_null() && !unsafe { *p }.is_null() {
+            mem.push(from_c(unsafe { *p }));
+            p = unsafe { p.add(1) };
+        }
+        Ok(o::vector(&[from_c(g.gr_name), from_c(g.gr_passwd), fix(g.gr_gid as i64), o::list(&mem)]))
+    });
+    prim!(b, "kill", 2, 2, 0, |c, a| {
+        c.flush();
+        check(unsafe { libc::kill(int_arg(a[0], "kill", 1)? as i32, int_arg(a[1], "kill", 2)? as i32) }, "kill", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "raise", 1, 1, 0, |c, a| {
+        c.flush();
+        check(unsafe { libc::raise(int_arg(a[0], "raise", 1)? as i32) }, "raise", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "nice", 1, 1, 0, |c, a| {
+        unsafe { libc::nice(int_arg(a[0], "nice", 1)? as i32) };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "getpriority", 2, 2, 0, |c, a| {
+        let r = unsafe { libc::getpriority(int_arg(a[0], "getpriority", 1)? as u32, int_arg(a[1], "getpriority", 2)? as u32) };
+        Ok(fix(r as i64))
+    });
+    prim!(b, "setpriority", 3, 3, 0, |c, a| {
+        check(
+            unsafe {
+                libc::setpriority(
+                    int_arg(a[0], "setpriority", 1)? as u32,
+                    int_arg(a[1], "setpriority", 2)? as u32,
+                    int_arg(a[2], "setpriority", 3)? as i32,
+                )
+            },
+            "setpriority",
+            a,
+        )?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "waitpid", 1, 2, BLOCKS, |c, a| {
+        let pid = int_arg(a[0], "waitpid", 1)? as i32;
+        let opts = opt_int(a, 1, "waitpid", 0)? as i32;
+        let mut st = 0;
+        let r = check(unsafe { libc::waitpid(pid, &mut st, opts) }, "waitpid", a)?;
+        Ok(o::cons(fix(r as i64), wait_status(st)))
+    });
+    prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
+        let s = int_arg(a[0], "status:exit-val", 1)? as i32;
+        Ok(if libc::WIFEXITED(s) { fix(libc::WEXITSTATUS(s) as i64) } else { FALSE })
+    });
+    prim!(b, "status:term-sig", 1, 1, PURE, |c, a| {
+        let s = int_arg(a[0], "status:term-sig", 1)? as i32;
+        Ok(if libc::WIFSIGNALED(s) { fix(libc::WTERMSIG(s) as i64) } else { FALSE })
+    });
+    prim!(b, "status:stop-sig", 1, 1, PURE, |c, a| {
+        let s = int_arg(a[0], "status:stop-sig", 1)? as i32;
+        Ok(if libc::WIFSTOPPED(s) { fix(libc::WSTOPSIG(s) as i64) } else { FALSE })
+    });
+    prim!(b, "system", 0, 1, BLOCKS, |c, a| {
+        match a.first() {
+            None | Some(&o::UNDEFINED) => Ok(TRUE),
+            Some(&cmd) => {
+                let argv = [CString::new("/bin/sh").unwrap(), CString::new("-c").unwrap(), cstr(cmd, "system", 1)?];
+                spawn_wait(c, &argv, "system", a)
+            }
+        }
+    });
+    prim!(b, "system*", 0, VARIADIC, BLOCKS, |c, a| {
+        let argv: Vec<CString> = a.iter().enumerate().map(|(i, v)| cstr(*v, "system*", i + 1)).collect::<R<_>>()?;
+        if argv.is_empty() {
+            return Err(Error::wrong_num_args(o::intern("system*")));
+        }
+        spawn_wait(c, &argv, "system*", a)
+    });
+    prim!(b, "environ", 0, 1, ALLOCATES, |c, a| {
+        if let Some(&env) = a.first() {
+            let new = strings(env, "environ")?;
+            for (k, _) in std::env::vars_os() {
+                unsafe { std::env::remove_var(k) };
+            }
+            for kv in new {
+                let s = kv.to_string_lossy().into_owned();
+                if let Some(i) = s.find('=') {
+                    unsafe { std::env::set_var(&s[..i], &s[i + 1..]) };
+                }
+            }
+            return Ok(UNSPECIFIED);
+        }
+        let v: Vec<Value> = std::env::vars_os()
+            .map(|(k, v)| o::string(&format!("{}={}", k.to_string_lossy(), v.to_string_lossy())))
+            .collect();
+        Ok(o::list(&v))
+    });
+    prim!(b, "uname", 0, 0, ALLOCATES, |c, a| {
+        let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::uname(&mut u) }, "uname", a)?;
+        Ok(o::vector(&[
+            from_c(u.sysname.as_ptr()),
+            from_c(u.nodename.as_ptr()),
+            from_c(u.release.as_ptr()),
+            from_c(u.version.as_ptr()),
+            from_c(u.machine.as_ptr()),
+        ]))
+    });
+    prim!(b, "gethostname", 0, 0, ALLOCATES, |c, a| {
+        let mut buf = [0 as libc::c_char; 256];
+        check(unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) }, "gethostname", a)?;
+        Ok(from_c(buf.as_ptr()))
+    });
+    prim!(b, "sethostname", 1, 1, 0, |c, a| {
+        let s = str_arg(a[0], "sethostname", 1)?;
+        check(unsafe { libc::sethostname(s.as_ptr() as *const _, s.len()) }, "sethostname", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "getrlimit", 1, 1, ALLOCATES, |c, a| {
+        let res = rlimit_resource(a[0])?;
+        let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::getrlimit(res, &mut r) }, "getrlimit", a)?;
+        let f = |x: libc::rlim_t| if x == libc::RLIM_INFINITY { FALSE } else { fix(x as i64) };
+        Ok(o::list(&[f(r.rlim_cur), f(r.rlim_max)]))
+    });
+    prim!(b, "setrlimit", 3, 3, 0, |c, a| {
+        let res = rlimit_resource(a[0])?;
+        let f = |v: Value| -> R<libc::rlim_t> {
+            if v == FALSE { Ok(libc::RLIM_INFINITY) } else { Ok(int_arg(v, "setrlimit", 2)? as libc::rlim_t) }
+        };
+        let r = libc::rlimit { rlim_cur: f(a[1])?, rlim_max: f(a[2])? };
+        check(unsafe { libc::setrlimit(res, &r) }, "setrlimit", a)?;
+        Ok(UNSPECIFIED)
+    });
+
+    // Time.
+    prim!(b, "gettimeofday", 0, 0, ALLOCATES, |c, a| {
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        Ok(o::cons(fix(d.as_secs() as i64), fix(d.subsec_micros() as i64)))
+    });
+    prim!(b, "times", 0, 0, ALLOCATES, |c, a| {
+        let mut t: libc::tms = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::times(&mut t) };
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64;
+        let units = |x: libc::clock_t| fix((x as i64) * (1_000_000_000 / hz));
+        Ok(o::vector(&[units(r), units(t.tms_utime), units(t.tms_stime), units(t.tms_cutime), units(t.tms_cstime)]))
+    });
+    prim!(b, "localtime", 1, 2, ALLOCATES, |c, a| Ok(localtime(time_arg(a[0], "localtime")?, zone_arg(a, 1, "localtime")?)));
+    prim!(b, "gmtime", 1, 1, ALLOCATES, |c, a| {
+        let t = time_arg(a[0], "gmtime")?;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::gmtime_r(&t, &mut tm) };
+        Ok(tm_vector(&tm, o::string("GMT")))
+    });
+    prim!(b, "mktime", 1, 2, ALLOCATES, |c, a| {
+        let mut tm = vector_tm(a[0], "mktime")?;
+        let zone = zone_arg(a, 1, "mktime")?;
+        let (t, v) = with_zone(zone, || {
+            let t = unsafe { libc::mktime(&mut tm) };
+            let name = from_c(tm.tm_zone);
+            (t, tm_vector(&tm, name))
+        });
+        if t == -1 {
+            return Err(errno_err("mktime", a.to_vec()));
+        }
+        Ok(o::cons(super::numbers::from_i128(t as i128)?, v))
+    });
+    prim!(b, "tzset", 0, 0, 0, |c, a| {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        unsafe { tzset() };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
+        let fmt = cstr(a[0], "strftime", 1)?;
+        let tm = vector_tm(a[1], "strftime")?;
+        let zone = o::get(a[1], 10);
+        let zone = if o::is_string(zone) { Some(o::string_to_rust(zone)) } else { None };
+        let mut cap = 256;
+        loop {
+            let mut buf = vec![0u8; cap];
+            let n = with_zone(zone.clone(), || unsafe {
+                libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm)
+            });
+            if n > 0 || cap > 1 << 16 || fmt.as_bytes().is_empty() {
+                return Ok(o::string(&String::from_utf8_lossy(&buf[..n])));
+            }
+            cap *= 4;
+        }
+    });
+    prim!(b, "strptime", 2, 2, ALLOCATES, |c, a| {
+        let fmt = cstr(a[0], "strptime", 1)?;
+        let s = cstr(a[1], "strptime", 2)?;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        tm.tm_isdst = -1;
+        let end = unsafe { libc::strptime(s.as_ptr(), fmt.as_ptr(), &mut tm) };
+        if end.is_null() {
+            return Err(Error::misc(Some("strptime"), "parse error", vec![]));
+        }
+        let used = unsafe { end.offset_from(s.as_ptr()) } as usize;
+        let chars = String::from_utf8_lossy(&s.as_bytes()[..used]).chars().count();
+        Ok(o::cons(tm_vector(&tm, FALSE), fix(chars as i64)))
+    });
+    prim!(b, "sleep", 1, 1, BLOCKS, |c, a| {
+        c.flush();
+        let n = int_arg(a[0], "sleep", 1)?;
+        let left = unsafe { libc::sleep(n.max(0) as u32) };
+        Ok(fix(left as i64))
+    });
+    prim!(b, "usleep", 1, 1, BLOCKS, |c, a| {
+        c.flush();
+        let n = int_arg(a[0], "usleep", 1)?;
+        std::thread::sleep(std::time::Duration::from_micros(n.max(0) as u64));
+        Ok(fix(0))
+    });
+    prim!(b, "pause", 0, 0, BLOCKS, |c, a| {
+        c.flush();
+        unsafe { libc::pause() };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));
+
+    // Files and directories.
+    prim!(b, "umask", 0, 1, 0, |c, a| {
+        let old = match a.first() {
+            Some(v) if *v != o::UNDEFINED => unsafe { libc::umask(int_arg(*v, "umask", 1)? as libc::mode_t) },
+            _ => {
+                let m = unsafe { libc::umask(0) };
+                unsafe { libc::umask(m) };
+                m
+            }
+        };
+        Ok(fix(old as i64))
+    });
+    prim!(b, "mkdir", 1, 2, 0, |c, a| {
+        let p = cstr(a[0], "mkdir", 1)?;
+        let mode = opt_int(a, 1, "mkdir", 0o777)?;
+        check(unsafe { libc::mkdir(p.as_ptr(), mode as libc::mode_t) }, "mkdir", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "rmdir", 1, 1, 0, |c, a| {
+        check(unsafe { libc::rmdir(cstr(a[0], "rmdir", 1)?.as_ptr()) }, "rmdir", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "rename-file", 2, 2, 0, |c, a| {
+        check(unsafe { libc::rename(cstr(a[0], "rename-file", 1)?.as_ptr(), cstr(a[1], "rename-file", 2)?.as_ptr()) }, "rename-file", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "link", 2, 2, 0, |c, a| {
+        check(unsafe { libc::link(cstr(a[0], "link", 1)?.as_ptr(), cstr(a[1], "link", 2)?.as_ptr()) }, "link", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "symlink", 2, 2, 0, |c, a| {
+        check(unsafe { libc::symlink(cstr(a[0], "symlink", 1)?.as_ptr(), cstr(a[1], "symlink", 2)?.as_ptr()) }, "symlink", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "readlink", 1, 1, ALLOCATES, |c, a| {
+        let p = str_arg(a[0], "readlink", 1)?;
+        match std::fs::read_link(&p) {
+            Ok(t) => Ok(o::string(&t.to_string_lossy())),
+            Err(e) => Err(sys_error("readlink", e, vec![a[0]])),
+        }
+    });
+    prim!(b, "chmod", 2, 2, 0, |c, a| {
+        let mode = int_arg(a[1], "chmod", 2)? as libc::mode_t;
+        let r = if a[0].is_fix() {
+            unsafe { libc::fchmod(a[0].fix_val() as i32, mode) }
+        } else {
+            unsafe { libc::chmod(cstr(a[0], "chmod", 1)?.as_ptr(), mode) }
+        };
+        check(r, "chmod", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "chown", 3, 3, 0, |c, a| {
+        let (u, g) = (int_arg(a[1], "chown", 2)? as u32, int_arg(a[2], "chown", 3)? as u32);
+        let r = if a[0].is_fix() {
+            unsafe { libc::fchown(a[0].fix_val() as i32, u, g) }
+        } else {
+            unsafe { libc::chown(cstr(a[0], "chown", 1)?.as_ptr(), u, g) }
+        };
+        check(r, "chown", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "utime", 1, 6, 0, |c, a| {
+        let p = cstr(a[0], "utime", 1)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let at = opt_int(a, 1, "utime", now)?;
+        let mt = opt_int(a, 2, "utime", now)?;
+        let atn = opt_int(a, 3, "utime", 0)?;
+        let mtn = opt_int(a, 4, "utime", 0)?;
+        let flags = opt_int(a, 5, "utime", 0)? as i32;
+        let ts = [
+            libc::timespec { tv_sec: at as libc::time_t, tv_nsec: atn as libc::c_long },
+            libc::timespec { tv_sec: mt as libc::time_t, tv_nsec: mtn as libc::c_long },
+        ];
+        check(unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), ts.as_ptr(), flags) }, "utime", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "sync", 0, 0, 0, |c, a| {
+        unsafe { libc::sync() };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "fsync", 1, 1, 0, |c, a| {
+        check(unsafe { libc::fsync(int_arg(a[0], "fsync", 1)? as i32) }, "fsync", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "close-fdes", 1, 1, 0, |c, a| {
+        check(unsafe { libc::close(int_arg(a[0], "close-fdes", 1)? as i32) }, "close-fdes", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "open-fdes", 2, 3, 0, |c, a| {
+        let p = cstr(a[0], "open-fdes", 1)?;
+        let flags = int_arg(a[1], "open-fdes", 2)? as i32;
+        let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
+        Ok(fix(check(unsafe { libc::open(p.as_ptr(), flags, mode) }, "open-fdes", a)? as i64))
+    });
+    prim!(b, "%mkstemp", 1, 1, ALLOCATES, |c, a| {
+        let t = cstr(a[0], "mkstemp", 1)?;
+        let mut buf = t.into_bytes_with_nul();
+        let fd = check(unsafe { libc::mkstemp(buf.as_mut_ptr() as *mut _) }, "mkstemp", a)?;
+        buf.pop();
+        Ok(o::cons(fix(fd as i64), o::string(&String::from_utf8_lossy(&buf))))
+    });
+    prim!(b, "%pipe", 0, 0, ALLOCATES, |c, a| {
+        let mut fds = [0i32; 2];
+        check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, "pipe", a)?;
+        Ok(o::cons(fix(fds[0] as i64), fix(fds[1] as i64)))
+    });
+    prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
+        let t = cstr(a[0], "mkdtemp", 1)?;
+        let mut buf = t.into_bytes_with_nul();
+        let r = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut _) };
+        if r.is_null() {
+            return Err(errno_err("mkdtemp", a.to_vec()));
+        }
+        buf.pop();
+        Ok(o::string(&String::from_utf8_lossy(&buf)))
+    });
+    prim!(b, "tmpnam", 0, 0, ALLOCATES, |c, a| {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
+        Ok(o::string(&format!("{}/guile-{}-{}", dir, std::process::id(), n)))
+    });
+    prim!(b, "lstat", 1, 2, ALLOCATES, |c, a| {
+        let p = str_arg(a[0], "lstat", 1)?;
+        let m = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) => {
+                if a.get(1) == Some(&FALSE) {
+                    return Ok(FALSE);
+                }
+                return Err(sys_error("lstat", e, vec![a[0]]));
+            }
+        };
+        Ok(super::system::stat_vector(&m))
+    });
+    prim!(b, "opendir", 1, 1, ALLOCATES, |c, a| {
+        let d = unsafe { libc::opendir(cstr(a[0], "opendir", 1)?.as_ptr()) };
+        if d.is_null() {
+            return Err(errno_err("opendir", a.to_vec()));
+        }
+        let v = o::alloc_object(dir_type(), 1, Value::fix(0));
+        o::set_raw(v, 0, d as u64);
+        Ok(v)
+    });
+    prim!(b, "directory-stream?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], dir_type()))));
+    prim!(b, "readdir", 1, 1, ALLOCATES, |c, a| {
+        let d = dir_arg(a[0], "readdir")?;
+        unsafe { *libc::__errno_location() = 0 };
+        let e = unsafe { libc::readdir(d) };
+        if e.is_null() {
+            if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                return Err(errno_err("readdir", a.to_vec()));
+            }
+            return Ok(EOF);
+        }
+        Ok(from_c(unsafe { (*e).d_name.as_ptr() }))
+    });
+    prim!(b, "rewinddir", 1, 1, 0, |c, a| {
+        unsafe { libc::rewinddir(dir_arg(a[0], "rewinddir")?) };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "closedir", 1, 1, 0, |c, a| {
+        if !o::is(a[0], dir_type()) {
+            return Err(Error::wrong_type("closedir", 1, "directory stream", a[0]));
+        }
+        let d = o::get_raw(a[0], 0) as *mut libc::DIR;
+        if !d.is_null() {
+            unsafe { libc::closedir(d) };
+            o::set_raw(a[0], 0, 0);
+        }
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "strerror", 1, 1, ALLOCATES, |c, a| {
+        let e = std::io::Error::from_raw_os_error(int_arg(a[0], "strerror", 1)? as i32).to_string();
+        let e = match e.find(" (os error") {
+            Some(i) => e[..i].to_string(),
+            None => e,
+        };
+        Ok(o::string(&e))
+    });
+    prim!(b, "ttyname", 1, 1, ALLOCATES, |c, a| {
+        let fd = int_arg(a[0], "ttyname", 1)? as i32;
+        let p = unsafe { libc::ttyname(fd) };
+        if p.is_null() {
+            return Err(errno_err("ttyname", a.to_vec()));
+        }
+        Ok(from_c(p))
+    });
+    prim!(b, "ctermid", 0, 0, ALLOCATES, |c, a| Ok(o::string("/dev/tty")));
+
+    // Locale and gettext (no message catalogs: messages are returned as is).
+    prim!(b, "setlocale", 1, 2, ALLOCATES, |c, a| {
+        let cat = int_arg(a[0], "setlocale", 1)? as i32;
+        let r = match a.get(1) {
+            Some(v) if *v != o::UNDEFINED => unsafe { libc::setlocale(cat, cstr(*v, "setlocale", 2)?.as_ptr()) },
+            _ => unsafe { libc::setlocale(cat, std::ptr::null()) },
+        };
+        if r.is_null() {
+            return Err(Error::throw("system-error", Some("setlocale"), "~A", vec![o::string("Invalid argument")], Some(vec![fix(libc::EINVAL as i64)])));
+        }
+        Ok(from_c(r))
+    });
+    prim!(b, "gettext", 1, 3, PURE, |c, a| Ok(a[0]));
+    prim!(b, "ngettext", 3, 5, PURE, |c, a| {
+        let n = super::numbers::to_i128(a[2]).unwrap_or(0);
+        Ok(if n == 1 { a[0] } else { a[1] })
+    });
+    prim!(b, "textdomain", 0, 1, ALLOCATES, |c, a| Ok(a.first().copied().filter(|v| *v != o::UNDEFINED).unwrap_or_else(|| o::string("messages"))));
+    prim!(b, "bindtextdomain", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
+    prim!(b, "bind-textdomain-codeset", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
+    let _ = NIL;
+}
+
+fn rlimit_resource(v: Value) -> R<libc::__rlimit_resource_t> {
+    let name = o::symbol_name(v).unwrap_or("");
+    let r = match name {
+        "as" => libc::RLIMIT_AS,
+        "core" => libc::RLIMIT_CORE,
+        "cpu" => libc::RLIMIT_CPU,
+        "data" => libc::RLIMIT_DATA,
+        "fsize" => libc::RLIMIT_FSIZE,
+        "memlock" => libc::RLIMIT_MEMLOCK,
+        "msgqueue" => libc::RLIMIT_MSGQUEUE,
+        "nice" => libc::RLIMIT_NICE,
+        "nofile" => libc::RLIMIT_NOFILE,
+        "nproc" => libc::RLIMIT_NPROC,
+        "rss" => libc::RLIMIT_RSS,
+        "rtprio" => libc::RLIMIT_RTPRIO,
+        "sigpending" => libc::RLIMIT_SIGPENDING,
+        "stack" => libc::RLIMIT_STACK,
+        _ if v.is_fix() => v.fix_val() as libc::__rlimit_resource_t,
+        _ => return Err(Error::wrong_type("getrlimit", 1, "resource", v)),
+    };
+    Ok(r)
+}

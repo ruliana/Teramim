@@ -24,6 +24,7 @@ rustc-hash = "2"
 dashu-int = "0.4"
 dashu-ratio = "0.4"
 dashu-base = "0.4"
+libc = "0.2"
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
