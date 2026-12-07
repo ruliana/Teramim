@@ -229,6 +229,14 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::get(a[0], F_VALUE))
     });
+    b.add("%thread-slot", 0, 0, 0, |_, _| {
+        let t = me();
+        Ok(if t.sched_slot == 0 { FALSE } else { Value(t.sched_slot) })
+    });
+    b.add("%set-thread-slot!", 1, 1, 0, |_, a| {
+        me().sched_slot = if a[0] == FALSE { 0 } else { a[0].0 };
+        Ok(crate::object::value::UNSPECIFIED)
+    });
     b.add("%current-fiber", 0, 0, 0, |_, _| {
         let t = me();
         Ok(if t.fiber == 0 { FALSE } else { Value(t.fiber) })

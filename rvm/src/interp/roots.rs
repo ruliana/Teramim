@@ -101,6 +101,9 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
     if t.fiber_val != 0 {
         f(&mut t.fiber_val as *mut u64);
     }
+    if t.sched_slot != 0 {
+        f(&mut t.sched_slot as *mut u64);
+    }
     for s in t.fiber_saves.iter_mut() {
         let st = s.stack;
         visit_frames(st, s.nfp, 0, &mut |i| f(unsafe { st.add(i) }));

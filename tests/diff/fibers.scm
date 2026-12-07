@@ -2,7 +2,7 @@
 ;; interface on rvm's fibers (docs/architecture.md 10.7). Stock Guile has
 ;; no (fibers) module. The output does not depend on the schedule.
 (use-modules (fibers) (fibers channels) (fibers operations) (fibers conditions) (fibers timers)
-             (ice-9 threads) (srfi srfi-1))
+             (ice-9 threads) (ice-9 atomic) (srfi srfi-1))
 
 (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
 
@@ -186,4 +186,38 @@
               (for-each (lambda (i) (spawn-fiber (lambda () (put-message ch (apply + (par-map fib (iota 15)))))))
                         (iota 8))
               (apply + (map (lambda (i) (get-message ch)) (iota 8)))))))
+(newline)
+
+;; Many putters wait on one channel; then many getters.
+(display (run-fibers
+          (lambda ()
+            (let ((ch (make-channel)) (back (make-channel)))
+              (for-each (lambda (i) (spawn-fiber (lambda () (put-message ch i)))) (iota 3000))
+              (for-each (lambda (i) (spawn-fiber (lambda () (put-message back (get-message ch))))) (iota 3000))
+              (apply + (map (lambda (i) (get-message back)) (iota 3000)))))))
+(newline)
+
+;; A lone runnable fiber is taken by an idle thread while its maker
+;; keeps the processor.
+(display (run-fibers
+          (lambda ()
+            (let ((box (make-atomic-box #f)))
+              (spawn-fiber (lambda () (atomic-box-set! box 'stolen)))
+              (let wait ((n 0))
+                (cond ((atomic-box-ref box) => (lambda (v) v))
+                      ((> n 2000) 'not-stolen)
+                      (else (usleep 1000) (wait (+ n 1)))))))
+          #:parallelism 2))
+(newline)
+
+;; A local queue that never empties does not starve the shared one.
+(display (run-fibers
+          (lambda ()
+            (let ((stop (make-atomic-box #f)) (ch (make-channel)))
+              (spawn-fiber (lambda () (let spin () (unless (atomic-box-ref stop) (yield-current-fiber) (spin)))))
+              (call-with-new-thread (lambda () (put-message ch 'from-thread)))
+              (let ((v (get-message ch)))
+                (atomic-box-set! stop #t)
+                v)))
+          #:parallelism 1))
 (newline)

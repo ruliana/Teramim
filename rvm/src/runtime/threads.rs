@@ -153,6 +153,9 @@ const M_INNER: usize = 2;
 struct MState {
     owner: u64, // thread object word, 0 when unlocked
     level: u64,
+    /// Threads asleep in `lock`: an unlock with none skips the wake-up
+    /// (a system call).
+    waiters: u32,
 }
 
 #[derive(Default)]
@@ -250,16 +253,19 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
             if let Some(Ok(())) = try_take(&mut st, kind, me) {
                 return true;
             }
+            st.waiters += 1;
             st = match until {
                 None => inner.cv.wait(st).unwrap(),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
+                        st.waiters -= 1;
                         return false;
                     }
                     inner.cv.wait_timeout(st, d - now).unwrap().0
                 }
             };
+            st.waiters -= 1;
         }
     });
     if got {
@@ -287,8 +293,11 @@ fn unlock_inner(m: Value, who: &str) -> R<()> {
     if st.level == 0 {
         st.owner = 0;
         o::set(m, M_OWNER, FALSE);
+        let wake = st.waiters > 0;
         drop(st);
-        inner.cv.notify_one();
+        if wake {
+            inner.cv.notify_one();
+        }
     }
     Ok(())
 }

@@ -28,12 +28,18 @@
             now
             seconds->units))
 
+;; Run queues. Each scheduler thread has a local queue: a fiber made
+;; runnable on that thread goes there, so fibers that talk to each other
+;; stay on one thread and pay no wake-up. Idle threads take from the
+;; shared queue, then steal from the local ones. A fiber made runnable
+;; from any other thread goes to the shared queue.
+
 (define-record-type <scheduler>
-  (%make-scheduler mutex condvar head tail timers stopped? live drain? waiting)
+  (%make-scheduler mutex condvar head tail timers stopped? live drain? waiting locals)
   scheduler?
   (mutex sched-mutex)
   (condvar sched-condvar)
-  ;; The run queue: a list of (fiber . value), and its last pair.
+  ;; The shared run queue: a list of (fiber . value), and its last pair.
   (head sched-head set-sched-head!)
   (tail sched-tail set-sched-tail!)
   ;; Sorted list of (expiry . thunk), expiry in internal time units.
@@ -43,11 +49,22 @@
   (live sched-live)
   (drain? sched-drain?)
   ;; Threads asleep in `next-item'.
-  (waiting sched-waiting set-sched-waiting!))
+  (waiting sched-waiting set-sched-waiting!)
+  ;; The local queues of the threads running this scheduler.
+  (locals sched-locals set-sched-locals!))
+
+(define-record-type <local>
+  (make-local sched mutex head tail ticks)
+  local?
+  (sched local-sched)
+  (mutex local-mutex)
+  (head local-head set-local-head!)
+  (tail local-tail set-local-tail!)
+  (ticks local-ticks set-local-ticks!))
 
 (define (make-scheduler drain?)
   (%make-scheduler (make-mutex) (make-condition-variable) '() '() '() #f
-                   (make-atomic-box 0) drain? 0))
+                   (make-atomic-box 0) drain? 0 '()))
 
 (define current-scheduler (make-parameter #f))
 
@@ -73,13 +90,50 @@
         (set-cdr! (sched-tail sched) cell))
     (set-sched-tail! sched cell)))
 
+(define (local-push! l item)
+  ;; Returns whether the queue had items already.
+  (let ((cell (list item)) (m (local-mutex l)))
+    (lock-mutex m)
+    (let ((had? (pair? (local-head l))))
+      (if had?
+          (set-cdr! (local-tail l) cell)
+          (set-local-head! l cell))
+      (set-local-tail! l cell)
+      (unlock-mutex m)
+      had?)))
+
+(define (local-pop! l)
+  (and (pair? (local-head l))
+       (let ((m (local-mutex l)))
+         (lock-mutex m)
+         (let ((head (local-head l)))
+           (if (pair? head)
+               (begin
+                 (set-local-head! l (cdr head))
+                 (unlock-mutex m)
+                 (car head))
+               (begin (unlock-mutex m) #f))))))
+
+(define (wake-one sched)
+  (when (> (sched-waiting sched) 0)
+    (lock-mutex (sched-mutex sched))
+    (signal-condition-variable (sched-condvar sched))
+    (unlock-mutex (sched-mutex sched))))
+
 (define (schedule-fiber! sched fiber value)
   "Make FIBER runnable: it resumes with VALUE."
-  (lock-mutex (sched-mutex sched))
-  (push! sched (cons fiber value))
-  (when (> (sched-waiting sched) 0)
-    (signal-condition-variable (sched-condvar sched)))
-  (unlock-mutex (sched-mutex sched)))
+  (let ((l (%thread-slot)))
+    (if (and l (eq? (local-sched l) sched))
+        ;; One waiting item is left to this thread, which is likely to
+        ;; get to it at once; from the second on, an idle thread helps.
+        (when (local-push! l (cons fiber value))
+          (wake-one sched))
+        (begin
+          (lock-mutex (sched-mutex sched))
+          (push! sched (cons fiber value))
+          (when (> (sched-waiting sched) 0)
+            (signal-condition-variable (sched-condvar sched)))
+          (unlock-mutex (sched-mutex sched))))))
 
 (define (stop-scheduler! sched)
   (lock-mutex (sched-mutex sched))
@@ -109,8 +163,20 @@
                 1)))
     (cons (+ (car tv) (quotient us 1000000)) (remainder us 1000000))))
 
-(define (next-item sched)
-  ;; The next (fiber . value) to run; #f once the scheduler has stopped.
+;; An idle thread looks at the other threads' local queues this often
+;; while some thread is running a fiber (a lone waiting item is not
+;; announced).
+(define steal-interval (quotient internal-time-units-per-second 500))
+
+(define (steal sched own)
+  (let loop ((ls (sched-locals sched)))
+    (and (pair? ls)
+         (or (and (not (eq? (car ls) own)) (local-pop! (car ls)))
+             (loop (cdr ls))))))
+
+(define (next-shared sched own)
+  ;; Slow path of `next-item': the local queue is empty (or it is the
+  ;; shared queue's turn).
   (let ((m (sched-mutex sched)))
     (lock-mutex m)
     (let loop ()
@@ -130,27 +196,62 @@
           (set-sched-head! sched (cdr (sched-head sched)))
           (unlock-mutex m)
           item))
+       ((pair? (local-head own))
+        (unlock-mutex m)
+        (or (local-pop! own) (begin (lock-mutex m) (loop))))
        (else
-        (set-sched-waiting! sched (+ (sched-waiting sched) 1))
-        (if (pair? (sched-timers sched))
-            (wait-condition-variable (sched-condvar sched) m
-                                     (abs-time (car (car (sched-timers sched)))))
-            (wait-condition-variable (sched-condvar sched) m))
-        (set-sched-waiting! sched (- (sched-waiting sched) 1))
-        (loop))))))
+        (unlock-mutex m)
+        (or (steal sched own)
+            (begin
+              (lock-mutex m)
+              (if (or (scheduler-stopped? sched) (pair? (sched-head sched)))
+                  (loop)
+                  (let* ((threads (length (sched-locals sched)))
+                         (busy? (< (+ (sched-waiting sched) 1) threads))
+                         (poll (and busy? (+ (now) steal-interval)))
+                         (timer (and (pair? (sched-timers sched))
+                                     (car (car (sched-timers sched)))))
+                         (until (cond ((and poll timer) (min poll timer))
+                                      (else (or poll timer)))))
+                    (set-sched-waiting! sched (+ (sched-waiting sched) 1))
+                    (if until
+                        (wait-condition-variable (sched-condvar sched) m (abs-time until))
+                        (wait-condition-variable (sched-condvar sched) m))
+                    (set-sched-waiting! sched (- (sched-waiting sched) 1))
+                    (loop))))))))))
+
+(define (next-item sched own)
+  ;; The next (fiber . value) to run; #f once the scheduler has stopped.
+  (let ((ticks (+ (local-ticks own) 1)))
+    (set-local-ticks! own ticks)
+    (cond
+     ((scheduler-stopped? sched) #f)
+     ;; Now and then the shared queue and the timers go first, so a
+     ;; local queue that never empties does not starve them.
+     ((or (= 0 (logand ticks 31)) (pair? (sched-timers sched)))
+      (next-shared sched own))
+     (else
+      (or (local-pop! own) (next-shared sched own))))))
 
 (define (run-scheduler sched)
   "Run fibers of SCHED on the calling thread until it stops."
-  (let loop ()
-    (let ((item (next-item sched)))
-      (when item
-        (let* ((fiber (car item))
-               (after (%fiber-resume fiber (cdr item))))
-          (if (%fiber-done? fiber)
-              (when (and (= 0 (count! (sched-live sched) -1)) (sched-drain? sched))
-                (stop-scheduler! sched))
-              (after fiber)))
-        (loop)))))
+  (let ((own (make-local sched (make-mutex) '() '() 0))
+        (outer (%thread-slot)))
+    (lock-mutex (sched-mutex sched))
+    (set-sched-locals! sched (cons own (sched-locals sched)))
+    (unlock-mutex (sched-mutex sched))
+    (%set-thread-slot! own)
+    (let loop ()
+      (let ((item (next-item sched own)))
+        (when item
+          (let* ((fiber (car item))
+                 (after (%fiber-resume fiber (cdr item))))
+            (if (%fiber-done? fiber)
+                (when (and (= 0 (count! (sched-live sched) -1)) (sched-drain? sched))
+                  (stop-scheduler! sched))
+                (after fiber)))
+          (loop))))
+    (%set-thread-slot! outer)))
 
 (define (create-fiber sched thunk)
   "A new fiber of SCHED that runs THUNK, runnable at once. It inherits
