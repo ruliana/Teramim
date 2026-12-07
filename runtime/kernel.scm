@@ -174,10 +174,38 @@
 ;;; ------------------------------------------------------------------
 ;;; Loading (libguile/load.c).
 
+;; Files are compiled ahead by the exporter, which expands them in a
+;; fixed module: "guile" (the root) or "guile-user".  Guile expands a
+;; loaded file in the current module, so a file loaded from any other
+;; module, unless it starts by naming its own module, is read and
+;; evaluated form by form, as Guile's primitive-load does (M6).
+(define (%rvm-load-env path default)
+  (let ((m (current-module)))
+    (cond
+     ((or (not m) (not (%module-system-booted?))) default)
+     ((eq? m (%root-module)) "guile")
+     ((equal? (module-name m) '(guile-user)) "guile-user")
+     ((%rvm-module-file? path) default)
+     (else #f))))
+
+;; (Kernel code cannot use `@': its module references go to the root.)
+(define (%rvm-eval-file path)
+  ((module-ref (resolve-interface '(ice-9 ports)) 'call-with-input-file) path
+    (lambda (port)
+      (set-port-encoding! port (or (file-encoding port) "UTF-8"))
+      (let lp ((result (if #f #f)))
+        (let ((x (read port)))
+          (if (eof-object? x)
+              result
+              (lp (primitive-eval x))))))))
+
 (define (primitive-load path)
   (let ((hook (and (defined? '%load-hook) %load-hook)))
     (if hook (hook path)))
-  ((%compile-file path "guile-user")))
+  (let ((env (%rvm-load-env path "guile-user")))
+    (if env
+        ((%compile-file path env))
+        (%rvm-eval-file path))))
 
 ;; Automatic parallelism (docs/architecture.md 10.6): once a module that
 ;; defines the one-vector `vector-map' is loaded, its binding is wrapped
@@ -206,7 +234,8 @@
         (if hook (hook path)))
       (if (getenv "RVM_TRACE_LOAD")
           (begin (%write-error "[load] ") (%write-error path) (%write-error "\n")))
-      (let ((r ((%compile-file path "guile"))))
+      (let* ((env (%rvm-load-env path "guile"))
+             (r (if env ((%compile-file path env)) (%rvm-eval-file path))))
         (%after-load name)
         r))
      ((procedure? exception-on-not-found) (exception-on-not-found))
@@ -1281,8 +1310,23 @@
 (%register-extension!
  "scm_init_vm"
  (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
+       ;; No per-call limit: the handler runs once the VM stack itself
+       ;; overflows, after unwinding (Guile runs it at the overflow point).
        (cons 'call-with-stack-overflow-handler
-             (lambda (limit thunk handler) (thunk)))
+             (lambda (limit thunk handler)
+               (define (check who x)
+                 (unless (exact-integer? x)
+                   (scm-error 'wrong-type-arg who
+                              "Wrong type argument in position ~A: ~S"
+                              (list 1 x) (list x)))
+                 (unless (and (> x 0) (< x (ash 1 62)))
+                   (scm-error 'out-of-range who
+                              "Value out of range: ~S" (list x) (list x))))
+               (check "call-with-stack-overflow-handler" limit)
+               (catch 'stack-overflow thunk
+                 (lambda (k . args)
+                   (check "call-with-stack-overflow-handler" (handler))
+                   (apply throw k args)))))
        (cons 'vm-trace-level (lambda () %vm-trace-level))
        (cons 'set-vm-trace-level! (lambda (l) (set! %vm-trace-level l)))
        (cons 'vm-engine (lambda () %vm-engine))
@@ -1329,6 +1373,49 @@
               (begin (%signal-disposition i 0)
                      (vector-set! %signal-handlers i #f)))
           (lp (+ i 1))))))
+
+;; Weak vectors (weak-vector.c), over a weak-value table indexed by
+;; position: a slot whose object was collected reads as #f, as in Guile.
+(define %weak-vector-vtable (make-vtable "pwpw"))
+(define (%make-weak-vector n fill)
+  (if (not (and (exact-integer? n) (>= n 0)))
+      (scm-error 'wrong-type-arg "make-weak-vector"
+                 "Wrong type argument in position ~A: ~S" (list 1 n) (list n)))
+  (let ((t (make-weak-value-hash-table)))
+    (let lp ((i 0))
+      (if (< i n) (begin (hashv-set! t i fill) (lp (+ i 1)))))
+    (make-struct/no-tail %weak-vector-vtable n t)))
+(define (%weak-vector? x) (and (struct? x) (eq? (struct-vtable x) %weak-vector-vtable)))
+(define (%weak-vector-index who wv i)
+  (if (not (%weak-vector? wv))
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "weak vector" wv) (list wv)))
+  (if (not (and (exact-integer? i) (<= 0 i) (< i (struct-ref wv 0))))
+      (scm-error 'out-of-range who "Argument ~A out of range: ~S" (list 2 i) (list i))))
+(define (%list->weak-vector l)
+  (let ((wv (%make-weak-vector (length l) #f)))
+    (let lp ((l l) (i 0))
+      (if (pair? l)
+          (begin (hashv-set! (struct-ref wv 1) i (car l)) (lp (cdr l) (+ i 1)))))
+    wv))
+(%register-extension!
+ "scm_init_weak_vector_builtins"
+ (list (cons 'make-weak-vector
+             (lambda (n . fill) (%make-weak-vector n (if (pair? fill) (car fill) #f))))
+       (cons 'weak-vector (lambda l (%list->weak-vector l)))
+       (cons 'list->weak-vector %list->weak-vector)
+       (cons 'weak-vector? %weak-vector?)
+       (cons 'weak-vector-length
+             (lambda (wv) (%weak-vector-index "weak-vector-length" wv 0) (struct-ref wv 0)))
+       (cons 'weak-vector-ref
+             (lambda (wv i)
+               (%weak-vector-index "weak-vector-ref" wv i)
+               (hashv-ref (struct-ref wv 1) i #f)))
+       (cons 'weak-vector-set!
+             (lambda (wv i x)
+               (%weak-vector-index "weak-vector-set!" wv i)
+               (hashv-set! (struct-ref wv 1) i x)
+               (if #f #f)))))
 
 ;; Stacks and frames (stacks.c, frames.c).  rvm does not reify VM frames
 ;; (no debugger): a stack is one opaque frame that knows nothing, enough

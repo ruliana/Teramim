@@ -624,17 +624,30 @@ fn drain_chars(c: &mut Ctx, p: Value) -> R<String> {
 
 // ---------------------------------------------------------------- output
 
+/// String and bytevector output ports can seek back and overwrite: their
+/// contents run to a high-water mark, kept in `REND` (unused on them).
+fn mem_out(p: Value) -> bool {
+    let f = flags(p);
+    f & F_IN == 0 && matches!(f & K_MASK, K_STRING | K_BV)
+}
+
+/// Bytes of output a string or bytevector output port holds.
+fn out_len(p: Value) -> usize {
+    if mem_out(p) { fx(p, WEND).max(fx(p, REND)) } else { fx(p, WEND) }
+}
+
 fn wbuf_reserve(p: Value, extra: usize) -> Value {
     let b = o::get(p, WBUF);
     let wend = fx(p, WEND);
+    let keep = out_len(p);
     if bv::is_bv(b) && bv::len(b) >= wend + extra {
         return b;
     }
     let cap = if bv::is_bv(b) { bv::len(b) } else { 0 };
-    let ncap = (cap * 2).max(wend + extra).max(256);
+    let ncap = (cap * 2).max(wend + extra).max(keep).max(256);
     let nb = bv::make(ncap, 0);
     if bv::is_bv(b) {
-        bv::bytes(nb)[..wend].copy_from_slice(&bv::bytes(b)[..wend]);
+        bv::bytes(nb)[..keep].copy_from_slice(&bv::bytes(b)[..keep]);
     }
     o::set(p, WBUF, nb);
     nb
@@ -645,6 +658,9 @@ fn wbuf_append(p: Value, bytes: &[u8]) {
     let wend = fx(p, WEND);
     bv::bytes(b)[wend..wend + bytes.len()].copy_from_slice(bytes);
     set_fx(p, WEND, wend + bytes.len());
+    if mem_out(p) && fx(p, REND) < wend + bytes.len() {
+        set_fx(p, REND, wend + bytes.len());
+    }
 }
 
 /// Write a file port's buffered output to its descriptor.
@@ -792,7 +808,7 @@ fn output_string(p: Value) -> String {
     if !bv::is_bv(b) {
         return String::new();
     }
-    String::from_utf8_lossy(&bv::bytes(b)[..fx(p, WEND)]).into_owned()
+    String::from_utf8_lossy(&bv::bytes(b)[..out_len(p)]).into_owned()
 }
 
 fn close(c: &mut Ctx, p: Value) -> R<bool> {
@@ -1493,7 +1509,7 @@ pub fn register(b: &mut Builder) {
             }
             K_STRING | K_BV => {
                 let input = is_input_side(p);
-                let (len, cur) = if input { (fx(p, REND), fx(p, RPOS)) } else { (fx(p, WEND), fx(p, WEND)) };
+                let (len, cur) = if input { (fx(p, REND), fx(p, RPOS)) } else { (out_len(p), fx(p, WEND)) };
                 let target = match whence {
                     0 => off,
                     1 => cur as i64 + off,
@@ -1506,6 +1522,8 @@ pub fn register(b: &mut Builder) {
                     set_fx(p, RPOS, target as usize);
                     o::set(p, UNREAD, NIL);
                 } else {
+                    // Keep the high-water mark before moving back.
+                    set_fx(p, REND, out_len(p));
                     set_fx(p, WEND, target as usize);
                 }
                 Ok(Value::fix(target))
@@ -1536,7 +1554,11 @@ pub fn register(b: &mut Builder) {
                 }
             } else if kind(p) == K_STRING || kind(p) == K_BV {
                 let l = len.unwrap_or(fx(p, WEND) as i64).max(0) as usize;
+                let l = l.min(out_len(p));
                 set_fx(p, WEND, l.min(fx(p, WEND)));
+                if mem_out(p) {
+                    set_fx(p, REND, l);
+                }
             }
             return Ok(UNSPECIFIED);
         }
@@ -1765,9 +1787,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%bytevector-output-port-extract!", 1, 1, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;
         let w = o::get(p, WBUF);
-        let n = fx(p, WEND);
+        let n = out_len(p);
         let out = bv::from_bytes(if bv::is_bv(w) { &bv::bytes(w)[..n] } else { &[] }, 0);
         set_fx(p, WEND, 0);
+        set_fx(p, REND, 0);
         o::set(p, WBUF, FALSE);
         Ok(out)
     });

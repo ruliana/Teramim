@@ -660,6 +660,10 @@ impl<'a> FnC<'a> {
                         self.emit(I::Enter);
                     }
                     self.goto(*k);
+                } else {
+                    // `(case-lambda)': no clause accepts any argument count.
+                    self.emit(I::Arity { req: u16::MAX, opt: 0, rest: false, alt: NO_ALT });
+                    self.emit(I::Unreachable);
                 }
             }
             Cont::Kclause {

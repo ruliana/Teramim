@@ -148,22 +148,30 @@
 ;; Constants `write' cannot print readably are encoded as lists headed
 ;; by a marker symbol; the VM's loader rebuilds them (ir/sexp.rs).
 (define (encode x)
-  (cond
-   ((syntax? x)
-    (list '%%rvm:syntax%%
-          (encode (syntax-expression x)) (encode (syntax-wrap x))
-          (encode (syntax-module x)) (encode (syntax-sourcev x))))
-   ((pair? x)
-    (let ((a (encode (car x))) (d (encode (cdr x))))
-      (cond
-       ;; `write' would splice an encoded cdr into the list.
-       ((syntax? (cdr x)) (list '%%rvm:cons%% a d))
-       ((and (eq? a (car x)) (eq? d (cdr x))) x)
-       (else (cons a d)))))
-   ((vector? x)
-    (let* ((l (vector->list x)) (e (map encode l)))
-      (if (equal? e l) x (list->vector e))))
-   (else x)))
+  ;; Returns the encoding; `ctor?' says it is a `(%%rvm:NAME%% ...)'
+  ;; constructor form (as opposed to data that merely starts with such
+  ;; a symbol).
+  (define (enc x)
+    (cond
+     ((syntax? x)
+      (values (list '%%rvm:syntax%%
+                    (encode (syntax-expression x)) (encode (syntax-wrap x))
+                    (encode (syntax-module x)) (encode (syntax-sourcev x)))
+              #t))
+     ((pair? x)
+      (let ((a (encode (car x))))
+        (call-with-values (lambda () (enc (cdr x)))
+          (lambda (d ctor?)
+            (cond
+             ;; `write' would splice an encoded cdr into the list.
+             (ctor? (values (list '%%rvm:cons%% a d) #t))
+             ((and (eq? a (car x)) (eq? d (cdr x))) (values x #f))
+             (else (values (cons a d) #f)))))))
+     ((vector? x)
+      (let* ((l (vector->list x)) (e (map encode l)))
+        (values (if (equal? e l) x (list->vector e)) #f)))
+     (else (values x #f))))
+  (call-with-values (lambda () (enc x)) (lambda (e ctor?) e)))
 
 (define* (emit-program cps #:optional (port (current-output-port)))
   (display "(program\n" port)

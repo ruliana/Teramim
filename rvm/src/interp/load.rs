@@ -532,6 +532,20 @@ pub fn register(b: &mut Builder) {
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
         compile_file(Path::new(&path), &env).map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)]))
     });
+    // (%rvm-module-file? path): the file's first form is define-module,
+    // library or define-library (or the file cannot be read here).
+    prim!(b, "%rvm-module-file?", 1, 1, 0, |_c, a| {
+        let Some(path) = o::string_or_symbol(a[0]) else { return Ok(o::TRUE) };
+        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(o::TRUE) };
+        let mut r = crate::ir::sexp::Reader::new(&text);
+        Ok(Value::bool(match r.read() {
+            Ok(Some(crate::ir::sexp::Sexp::List(items, _))) => {
+                matches!(items.first().and_then(|x| x.sym()), Some("define-module" | "library" | "define-library"))
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        }))
+    });
     // (%compile-cps-text text) => thunk: lowered CPS in the exporter's
     // text form, from rvm's own compiler ((rvm compile)).
     prim!(b, "%compile-cps-text", 1, 1, 0, |_c, a| {
