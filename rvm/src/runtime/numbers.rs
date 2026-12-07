@@ -400,7 +400,38 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
     })
 }
 
+/// Both operands as doubles when one is a flonum and the other a
+/// flonum or a fixnum (Guile converts the fixnum, as scm_sum does).
+#[inline(always)]
+fn flo_pair(a: Value, b: Value) -> Option<(f64, f64)> {
+    let fa = if a.is_imm_flonum() { Some(a.imm_flonum_val()) } else { None };
+    let fb = if b.is_imm_flonum() { Some(b.imm_flonum_val()) } else { None };
+    match (fa, fb) {
+        (Some(x), Some(y)) => Some((x, y)),
+        (Some(x), None) if b.is_fix() => Some((x, b.fix_val() as f64)),
+        (None, Some(y)) if a.is_fix() => Some((a.fix_val() as f64, y)),
+        _ => None,
+    }
+}
+
+/// Doubles for an exact comparison: fixnums only where the conversion is
+/// exact (|i| <= 2^53).
+#[inline(always)]
+fn flo_pair_cmp(a: Value, b: Value) -> Option<(f64, f64)> {
+    const LIM: i64 = 1 << 53;
+    let ok = |v: Value| !v.is_fix() || (-LIM..=LIM).contains(&v.fix_val());
+    if ok(a) && ok(b) { flo_pair(a, b) } else { None }
+}
+
 pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
+    if let Some((x, y)) = flo_pair(a, b) {
+        return Ok(flonum(match op {
+            Op::Add => x + y,
+            Op::Sub => x - y,
+            Op::Mul => x * y,
+            Op::Div => x / y,
+        }));
+    }
     let who = op_name(op);
     let x = num(a, who, 1)?;
     let y = num(b, who, 2)?;
@@ -431,6 +462,9 @@ fn cmp_float_exact(f: f64, e: &Num) -> Option<Ordering> {
 }
 
 pub fn compare(a: Value, b: Value, who: &str) -> R<Option<Ordering>> {
+    if let Some((x, y)) = flo_pair_cmp(a, b) {
+        return Ok(x.partial_cmp(&y));
+    }
     let x = real(a, who, 1)?;
     let y = real(b, who, 2)?;
     Ok(cmp_num(&x, &y))
@@ -451,6 +485,9 @@ pub fn le(a: Value, b: Value) -> R<bool> {
 pub fn num_eq(a: Value, b: Value) -> R<bool> {
     if a.is_fix() && b.is_fix() {
         return Ok(a == b);
+    }
+    if let Some((x, y)) = flo_pair_cmp(a, b) {
+        return Ok(x == y);
     }
     let x = num(a, "=", 1)?;
     let y = num(b, "=", 2)?;

@@ -68,6 +68,50 @@
     ((char->integer c)              &type-check))
  (resolve-module '(language cps effects-analysis)))
 
+;;; Type inference for the same primcalls.  Guile infers index and size
+;;; types from the lowered forms (the u64 range checks around scm-ref);
+;;; without these, a loop counter used as a vector index stays a generic
+;;; number and specialize-numbers cannot unbox arithmetic on it (mbrot:
+;;; (inexact x) after (vector-ref m x) stayed a generic `mul').
+(eval
+ '(begin
+    ;; (target-max-size-t/scm) is a fraction in 3.0.9 ((2^48-1)/8); an
+    ;; index or length range must stay integral (ash on it throws).
+    (define (scm-size-max) (floor (target-max-size-t/scm)))
+    (define-syntax-rule (&size-max x) (min (&max x) (scm-size-max)))
+    (define-syntax-rule (&index-max v) (1- (&size-max v)))
+    (define-type-inferrer (vector-ref v idx result)
+      (restrict! v &vector (1+ (&min/0 idx)) (scm-size-max))
+      (restrict! idx &fixnum 0 (&index-max v))
+      (define! result &all-types -inf.0 +inf.0))
+    (define-type-inferrer (vector-set! v idx val)
+      (restrict! v &mutable-vector (1+ (&min/0 idx)) (scm-size-max))
+      (restrict! idx &fixnum 0 (&index-max v)))
+    (define-type-inferrer (vector-length v result)
+      (restrict! v &vector 0 (scm-size-max))
+      (define! result &fixnum (&min/0 v) (&size-max v)))
+    (define-type-inferrer (make-vector n init result)
+      (restrict! n &fixnum 0 (scm-size-max))
+      (define! result &mutable-vector (&min/0 n) (&size-max n)))
+    (define-type-inferrer (string-ref s idx result)
+      (restrict! s &string (1+ (&min/0 idx)) (scm-size-max))
+      (restrict! idx &fixnum 0 (&index-max s))
+      (define! result &char 0 #x10ffff))
+    (define-type-inferrer (string-set! s idx c)
+      (restrict! s &string (1+ (&min/0 idx)) (scm-size-max))
+      (restrict! idx &fixnum 0 (&index-max s))
+      (restrict! c &char 0 #x10ffff))
+    (define-type-inferrer (string-length s result)
+      (restrict! s &string 0 (scm-size-max))
+      (define! result &fixnum (&min/0 s) (&size-max s)))
+    (define-type-inferrer (car p result)
+      (restrict! p &pair -inf.0 +inf.0)
+      (define! result &all-types -inf.0 +inf.0))
+    (define-type-inferrer (cdr p result)
+      (restrict! p &pair -inf.0 +inf.0)
+      (define! result &all-types -inf.0 +inf.0)))
+ (resolve-module '(language cps types)))
+
 (define (cps-optimizations)
   (available-optimizations 'cps))
 
@@ -124,9 +168,11 @@
 ;; time (`current-module'); ENV only decides which macros the expander
 ;; sees.
 (define (export-file file env-name)
-  ;; Not declarative: the VM's kernel and other modules look definitions
-  ;; up by name, so -O3 must not drop or inline them away.
-  (user-modules-declarative? #f)
+  ;; User programs are declarative, as `guile FILE' and compile-file
+  ;; compile them (top-level definitions may be inlined and called
+  ;; directly).  Not the kernel and boot files: the VM looks their
+  ;; definitions up by name, so -O3 must not drop or inline them away.
+  (user-modules-declarative? (equal? env-name '(guile-user)))
   (let* ((env (if (equal? env-name '(guile-user))
                   (make-fresh-user-module)
                   (resolve-module env-name)))
