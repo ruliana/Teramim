@@ -33,7 +33,11 @@ pub const RA_NATIVE: u64 = 1 << 31;
 /// Return-address flag: the frame raised an exception at this pc and can
 /// never be resumed; the GC scans it with the pc's label map.
 pub const RA_RAISE: u64 = 1 << 30;
-pub const RA_PC_MASK: u64 = (1 << 30) - 1;
+/// With RA_RAISE: the frame stopped at an arithmetic or comparison
+/// instruction whose operands a primitive generic (GOOPS) took over; the
+/// generic's value completes the instruction (`goops::op_generic`).
+pub const RA_GENERIC: u64 = 1 << 29;
+pub const RA_PC_MASK: u64 = (1 << 29) - 1;
 
 #[inline(always)]
 pub fn ra(func: u32, pc: u32) -> u64 {
@@ -158,6 +162,12 @@ pub enum O1 {
     FluidRef,
     StructVtable,
     MakeFluid,
+    FSin,
+    FCos,
+    FTan,
+    FAsin,
+    FAcos,
+    FAtan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +218,7 @@ pub enum O2 {
     Rsh,
     Eq,
     StructRef,
+    FAtan2,
 }
 
 /// Two-input operations with no result.

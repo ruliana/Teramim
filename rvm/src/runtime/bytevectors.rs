@@ -128,6 +128,16 @@ pub fn make(n: usize, et: usize) -> Value {
     v
 }
 
+/// A bytevector over memory it does not own (`pointer->bytevector`).
+pub fn alias(p: *mut u8, n: usize, et: usize) -> Value {
+    let v = o::alloc_object(ty(), HEADER_WORDS, Value(0));
+    o::set_raw(v, 0, n as u64);
+    o::set_raw(v, 1, et as u64);
+    o::set_raw(v, W_PTR, p as u64);
+    o::set_raw(v, W_RES, HOST);
+    v
+}
+
 static OFFHEAP: AtomicUsize = AtomicUsize::new(0);
 const OFFHEAP_BUDGET: usize = 64 << 20;
 

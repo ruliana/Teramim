@@ -86,7 +86,7 @@ pub fn field_unboxed(s: Value, i: usize) -> bool {
     unboxed(vtable_of(s), i)
 }
 
-fn layout_str(vt: Value) -> String {
+pub fn layout_str(vt: Value) -> String {
     o::symbol_name(field(vt, I_LAYOUT)).unwrap_or("").to_string()
 }
 
@@ -118,7 +118,7 @@ fn validate_layout(fields: &str) -> R<()> {
     Ok(())
 }
 
-fn make_layout(fields: Value) -> R<Value> {
+pub fn make_layout(fields: Value) -> R<Value> {
     if !o::is_string(fields) {
         return Err(Error::wrong_type("make-struct-layout", 1, "string", fields));
     }
@@ -159,7 +159,7 @@ pub fn alloc(vt: Value, n: usize) -> Value {
     s
 }
 
-fn inherit_vtable_magic(vt: Value, obj: Value, who: &str) -> R<()> {
+pub fn inherit_vtable_magic(vt: Value, obj: Value, who: &str) -> R<()> {
     let ol = layout_str(obj);
     set_access_fields(obj);
     if ol.starts_with(VTABLE_BASE_LAYOUT) {
@@ -207,7 +207,8 @@ pub fn make_structv(vt: Value, inits: &[Value], who: &str) -> R<Value> {
         }
         o::init(s, 1 + i, v);
     }
-    if vtable_flags(vt) & F_VTABLE != 0 {
+    // GOOPS makes classes with a #f layout and sets it later (%init-layout!).
+    if vtable_flags(vt) & F_VTABLE != 0 && field(s, I_LAYOUT) != FALSE {
         if !o::is_symbol(field(s, I_LAYOUT)) {
             return Err(Error::misc(Some(who), "invalid layout for new vtable: ~a", vec![field(s, I_LAYOUT)]));
         }
@@ -219,7 +220,7 @@ pub fn make_structv(vt: Value, inits: &[Value], who: &str) -> R<Value> {
     Ok(s)
 }
 
-fn make_vtable_vtable(fields: &str) -> Value {
+pub fn make_vtable_vtable(fields: &str) -> Value {
     let layout = o::intern(fields);
     let n = fields.len() / 2;
     let obj = o::make_struct(FALSE, &vec![FALSE; n], false);
@@ -353,8 +354,11 @@ pub fn register(b: &mut Builder) {
         if !field_unboxed(s, i) {
             return Err(Error::wrong_type("struct-set!/unboxed", 2, "unboxed field", a[1]));
         }
-        if !a[2].is_fix() || a[2].fix_val() < 0 {
-            return Err(Error::wrong_type("struct-set!/unboxed", 3, "unsigned integer", a[2]));
+        // Unboxed words hold fixnums here (a u64 above the fixnum range
+        // is refused like one above 2^64).
+        super::to_ulong(a[2])?;
+        if !a[2].is_fix() {
+            return Err(Error::out_of_range("struct-set!/unboxed", 3, a[2]));
         }
         set_field(s, i, a[2]);
         Ok(a[2])

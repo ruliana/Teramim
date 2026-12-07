@@ -248,6 +248,7 @@ pub fn hash_equal(v: Value) -> (u64, bool) {
                 }
                 h
             }
+            _ if crate::runtime::foreign::is_pointer(v) => mix(crate::runtime::foreign::address(v)),
             _ => {
                 let (h, a) = hash_eqv(v);
                 *addr |= a;

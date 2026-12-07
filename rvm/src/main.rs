@@ -55,6 +55,7 @@ pub fn init_runtime() {
     runtime::bytevectors::register(&mut b);
     runtime::bitvectors::register(&mut b);
     runtime::arrays::register(&mut b);
+    runtime::goops::register(&mut b);
     runtime::i18n::register(&mut b);
     runtime::hashtab::register(&mut b);
     runtime::structs::register(&mut b);
@@ -62,6 +63,7 @@ pub fn init_runtime() {
     runtime::system::register(&mut b);
     runtime::threads::register(&mut b);
     runtime::random::register(&mut b);
+    runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);
     runtime::regex::register(&mut b);
     b.finish();

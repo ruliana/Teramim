@@ -403,9 +403,15 @@
               (let ((p (struct-ref vt 3)))
                 (and (procedure? p) p))))))
 
+(define %goops-print-generics (vector #f #f))
+(define (%goops-instance? x)
+  (and (struct? x) (logtest (struct-ref/unboxed (struct-vtable x) 1) 512)))
+
 (define (%print x port write?)
   (cond
    ((%print-simple x port write?) #t)
+   ((and (%goops-instance? x) (vector-ref %goops-print-generics (if write? 0 1)))
+    => (lambda (g) (g x port)))
    ((%struct-printer x) => (lambda (p) (p x port)))
    ((pair? x)
     (%put-string "(" port)
@@ -435,6 +441,9 @@
   (%print x (%port-or-current port) #t))
 (define* (display x #:optional (port (%rvm-current-output-port)))
   (%print x (%port-or-current port) #f))
+
+(%add-generic-capable! write)
+(%add-generic-capable! display)
 
 (define (object->string x . printer)
   (let ((p (open-output-string)))
@@ -1149,6 +1158,177 @@
     (- end start))
   (%define-in-current-module! 'read-string!/partial read-string!/partial)
   (%define-in-current-module! 'write-string/partial write-string/partial))
+
+;; GOOPS builtins (goops.c).  The primitives are in rvm/src/runtime/goops.rs;
+;; class-of falls back to Scheme for classes made on demand.
+(%register-extension!
+ "scm_init_goops_builtins"
+ (let ()
+   (define goops-module #f)
+   (define port-classes (make-hash-table))
+   (define smob-classes (make-hash-table))
+   (define (lookup name) (module-ref goops-module name))
+   (define (standard-class meta name supers)
+     ((lookup 'make-standard-class) meta name supers '()))
+   (define (class-for-vtable vt)
+     (let* ((name (struct-vtable-name vt))
+            (name (if (symbol? name) (symbol-append '< name '>) '<>))
+            (flags (struct-ref/unboxed vt 1))
+            (class
+             (cond
+              ((logtest flags 32)
+               (standard-class (lookup '<applicable-struct-with-setter-class>) name
+                               (list (lookup '<applicable-struct-with-setter>))))
+              ((logtest flags 8)
+               (standard-class (lookup '<applicable-struct-class>) name
+                               (list (lookup '<applicable-struct>))))
+              (else (standard-class (lookup '<class>) name (list (lookup '<top>)))))))
+       (%set-vtable-class! vt class)
+       class))
+   (define (port-class name dir)
+     (let ((v (or (hash-ref port-classes name)
+                  (let* ((meta (lookup '<class>))
+                         (sym (lambda (suffix) (string->symbol (string-append "<" name suffix))))
+                         (base (standard-class meta (sym "-port>") (list (lookup '<port>))))
+                         (v (vector
+                             (standard-class meta (sym "-input-port>")
+                                             (list base (lookup '<input-port>)))
+                             (standard-class meta (sym "-output-port>")
+                                             (list base (lookup '<output-port>)))
+                             (standard-class meta (sym "-input-output-port>")
+                                             (list base (lookup '<input-output-port>))))))
+                    (hash-set! port-classes name v)
+                    v))))
+       (vector-ref v dir)))
+   (define (class-of-slow x)
+     (let ((key (%rvm-class-key x)))
+       (cond
+        ((not key) (lookup '<unknown>))
+        ((eq? (car key) 'struct)
+         (let ((vt (cadr key)))
+           (if (logtest (struct-ref/unboxed vt 1) 512)
+               ((lookup 'class-of-obsolete-indirect-instance) x)
+               (class-for-vtable vt))))
+        ((eq? (car key) 'port) (port-class (cadr key) (caddr key)))
+        (else
+         (let ((name (cadr key)))
+           (or (hash-ref smob-classes name)
+               (let ((c (standard-class (lookup '<class>)
+                                        (string->symbol (string-append "<" name ">"))
+                                        (list (lookup '<top>)))))
+                 (hash-set! smob-classes name c)
+                 c)))))))
+   (define (%goops-early-init)
+     (set! goops-module (current-module))
+     (%set-class-of-slow! (lambda (prim x) (class-of-slow x)))
+     (%goops-set-classes! (map lookup (%goops-class-names)))
+     ;; goops.c creates these eagerly; goops.scm finds them by name.
+     (for-each
+      (lambda (e)
+        (hash-set! smob-classes (car e)
+                   (standard-class (lookup '<class>) (cadr e)
+                                   (list (lookup (if (null? (cddr e)) '<top> (caddr e)))))))
+      '(("promise" <promise>) ("thread" <thread>) ("mutex" <mutex>)
+        ("condition-variable" <condition-variable>) ("regexp" <regexp>)
+        ("hook" <hook>) ("random-state" <random-state>)
+        ("directory-stream" <directory>) ("char-set" <character-set>)
+        ("guardian" <guardian> <applicable>) ("macro" <macro>)))
+     (class-for-vtable (struct-vtable (current-module)))
+     (port-class "file" 0))
+   (define (%goops-loaded) *unspecified*)
+   (define (trampoline subr g)
+     (if (memq (procedure-name subr) '(write display))
+         (lambda* (prim obj #:optional (port (current-output-port))) (g obj port))
+         (lambda (prim . args) (apply g args))))
+   (define (set-primitive-generic! subr generic)
+     (unless (struct? generic)
+       (scm-error 'wrong-type-arg "set-primitive-generic!"
+                  "Wrong type argument in position ~A: ~S" (list 2 generic) (list generic)))
+     (%set-primitive-generic! subr generic (trampoline subr generic))
+     (cond ((eq? subr write) (vector-set! %goops-print-generics 0 generic))
+           ((eq? subr display) (vector-set! %goops-print-generics 1 generic))))
+   (define (enable-primitive-generic! . subrs)
+     (for-each (lambda (subr)
+                 (unless ((lookup 'generic-capability?) subr)
+                   (scm-error 'wrong-type-arg "enable-primitive-generic!"
+                              "Wrong type argument: ~S" (list subr) (list subr)))
+                 (set-primitive-generic!
+                  subr ((lookup 'make) (lookup '<generic>) #:name (procedure-name subr))))
+               subrs))
+   (define (primitive-generic-generic subr)
+     (or (%primitive-generic-ref subr)
+         (begin (enable-primitive-generic! subr) (%primitive-generic-ref subr))))
+   (define (generic-function-name gf)
+     (procedure-property gf 'name))
+   (append (%extension-bindings "scm_init_goops_builtins")
+           (list (cons 'set-primitive-generic! set-primitive-generic!)
+                 (cons 'enable-primitive-generic! enable-primitive-generic!)
+                 (cons 'primitive-generic-generic primitive-generic-generic)
+                 (cons '%goops-early-init %goops-early-init)
+                 (cons '%goops-loaded %goops-loaded)
+                 (cons 'generic-function-name generic-function-name)))))
+
+;; dynl.c: the old dynamic-linking API, forwarded to (system foreign-library).
+(define (%foreign-library-ref name)
+  (module-ref (resolve-interface '(system foreign-library)) name))
+(define* (dynamic-link #:optional filename)
+  ((%foreign-library-ref 'load-foreign-library) filename))
+(define (dynamic-object? obj) ((%foreign-library-ref 'foreign-library?) obj))
+(define (dynamic-pointer name obj) ((%foreign-library-ref 'foreign-library-pointer) obj name))
+(define (dynamic-func name obj) (dynamic-pointer name obj))
+(define (dynamic-call name obj)
+  (((module-ref (resolve-interface '(system foreign)) 'pointer->procedure)
+   (module-ref (resolve-interface '(system foreign)) 'void)
+   (dynamic-pointer name obj) '()))
+  *unspecified*)
+
+;; The FFI (foreign.c); the primitives are in rvm/src/runtime/foreign.rs.
+(%register-extension!
+ "scm_init_foreign"
+ (let* ((bindings (%extension-bindings "scm_init_foreign"))
+        (prim (lambda (n) (cdr (assq n bindings))))
+        (%pointer->bytevector (prim '%pointer->bytevector))
+        (%ffi-valid-type? (prim '%ffi-valid-type?))
+        (%ffi-call (prim '%ffi-call))
+        (%string->pointer (prim '%string->pointer))
+        (make-pointer (prim 'make-pointer)))
+   ;; A bytevector over a pointer's memory keeps the pointer alive.
+   (define owners (make-weak-key-hash-table))
+   (define (pointer->bytevector p len . rest)
+     (let ((bv (apply %pointer->bytevector p len rest)))
+       (hashq-set! owners bv p)
+       bv))
+   (define* (string->pointer string #:optional encoding)
+     (%string->pointer string (or encoding #f)
+                       (fluid-ref %default-port-conversion-strategy)))
+   (define* (pointer->procedure return-type func-ptr arg-types #:key return-errno?)
+     (unless (%ffi-valid-type? return-type #t)
+       (scm-error 'wrong-type-arg "pointer->procedure"
+                  "Wrong type argument in position ~A: ~S" (list 1 return-type) (list return-type)))
+     (unless ((prim 'pointer?) func-ptr)
+       (scm-error 'wrong-type-arg "pointer->procedure"
+                  "Wrong type argument in position ~A (expecting pointer): ~S"
+                  (list 2 func-ptr) (list func-ptr)))
+     (for-each (lambda (t)
+                 (unless (%ffi-valid-type? t #f)
+                   (scm-error 'wrong-type-arg "pointer->procedure"
+                              "Wrong type argument in position ~A: ~S" (list 3 t) (list t))))
+               arg-types)
+     (let ((n (length arg-types)))
+       (letrec ((proc (lambda args
+                        (unless (= (length args) n)
+                          (scm-error 'wrong-number-of-args #f
+                                     "Wrong number of arguments to ~A" (list proc) #f))
+                        (if return-errno?
+                            (let ((r (%ffi-call func-ptr return-type arg-types #t args)))
+                              (values (car r) (cdr r)))
+                            (%ffi-call func-ptr return-type arg-types #f args)))))
+         proc)))
+   (append bindings
+           (list (cons '%null-pointer (make-pointer 0))
+                 (cons 'pointer->bytevector pointer->bytevector)
+                 (cons 'pointer->procedure pointer->procedure)
+                 (cons 'string->pointer string->pointer)))))
 
 (%register-extension!
  "scm_init_srfi_60"

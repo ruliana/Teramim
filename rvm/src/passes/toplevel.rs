@@ -143,26 +143,7 @@ pub fn run(prog: &mut Program) {
             Cont::Kargs {
                 term: Term::Continue { k, exp: Exp::Prim(name) },
                 ..
-            } => primitive_module(name).map(|m| {
-                let bx = b.var();
-                let kref = b.add(Cont::Kargs {
-                    vars: vec![bx],
-                    term: Term::Continue {
-                        k: *k,
-                        exp: Exp::Primcall {
-                            name: "scm-ref/immediate".into(),
-                            param: Sexp::List(vec![Sexp::Sym("box".into())], Some(Box::new(Sexp::Int(1)))),
-                            args: vec![bx],
-                        },
-                    },
-                });
-                let modname = Sexp::List(m.iter().map(|s| Sexp::Sym((*s).into())).collect(), None);
-                let param = Sexp::List(
-                    vec![modname, Sexp::Sym(name.as_str().into()), Sexp::Bool(false), Sexp::Bool(true)],
-                    None,
-                );
-                b.lower("cached-module-box", &param, &[], kref).unwrap()
-            }),
+            } => primitive_module(name).map(|m| b.module_prim(m, name, *k)),
             _ => None,
         };
         if let Some(term) = rewrite {
@@ -186,6 +167,25 @@ enum Arg {
 }
 
 impl Lower {
+    /// A primitive outside (guile): a private module box, then its value.
+    fn module_prim(&mut self, m: &[&str], name: &str, k: Label) -> Term {
+        let bx = self.var();
+        let kref = self.add(Cont::Kargs {
+            vars: vec![bx],
+            term: Term::Continue {
+                k,
+                exp: Exp::Primcall {
+                    name: "scm-ref/immediate".into(),
+                    param: Sexp::List(vec![Sexp::Sym("box".into())], Some(Box::new(Sexp::Int(1)))),
+                    args: vec![bx],
+                },
+            },
+        });
+        let modname = Sexp::List(m.iter().map(|s| Sexp::Sym((*s).into())).collect(), None);
+        let param = Sexp::List(vec![modname, Sexp::Sym(name.into()), Sexp::Bool(false), Sexp::Bool(true)], None);
+        self.lower("cached-module-box", &param, &[], kref).unwrap()
+    }
+
     fn var(&mut self) -> Var {
         self.next_var += 1;
         self.next_var - 1
@@ -286,6 +286,19 @@ impl Lower {
         let items = |p: &Sexp| p.items().map(|x| x.to_vec()).unwrap_or_default();
         let kont = |_: &mut Self, v: Var| Term::Continue { k, exp: Exp::Values(vec![v]) };
         Some(match name {
+            // GOOPS's `class-of` may need Scheme (classes made on demand):
+            // call the primitive, which can redirect to its slow path.
+            "class-of" if args.len() == 1 => {
+                let (p, r) = (self.var(), self.var());
+                let after = kont(self, r);
+                let body = self.add(Cont::Kargs { vars: vec![r], term: after });
+                let krecv = self.add(Cont::Kreceive { req: 1, rest: false, k: body });
+                let kcall = self.add(Cont::Kargs {
+                    vars: vec![p],
+                    term: Term::Continue { k: krecv, exp: Exp::Call { proc: p, args: vec![args[0]] } },
+                });
+                self.module_prim(&["oop", "goops"], "class-of", kcall)
+            }
             "cached-toplevel-box" => {
                 let p = items(param);
                 let (scope, sym, bound) = (p[0].clone(), p[1].clone(), p[2].clone());

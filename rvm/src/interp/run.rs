@@ -241,15 +241,26 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         t.nret = nret;
                         return Ok(Exit::Ret(fp));
                     }
+                    let rv = if nret > 0 { Value(w!(fp)) } else { crate::object::UNSPECIFIED };
                     fp -= delta;
                     func = ra_func(ra_);
-                    if ra_ & RA_RAISE != 0 {
-                        err_pc = RA_PC_MASK;
-                        break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
+                    if ra_ & RA_GENERIC != 0 {
+                        // A primitive generic completed an instruction.
+                        fun = code::get_in(fslots, func);
+                        code = &fun.code;
+                        let at = (ra_ & RA_PC_MASK) as usize;
+                        pc = crate::runtime::goops::op_generic_resume(&code[at], at, rv, &mut |d, v| {
+                            unsafe { *st.add(fp + d as usize) = v.0 }
+                        });
+                    } else {
+                        if ra_ & RA_RAISE != 0 {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
+                        }
+                        fun = code::get_in(fslots, func);
+                        code = &fun.code;
+                        pc = (ra_ & RA_PC_MASK) as usize;
                     }
-                    fun = code::get_in(fslots, func);
-                    code = &fun.code;
-                    pc = (ra_ & RA_PC_MASK) as usize;
                 }};
             }
             // Act on a control transfer (abort or reinstatement) described
@@ -384,7 +395,17 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 }
                                 #[cfg(feature = "check")]
                                 fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
-                                let r = (pd.f)(&mut t.ctx, args);
+                                let r = match crate::runtime::goops::before_prim(p, args) {
+                                    Some(g) => Err(Error::Redirect(g)),
+                                    None => {
+                                        let r = (pd.f)(&mut t.ctx, args);
+                                        if r.is_ok() && !(args.len() == 2 && r.as_ref().is_ok_and(|v| *v == crate::object::FALSE)) {
+                                            r
+                                        } else {
+                                            crate::runtime::goops::after_prim(p, args, r)
+                                        }
+                                    }
+                                };
                                 t.can_native = false;
                                 t.fp = sfp;
                                 t.func = sfunc;
@@ -920,6 +941,27 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
         // Raise `e` from the frame at fp, which stopped at err_pc.
         if func == u32::MAX {
             return Err(e);
+        }
+        if err_pc != RA_PC_MASK {
+            let f = code::get(func);
+            let get = |sl: u16| Value(t.word(fp + sl as usize));
+            if let Some((g, args)) = crate::runtime::goops::op_generic(&f.code[err_pc as usize], &e, &get) {
+                let callee = fp + f.frame_len as usize + 2;
+                if callee + args.len() + 64 <= t.stack_words {
+                    t.set_word(callee - 2, (callee - fp) as u64);
+                    t.set_word(callee - 1, ra(func, err_pc as u32) | RA_RAISE | RA_GENERIC);
+                    t.set_word(callee, g.0);
+                    for (i, a) in args.iter().enumerate() {
+                        t.set_word(callee + 1 + i, a.0);
+                    }
+                    nfp = callee;
+                    nargs = args.len();
+                    tail = false;
+                    pending_dispatch = true;
+                    let _ = (&mut pc, &mut code);
+                    continue;
+                }
+            }
         }
         let callee = setup_raise(t, fp, func, err_pc, &e)?;
         nfp = callee;

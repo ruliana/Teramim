@@ -1708,7 +1708,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "angle", 1, 1, PURE, |_c, a| match num(a[0], "angle", 1)? {
         Num::C(re, im) => Ok(flonum(im.atan2(re))),
         Num::F(f) => Ok(flonum(if f < 0.0 || (f == 0.0 && f.is_sign_negative()) { std::f64::consts::PI } else { 0.0 })),
-        n => Ok(if cmp_num(&n, &Num::I(0)) == Some(Ordering::Less) { flonum(std::f64::consts::PI) } else { Value::fix(0) }),
+        n => Ok(if cmp_num(&n, &Num::I(0)) == Some(Ordering::Less) { flonum(std::f64::consts::PI) } else { flonum(0.0) }),
     });
     prim!(b, "real-part", 1, 1, PURE, |_c, a| match num(a[0], "real-part", 1)? {
         Num::C(re, _) => Ok(flonum(re)),
@@ -1760,6 +1760,8 @@ pub fn register(b: &mut Builder) {
     } else {
         float_fn(a[0], "atan", f64::atan)
     });
+    // The CPS primcall for two-argument atan.
+    prim!(b, "atan2", 2, 2, PURE, |_c, a| Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?))));
     prim!(b, "exact->inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "exact->inexact"));
     prim!(b, "inexact->exact", 1, 1, PURE, |_c, a| to_exact(a[0], "inexact->exact"));
     prim!(b, "floor", 1, 1, PURE, |_c, a| rounding(a[0], Round::Floor));
