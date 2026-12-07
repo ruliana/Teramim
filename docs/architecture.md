@@ -1140,8 +1140,8 @@ cache for start-up time. Also the thread baseline for M5: speedup curves of
   start-up, one run each, 2 programs at a time on 4 cores): rvm is faster
   on 34 (ctak finishes only on rvm: 60 s; Guile times out at 300 s), 1.34x
   faster by geometric mean over the other 55. Largest gains: sumfp 12x,
-  fibfp 9x, ray 7.8x, nucleic 7x, fft 5x, fibc 4.9x (self-tagged flonums,
-  and continuations captured by copying). Still slower: array1 (5.6 s vs
+  fibfp 9x, ray 7.8x, nucleic 7x, fft 5x, fibc 4.9x (self-tagged flonums
+  in the float programs; `call/cc` in fibc and ctak). Still slower: array1 (5.6 s vs
   1.4), pi (0.70 vs 0.18) and chudnovsky (bignums on dashu), wc and
   parsing (character I/O), bv2string, ack, compiler, gcbench, sum, takl
   and ntakl (calls), between 0.26x and 0.8x.
