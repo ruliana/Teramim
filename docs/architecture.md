@@ -63,7 +63,17 @@ What `export/export.scm` does (implemented in M1):
 - Runs our own lowering: `split-rec`, higher-order optimization, closure
   conversion, first-order optimization, `renumber`. It skips
   `reify-primitives` (we have our own primitive table) and
-  `add-loop-instrumentation` (returns in M2.3 for safepoints).
+  `add-loop-instrumentation`. As built (M2.3), the bytecode backend emits
+  its own safepoint polls at function entry and loop back-edges, so Guile's
+  pass stays off.
+- Registers effects for the high-level primcalls it keeps (`car`,
+  `vector-ref`, `box`, struct and string ops) in Guile's effects analysis,
+  which only knows the lowered forms. Without them each of these got
+  `&all-effects` and Guile's CSE, DCE and LICM left them alone (added
+  2026-12-07; a loop with repeated `vector-ref`/`car` went from 0.34 s to
+  0.20 s).
+- Compiles the unit as non-declarative, so `-O3` keeps the prelude
+  definitions the runtime looks up by name.
 - Guile's closure conversion still emits raw memory ops, but each carries a
   kind annotation such as `(closure . 2)`. The Rust compiler maps those to
   closure, environment and variable operations and drops header-word writes.
@@ -174,6 +184,10 @@ yet.
     accessor boundary first (M2.1).
   - A rooting rule for primitives: a primitive either never allocates, or
     keeps its live values in rooted handles across any allocation.
+    **As built (M2.3): not needed.** Allocation never collects; it may
+    over-commit (MMTk `allow_overcommit`) and only requests a collection,
+    which runs at the next safepoint poll (function entry or loop
+    back-edge). Primitives therefore never see a moving GC mid-call.
   - No address as identity: `eq?` hash tables and the top-level variable
     table (keyed by symbol address in M1) need a stored hash or rehash on
     move. Symbols can live in a non-moving space.
@@ -313,8 +327,9 @@ what stays uncovered.
   Guile's `test-suite/tests/*.test` (needs most of the runtime), then the
   r7rs-benchmarks (Gabriel/Larceny set), which also gives speed numbers
   against Guile.
-- **GC stress mode** (from M2.3): collect at every allocation or safepoint
-  and rerun the whole differential set.
+- **GC stress mode** (from M2.3): `RVM_GC_STRESS=N` collects at every Nth
+  slow-path safepoint poll (allocation never collects, see section 4); the
+  whole differential set and properties P4, P5 and P10 run under it.
 - **Per-pass dumps:** every compiler stage can print its output (section
   8.3), so a wrong result can be bisected to a pass.
 
@@ -680,8 +695,50 @@ placement; not yet confirmed by Ronie.
 | J3 | Each function in the code table has an entry-point slot and a call counter | M2.1 |
 | J4 | Bytecode is fixed-width with explicit operand types | M2.1 |
 | J5 | Frames record their return point so either tier can resume them, including from a captured continuation | M2.2 |
-| J6 | Stack maps can be looked up by native return address as well as by bytecode position | M2.3 |
+| J6 | Stack maps can be looked up by native return address as well as by bytecode position | Dropped: native frames record bytecode return points (J5), so lookup by bytecode position is enough |
 | J7 | Property P10: interpreter and JIT give the same output for every generated program | M2.4 |
+
+**As built (M2.4, 2026-12-07).** Code in `rvm/src/jit/`.
+- **Input is the bytecode**, not the CPS: it already carries the slot
+  assignment and stack maps, so this is still one analysis with two
+  emitters, and the CPS store is not needed at run time for it.
+- **Status-return protocol instead of native recursion everywhere.** A
+  compiled function `f(thread, fp, nargs, entry_pc) -> status` returns
+  RETURN, TAILCALL, UNWIND, ERROR or FATAL. Non-tail calls recurse
+  natively (a machine-stack limit check raises stack overflow). Unknown
+  tail calls return TAILCALL to the caller's dispatch loop; known tail
+  calls to compiled code use Cranelift's `tail` convention and
+  `return_call_indirect`. Both keep the native stack constant (R1).
+- **Aborts and continuation reinstatement** return UNWIND through the
+  native activations to the interpreter activation that owns the target
+  frame; it resumes that frame in bytecode. Frames are tier-agnostic, so
+  this needs no deoptimization. An interpreter activation's own entry frame
+  is recognized by position (`fp == fp0`), not by a return-address flag.
+- **Registers:** frame slots live in Cranelift variables and every write
+  goes through to the frame (write-through). The frame is therefore always
+  current for the GC, helpers and the interpreter; live tagged slots are
+  reloaded after calls and polls because the GC may move them. This
+  replaces "write every live value back before any call": stores are cheap,
+  and it removed all flush logic.
+- **Inline fast paths** for fixnum and flonum arithmetic, type tests,
+  `car`/`cdr`, vectors (with an inline write-barrier flag test), variables,
+  closures and structs. Everything else calls the same `extern "C"`
+  helpers the interpreter's semantics come from (J1).
+- **Tiering:** counter at `Enter` and `Loop`, threshold 1000
+  (`RVM_JIT_THRESHOLD`; `RVM_JIT=0` turns it off). OSR at loop heads.
+- **Not yet done:** AArch64 is untested (Cranelift supports it; no CI
+  machine). Polymorphic inline caches, type feedback and deoptimization
+  stay out (baseline by design).
+
+Benchmarks, 2026-12-07, best of 3, seconds, same machine:
+
+| bench | rvm interpreter | rvm JIT | Guile JIT | Guile no JIT |
+|---|---|---|---|---|
+| fib | 0.47 | 0.13 | 0.17 | 0.69 |
+| tak | 1.22 | 0.23 | 0.35 | 1.32 |
+| nqueens | 0.73 | 0.21 | 0.29 | 0.84 |
+| fpsum | 1.49 | 0.21 | 0.37 | 1.19 |
+| sieve | 1.94 | 1.01 | 1.33 | 3.82 |
 
 **Costs and unknowns**
 - Cranelift is a large dependency and adds compile latency per function. A
@@ -721,6 +778,30 @@ delivered, though the first plan implied it: stack maps and slot reuse.
   depend on it): Cranelift baseline JIT on VM frames, tiering by counters,
   x86-64 and AArch64. Property P10 (J7). Benchmarks against stock Guile
   with its JIT on.
+
+**M2 status, 2026-12-07: done** (PRs 3 to 7). All four steps shipped with
+properties P1 to P7 and P10, `Safepoint.tla` checked in CI, and a shuttle
+schedule test. Deviations from the plan above, found in the fidelity check:
+- Winders all run before dynamic-stack entries are reinstated (the prelude
+  does the winding; `%resume` then pushes entries and copies the slice).
+- Exceptions, `catch`/`throw`, parameters and `call/cc` live in the
+  prelude over a dozen control primitives, mirroring `boot-9.scm`.
+- Stack maps come in three kinds: call maps (by return pc), poll maps and
+  label maps (for frames that raised mid-label). J6 dropped (section 9).
+- GC only at safepoint polls, so no handles (section 4). Immortal objects
+  (top-level variables, constants) live outside MMTk and the slot loader
+  skips them.
+- Default plan is non-moving Immix; GenImmix and StickyImmix pass every
+  test and property including GC stress (`MMTK_PLAN`). Switching the
+  default waits for the M4 benchmarks.
+- "In native" state is implemented in the handshake but not yet entered by
+  blocking primitives: there is one mutator thread until M3.2.
+- Numerics are a plugin (`runtime/numbers.rs`); the string layout is in
+  the kernel.
+- Guile `-O0`/`-O1` compile through the baseline compiler and never produce
+  CPS, so the exporter supports levels 2 and 3 only.
+- Guile bugs and quirks met along the way are logged in
+  [guile-bugs.md](guile-bugs.md).
 
 **M3: `boot-9.scm` loads.** This is the bulk of the project, not one step.
 - **M3.1 Runtime, single-threaded:** strings, chars, symbols, hash tables

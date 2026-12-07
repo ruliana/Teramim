@@ -33,6 +33,11 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 #[inline(always)]
 pub fn write_barrier(_obj: Value, _i: usize, _x: Value) {}
 
+pub fn barrier_flag() -> usize {
+    static OFF: u8 = 0;
+    &OFF as *const u8 as usize
+}
+
 pub fn request_collection() {}
 
 pub fn safepoint(_tls: *mut u8) {}

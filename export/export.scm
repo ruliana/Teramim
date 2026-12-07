@@ -28,6 +28,43 @@
             make-atomic-box atomic-box-ref atomic-box-set! atomic-box-swap!
             atomic-box-compare-and-swap!))
 
+;;; Effects for the primcalls we keep.  Guile's effects analysis only
+;;; knows the lowered forms (scm-ref/immediate, ...); without entries
+;;; these would get &all-effects, and CSE, DCE and LICM could not touch
+;;; them.  Same descriptions Guile 2.2 used for the high-level forms.
+(eval
+ '(define-primitive-effects
+    ((car p)                        (&read-field &pair 0)      &type-check)
+    ((cdr p)                        (&read-field &pair 1)      &type-check)
+    ((set-car! p x)                 (&write-field &pair 0)     &type-check)
+    ((set-cdr! p x)                 (&write-field &pair 1)     &type-check)
+    ((cons a b)                     (&allocate &pair))
+    ((box v)                        (&allocate &box))
+    ((%box-ref b)                   (&read-object &box)        &type-check)
+    ((%box-set! b v)                (&write-object &box)       &type-check)
+    ((box-ref b)                    (&read-object &box)        &type-check)
+    ((box-set! b v)                 (&write-object &box)       &type-check)
+    ((vector-length v)              &type-check)
+    ((vector-ref v i)               (&read-object &vector)     &type-check)
+    ((vector-ref/immediate v)       (&read-object &vector)     &type-check)
+    ((vector-set! v i x)            (&write-object &vector)    &type-check)
+    ((vector-set!/immediate v x)    (&write-object &vector)    &type-check)
+    ((vector-init! v x)             (&write-object &vector))
+    ((allocate-vector)              (&allocate &vector))
+    ((make-vector n x)              (&allocate &vector)        &type-check)
+    ((make-vector/immediate x)      (&allocate &vector))
+    ((struct-vtable s)              &type-check)
+    ((struct-ref s i)               (&read-object &struct)     &type-check)
+    ((struct-ref/immediate s)       (&read-object &struct)     &type-check)
+    ((struct-set! s i x)            (&write-object &struct)    &type-check)
+    ((struct-set!/immediate s x)    (&write-object &struct)    &type-check)
+    ((string-length s)              &type-check)
+    ((string-ref s i)               (&read-object &string)     &type-check)
+    ((string-set! s i c)            (&write-object &string)    &type-check)
+    ((integer->char i)              &type-check)
+    ((char->integer c)              &type-check))
+ (resolve-module '(language cps effects-analysis)))
+
 (define (cps-optimizations)
   (available-optimizations 'cps))
 
@@ -65,6 +102,10 @@
 ;; Macro definitions are compiled first, one at a time, for their
 ;; expansion-time effect only; they are not emitted (no run-time expander).
 (define (main files level)
+  ;; Not declarative: the runtime looks prelude definitions up by name
+  ;; (raise-exception, %continuation-apply), so -O3 must not drop or
+  ;; inline them away.
+  (user-modules-declarative? #f)
   (let ((opts (opts-for-level level))
         (env (make-fresh-user-module))
         (forms '()))
