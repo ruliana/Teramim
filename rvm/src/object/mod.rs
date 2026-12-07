@@ -133,6 +133,9 @@ pub const T_STRUCT: u16 = 9;
 pub const T_CONT: u16 = 10;
 pub const T_FLUID: u16 = 11;
 pub const T_STRING: u16 = 12;
+pub const T_BIGNUM: u16 = 13;
+pub const T_FRACTION: u16 = 14;
+pub const T_COMPLEX: u16 = 15;
 const FIRST_PLUGIN_TYPE: u16 = 32;
 const MAX_TYPES: usize = 256;
 
@@ -328,7 +331,7 @@ pub fn box_flonum(f: f64) -> Value {
     set_raw(v, 0, f.to_bits());
     v
 }
-fn immortal_flonum(f: f64) -> Value {
+pub fn immortal_flonum(f: f64) -> Value {
     match Value::imm_flonum(f) {
         Some(v) => v,
         None => {
@@ -351,7 +354,12 @@ pub fn flonum_val(v: Value) -> f64 {
     }
 }
 pub fn is_number(v: Value) -> bool {
-    v.is_fix() || is_flonum(v)
+    v.is_fix() || is_flonum(v) || is_heap_number(v)
+}
+
+/// A bignum, fraction or complex number (not a flonum).
+pub fn is_heap_number(v: Value) -> bool {
+    v.is_heap() && matches!(type_of(v), T_BIGNUM | T_FRACTION | T_COMPLEX)
 }
 
 // ---------------------------------------------------------------- symbols
@@ -678,6 +686,12 @@ pub fn eqv(a: Value, b: Value) -> bool {
     }
     if is_flonum(a) && is_flonum(b) {
         return flonum_val(a).to_bits() == flonum_val(b).to_bits();
+    }
+    if is_heap_number(a) && is_heap_number(b) && type_of(a) == type_of(b) {
+        return match type_of(a) {
+            T_FRACTION => eqv(get(a, 0), get(b, 0)) && eqv(get(a, 1), get(b, 1)),
+            _ => len_of(a) == len_of(b) && (0..len_of(a)).all(|i| get_raw(a, i) == get_raw(b, i)),
+        };
     }
     false
 }

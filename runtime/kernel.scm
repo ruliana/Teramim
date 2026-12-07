@@ -973,3 +973,15 @@
     (lambda (key . args)
       (if (not (eq? key 'quit))
           (print-exception (current-error-port) #f key args)))))
+
+;;; ------------------------------------------------------------------
+;;; Two-valued integer division (libguile/numbers.c).
+
+(define (floor/ x y) (let ((p (%floor/ x y))) (values (car p) (cdr p))))
+(define (ceiling/ x y) (let ((p (%ceiling/ x y))) (values (car p) (cdr p))))
+(define (truncate/ x y) (let ((p (%truncate/ x y))) (values (car p) (cdr p))))
+(define (round/ x y) (let ((p (%round/ x y))) (values (car p) (cdr p))))
+(define (euclidean/ x y) (let ((p (%euclidean/ x y))) (values (car p) (cdr p))))
+(define (centered/ x y) (let ((p (%centered/ x y))) (values (car p) (cdr p))))
+(define (exact-integer-sqrt k)
+  (let ((p (%exact-integer-sqrt k))) (values (car p) (cdr p))))

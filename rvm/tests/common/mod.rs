@@ -452,3 +452,73 @@ pub fn heap_program(c: &mut Choices) -> String {
     out.push_str("(write (show r 7))\n(newline)\n");
     out
 }
+
+/// A program of numeric-tower expressions (bignums, rationals, flonums)
+/// for the differential oracle. Every expression is printed; divisions
+/// are guarded so no expression raises.
+pub fn number_program(c: &mut Choices) -> String {
+    fn leaf(c: &mut Choices, int_only: bool) -> String {
+        match c.pick(if int_only { 3 } else { 5 }) {
+            0 => c.int(-20, 20).to_string(),
+            1 => {
+                let n = c.int(1, 40) as usize;
+                let mut s = String::new();
+                if c.flip() {
+                    s.push('-');
+                }
+                s.push((b'1' + c.pick(9) as u8) as char);
+                for _ in 1..n {
+                    s.push((b'0' + c.pick(10) as u8) as char);
+                }
+                s
+            }
+            2 => format!("(expt {} {})", c.int(-5, 9), c.int(0, 90)),
+            3 => format!("{}/{}", c.int(-50, 50), c.int(1, 30)),
+            _ => format!("{}.{}", c.int(-100, 100), c.int(0, 99)),
+        }
+    }
+    fn expr(c: &mut Choices, depth: u32, int_only: bool) -> String {
+        if depth == 0 || c.pick(4) == 0 {
+            return leaf(c, int_only);
+        }
+        let a = expr(c, depth - 1, int_only);
+        let b = expr(c, depth - 1, int_only);
+        if int_only {
+            return match c.pick(10) {
+                0 => format!("(+ {} {})", a, b),
+                1 => format!("(- {} {})", a, b),
+                2 => format!("(* {} {})", a, b),
+                3 => format!("(safe quotient {} {})", a, b),
+                4 => format!("(safe remainder {} {})", a, b),
+                5 => format!("(safe modulo {} {})", a, b),
+                6 => format!("(gcd {} {})", a, b),
+                7 => format!("(logxor {} {})", a, b),
+                8 => format!("(logand {} {})", a, b),
+                _ => format!("(ash {} {})", a, c.int(-80, 80)),
+            };
+        }
+        match c.pick(12) {
+            0 => format!("(+ {} {})", a, b),
+            1 => format!("(- {} {})", a, b),
+            2 => format!("(* {} {})", a, b),
+            3 => format!("(safe / {} {})", a, b),
+            4 => format!("(max {} {})", a, b),
+            5 => format!("(min {} {})", a, b),
+            6 => format!("(abs {})", a),
+            7 => format!("(floor {})", a),
+            8 => format!("(round {})", a),
+            9 => format!("(if (< {} {}) 1 0)", a, b),
+            10 => format!("(if (= {} {}) 1 0)", a, b),
+            _ => format!("(exact->inexact {})", a),
+        }
+    }
+    let mut s = String::from(
+        "(define (safe f a b) (if (and (exact? b) (zero? b)) a (if (zero? b) a (f a b))))\n",
+    );
+    for _ in 0..12 {
+        let int_only = c.flip();
+        let e = expr(c, 4, int_only);
+        s.push_str(&format!("(write {})\n(newline)\n", e));
+    }
+    s
+}

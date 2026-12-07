@@ -41,6 +41,18 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
+    /// Numeric tower: bignum, rational and flonum expressions print the
+    /// same as stock Guile, interpreted and with the JIT.
+    #[test]
+    fn p7_numbers_match_guile(bytes in prop::collection::vec(any::<u8>(), 0..600), jit in any::<bool>()) {
+        let mut c = Choices::new(&bytes);
+        let src = number_program(&mut c);
+        let g = guile(&src);
+        let env: Vec<(&str, &str)> = if jit { vec![("RVM_JIT_THRESHOLD", "1")] } else { vec![("RVM_JIT", "0")] };
+        let r = rvm(&src, &env);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+    }
+
     /// P4: same output with GC stress on and off (collect at every
     /// safepoint poll), on the non-moving and the generational plan.
     #[test]

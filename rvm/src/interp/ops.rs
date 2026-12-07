@@ -44,10 +44,13 @@ pub fn br1(op: B1, v: Value) -> R<bool> {
         B1::HeapObject => v.is_heap(),
         B1::Fixnum => v.is_fix(),
         B1::Flonum => o::is_flonum(v),
-        B1::HeapNumber => o::is(v, o::T_FLONUM),
+        B1::HeapNumber => o::is(v, o::T_FLONUM) || o::is_heap_number(v),
+        B1::Bignum => o::is(v, o::T_BIGNUM),
+        B1::Fracnum => o::is(v, o::T_FRACTION),
+        B1::Compnum => o::is(v, o::T_COMPLEX),
         B1::Number => o::is_number(v),
         B1::Integer => num::is_integer(v),
-        B1::ExactInteger => v.is_fix(),
+        B1::ExactInteger => v.is_fix() || o::is(v, o::T_BIGNUM),
         B1::Vector => o::is_vector(v),
         B1::String => o::is_string(v),
         B1::Symbol => o::is_symbol(v),
@@ -145,7 +148,8 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::Inexact => flonum(num::to_f64(x, "exact->inexact")?).0,
         O1::ScmToF64 => num::to_f64(x, "scm->f64")?.to_bits(),
         O1::F64ToScm => flonum(f64::from_bits(rx)).0,
-        O1::ScmToU64 | O1::ScmToS64 => fix(x, "scm->u64")? as u64,
+        O1::ScmToU64 => if x.is_fix() && x.fix_val() >= 0 { x.fix_val() as u64 } else { num::scm_to_u64(x, "scm->u64")? },
+        O1::ScmToS64 => if x.is_fix() { x.fix_val() as u64 } else { num::scm_to_s64(x, "scm->s64")? as u64 },
         O1::U64ToScm => num::from_i128(rx as i128)?.0,
         O1::S64ToScm => num::from_i128(rx as i64 as i128)?.0,
         O1::UntagFixnum => x.fix_val() as u64,
@@ -252,35 +256,13 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
         O2::URsh => if ry >= 64 { 0 } else { rx >> ry },
         O2::ULsh => if ry >= 64 { 0 } else { rx << ry },
         O2::SRsh => ((rx as i64) >> ry.min(63)) as u64,
-        O2::Logand | O2::Logior | O2::Logxor | O2::Logsub | O2::Lsh | O2::Rsh => {
-            let who = match op {
-                O2::Logand => "logand",
-                O2::Logior => "logior",
-                O2::Logxor => "logxor",
-                O2::Logsub => "logsub",
-                _ => "ash",
-            };
-            let i = fix(x, who)?;
-            // Guile's lsh/rsh take the count unboxed (u64).
-            let j = if matches!(op, O2::Lsh | O2::Rsh) { y.0.min(1 << 20) as i64 } else { fix(y, who)? };
-            let r: i128 = match op {
-                O2::Logand => (i & j) as i128,
-                O2::Logior => (i | j) as i128,
-                O2::Logxor => (i ^ j) as i128,
-                O2::Logsub => (i & !j) as i128,
-                O2::Lsh => {
-                    if i == 0 {
-                        0
-                    } else if j >= 64 {
-                        return Err(Error::unsupported("integer overflow into bignums"));
-                    } else {
-                        (i as i128) << j
-                    }
-                }
-                _ => (i >> j.min(63)) as i128,
-            };
-            num::from_i128(r)?.0
-        }
+        O2::Logand => num::logop(num::Log::And, x, y, "logand")?.0,
+        O2::Logior => num::logop(num::Log::Ior, x, y, "logior")?.0,
+        O2::Logxor => num::logop(num::Log::Xor, x, y, "logxor")?.0,
+        O2::Logsub => num::logop(num::Log::Sub, x, y, "logsub")?.0,
+        // Guile's lsh/rsh take the count unboxed (u64).
+        O2::Lsh => num::ash(x, y.0.min(1 << 40) as i64, "ash")?.0,
+        O2::Rsh => num::ash(x, -(y.0.min(1 << 40) as i64), "ash")?.0,
         O2::Eq => Value::bool(x == y).0,
         O2::StructRef => {
             if !o::is_struct(x) {
@@ -313,8 +295,8 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::URshImm => rx >> imm,
         OI::ULshImm => rx << imm,
         OI::SRshImm => ((rx as i64) >> imm) as u64,
-        OI::LshImm => num::from_i128((fix(x, "ash")? as i128) << imm)?.0,
-        OI::RshImm => Value::fix(fix(x, "ash")? >> imm).0,
+        OI::LshImm => num::ash(x, imm, "ash")?.0,
+        OI::RshImm => num::ash(x, -imm, "ash")?.0,
         OI::MakeVectorImm => o::make_vector(imm as usize, x).0,
         OI::FreeRef => o::get(x, 1 + imm as usize).0,
         OI::PairRef => o::get(x, imm as usize).0,
