@@ -132,6 +132,8 @@ const T_NARGS: i32 = offset_of!(Thread, nargs) as i32;
 const T_TAIL_FUNC: i32 = offset_of!(Thread, tail_func) as i32;
 const T_NATIVE_LIMIT: i32 = offset_of!(Thread, native_limit) as i32;
 const T_LIMIT: i32 = offset_of!(Thread, limit) as i32;
+const OFF_NATIVE_BODY: i32 = offset_of!(code::Func, native_body) as i32;
+const OFF_FRAME_LEN: i32 = offset_of!(code::Func, frame_len) as i32;
 
 struct Gen<'a> {
     b: FunctionBuilder<'a>,
@@ -467,6 +469,36 @@ impl<'a> Gen<'a> {
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.b.ins().store(mf(), v, addr, 0);
+    }
+
+    /// If `x` is a closure whose code is compiled and whose frame fits
+    /// above `nfp`, continue in a new block with its native body (returned);
+    /// otherwise jump to `slow` (marked cold).
+    fn native_closure(&mut self, x: CV, nfp: CV, slow: Block) -> CV {
+        self.b.set_cold_block(slow);
+        let lo = self.b.ins().band_imm_s(x, 7);
+        let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
+        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
+        let heap = self.b.ins().band(lo0, nz);
+        self.guard(heap, slow);
+        let hd = self.b.ins().load(I64, mf(), x, 0);
+        let ty = self.b.ins().band_imm_s(hd, o::TYPE_MASK as i64);
+        let clo = self.b.ins().icmp_imm_s(IntCC::Equal, ty, o::T_CLOSURE as i64);
+        self.guard(clo, slow);
+        let id = self.b.ins().uload32(mf(), x, 8);
+        let id = self.b.ins().ishl_imm_s(id, 3);
+        let base = self.iconst(I64, code::slots() as i64);
+        let a = self.b.ins().iadd(base, id);
+        let func = self.b.ins().load(I64, MemFlags::trusted(), a, 0);
+        let nb = self.b.ins().load(I64, MemFlags::trusted(), func, OFF_NATIVE_BODY);
+        let fl = self.b.ins().uload32(MemFlags::trusted(), func, OFF_FRAME_LEN);
+        let top = self.b.ins().iadd(nfp, fl);
+        let lim = self.tload(I64, T_LIMIT);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, top, lim);
+        let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, nb, 0);
+        let go = self.b.ins().band(fits, has);
+        self.guard(go, slow);
+        nb
     }
 
     /// G1, `object::closure_init_free`: clear the closure `x`'s deep bit
@@ -1275,11 +1307,37 @@ impl<'a> Gen<'a> {
                 self.header(fs, pc);
                 let nfp = self.b.ins().iadd_imm_s(self.fpi, fs as i64);
                 let na = self.iconst(I64, nargs as i64);
+                // Unknown callee: a compiled closure is called directly
+                // (as `CallK` does); anything else goes through `dispatch`.
+                let x = self.mem_ld(fs);
+                let slow = self.b.create_block();
+                let merge = self.b.create_block();
+                self.b.append_block_param(merge, I32);
+                let nb = self.native_closure(x, nfp, slow);
+                let sr = self.b.import_signature(entry_sig(CallConv::Tail));
+                let zero = self.iconst(I32, 0);
+                let call = self.b.ins().call_indirect(sr, nb, &[self.t, nfp, na, zero]);
+                let r = self.b.inst_results(call)[0];
+                let tailb = self.b.create_block();
+                let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
+                self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
+                self.b.switch_to_block(tailb);
+                let tn = self.tload(I64, T_NARGS);
+                let tk = self.tload(I32, T_TAIL_FUNC);
+                let one = self.iconst(I32, 1);
+                let r2 = self
+                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
+                    .unwrap();
+                self.b.ins().jump(merge, &[r2.into()]);
+                self.b.switch_to_block(slow);
                 let k = self.iconst(I32, u32::MAX as i64);
                 let tl = self.iconst(I32, 0);
-                let r = self
+                let r3 = self
                     .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, k, tl])
                     .unwrap();
+                self.b.ins().jump(merge, &[r3.into()]);
+                self.b.switch_to_block(merge);
+                let r = self.b.block_params(merge)[0];
                 self.after_call(r, pc);
             }
             I::CallK { f: fs, nargs, func: target } => {
@@ -1356,6 +1414,18 @@ impl<'a> Gen<'a> {
                     self.b.def_var(self.nargs, na);
                     self.b.ins().jump(self.blocks[0], &[]);
                 } else {
+                    if target == u32::MAX {
+                        // Unknown callee: jump straight to a compiled
+                        // closure that fits (constant native stack).
+                        let x = self.mem_ld(0);
+                        let slow = self.b.create_block();
+                        let nb = self.native_closure(x, self.fpi, slow);
+                        let sr = self.b.import_signature(entry_sig(CallConv::Tail));
+                        let na = self.iconst(I64, nargs as i64);
+                        let zero = self.iconst(I32, 0);
+                        self.b.ins().return_call_indirect(sr, nb, &[self.t, self.fpi, na, zero]);
+                        self.b.switch_to_block(slow);
+                    }
                     if target != u32::MAX {
                         // A compiled target with room for its frame: jump
                         // straight to it (constant native stack).
@@ -1403,6 +1473,24 @@ impl<'a> Gen<'a> {
                 self.st(d, v);
                 fallthrough!();
             }
+            I::Recv { f: fs, rest: DROP_REST, list } if f.lists[list as usize].len() == 1 => {
+                // One value, extra ones dropped: inline unless none came.
+                let d = f.lists[list as usize][0];
+                let n = self.b.use_var(self.nret);
+                let bad = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, n, 1);
+                let badb = self.b.create_block();
+                let ok = self.b.create_block();
+                self.b.set_cold_block(badb);
+                self.b.ins().brif(bad, badb, &[], ok, &[]);
+                self.b.switch_to_block(badb);
+                let k = self.iconst(I32, h::E_VALUES as i64);
+                self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, n]);
+                self.raise_here(pc);
+                self.b.switch_to_block(ok);
+                let v = self.ld(fs);
+                self.st(d, v);
+                fallthrough!();
+            }
             I::Recv { f: fs, rest, list } => {
                 let n = self.b.use_var(self.nret);
                 let fu = self.iconst(I32, fid as i64);
@@ -1424,7 +1512,7 @@ impl<'a> Gen<'a> {
                 for d in ds {
                     self.reload_slot(d);
                 }
-                if rest != NO_REST {
+                if rest < DROP_REST {
                     self.reload_slot(rest);
                 }
                 fallthrough!();

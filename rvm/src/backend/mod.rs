@@ -66,10 +66,15 @@ pub fn compile_program(
         let a = std::time::Instant::now();
         let info = liveness::analyze(prog, l);
         tl += a.elapsed();
+        let b0 = std::time::Instant::now();
         let mut fc = FnC::new(prog, &info, &fid, &mut const_funs, env, opts);
         let f = fc
             .compile()
             .map_err(|e| format!("in function at label {}: {}", l, e))?;
+        static TIME_FN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TIME_FN.get_or_init(|| std::env::var_os("RVM_TIME_FN").is_some()) && b0.elapsed().as_millis() >= 2 {
+            eprintln!("[time] fn {:?} labels {} slots {} code {}: {:?}", f.name, info.labels.len(), f.nslots, f.code.len(), b0.elapsed());
+        }
         if opts.dump {
             dump(&f);
         }
@@ -724,10 +729,12 @@ impl<'a> FnC<'a> {
                             return Err("kreceive target".into());
                         };
                         let ds = self.ss(&vars[..*req])?;
-                        let rest = if *rest {
-                            self.s(vars[*req])?
-                        } else {
+                        let rest = if !*rest {
                             NO_REST
+                        } else if self.dead_at(*k2, vars[*req]) {
+                            DROP_REST
+                        } else {
+                            self.s(vars[*req])?
                         };
                         let f = self.f();
                         match exp {
@@ -946,6 +953,14 @@ impl<'a> FnC<'a> {
             }
         }
         Ok(())
+    }
+
+    /// `v`, bound at label `k`, is never read.
+    fn dead_at(&self, k: Label, v: Var) -> bool {
+        match (self.info.index.get(&k), self.info.var_index.get(&v)) {
+            (Some(&i), Some(&j)) => !self.info.live_after_binding(i).contains(j),
+            _ => false,
+        }
     }
 
     fn recv_exact(&mut self, f: S, ds: Vec<S>) {

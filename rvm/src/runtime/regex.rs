@@ -103,6 +103,7 @@ pub fn register(b: &mut Builder) {
         }
         let v = o::alloc_object(ty(), 1, Value::fix(0));
         o::set_raw(v, 0, rx as u64);
+        crate::object::weak::add_finalizer(v, rx as usize, free_regex);
         Ok(v)
     });
     prim!(b, "regexp?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty()))));
@@ -150,4 +151,13 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::vector(&items))
     });
+}
+
+/// Finalizer of a compiled regexp.
+fn free_regex(p: usize) {
+    let rx = p as *mut libc::regex_t;
+    unsafe {
+        libc::regfree(rx);
+        drop(Box::from_raw(rx));
+    }
 }

@@ -1050,6 +1050,50 @@ schedule test. Deviations from the plan above, found in the fidelity check:
   buffers behind a handle with a residency flag; per-function CPS store kept
   at run time. `Residency.tla` first.
 
+**M3 status, 2026-12-07: done** (PRs 9 to 18). `boot-9.scm` and the
+modules a script loads run unmodified; 47 differential tests match stock
+Guile; properties P8 and P13 and all specs (`Intern`, `CodeTable`,
+`Continuation`, `Safepoint`, `Residency`) are checked in CI. Deviations
+found in the fidelity check:
+- Arrays (`make-array` and the generalized-vector API) and the GOOPS
+  builtins (`scm_init_goops_builtins`) are deferred to M4: nothing in the
+  boot path needs them.
+- Start-up is 0.4 to 0.5 s (Guile: 0.02 s): every run recompiles boot-9
+  and the modules a script loads from cached CPS. The compiled-code cache
+  planned for M4 is the fix.
+- Calls through top-level bindings (every call under boot-9, which
+  compiles units as non-declarative) go through a per-site cache cell;
+  native code calls a compiled closure directly, without `dispatch`.
+- Single-value receives bind a rest list Guile never reads; the backend
+  drops it (`DROP_REST`) and the JIT receives inline.
+- Blocking primitives enter "in native" only when called through the
+  general call path (their frame is published); `read` on a port enters it
+  only under non-moving plans. Port objects are not locked: concurrent use
+  of one port from several threads is undefined, as in Guile.
+- A GC requester waits for the phase to be idle before running (bug found
+  under multi-threaded GC stress); `Safepoint.tla` models it.
+- Blocking primitives reread their stack arguments with a volatile load
+  (`interp::thread::reread`): a plain read through the `&[Value]` slice
+  was served from a register and kept the pre-collection address (P8
+  crash under GenImmix stress).
+- Hash tables lock per table (a spin lock in payload 4) once a second
+  thread exists. Guile locks weak tables; rvm locks all tables because a
+  lookup can rehash after a moving collection. Without it, Guile's
+  `thread-join-data` weak table lost entries (lost joins, hangs).
+- G1: captured closures with free variables never count as deep (a
+  `letrec` group is initialized after allocation). Forwarding-aware `eq?`
+  is compiled in only with the `forwarding` feature.
+- G5: the effect summary is computed on CPS before top-level lowering;
+  callees through top-level bindings are resolved when the summary is
+  asked for. Top-level immutability is tracked by name over all units, not
+  per module; mutation through the reflective module API is not tracked.
+- M3.3: buffers of up to 512 bytes keep their bytes inline (no finalizer,
+  movable); larger ones live off the GC heap, 64-byte aligned, freed by a
+  finalizer, and request a collection every 64 MiB. The residency word is
+  in place; without a device plugin every buffer stays host-resident.
+- The CPS is kept parsed (`Arc<Program>` per unit), not serialized: it
+  costs about 4 MB at boot, so lazy re-parsing was not worth it.
+
 **M4: correctness at scale, then single-thread speed.** A real slice of
 Guile's test-suite passes; r7rs-benchmarks run. Then, each measured on
 those benchmarks: Guile level 3 as the default and, if open decision 1 goes

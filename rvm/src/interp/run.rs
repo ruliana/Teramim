@@ -696,7 +696,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         }
                         let base = fp + f as usize;
                         let mut l = NIL;
-                        if rest != NO_REST {
+                        if rest < DROP_REST {
                             for i in (n..nret).rev() {
                                 l = o::cons(Value(w!(base + i)), l);
                             }
@@ -704,7 +704,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         for (i, &d) in ds.iter().enumerate() {
                             setraw!(d, w!(base + i));
                         }
-                        if rest != NO_REST {
+                        if rest < DROP_REST {
                             set!(rest, l);
                         }
                     }

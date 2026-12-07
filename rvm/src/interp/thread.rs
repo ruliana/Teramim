@@ -129,6 +129,21 @@ pub fn blocking<R>(rereads_args: bool, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Argument `i` of a blocking primitive, read from the VM stack. After a
+/// blocking region a moving collection may have updated the slot, but `a`
+/// is a shared slice, so a plain `a[i]` may be served from a register
+/// loaded before the region: reread through a volatile load.
+#[inline]
+pub fn reread(a: &[Value], i: usize) -> Value {
+    assert!(i < a.len());
+    unsafe { std::ptr::read_volatile(a.as_ptr().add(i)) }
+}
+
+/// All arguments, reread as by `reread`.
+pub fn reread_all(a: &[Value]) -> Vec<Value> {
+    (0..a.len()).map(|i| reread(a, i)).collect()
+}
+
 pub const STACK_WORDS: usize = 1 << 25;
 
 /// Margin kept free above the deepest frame for raising stack overflow.

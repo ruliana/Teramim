@@ -2,14 +2,24 @@
 //! on them: the first pointer-free buffer type (docs/architecture.md,
 //! M3.3).
 //!
-//! Layout: payload word 0 is the length in bytes (raw), word 1 the
-//! element type (raw index into `ETYPES`), the bytes start at word 2 and
-//! are 8-byte aligned. The collector scans nothing in them.
+//! A buffer is a handle (section 6, items 1 and 2; spec/Residency.tla).
+//! Payload words, all raw (the collector scans nothing):
+//!   0  length in bytes
+//!   1  element type (index into `ETYPES`)
+//!   2  data pointer: off the GC heap, 64-byte aligned, freed by a
+//!      finalizer; 0 for small buffers, whose bytes follow inline from
+//!      word 4 (so a moving collector needs no fix-up)
+//!   3  residency (bit 0 host copy valid, bit 1 device copy valid) and,
+//!      above them, the version (bumped by host writes while a device copy
+//!      exists)
+//! On the core every buffer stays host-resident; a device plugin (the
+//! "extend Guile" project) adds the other transitions of the spec.
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 static T_BV: OnceLock<u16> = OnceLock::new();
 
@@ -45,21 +55,81 @@ pub fn etype(v: Value) -> usize {
     o::get_raw(v, 1) as usize
 }
 
+const W_PTR: usize = 2;
+const W_RES: usize = 3;
+const HEADER_WORDS: usize = 4;
+pub const HOST: u64 = 1;
+pub const DEVICE: u64 = 2;
+/// Larger buffers live off the GC heap.
+const INLINE_MAX: usize = 512;
+const ALIGN: usize = 64;
+
+/// The host copy, for reading or writing from Scheme or Rust. One flag
+/// test on the fast path (the host copy is valid and no device copy
+/// exists).
+#[inline(always)]
 pub fn data(v: Value) -> *mut u8 {
-    unsafe { o::ptr(v).add(3) as *mut u8 }
+    if o::get_raw(v, W_RES) != HOST {
+        to_host(v);
+    }
+    let p = o::get_raw(v, W_PTR);
+    if p != 0 { p as *mut u8 } else { unsafe { o::ptr(v).add(1 + HEADER_WORDS) as *mut u8 } }
+}
+
+/// Spec `StartDownload`/`FinishDownload`, then a host write invalidates
+/// the device copy. Without a device plugin nothing else sets the device
+/// bit, so this never runs on the core.
+#[cold]
+fn to_host(v: Value) {
+    let r = o::get_raw(v, W_RES);
+    assert!(r & HOST != 0, "buffer is device-resident and no device plugin is loaded");
+    // Conservatively treat every host access as a write.
+    o::set_raw(v, W_RES, ((r >> 2) + 1) << 2 | HOST);
+}
+
+/// Residency word (tests and the device plugin).
+#[allow(dead_code)]
+pub fn residency(v: Value) -> u64 {
+    o::get_raw(v, W_RES)
 }
 
 pub fn bytes<'a>(v: Value) -> &'a mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(data(v), len(v)) }
 }
 
+fn free_buffer(p: usize) {
+    unsafe { libc::free(p as *mut libc::c_void) };
+}
+
 pub fn make(n: usize, et: usize) -> Value {
-    let words = 2 + n.div_ceil(8);
-    let v = o::alloc_object(ty(), words, Value(0));
+    if n <= INLINE_MAX {
+        let v = o::alloc_object(ty(), HEADER_WORDS + n.div_ceil(8), Value(0));
+        o::set_raw(v, 0, n as u64);
+        o::set_raw(v, 1, et as u64);
+        o::set_raw(v, W_RES, HOST);
+        return v;
+    }
+    let mut p: *mut libc::c_void = std::ptr::null_mut();
+    let rc = unsafe { libc::posix_memalign(&mut p, ALIGN, n.max(1)) };
+    assert!(rc == 0, "out of memory allocating a {}-byte buffer", n);
+    unsafe { std::ptr::write_bytes(p as *mut u8, 0, n) };
+    let v = o::alloc_object(ty(), HEADER_WORDS, Value(0));
     o::set_raw(v, 0, n as u64);
     o::set_raw(v, 1, et as u64);
+    o::set_raw(v, W_PTR, p as u64);
+    o::set_raw(v, W_RES, HOST);
+    crate::object::weak::add_finalizer(v, p as usize, free_buffer);
+    // The collector does not see off-heap bytes: ask for a collection
+    // after every OFFHEAP_BUDGET bytes so dead buffers get freed.
+    if OFFHEAP.fetch_add(n, Relaxed) + n > OFFHEAP_BUDGET {
+        OFFHEAP.store(0, Relaxed);
+        crate::heap::request_collection();
+    }
     v
 }
+
+static OFFHEAP: AtomicUsize = AtomicUsize::new(0);
+const OFFHEAP_BUDGET: usize = 64 << 20;
 
 pub fn from_bytes(b: &[u8], et: usize) -> Value {
     let v = make(b.len(), et);
@@ -106,10 +176,10 @@ fn literal(a: &[Value]) -> Value {
     // (%%rvm:bytevector%% type-index byte...)
     let et = a[0].fix_val() as usize;
     let b: Vec<u8> = a[1..].iter().map(|v| v.fix_val() as u8).collect();
-    let words = 2 + b.len().div_ceil(8);
-    let v = o::alloc_immortal_object(ty(), words, Value(0));
+    let v = o::alloc_immortal_object(ty(), HEADER_WORDS + b.len().div_ceil(8), Value(0));
     o::set_raw(v, 0, b.len() as u64);
     o::set_raw(v, 1, et as u64);
+    o::set_raw(v, W_RES, HOST);
     bytes(v).copy_from_slice(&b);
     v
 }

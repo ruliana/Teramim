@@ -10,7 +10,15 @@
 //!   payload 1  entry count (fixnum)
 //!   payload 2  flags (fixnum): kind, weakness, "has address-hashed keys"
 //!   payload 3  heap epoch of the last rehash (fixnum)
+//!   payload 4  lock word (fixnum 0 or 1)
 //! ```
+//!
+//! Thread safety: once a second VM thread exists, every operation holds
+//! the table's spin lock (payload 4). Guile's weak tables lock internally,
+//! and object properties (`thread-join-data`) are weak tables shared by
+//! all threads; here even a lookup can write (the rehash after a
+//! collection), so every table locks. Operations run no Scheme code and
+//! reach no safepoint poll, so a holder never waits for a collection.
 //!
 //! No address as identity (section 4): keys that are symbols or keywords
 //! hash by their stored name hash, immediates by their bits. Other heap
@@ -90,7 +98,7 @@ pub fn weakness(t: Value) -> i64 {
 pub fn make(kind: Kind, weak: i64, size: usize) -> Value {
     let n = size.max(7).next_power_of_two() - 1;
     let n = n.max(31);
-    let t = alloc_object(type_id(), 4, Value::fix(0));
+    let t = alloc_object(type_id(), 5, Value::fix(0));
     init(t, 0, if weak != 0 { super::weak::make_buckets(n) } else { make_vector(n, NIL) });
     init(t, 2, Value::fix(kind as i64 | weak));
     init(t, 3, Value::fix(crate::heap::collections() as i64));
@@ -98,6 +106,44 @@ pub fn make(kind: Kind, weak: i64, size: usize) -> Value {
         super::weak::register(t);
     }
     t
+}
+
+/// Set once the program has a second thread (never cleared).
+static SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called before a second VM thread starts.
+pub fn enable_locking() {
+    SHARED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Holds a table's lock; no collection can run while it is held (no poll),
+/// so the table cannot move.
+struct Guard(Value);
+
+impl Drop for Guard {
+    #[inline]
+    fn drop(&mut self) {
+        if self.0 != FALSE {
+            slot(self.0, 4).store(Value::fix(0).0, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[inline]
+fn lock(t: Value) -> Guard {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
+    if !SHARED.load(Relaxed) {
+        // Only this thread exists, and only it could start another.
+        return Guard(FALSE);
+    }
+    let (free, held) = (Value::fix(0).0, Value::fix(1).0);
+    let s = slot(t, 4);
+    let mut spins = 0u32;
+    while s.compare_exchange_weak(free, held, Acquire, Relaxed).is_err() {
+        spins += 1;
+        if spins < 64 { std::hint::spin_loop() } else { std::thread::yield_now() }
+    }
+    Guard(t)
 }
 
 #[inline]
@@ -280,8 +326,8 @@ fn bucket_of(t: Value, key: Value) -> (Value, usize, bool) {
     (b, (h % len_of(b) as u64) as usize, a)
 }
 
-/// The handle `(key . value)` for `key`, if present.
-pub fn get_handle(t: Value, key: Value) -> Option<Value> {
+/// `get_handle` without the lock (the caller holds it).
+fn get_handle_u(t: Value, key: Value) -> Option<Value> {
     let kind = kind(t);
     let w = is_weak(t);
     let (b, j, _) = bucket_of(t, key);
@@ -296,13 +342,25 @@ pub fn get_handle(t: Value, key: Value) -> Option<Value> {
     None
 }
 
+/// The handle `(key . value)` for `key`, if present.
+pub fn get_handle(t: Value, key: Value) -> Option<Value> {
+    let _g = lock(t);
+    get_handle_u(t, key)
+}
+
 pub fn lookup(t: Value, key: Value) -> Option<Value> {
-    get_handle(t, key).map(|h| get(h, 1))
+    let _g = lock(t);
+    get_handle_u(t, key).map(|h| get(h, 1))
 }
 
 /// The handle for `key`, created with `init` if absent.
 pub fn create_handle(t: Value, key: Value, init_val: Value) -> Value {
-    if let Some(h) = get_handle(t, key) {
+    let _g = lock(t);
+    create_handle_u(t, key, init_val)
+}
+
+fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
+    if let Some(h) = get_handle_u(t, key) {
         return h;
     }
     let (b, j, a) = bucket_of(t, key);
@@ -332,12 +390,14 @@ pub fn create_handle(t: Value, key: Value, init_val: Value) -> Value {
 }
 
 pub fn insert(t: Value, key: Value, val: Value) {
-    let h = create_handle(t, key, val);
+    let _g = lock(t);
+    let h = create_handle_u(t, key, val);
     if is_weak(t) { super::weak::put(h, 1, val) } else { set(h, 1, val) }
 }
 
 /// Remove `key`; returns its handle if it was present.
 pub fn remove(t: Value, key: Value) -> Option<Value> {
+    let _g = lock(t);
     let kind = kind(t);
     let w = is_weak(t);
     let (b, j, _) = bucket_of(t, key);
@@ -362,6 +422,7 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
 }
 
 pub fn clear(t: Value) {
+    let _g = lock(t);
     let b = get(t, 0);
     let w = is_weak(t);
     for i in 0..len_of(b) {
@@ -372,6 +433,7 @@ pub fn clear(t: Value) {
 
 /// Every handle, in bucket order (fresh pairs for a weak table).
 pub fn handles(t: Value) -> Vec<Value> {
+    let _g = lock(t);
     let b = get(t, 0);
     let w = is_weak(t);
     let mut out = Vec::with_capacity(count(t));
@@ -392,6 +454,7 @@ pub fn is_weak_table(t: Value) -> bool {
 /// Change the table's equality (Guile tables have none of their own: the
 /// accessor family decides). Rehashes existing entries.
 pub fn set_kind(t: Value, k: Kind) {
+    let _g = lock(t);
     let f = flags(t) & !KIND_MASK;
     set(t, 2, Value::fix(f | k as i64));
     let n = len_of(get(t, 0));
