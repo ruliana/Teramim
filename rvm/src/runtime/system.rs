@@ -243,7 +243,8 @@ pub fn register(b: &mut Builder) {
             name: "syntax",
             scan: o::Scan::From(0),
             print: Some(print_syntax),
-            equal: None,
+            // As eq.c: wrap, module and expression; not the source.
+            equal: Some(|a, b| (0..3).all(|i| o::equal(o::get(a, i), o::get(b, i)))),
             finalize: None,
         })
     });
@@ -622,6 +623,19 @@ pub fn register(b: &mut Builder) {
     prim!(b, "self-evaluating?", 1, 1, PURE, |c, a| {
         let v = a[0];
         Ok(Value::bool(!(o::is_pair(v) || o::is_symbol(v) || v == NIL)))
+    });
+    // (%rvm-note-mutation! name defined?): `eval' assigns (#f) or defines
+    // (#t) the top-level NAME (passes::effects::note_mutations).
+    prim!(b, "%rvm-note-mutation!", 2, 2, 0, |c, a| {
+        let Some(name) = o::string_or_symbol(a[0]) else {
+            return Err(Error::wrong_type("%rvm-note-mutation!", 1, "symbol", a[0]));
+        };
+        if a[1] == FALSE {
+            crate::passes::effects::note_mutations(vec![name], vec![]);
+        } else {
+            crate::passes::effects::note_mutations(vec![], vec![name]);
+        }
+        Ok(UNSPECIFIED)
     });
     prim!(b, "%unsupported-primcall", 1, 1, 0, |c, a| Err(Error::unsupported(&format!(
         "primcall {}",

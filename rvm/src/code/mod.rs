@@ -192,6 +192,19 @@ pub fn effects(id: u32) -> u8 {
     acc
 }
 
+/// Drop every memoized effect summary that depends on other functions or
+/// on top-level bindings (a binding stopped being immutable).
+pub fn invalidate_effects() {
+    for id in 0..table().len() as u32 {
+        let f = get(id);
+        if (!f.eff.tops.is_empty() || !f.eff.callees.is_empty())
+            && f.eff_memo.load(Ordering::Relaxed) != NO_EFFECTS_YET
+        {
+            f.eff_memo.store(NO_EFFECTS_YET, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Func {
     /// Outgoing call area of this function.
     #[inline(always)]

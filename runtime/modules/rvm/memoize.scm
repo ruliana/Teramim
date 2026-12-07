@@ -316,13 +316,16 @@
                   (cons (%m-lookup (%x-ref exp 2) env) (%memoize (%x-ref exp 3) env))))
     ((5) (makmemo (M-BOX-REF)
                   (%m-mod-box (X-MODULE-REF) (%x-ref exp 1) (%x-ref exp 2) (%x-ref exp 3))))
-    ((6) (makmemo (M-BOX-SET)
+    ((6) (%rvm-note-mutation! (%x-ref exp 2) #f)
+         (makmemo (M-BOX-SET)
                   (cons (%m-mod-box (X-MODULE-SET) (%x-ref exp 1) (%x-ref exp 2) (%x-ref exp 3))
                         (%memoize (%x-ref exp 4) env))))
     ((7) (%maybe-capture-module
           (makmemo (M-BOX-REF) (%m-top-box (X-TOPLEVEL-REF) (%x-ref exp 2)))
           env))
     ((8 9)
+     ;; Top-level purity facts (docs/architecture.md 10.6).
+     (%rvm-note-mutation! (%x-ref exp 2) (= (%x-type exp) 9))
      (%maybe-capture-module
       (makmemo (M-BOX-SET)
                (cons (%m-top-box (%x-type exp) (%x-ref exp 2))

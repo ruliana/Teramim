@@ -1587,6 +1587,10 @@ pub fn register(b: &mut Builder) {
     super::define_extension_value("scm_init_ice_9_ports", "%current-warning-port-fluid", f.warning.get());
 
     // --- fports.c
+    prim!(b, "%set-port-name-canonicalization-fluid!", 1, 1, 0, |_c, a| {
+        let _ = CANON_FLUID.set(o::root(a[0]));
+        Ok(UNSPECIFIED)
+    });
     for ext in [None, Some("scm_init_ice_9_fports")] {
         match ext {
             Some(e) => b.begin_extension(e),
@@ -1634,7 +1638,7 @@ pub fn register(b: &mut Builder) {
                     Some(vec![Value::fix(e.raw_os_error().unwrap_or(0) as i64)]),
                 ));
             }
-            let p = new_fd_port(mode_flags(&mode), fd as i64, a[0]);
+            let p = new_fd_port(mode_flags(&mode), fd as i64, canonical_port_name(a[0]));
             if mode.contains('b') {
                 set_encoding(p, "ISO-8859-1", "open-file")?;
             }
@@ -1911,4 +1915,48 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     b.end_extension();
+}
+
+/// `%file-port-name-canonicalization' (kernel.scm), once registered.
+static CANON_FLUID: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+
+/// fports.c's fport_canonicalize_filename: under 'relative, the name
+/// relative to the first `%load-path' directory that contains the file;
+/// under 'absolute, the canonical path; otherwise as given.
+fn canonical_port_name(name: Value) -> Value {
+    let Some(fl) = CANON_FLUID.get() else { return name };
+    if !o::is_string(name) {
+        return name;
+    }
+    let mode = o::fluid_ref(fl.get());
+    let canon = |p: &str| std::fs::canonicalize(p).ok().map(|c| c.to_string_lossy().into_owned());
+    match o::symbol_name(mode) {
+        Some("absolute") => canon(&o::string_to_rust(name)).map(|c| o::string(&c)).unwrap_or(name),
+        Some("relative") => {
+            let Some(path) = canon(&o::string_to_rust(name)) else { return name };
+            let mut dirs = crate::interp::globals::globals().lookup("%load-path").unwrap_or(NIL);
+            while o::is_pair(dirs) {
+                let d = o::get(dirs, 0);
+                dirs = o::get(dirs, 1);
+                if !o::is_string(d) {
+                    continue;
+                }
+                let raw = o::string_to_rust(d);
+                let dir = canon(&raw).unwrap_or(raw);
+                if dir.is_empty() || !path.starts_with(&dir) {
+                    continue;
+                }
+                let len = if dir.ends_with('/') {
+                    dir.len()
+                } else if path.as_bytes().get(dir.len()) == Some(&b'/') {
+                    dir.len() + 1
+                } else {
+                    continue;
+                };
+                return if path.len() > len { o::string(&path[len..]) } else { name };
+            }
+            name
+        }
+        _ => name,
+    }
 }
