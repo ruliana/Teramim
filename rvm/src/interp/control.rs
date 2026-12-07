@@ -441,6 +441,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         }
         t.fp = top;
         t.nret = vals.len();
+        t.unwind_base = base;
+        t.unwind_kind = UNWIND_RETURN;
         return Ctl::Return;
     }
     if id == ids.abort {
@@ -460,6 +462,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         t.func = func;
         t.pc = (e.c & RA_PC_MASK) as u32;
         t.nret = vals.len();
+        t.unwind_base = hfp - 2;
+        t.unwind_kind = UNWIND_GOTO;
         return Ctl::Goto;
     }
     if id == ids.prompt_index {

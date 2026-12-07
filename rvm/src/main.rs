@@ -12,6 +12,7 @@ mod code;
 mod heap;
 mod interp;
 mod ir;
+mod jit;
 mod object;
 mod passes;
 mod printer;
@@ -98,6 +99,10 @@ fn vm_main(mode: &str, text: &str) -> i32 {
         opts.dump = true;
     }
     let mut t = interp::thread::Thread::new();
+    // Native code checks the machine stack against this (1 GiB VM thread,
+    // minus a margin for the error path and helpers).
+    let here = &t as *const _ as usize;
+    t.native_limit = here.saturating_sub((1 << 30) - (8 << 20));
     for form in &forms {
         let prog = ir::cps::parse_program(form).unwrap_or_else(|e| {
             eprintln!("bad CPS: {}", e);
@@ -119,6 +124,7 @@ fn vm_main(mode: &str, text: &str) -> i32 {
     t.ctx.flush();
     if std::env::var("RVM_GC_STATS").is_ok() {
         eprintln!("gc: {} collections", heap::collections());
+        eprintln!("jit: {} functions compiled", jit::compiled());
     }
     0
 }

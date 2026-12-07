@@ -1,0 +1,112 @@
+//! Baseline JIT (plugin, section 9): Cranelift code that runs on the VM's
+//! own frames.
+//!
+//! A compiled function has the signature
+//! `extern "C" fn(t: *mut Thread, fp: usize, nargs: usize, entry_pc: u32) -> u32`.
+//! It runs the frame at `fp`, entered at bytecode pc `entry_pc` (0 or a
+//! loop head, see `Func::entries`), and returns a status:
+//!
+//! - `RETURN`: the frame returned `t.nret` values, left at `fp`.
+//! - `TAILCALL`: the frame was replaced by a tail call to the procedure in
+//!   slot 0 (or the known function `t.tail_func`) with `t.nargs` arguments.
+//!   The caller dispatches it, so tail calls run in constant native stack.
+//! - `UNWIND`: a control transfer (`t.unwind_*`) left this frame. Native
+//!   activations pass it down until the interpreter activation that owns
+//!   the target frame resumes it there.
+//! - `ERROR`: `t.err` was raised in the frame `t.fp` at `t.pc`; the
+//!   innermost interpreter activation raises it in Scheme.
+//! - `FATAL`: `t.err` cannot be raised in Scheme; it ends the program.
+//!
+//! Frames are shared with the interpreter, slot for slot, so the
+//! interpreter can resume any frame native code left (after an unwind) and
+//! the GC scans native and interpreted frames alike. Every value lives in
+//! its frame slot across calls and polls.
+
+mod codegen;
+mod helpers;
+
+use crate::code;
+use crate::interp::thread::Thread;
+use std::sync::atomic::Ordering::{Relaxed, Release};
+use std::sync::{Mutex, OnceLock};
+
+pub const RETURN: u32 = 0;
+pub const TAILCALL: u32 = 1;
+pub const UNWIND: u32 = 2;
+pub const ERROR: u32 = 3;
+pub const FATAL: u32 = 4;
+
+pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
+
+struct Config {
+    enabled: bool,
+    threshold: u32,
+}
+
+fn config() -> &'static Config {
+    static C: OnceLock<Config> = OnceLock::new();
+    C.get_or_init(|| {
+        let enabled = std::env::var("RVM_JIT").map(|v| v != "0").unwrap_or(true);
+        let threshold = std::env::var("RVM_JIT_THRESHOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1000u32)
+            .max(1);
+        Config { enabled, threshold }
+    })
+}
+
+/// Whether tiering up is on (`RVM_JIT=0` turns it off).
+#[inline]
+pub fn enabled() -> bool {
+    config().enabled
+}
+
+/// Counter value (calls plus loop back-edges) that triggers compilation.
+#[inline]
+pub fn threshold() -> u32 {
+    config().threshold
+}
+
+/// Run native code `f` on the frame at `fp`.
+#[inline(always)]
+pub fn enter(f: *mut u8, t: &mut Thread, fp: usize, nargs: usize, entry_pc: u32) -> u32 {
+    let f: Entry = unsafe { std::mem::transmute(f) };
+    unsafe { f(t as *mut Thread, fp, nargs, entry_pc) }
+}
+
+static COMPILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Number of functions compiled so far.
+pub fn compiled() -> usize {
+    COMPILED.load(Relaxed)
+}
+
+static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
+
+/// Compile function `id` and publish its entry point. Functions the JIT
+/// cannot compile stay interpreted.
+pub fn compile(id: u32) {
+    let f = code::get(id);
+    if !f.native.load(Relaxed).is_null() {
+        return;
+    }
+    let jit = JIT.get_or_init(|| Mutex::new(codegen::Jit::new()));
+    let mut j = jit.lock().unwrap();
+    if !f.native.load(Relaxed).is_null() {
+        return;
+    }
+    match j.compile(f) {
+        Ok(p) => {
+            f.native.store(p as *mut u8, Release);
+            COMPILED.fetch_add(1, Relaxed);
+        }
+        Err(e) => {
+            if std::env::var("RVM_JIT_DEBUG").is_ok() {
+                eprintln!("jit: function {} not compiled: {}", id, e);
+            }
+            // Never try again.
+            f.counter.store(threshold().wrapping_add(1), Relaxed);
+        }
+    }
+}

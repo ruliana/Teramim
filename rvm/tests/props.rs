@@ -64,6 +64,23 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
+    /// P10: the interpreter alone and the JIT (low tier-up thresholds, so
+    /// most code runs native and frames move between tiers) give the same
+    /// output, with GC stress on and off.
+    #[test]
+    fn p10_jit_matches_interpreter(
+        bytes in prop::collection::vec(any::<u8>(), 0..400),
+        threshold in prop::sample::select(vec!["1", "2", "3", "7"]),
+        stress in any::<bool>(),
+    ) {
+        let src = gen_program(&bytes, Features { control: true, exceptions: true });
+        let mut env = vec![("RVM_JIT_THRESHOLD", threshold)];
+        if stress { env.push(("RVM_GC_STRESS", "1")); }
+        let a = rvm(&src, &[("RVM_JIT", "0")]);
+        let b = rvm(&src, &env);
+        if let Err(e) = same(&src, &a, "interpreter", &b, "jit") { prop_assert!(false, "{}", e); }
+    }
+
     /// P6: every pass on versus off gives the same output (slot reuse is
     /// the only optional pass so far).
     #[test]
