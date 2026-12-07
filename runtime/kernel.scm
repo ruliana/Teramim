@@ -774,6 +774,8 @@
 (define %default-port-conversion-strategy (make-fluid 'substitute))
 (define %default-port-encoding (make-fluid "UTF-8"))
 (define %file-port-name-canonicalization (make-fluid #f))
+;; fports.c: file port names follow this fluid (ports.rs, open-file).
+(%set-port-name-canonicalization-fluid! %file-port-name-canonicalization)
 (define %read-hash-procedures (make-fluid '()))
 (define %stacks (make-thread-local-fluid #f))
 (define current-reader (make-fluid #f))
@@ -1746,7 +1748,8 @@
         (else 1)))
 
 (define (%rvm-run-program thunk)
-  (catch #t thunk
+  ;; As `guile FILE' runs it: through `load', with relative port names.
+  (catch #t (lambda () (with-fluids ((%file-port-name-canonicalization 'relative)) (thunk)))
     (lambda (key . args)
       (primitive-exit (if (eq? key 'quit) (%rvm-quit-status args) 1)))
     (lambda (key . args)
