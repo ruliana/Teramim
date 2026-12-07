@@ -59,6 +59,9 @@ pub struct Thread {
     pub limit: usize,
     /// Address of slot `limit` (native code compares frame addresses).
     pub limit_ptr: usize,
+    /// While a stack overflow is being handled: the normal `limit` (the
+    /// handler runs in the margin above it); 0 otherwise.
+    pub overflow_limit: usize,
     /// Native code: argument count of a pending tail call (status TAILCALL).
     pub nargs: usize,
     /// Native code: function id of a pending known tail call, or u32::MAX.
@@ -213,6 +216,30 @@ pub const STACK_WORDS: usize = 1 << 25;
 /// Margin kept free above the deepest frame for raising stack overflow.
 pub const STACK_MARGIN: usize = 1 << 16;
 
+/// A stack overflow is raised: let its handlers use the margin.
+pub fn enter_overflow(t: &mut Thread) {
+    // Each nested overflow (a handler or an unwinder overflowing again)
+    // gets half of what is left.
+    let room = t.stack_words - t.limit;
+    if room > 4096 {
+        if t.overflow_limit == 0 {
+            t.overflow_limit = t.limit;
+        }
+        t.limit += room / 2;
+        t.limit_ptr = t.stack as usize + t.limit * 8;
+    }
+}
+
+/// Control is back at frame `fp`: once it is well below the normal
+/// limit, restore it.
+pub fn leave_overflow(t: &mut Thread, fp: usize) {
+    if t.overflow_limit != 0 && fp + STACK_MARGIN / 4 < t.overflow_limit {
+        t.limit = t.overflow_limit;
+        t.limit_ptr = t.stack as usize + t.limit * 8;
+        t.overflow_limit = 0;
+    }
+}
+
 pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
 /// The running fiber suspends: every activation on its stack returns.
@@ -275,6 +302,7 @@ impl Thread {
             polls: 0,
             limit: 0,
             limit_ptr: 0,
+            overflow_limit: 0,
             nargs: 0,
             tail_func: u32::MAX,
             unwind_base: 0,

@@ -660,6 +660,10 @@ impl<'a> FnC<'a> {
                         self.emit(I::Enter);
                     }
                     self.goto(*k);
+                } else {
+                    // `(case-lambda)': no clause accepts any argument count.
+                    self.emit(I::Arity { req: u16::MAX, opt: 0, rest: false, alt: NO_ALT });
+                    self.emit(I::Unreachable);
                 }
             }
             Cont::Kclause {
@@ -1447,6 +1451,12 @@ impl<'a> FnC<'a> {
                     b: arg(1)?,
                     c: arg(2)?,
                 });
+                // Guile's struct-set! (a call to the C primitive) returns
+                // the value; r6rs enums rely on it.
+                if d != self.scratch {
+                    self.emit(I::Mov(d, arg(2)?));
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             "fluid-ref" => op1!(FluidRef),

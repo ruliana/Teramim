@@ -109,6 +109,14 @@ Status values:
 - **Expected:** The manual does not say. One answer on every run would be the least surprising.
 - **Workaround:** rvm runs a fork in the dynamic state it was made in, on every schedule (`tests/diff/futures-dynamic-state.scm`, with a recorded expected output since Guile cannot be the reference).
 
+## G10. Compiling a call to a zero-clause `case-lambda` crashes `compile-file` (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** a file holding only `(define (f) ((case-lambda) 1))`, then `guild compile -O2 f.scm` (also -O3).
+- **Result:** `Throw to key match-error with args ("match" "no matching pattern" #f)` from `free-variables` in language/tree-il/fix-letrec.scm (line 80): it has no case for a `lambda` whose body is an empty `lambda-case`. `(compile '((case-lambda) 1) #:optimization-level 1)` throws `wrong-number-of-args` from the compiler itself. The evaluator gives the expected `wrong-number-of-args` at run time.
+- **Expected:** a warning and a procedure that raises `wrong-number-of-args` when called.
+- **Workaround:** none needed in rvm: optargs.test reaches this through `compile` at -O0/-O2, which works because the call is not inside a letrec. rvm's backend compiles a `kfun` with no clause to an arity check that always fails (it used to fall through to garbage and crash).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

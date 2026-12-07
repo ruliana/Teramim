@@ -213,8 +213,33 @@ fn new_port(flags: i64, fd: i64, name: Value) -> Value {
     p
 }
 
+/// `%default-port-encoding' (kernel.scm), once registered.
+static ENC_FLUID: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+
+/// The encoding a new file port gets: `%default-port-encoding', where #f
+/// means ISO-8859-1 (Guile's binary ports).
+fn default_encoding() -> Enc {
+    let Some(fl) = ENC_FLUID.get() else { return locale_encoding() };
+    let v = o::fluid_ref(fl.get());
+    if v == FALSE {
+        Enc::Latin1
+    } else if o::is_string(v) {
+        parse_encoding(&o::string_to_rust(v)).unwrap_or_else(locale_encoding)
+    } else {
+        locale_encoding()
+    }
+}
+
+/// setlocale: `%default-port-encoding' becomes the locale's charset.
+pub fn set_default_encoding(name: Value) {
+    if let Some(fl) = ENC_FLUID.get() {
+        o::fluid_set(fl.get(), name);
+    }
+}
+
 fn new_fd_port(fl: i64, fd: i64, name: Value) -> Value {
-    let p = new_port(fl | K_FD | ((locale_encoding() as i64) << E_SHIFT), fd, name);
+    let e = if fd > 2 { default_encoding() } else { locale_encoding() };
+    let p = new_port(fl | K_FD | ((e as i64) << E_SHIFT), fd, name);
     if fl & F_OUT != 0 && fd > 2 {
         if let Some(r) = FD_PORTS.get() {
             ht::insert(r.get(), p, TRUE);
@@ -441,6 +466,21 @@ fn ensure(c: &mut Ctx, p: Value, n: usize) -> R<Avail> {
                 }
             }
             K_CUSTOM | K_SOFT => {
+                // A soft port's characters wait decoded in UNREAD; a byte
+                // read takes them in the port's encoding.
+                let u = o::get(p, UNREAD);
+                if u != NIL {
+                    let s: String = o::list_to_vec(u)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|v| v.is_char())
+                        .map(|v| v.char_val())
+                        .collect();
+                    o::set(p, UNREAD, NIL);
+                    let b = encode(p, &s)?.into_owned();
+                    unget(p, &b);
+                    continue;
+                }
                 if flags(p) & F_EOF != 0 {
                     return Ok(Avail::Eof);
                 }
@@ -624,17 +664,30 @@ fn drain_chars(c: &mut Ctx, p: Value) -> R<String> {
 
 // ---------------------------------------------------------------- output
 
+/// String and bytevector output ports can seek back and overwrite: their
+/// contents run to a high-water mark, kept in `REND` (unused on them).
+fn mem_out(p: Value) -> bool {
+    let f = flags(p);
+    f & F_IN == 0 && matches!(f & K_MASK, K_STRING | K_BV)
+}
+
+/// Bytes of output a string or bytevector output port holds.
+fn out_len(p: Value) -> usize {
+    if mem_out(p) { fx(p, WEND).max(fx(p, REND)) } else { fx(p, WEND) }
+}
+
 fn wbuf_reserve(p: Value, extra: usize) -> Value {
     let b = o::get(p, WBUF);
     let wend = fx(p, WEND);
+    let keep = out_len(p);
     if bv::is_bv(b) && bv::len(b) >= wend + extra {
         return b;
     }
     let cap = if bv::is_bv(b) { bv::len(b) } else { 0 };
-    let ncap = (cap * 2).max(wend + extra).max(256);
+    let ncap = (cap * 2).max(wend + extra).max(keep).max(256);
     let nb = bv::make(ncap, 0);
     if bv::is_bv(b) {
-        bv::bytes(nb)[..wend].copy_from_slice(&bv::bytes(b)[..wend]);
+        bv::bytes(nb)[..keep].copy_from_slice(&bv::bytes(b)[..keep]);
     }
     o::set(p, WBUF, nb);
     nb
@@ -645,6 +698,9 @@ fn wbuf_append(p: Value, bytes: &[u8]) {
     let wend = fx(p, WEND);
     bv::bytes(b)[wend..wend + bytes.len()].copy_from_slice(bytes);
     set_fx(p, WEND, wend + bytes.len());
+    if mem_out(p) && fx(p, REND) < wend + bytes.len() {
+        set_fx(p, REND, wend + bytes.len());
+    }
 }
 
 /// Write a file port's buffered output to its descriptor.
@@ -775,8 +831,8 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
     if flags(p) & F_CLOSED != 0 {
         return Err(Error::wrong_type("put-string", 1, "open output port", p));
     }
-    if kind(p) == K_SOFT || kind(p) == K_STRING {
-        // String ports hold UTF-8; soft ports take characters.
+    if kind(p) == K_STRING {
+        // String ports hold UTF-8.
         put_bytes(c, p, s.as_bytes(), false)?;
     } else {
         let b = encode(p, s)?;
@@ -792,7 +848,7 @@ fn output_string(p: Value) -> String {
     if !bv::is_bv(b) {
         return String::new();
     }
-    String::from_utf8_lossy(&bv::bytes(b)[..fx(p, WEND)]).into_owned()
+    String::from_utf8_lossy(&bv::bytes(b)[..out_len(p)]).into_owned()
 }
 
 fn close(c: &mut Ctx, p: Value) -> R<bool> {
@@ -965,16 +1021,22 @@ pub fn register(b: &mut Builder) {
                         }
                     }
                 }
-                out.push_str(&format!(" {:x}>", v.0));
+                // fports.c prints the descriptor of an open file port.
+                if f & K_MASK == K_FD && f & F_CLOSED == 0 {
+                    out.push_str(&format!(" {}>", o::get(v, FD).fix_val()));
+                } else {
+                    out.push_str(&format!(" {:x}>", v.0));
+                }
             }),
             equal: None,
             finalize: None,
         })
     });
     let _ = FD_PORTS.set(o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 31)));
-    let stdin = new_fd_port(F_IN, 0, o::string("standard input"));
-    let stdout = new_fd_port(F_OUT, 1, o::string("standard output"));
-    let stderr = new_fd_port(F_OUT, 2, o::string("standard error"));
+    // Guile's standard ports have no file name.
+    let stdin = new_fd_port(F_IN, 0, FALSE);
+    let stdout = new_fd_port(F_OUT, 1, FALSE);
+    let stderr = new_fd_port(F_OUT, 2, FALSE);
     let fl = |v| o::root(o::make_fluid(v));
     let fluids = Fluids {
         input: fl(stdin),
@@ -1183,6 +1245,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-port-filled!", 2, 2, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-filled!", 1)?;
         let n = int_arg(a[1], "%rvm-port-filled!", 2)?.max(0) as usize;
+        if fx(p, REND) + n > bv::len(o::get(p, RBUF)) {
+            // r6rs-ports.c: read! returned more than it was asked for.
+            return Err(Error::out_of_range("custom_binary_port_read", 1, a[1]));
+        }
         if n == 0 {
             set_flags(p, flags(p) | F_EOF);
         } else {
@@ -1209,7 +1275,16 @@ pub fn register(b: &mut Builder) {
         let p = port_arg(a[0], "%rvm-port-pending", 1)?;
         let w = o::get(p, WBUF);
         let n = fx(p, WEND);
-        let out = bv::from_bytes(if bv::is_bv(w) { &bv::bytes(w)[..n] } else { &[] }, 0);
+        let bytes: &[u8] = if bv::is_bv(w) { &bv::bytes(w)[..n] } else { &[] };
+        // A soft port takes text: decode in the port's encoding.
+        let out = if kind(p) == K_SOFT {
+            match enc(p) {
+                Enc::Latin1 => o::string(&bytes.iter().map(|&b| b as char).collect::<String>()),
+                _ => o::string(&String::from_utf8_lossy(bytes)),
+            }
+        } else {
+            bv::from_bytes(bytes, 0)
+        };
         set_fx(p, WEND, 0);
         set_fx(p, BASE, fx(p, BASE) + n);
         Ok(out)
@@ -1493,7 +1568,7 @@ pub fn register(b: &mut Builder) {
             }
             K_STRING | K_BV => {
                 let input = is_input_side(p);
-                let (len, cur) = if input { (fx(p, REND), fx(p, RPOS)) } else { (fx(p, WEND), fx(p, WEND)) };
+                let (len, cur) = if input { (fx(p, REND), fx(p, RPOS)) } else { (out_len(p), fx(p, WEND)) };
                 let target = match whence {
                     0 => off,
                     1 => cur as i64 + off,
@@ -1506,6 +1581,8 @@ pub fn register(b: &mut Builder) {
                     set_fx(p, RPOS, target as usize);
                     o::set(p, UNREAD, NIL);
                 } else {
+                    // Keep the high-water mark before moving back.
+                    set_fx(p, REND, out_len(p));
                     set_fx(p, WEND, target as usize);
                 }
                 Ok(Value::fix(target))
@@ -1536,7 +1613,11 @@ pub fn register(b: &mut Builder) {
                 }
             } else if kind(p) == K_STRING || kind(p) == K_BV {
                 let l = len.unwrap_or(fx(p, WEND) as i64).max(0) as usize;
+                let l = l.min(out_len(p));
                 set_fx(p, WEND, l.min(fx(p, WEND)));
+                if mem_out(p) {
+                    set_fx(p, REND, l);
+                }
             }
             return Ok(UNSPECIFIED);
         }
@@ -1587,6 +1668,13 @@ pub fn register(b: &mut Builder) {
     super::define_extension_value("scm_init_ice_9_ports", "%current-warning-port-fluid", f.warning.get());
 
     // --- fports.c
+    prim!(b, "%set-default-port-encoding-fluid!", 1, 1, 0, |_c, a| {
+        let _ = ENC_FLUID.set(o::root(a[0]));
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "%rvm-locale-encoding", 0, 0, ALLOCATES, |_c, _a| {
+        Ok(o::string(enc_name(locale_encoding())))
+    });
     prim!(b, "%set-port-name-canonicalization-fluid!", 1, 1, 0, |_c, a| {
         let _ = CANON_FLUID.set(o::root(a[0]));
         Ok(UNSPECIFIED)
@@ -1765,9 +1853,19 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%bytevector-output-port-extract!", 1, 1, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;
         let w = o::get(p, WBUF);
-        let n = fx(p, WEND);
-        let out = bv::from_bytes(if bv::is_bv(w) { &bv::bytes(w)[..n] } else { &[] }, 0);
+        let n = out_len(p);
+        let bytes: &[u8] = if bv::is_bv(w) { &bv::bytes(w)[..n] } else { &[] };
+        // A soft port takes text: decode in the port's encoding.
+        let out = if kind(p) == K_SOFT {
+            match enc(p) {
+                Enc::Latin1 => o::string(&bytes.iter().map(|&b| b as char).collect::<String>()),
+                _ => o::string(&String::from_utf8_lossy(bytes)),
+            }
+        } else {
+            bv::from_bytes(bytes, 0)
+        };
         set_fx(p, WEND, 0);
+        set_fx(p, REND, 0);
         o::set(p, WBUF, FALSE);
         Ok(out)
     });

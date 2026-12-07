@@ -1233,8 +1233,15 @@ impl<'a> Gen<'a> {
             g.b.block_params(done)[0]
         };
         Some(match op {
-            B1::Null => self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::NIL.0 as i64),
-            B1::False => self.b.ins().icmp_imm_s(IntCC::Equal, x, FALSE.0 as i64),
+            B1::Null => {
+                let a = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::NIL.0 as i64);
+                let b = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::ELISP_NIL.0 as i64);
+                self.b.ins().bor(a, b)
+            }
+            B1::False => {
+                let m = self.b.ins().bor_imm(x, crate::object::FALSE_MASK as i64);
+                self.b.ins().icmp_imm_s(IntCC::Equal, m, (FALSE.0 | crate::object::FALSE_MASK) as i64)
+            }
             B1::Undefined => self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::UNDEFINED.0 as i64),
             B1::Nil => {
                 let a = self.b.ins().icmp_imm_s(IntCC::Equal, x, FALSE.0 as i64);
@@ -1401,7 +1408,8 @@ impl<'a> Gen<'a> {
             }
             I::BrFalse { neg, a, t } => {
                 let x = self.ld(a);
-                let c = self.b.ins().icmp_imm_s(IntCC::Equal, x, FALSE.0 as i64);
+                let m = self.b.ins().bor_imm(x, crate::object::FALSE_MASK as i64);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, m, (FALSE.0 | crate::object::FALSE_MASK) as i64);
                 self.branch(c, neg, t, next);
             }
             I::BrEq { neg, a, b, t } => {

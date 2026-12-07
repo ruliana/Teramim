@@ -370,7 +370,8 @@ pub fn list_with_tail(items: &[Value], tail: Value) -> Value {
 pub fn list_to_vec(mut v: Value) -> Option<Vec<Value>> {
     let mut out = Vec::new();
     let mut slow = v;
-    while v != NIL {
+    // #nil ends a list too, as in Guile (Elisp lists).
+    while v != NIL && v != ELISP_NIL {
         if !is_pair(v) {
             return None;
         }

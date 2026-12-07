@@ -187,7 +187,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
     let reg = runtime::registry();
     let fslots = code::slots();
     let st: *mut u64 = t.stack;
-    let limit = t.limit;
+    let mut limit = t.limit;
     let jit_on = crate::jit::enabled();
     let threshold = crate::jit::threshold();
     let mut fp: usize = fp0;
@@ -288,6 +288,10 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     }
                     fp = t.fp;
                     nret = t.nret;
+                    if t.overflow_limit != 0 {
+                        super::thread::leave_overflow(t, fp);
+                    }
+                    limit = t.limit;
                     if t.unwind_kind == UNWIND_RETURN {
                         ret_from!();
                     } else {
@@ -571,7 +575,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         }
                     }
                     I::BrFalse { neg, a, t: tg } => {
-                        if (get!(a) == FALSE) != neg {
+                        if ((get!(a).0 | o::FALSE_MASK) == (FALSE.0 | o::FALSE_MASK)) != neg {
                             pc = tg as usize;
                         }
                     }
@@ -984,6 +988,12 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     let _ = (&mut pc, &mut code);
                     continue;
                 }
+            }
+        }
+        if let Error::Throw { key, .. } = &e {
+            if *key == "stack-overflow" {
+                super::thread::enter_overflow(t);
+                limit = t.limit;
             }
         }
         let callee = setup_raise(t, fp, func, err_pc, &e)?;

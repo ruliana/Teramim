@@ -30,10 +30,13 @@ pub const FALSE: Value = Value(SPECIAL);
 pub const TRUE: Value = Value(SPECIAL | (1 << 3));
 pub const NIL: Value = Value(SPECIAL | (2 << 3));
 pub const UNSPECIFIED: Value = Value(SPECIAL | (3 << 3));
-pub const EOF: Value = Value(SPECIAL | (4 << 3));
+pub const EOF: Value = Value(SPECIAL | (6 << 3));
 pub const UNDEFINED: Value = Value(SPECIAL | (5 << 3));
-/// Guile's #nil (Elisp nil).
-pub const ELISP_NIL: Value = Value(SPECIAL | (6 << 3));
+/// Guile's #nil (Elisp nil).  It differs from #f in one bit only, so a
+/// truth test is one OR and one compare (`FALSE_MASK`).
+pub const ELISP_NIL: Value = Value(SPECIAL | (4 << 3));
+/// `v | FALSE_MASK == FALSE.0 | FALSE_MASK` exactly for #f and #nil.
+pub const FALSE_MASK: u64 = FALSE.0 ^ ELISP_NIL.0;
 
 const FLO_ROT: u32 = 5;
 const FLO_BIAS: u64 = 7;
@@ -65,7 +68,7 @@ impl Value {
     }
     #[inline(always)]
     pub fn is_true(self) -> bool {
-        self != FALSE && self != ELISP_NIL
+        (self.0 | FALSE_MASK) != (FALSE.0 | FALSE_MASK)
     }
     #[inline(always)]
     pub fn chr(c: char) -> Value {
