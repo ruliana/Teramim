@@ -2,7 +2,7 @@
 
 use super::solver::{BitSet, solve_backward};
 use crate::ir::cps::*;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Primcalls whose result is an unboxed machine word (f64, u64, s64) and
 /// so must never appear in a stack map.
@@ -103,7 +103,7 @@ impl FnInfo {
 }
 
 pub fn reachable_labels(prog: &Program, kfun: Label) -> Vec<Label> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = rustc_hash::FxHashSet::default();
     let mut stack = vec![kfun];
     let mut s = Vec::new();
     while let Some(l) = stack.pop() {
@@ -125,7 +125,7 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
     let cont = |l: Label| &prog.conts[l as usize];
 
     let mut vars = Vec::new();
-    let mut var_index = HashMap::new();
+    let mut var_index = HashMap::default();
     let mut add_var = |v: Var, vars: &mut Vec<Var>| {
         var_index.entry(v).or_insert_with(|| {
             vars.push(v);
@@ -264,7 +264,7 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
 /// Labels in the body of a prompt whose body starts at `k`: reachable from
 /// `k` without passing the `unwind` that pops the prompt.
 fn prompt_body(prog: &Program, k: Label) -> Vec<Label> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = rustc_hash::FxHashSet::default();
     let mut out = Vec::new();
     let mut stack = vec![(k, 0u32)];
     let mut s = Vec::new();

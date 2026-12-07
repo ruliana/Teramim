@@ -18,7 +18,7 @@ use crate::object::{self, FALSE, UNSPECIFIED, Value};
 use crate::passes::Options;
 use crate::passes::liveness::{self, FnInfo};
 use crate::passes::solver::BitSet;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 type R<T> = Result<T, String>;
@@ -58,10 +58,14 @@ pub fn compile_program(
         .enumerate()
         .map(|(i, &l)| (l, base + i as u32))
         .collect();
-    let mut const_funs: HashMap<Label, Value> = HashMap::new();
+    let mut const_funs: HashMap<Label, Value> = HashMap::default();
     let mut funcs = Vec::new();
+    let mut tl = std::time::Duration::ZERO;
+    let t0 = std::time::Instant::now();
     for &l in &fun_labels {
+        let a = std::time::Instant::now();
         let info = liveness::analyze(prog, l);
+        tl += a.elapsed();
         let mut fc = FnC::new(prog, &info, &fid, &mut const_funs, env, opts);
         let f = fc
             .compile()
@@ -70,6 +74,9 @@ pub fn compile_program(
             dump(&f);
         }
         funcs.push(f);
+    }
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] liveness {:?} backend {:?}", tl, t0.elapsed() - tl);
     }
     let entry = *fid.get(&0).ok_or("program has no entry function")?;
     Ok((funcs, entry))
@@ -114,7 +121,7 @@ struct FnC<'a> {
     label_maps: Vec<(u32, BitSet)>,
     poll_maps: Vec<(u32, BitSet)>,
     loop_heads: Vec<Label>,
-    handlers: std::collections::HashSet<Label>,
+    handlers: rustc_hash::FxHashSet<Label>,
     fix_consts: HashMap<Var, i32>,
     check_err: Option<String>,
 }
@@ -123,7 +130,7 @@ struct FnC<'a> {
 fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
     // Only labels with a single predecessor: a join's vars have several
     // definitions.
-    let mut npred: HashMap<Label, u32> = HashMap::new();
+    let mut npred: HashMap<Label, u32> = HashMap::default();
     let mut ss = Vec::new();
     for &l in &info.labels {
         ss.clear();
@@ -132,7 +139,7 @@ fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
             *npred.entry(k).or_default() += 1;
         }
     }
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     for &l in &info.labels {
         if let Cont::Kargs {
             term: Term::Continue { k, exp: Exp::Const(c) },
@@ -156,7 +163,7 @@ fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
 
 /// Reverse post-order of the function's labels from `kfun`.
 fn rpo(prog: &Program, kfun: Label) -> Vec<Label> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = rustc_hash::FxHashSet::default();
     let mut post = Vec::new();
     // iterative DFS
     let mut stack: Vec<(Label, Vec<Label>)> = Vec::new();
@@ -200,13 +207,13 @@ impl<'a> FnC<'a> {
             env,
             opts,
             order: vec![],
-            pos: HashMap::new(),
+            pos: HashMap::default(),
             slot: vec![],
             nslots: 0,
             scratch: 0,
             max_out: 0,
             code: vec![],
-            label_pc: HashMap::new(),
+            label_pc: HashMap::default(),
             cur: 0,
             stubs: vec![],
             lists: vec![],

@@ -9,7 +9,8 @@ pass=0; fail=0
 for f in "$@"; do
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
   # and the compiler disagree in places (docs/guile-bugs.md).
-  guild compile -O2 "$f" -o "$tmp/prog.go" >/dev/null 2>&1
+  # (guild is in guile-3.0-dev; compile through guile itself.)
+  guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
   guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
   timeout 60 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ]; then

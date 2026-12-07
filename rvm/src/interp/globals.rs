@@ -10,7 +10,7 @@
 use crate::backend::Env;
 use crate::object::{self, UNDEFINED, Value, hashtab};
 use crate::runtime;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 

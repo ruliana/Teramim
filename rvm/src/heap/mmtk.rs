@@ -50,6 +50,16 @@ pub fn barrier_flag() -> usize {
 
 pub fn init() {
     let mut b = MMTKBuilder::new_no_env_vars();
+    // Heap at 64 GiB..1088 GiB (16 spaces of 64 GiB), below the 2-6 TiB
+    // range where mimalloc places its hinted mappings (MMTk's default
+    // layout starts at 2 TiB and collides with it).
+    b.set_vm_layout(mmtk::util::heap::vm_layout::VMLayout {
+        log_address_space: 47,
+        heap_start: unsafe { mmtk::util::Address::from_usize(0x10_0000_0000) },
+        heap_end: unsafe { mmtk::util::Address::from_usize(0x110_0000_0000) },
+        log_space_extent: 36,
+        force_use_contiguous_spaces: true,
+    });
     // Defaults; MMTK_* environment variables override them.
     b.set_option("plan", "Immix");
     b.set_option("gc_trigger", "DynamicHeapSize:33554432,8589934592");

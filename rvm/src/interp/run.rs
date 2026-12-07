@@ -18,7 +18,11 @@ use std::sync::atomic::Ordering::Relaxed;
 /// Compile a program and return its entry thunk as a closure.
 pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
     let mut prog = prog;
+    let t0 = std::time::Instant::now();
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] passes {:?}", t0.elapsed());
+    }
     let prog = Arc::new(prog);
     let nfuns = prog
         .conts

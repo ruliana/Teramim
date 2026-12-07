@@ -151,45 +151,168 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Compile exported CPS text; returns the entry thunk of its last
-/// program (there is one per file).
-pub fn compile_text(text: &str) -> Result<Value, String> {
-    let t0 = std::time::Instant::now();
+/// Read and parse exported CPS text (no heap access: runs on any thread).
+pub fn parse_text(text: &str) -> Result<Vec<crate::ir::cps::Program>, String> {
     let forms = crate::ir::sexp::read_all(text)?;
-    let t1 = std::time::Instant::now();
+    forms
+        .iter()
+        .map(|f| crate::ir::cps::parse_program(f).map_err(|e| format!("bad CPS: {}", e)))
+        .collect()
+}
+
+/// Export (or fetch from the cache) and parse `file`.
+fn export_and_parse(file: &Path, env: &str) -> Result<Vec<crate::ir::cps::Program>, String> {
+    let text = exported(file, env)?;
+    parse_text(&text)
+}
+
+// ------------------------------------------------------------ prefetching
+//
+// Boot loads the same files every run. Each run records the files it
+// compiles before the program starts (a manifest in the cache); the next
+// run reads and parses them on worker threads while the kernel boots.
+
+type Parsed = Result<Vec<crate::ir::cps::Program>, String>;
+type Key = (PathBuf, String);
+
+struct Prefetch {
+    ready: std::collections::HashMap<Key, Option<Parsed>>,
+}
+
+static PREFETCH: std::sync::Mutex<Option<Prefetch>> = std::sync::Mutex::new(None);
+static PREFETCH_CV: std::sync::Condvar = std::sync::Condvar::new();
+static LOADED: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn manifest_path() -> PathBuf {
+    cache_dir().join("boot-manifest")
+}
+
+/// Start reading and parsing the files the last run's boot loaded.
+pub fn start_prefetch() {
+    if std::env::var_os("RVM_NO_PREFETCH").is_some() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(manifest_path()) else { return };
+    let keys: Vec<Key> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(env, f)| (PathBuf::from(f), env.to_string()))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    {
+        let mut g = PREFETCH.lock().unwrap();
+        let mut ready = std::collections::HashMap::new();
+        for k in &keys {
+            ready.insert(k.clone(), None);
+        }
+        *g = Some(Prefetch { ready });
+    }
+    // Largest first, so the long ones start early.
+    let mut order: Vec<(u64, Key)> =
+        keys.into_iter().map(|k| (std::fs::metadata(&k.0).map(|m| m.len()).unwrap_or(0), k)).collect();
+    order.sort_by(|a, b| b.0.cmp(&a.0));
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(order.into_iter().map(|x| x.1).collect::<Vec<_>>()));
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
+    for _ in 0..n {
+        let q = queue.clone();
+        std::thread::spawn(move || loop {
+            let k = {
+                let mut q = q.lock().unwrap();
+                if q.is_empty() {
+                    break;
+                }
+                q.remove(0)
+            };
+            let r = export_and_parse(&k.0, &k.1);
+            let mut g = PREFETCH.lock().unwrap();
+            if let Some(p) = g.as_mut() {
+                p.ready.insert(k, Some(r));
+            }
+            PREFETCH_CV.notify_all();
+        });
+    }
+}
+
+/// The parsed programs of `file`: from the prefetcher when it has (or is
+/// working on) the file, else read here.
+fn parsed(file: &Path, env: &str) -> Parsed {
+    let canon = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let key = (canon, env.to_string());
+    if RECORDING.load(std::sync::atomic::Ordering::Relaxed) {
+        LOADED.lock().unwrap().push(key.clone());
+    }
+    let mut g = PREFETCH.lock().unwrap();
+    loop {
+        let slot = g.as_mut().and_then(|p| p.ready.get_mut(&key));
+        match slot {
+            None => break,
+            Some(Some(_)) => {
+                let r = g.as_mut().unwrap().ready.remove(&key).unwrap().unwrap();
+                return r;
+            }
+            Some(None) => g = PREFETCH_CV.wait(g).unwrap(),
+        }
+    }
+    drop(g);
+    export_and_parse(file, env)
+}
+
+/// Boot is over: save the manifest if this run's boot list differs.
+pub fn finish_boot() {
+    RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
+    let keys = std::mem::take(&mut *LOADED.lock().unwrap());
+    if std::env::var_os("RVM_NO_BOOT").is_some() {
+        return;
+    }
+    let text: String = keys.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
+    let path = manifest_path();
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        let _ = std::fs::create_dir_all(cache_dir());
+        let tmp = cache_dir().join(format!(".boot-manifest.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, &text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn compile_programs(progs: Vec<crate::ir::cps::Program>) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();
     let opts = crate::passes::Options::from_env();
     let mut thunk = FALSE;
-    let mut tp = std::time::Duration::ZERO;
-    for form in &forms {
-        let a = std::time::Instant::now();
-        let prog = crate::ir::cps::parse_program(form).map_err(|e| format!("bad CPS: {}", e))?;
-        tp += a.elapsed();
+    for prog in progs {
         thunk = super::load_program(prog, opts).map_err(|e| format!("compile error: {}", e))?;
     }
     if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!(
-            "[time] read {:?} cps {:?} compile {:?} ({} bytes)",
-            t1 - t0,
-            tp,
-            t1.elapsed() - tp,
-            text.len()
-        );
+        eprintln!("[time] compile {:?}", t0.elapsed());
     }
     Ok(thunk)
 }
 
+/// Compile exported CPS text; returns the entry thunk of its last
+/// program (there is one per file).
+pub fn compile_text(text: &str) -> Result<Value, String> {
+    compile_programs(parse_text(text)?)
+}
+
 /// Export (or fetch from the cache) and compile `file`.
 pub fn compile_file(file: &Path, env: &str) -> Result<Value, String> {
-    let text = exported(file, env)?;
-    compile_text(&text)
+    let t0 = std::time::Instant::now();
+    let progs = parsed(file, env)?;
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!("[time] {} ready after {:?}", file.display(), t0.elapsed());
+    }
+    compile_programs(progs)
 }
 
 /// Compile runtime/kernel.scm (top-level names resolve in the root module).
 pub fn compile_kernel(file: &Path) -> Result<Value, String> {
     use std::sync::atomic::Ordering::Relaxed;
-    let text = exported(file, "guile")?;
+    let progs = parsed(file, "guile")?;
     crate::passes::toplevel::KERNEL_MODE.store(true, Relaxed);
-    let r = compile_text(&text);
+    let r = compile_programs(progs);
     crate::passes::toplevel::KERNEL_MODE.store(false, Relaxed);
     r
 }

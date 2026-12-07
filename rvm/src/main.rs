@@ -59,7 +59,14 @@ pub fn init_runtime() {
     b.finish();
 }
 
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    // MMTk reserves its fixed address range first: mimalloc's hinted
+    // mappings start at the same address (2 TiB) and must land elsewhere.
+    init_heap();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, file, rest) = match args.as_slice() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
@@ -104,7 +111,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 }
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, argv: Vec<String>) -> i32 {
-    init_heap();
+    interp::load::start_prefetch();
     let mut t = interp::thread::Thread::new();
     init_runtime();
     if std::env::var_os("RVM_GC_STRESS_BOOT").is_some() {
@@ -146,6 +153,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
             return c;
         }
     }
+    interp::load::finish_boot();
     interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let text = text.join().unwrap().unwrap_or_else(|e| {
         eprintln!("{}", e);

@@ -19,7 +19,7 @@ pub mod value;
 pub use value::*;
 
 use crate::heap;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
@@ -418,7 +418,7 @@ pub fn intern(name: &str) -> Value {
     let mut t = SYMBOLS
         .get_or_init(|| {
             Mutex::new(SymbolTable {
-                map: HashMap::new(),
+                map: HashMap::default(),
             })
         })
         .lock()
