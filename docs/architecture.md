@@ -3,6 +3,8 @@
 Status: approved 2026-12-06. Milestone 1 is done; see [milestone-1.md](milestone-1.md).
 Reviewed for consistency and extended with the component architecture
 (section 8) on 2026-12-06.
+Revised 2026-12-06 for the parallel runtime (section 10, R12): per-task
+heaps, deep immutability, heartbeat scheduling, purity inference.
 
 ## Goal
 
@@ -20,7 +22,7 @@ Every later section refers to these by number.
 | R1 | Guaranteed tail calls | 3 (done in M1) |
 | R2 | `call/cc` and delimited continuations | 3 |
 | R3 | `dynamic-wind`, fluids, parameters, catchable exceptions | 3 |
-| R4 | MMTk GC: generational Immix, then LXR | 4 |
+| R4 | GC: MMTk (Immix, GenImmix) as the baseline build; the per-task heap tree of section 10 as the target | 4, 10 |
 | R5 | Allocation avoidance: immediate flonums first, then scalar replacement if measured gains justify it | 4 |
 | R6 | Multithreading groundwork: no global lock, per-thread VM state, relaxed atomic fields, per-thread allocation buffers, safepoints, immutable literals | 5 |
 | R7 | SIMD and GPU groundwork: typed pointer-free buffers behind a handle with a residency flag, per-function CPS kept at run time, array ops as a fusable expression graph | 6 |
@@ -28,6 +30,7 @@ Every later section refers to these by number.
 | R9 | Simple, extensible component structure | 8 |
 | R10 | Verification beyond examples: property-based tests per requirement, TLA+ models for the concurrency protocols | 7 |
 | R11 | A JIT built into the compiler and interpreter, sooner rather than later (Cranelift) | 9 |
+| R12 | Parallel runtime: structured tasks on per-task heaps, deep-immutable bit, heartbeat work stealing, purity inference, fibers, no shared hot state. Single-threaded code does not pay for it | 10 |
 
 ## The honest scope problem
 
@@ -39,7 +42,7 @@ structs/records, modules, fluids, syntax objects. Every one we use must be
 rewritten in Rust or Scheme. That runtime is most of the work. The compiler
 and VM are maybe a fifth of it.
 
-Until M5 there is no `eval`, no REPL, no run-time macro expansion and no
+Until M6 there is no `eval`, no REPL, no run-time macro expansion and no
 loading of source at run time (decided 2026-12-06). Every file is exported
 ahead of time by stock Guile, and `primitive-load-path` resolves to
 pre-exported CPS. Programs that need any of those fail loudly.
@@ -91,7 +94,7 @@ Rules:
 
 The compiler lives in Rust, inside the VM. It reads CPS as s-expression
 values, so the same entry point works for text from stock Guile today and
-for in-memory CPS from a self-hosted compiler in M5.
+for in-memory CPS from a self-hosted compiler in M6.
 
 Target:
 - Register machine: CPS variables map to frame slots.
@@ -175,8 +178,10 @@ yet.
      model, stack maps and root finding without stale-pointer bugs.
   2. GenImmix (copying nursery). Requires everything in "what moving
      requires" below.
-  3. LXR, once it is in a release and proven outside OpenJDK. Its maturity
-     with other bindings is unverified.
+  3. The per-task heap tree of section 10 (M5), our own collector behind
+     the same `heap` interface. MMTk stays as the baseline build.
+  4. LXR only as the fallback if the heap tree fails its gate (10.10). It
+     is in mmtk-core 0.33.0; its maturity outside OpenJDK is unverified.
 - **What moving requires** (missing from the first version of this plan):
   - An object model MMTk can lay out and scan: header word plus inline
     fields. The M1 `Obj` enum owns Rust `Box`/`Vec` memory and is matched
@@ -278,11 +283,10 @@ Status after M1, checked against the code:
   `Globals` and the function table still live inside `Vm`.
 - Items 3, 4 and 6: come with the GC (M2.3).
 
-Where the speed comes from, later: data-parallel array kernels (no user
-thread code), futures on a work-stealing pool, and Fibers. Fibers work on
-stack-copying continuations (that is how they run on stock Guile); the copy
-is the fiber's own stack depth. One stack per fiber (section 3, constraint
-4) is the upgrade if measurement asks for it.
+This section is the compatibility layer: raw Guile threads on the MMTk
+baseline. Where the speed comes from is section 10: structured tasks on
+per-task heaps, heartbeat work stealing, purity-driven automatic
+parallelism, fibers with one stack each, and data-parallel array kernels.
 
 ## 6. SIMD and GPU groundwork
 
@@ -366,6 +370,9 @@ is checked exhaustively by TLC within stated bounds (for example 3 threads,
 | `CodeTable.tla` | Append-only function table with concurrent readers and redefinition | A reader never sees a partly installed function; ids are never reused | | M3.2 |
 | `Continuation.tla` | A captured slice handed between threads (Fibers) | At most one thread runs a one-shot slice at a time; a multi-shot slice is never mutated in place | | M3.2 |
 | `Residency.tla` | Buffer host/device/version transitions with concurrent readers and writers | No read returns data older than the last completed write | A pending sync completes | M3.3 |
+
+`HeapTree.tla` and `Heartbeat.tla` for the parallel runtime are listed in
+section 10.9, with properties P11 to P15.
 
 Not modeled: MMTk's own barrier and marking protocols. That is their code.
 
@@ -609,6 +616,7 @@ How each requirement lands:
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
 | R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
 | R11 JIT | `jit` plugin, `code`, `interp` | Cranelift on VM frames; entry-point swap in the code table (section 9) |
+| R12 parallel runtime | `heap`, `interp`, `object`, `passes`, `sched` (new) | Heap tree, deep bit, heartbeat scheduler, effect summaries (section 10) |
 | R9 extensibility | all | Three registries (8.2) and the extension points in the table above |
 
 ### 8.4 Array expression graph
@@ -751,6 +759,220 @@ Benchmarks, 2026-12-07, best of 3, seconds, same machine:
 - Executable memory is append-only and never freed, like the code table.
   Redefinition leaks the old code until that changes.
 
+## 10. Parallel runtime
+
+Decided 2026-12-06 (R12): the VM targets structured parallelism over
+mostly-immutable data with per-task heaps, after
+[MPL](https://github.com/MPLLang/mpl) (parallel ML). The bar is tests and
+benchmarks: every mechanism below ships with a model, properties and a
+speedup curve, or it does not ship.
+
+Seven parts, in order of how much each decides the outcome.
+
+### 10.1 Execution model
+
+- **Fast path: structured tasks.** `par`, futures, `par-map`,
+  parallel loops over vectors and arrays, and fibers. A task has a parent,
+  and a fork has a join. The heap and the scheduler both rely on that
+  structure.
+- **Compatibility path: raw Guile threads** (`call-with-new-thread`,
+  mutexes, condition variables). They keep Guile semantics. Each raw
+  thread is the root of its own task tree. They work; they are not where
+  the speed is.
+- A heap belongs to a **task**, not to an OS thread. Workers run tasks.
+
+### 10.2 Heap tree
+
+One heap per task, arranged as a tree that mirrors the fork-join tree.
+
+- A heap is a list of Immix-style blocks. Allocation is a bump pointer in
+  the running task's current block, the same fast path as today with the
+  pointer taken from the task instead of the thread.
+- **Fork:** each child gets an empty heap whose parent is the forking
+  task's heap. A fork that is never promoted to a real task (10.5) creates
+  no heap.
+- **Join:** the child's block list is appended to the parent's. O(1), no
+  copying.
+- **Local collection:** a task collects its own heap without stopping any
+  other task. Roots are its stack, its dynamic state and the remembered
+  pointers into its heap from ancestors.
+- **Root heap:** symbols, code, top-level variables, constants, and
+  whatever was published to it. Collected by a stop-the-world parallel
+  mark over all tasks, expected to be rare for structured programs.
+- **The invariant (disentanglement):** a task holds pointers only into its
+  own heap and its ancestors' heaps. Pointers up the tree are free.
+  Pointers down the tree (an ancestor object made to point at a
+  descendant's object by a store) are recorded by the write barrier.
+  Pointers across the tree (into a concurrent task's heap) are
+  entanglement and need 10.3.
+
+### 10.3 Entanglement in Scheme
+
+MPL was built for ML, where mutation is rare. Scheme mutates pairs,
+vectors, boxes and hash tables everywhere, so this is the part with no
+precedent that I know of, and the main risk of the whole section.
+
+Entanglement has one cause: task A stores a pointer to its own object X
+into an object S that a concurrent task B can reach, and B loads it. The
+store is always visible to the write barrier.
+
+| Case | Mechanism | Cost |
+|------|-----------|------|
+| X is deep-immutable (10.4) | **Publish by copy.** At the store, copy X into S's heap and leave a forwarding pointer. Both copies have the same contents forever, so no load needs a barrier. `eq?` resolves forwarding in its slow path (pointers differ, both are heap objects). A's next local collection drops the old copy | Proportional to the part of X not yet in an ancestor heap |
+| X is mutable, candidate 1 | **Pin on publish.** At the store, mark X and everything mutable reachable from it as pinned; stores into pinned objects pin their targets. Pinned objects are not moved or freed by A's local collection and are released at the join, or by a root collection for tasks that never join | Proportional to the published structure, paid once. No read barrier |
+| X is mutable, candidate 2 | **Read barrier, as MPL does.** A load from a mutable object checks whether the result lies outside the loader's ancestor chain and pins it then | A check on every pointer load from a mutable object, in single-threaded code too |
+
+Publish by copy is decided. Between the two candidates for mutable
+objects the choice is by measurement (spike M5.1, open decision 2).
+Candidate 1 is the default because the standing rule is that
+single-threaded code must not pay for parallelism.
+
+Raw threads and fibers that share mutable state entangle by design. For
+them pinned objects live until a root collection. Channels publish what
+they send: an immutable message is copied to the root heap once, a
+mutable one is pinned.
+
+### 10.4 Deep immutability
+
+A second header bit next to the literal read-only bit: `F_DEEP`
+("deeply immutable": this object and everything reachable from it never
+changes). Bit 19; bits 20 to 23 are reserved for the collector (pinned,
+forwarded, and two spare).
+
+- **Set at construction, O(1):** the constructor sets it when the object
+  is itself immutable and every field is an immediate or already deep.
+- **In the core:** symbols, keywords, chars, all numbers, literals
+  (constants are deep by construction), and closures whose captures are
+  all deep and include no assigned variable.
+- **Not in the core:** records from `define-immutable-record-type`.
+  Verified on Guile 3.0.9: `struct-set!` still mutates them, so marking
+  them deep would diverge from Guile. Open decision 3.
+- **Extension project:** `freeze`, immutable constructors for pairs and
+  vectors, and persistent vectors and maps as hidden layouts behind
+  `vector?` and hash tables (storage strategies). The core guarantees the
+  hooks: the bit, forwarding-aware `eq?`, and a slow-path dispatch in
+  `vector-ref` and friends that a second layout can use. The fast path for
+  flat vectors does not change.
+- **What the bit buys, each a single test at run time:** publish by copy
+  (10.3), "safe to hand to another task", "a read of this is not an
+  effect" (10.6), a cacheable structural hash.
+
+### 10.5 Scheduler: work stealing with heartbeat promotion
+
+- One deque per worker, randomized stealing.
+- **A fork is latent by default.** `par` records a promotable mark in the
+  frame and runs the first branch inline. Cost when nothing else happens:
+  one push and one pop. This is lazy task creation, first built for a
+  Scheme (Mul-T, 1991).
+- **Heartbeat:** a timer sets each worker's safepoint poll flag at a fixed
+  interval (start at 100 microseconds; tune by benchmark). At the poll the
+  worker promotes its oldest latent fork to a real, stealable task with
+  its own heap. Overhead is bounded by the interval however fine-grained
+  the forks are, with no granularity threshold for the programmer to tune.
+- The poll already exists in compiled code for GC handshakes (section 5),
+  so heartbeat adds no instruction to the fast path.
+- At a join, a branch that was not stolen runs inline; otherwise the
+  worker steals other work while it waits.
+- Blocking primitives enter the "in native" state and release their
+  worker.
+
+### 10.6 Purity inference and automatic parallelism
+
+- **Effect summary per function**, stored in the code table: writes,
+  reads of mutable memory, I/O and control capture. Divergence is not
+  tracked. Computed bottom-up over the call graph from Guile's effects
+  analysis (the exporter registers effects for our abstract primcalls
+  since 2026-12-07) and the primitive flags. An unknown callee is impure.
+- **Top-level bindings:** a call through a global is only analyzable if
+  the binding never changes. The exporter compiles units as
+  non-declarative, so this is our own whole-program pass: a top-level
+  variable defined once and never assigned is immutable. Valid until M6;
+  from then a redefinition invalidates the facts of every dependent
+  function and recompiles them.
+- **Arithmetic** counts as pure only where operand types are proven
+  numeric, because GOOPS can extend `+` to user code.
+- **Use:** `vector-map` and array kernels over a pure function, and the
+  body of `par-map`, become latent forks. Lists are parallelized only through an explicit
+  `par-map`; splitting a list is O(n).
+- **Semantics kept identical to sequential code:**
+  - The error reported is the one with the lowest index; others are
+    discarded.
+  - Workers are cancelled at their next poll when an earlier element
+    raised, so a later element that never terminates does not hang the
+    program.
+  - Capturing a continuation inside a parallel body is an effect; such a
+    body runs sequentially.
+  - Workers read the forking task's dynamic state (parameters, fluids) as
+    a read-only snapshot.
+  - A floating-point `reduce` is never reordered. Reordering is allowed
+    only for primitives on a fixed list of associative operations over
+    exact numbers.
+
+### 10.7 Fibers
+
+- One stack object per fiber (section 3, constraint 4), switched in O(1)
+  instead of copied.
+- A fiber is a task: it has its own heap and runs on the same workers,
+  M:N.
+- The Guile Fibers library API is the compatibility target. It runs first
+  as a library over prompts, then on the native scheduler.
+
+### 10.8 Shared runtime state
+
+Nothing on a hot path takes a lock or writes shared memory.
+- Symbol table: lock-free, in the root heap (`Intern.tla`).
+- Code table: append-only (`CodeTable.tla`).
+- Top-level variable cells: immortal, resolved to a cell once per site.
+- Dynamic state: per task.
+- No reference counts anywhere, so sharing an object never writes to it.
+
+### 10.9 Verification
+
+| Spec | Models | Safety | Before |
+|------|--------|--------|--------|
+| `HeapTree.tla` | Fork, join, local collection, publish by copy, pinning, root collection | No task ever dereferences memory that another task's local collection moved or freed; a join preserves reachability; every down-pointer is in a remembered set | M5.1 |
+| `Heartbeat.tla` | Latent forks, promotion, stealing, join, cancellation | Each branch runs exactly once or is cancelled; a join completes only after both branches | M5.1 |
+
+| #   | Property | From |
+|-----|----------|------|
+| P11 | Generated parallel programs print the same as their sequential form, for any worker count, under a seeded scheduler and with heartbeat intervals down to one poll | M5.2 |
+| P12 | Random fork, join, allocate, mutate, publish and collect sequences leave the heap tree equal to a flat model heap (extends P5) | M5.3 |
+| P13 | A function flagged pure performs no write, I/O or capture in an instrumented build, over generated programs | M3.2 |
+| P14 | `eq?` and `eq?`-keyed tables give the same answers with publish-by-copy forced on every store | M5.3 |
+| P15 | Same output with local-collection stress on (collect at every poll) | M5.3 |
+
+**Benchmarks and gates.**
+- Single-thread gate: the parallel build on one worker is at most 5%
+  slower than the sequential build on the M4 benchmark set. A mechanism
+  that fails the gate after two optimization passes is replaced, not
+  shipped.
+- Speedup curves from 1 to all cores, on ports of a subset of
+  [parallel-ml-bench](https://github.com/mpllang/parallel-ml-bench) and on
+  allocation-heavy list and tree programs, against our own sequential
+  build and against stock Guile's `par-map` and futures.
+- No speedup number is promised here. MPL's authors report beating Java
+  and Go at 72 cores and staying within 2x of C++; that is ML, their
+  benchmarks, their claim.
+
+### 10.10 Costs and risks
+
+- **A custom collector.** MMTk has one plan per process and no notion of
+  per-task spaces (assumed; not verified against MMTk internals). The
+  heap tree is our own code behind the `heap` interface, reusing Immix's
+  block and line layout. MMTk stays as the baseline build and the fallback.
+- **Research-grade.** MPL is the result of several PhD theses. Entanglement
+  under Scheme's mutation rate is untested anywhere.
+- **Fallback if M5.1 fails its gate:** MMTk LXR or GenImmix with the
+  heartbeat scheduler on top. Scaling then stops where stop-the-world
+  nursery collections dominate.
+- Weak tables, guardians and finalizers must work across heaps and across
+  joins.
+- The write barrier grows: a pointer store must compare the heap depths
+  of the two objects (block metadata lookup) unless a cheap filter
+  (immediate, same block) passes first.
+- The JIT inlines the allocation and barrier fast paths; both change with
+  the collector.
+
 ## Milestones
 
 **M1: fib and friends.** Done; see [milestone-1.md](milestone-1.md).
@@ -809,27 +1031,62 @@ schedule test. Deviations from the plan above, found in the fidelity check:
   (bignums and rationals on `dashu`),
   records and structs, modules. First task: measure which of the 878
   primitives `boot-9.scm` actually needs, and size the rest of M3 from that.
-- **M3.2 Threads:** native threads, mutexes, condition variables, atomic
-  boxes, per-thread fluids, "in native" state for blocking primitives, and a
-  multi-threaded differential set with schedule-independent output.
-  `Intern.tla`, `CodeTable.tla` and `Continuation.tla` first; property P8.
+- **M3.2 Threads and parallel groundwork** (re-scoped 2026-12-06):
+  - Compatibility threads on the MMTk baseline: native threads, mutexes,
+    condition variables, atomic boxes, per-thread fluids, "in native"
+    state for blocking primitives, and a multi-threaded differential set
+    with schedule-independent output. `Intern.tla`, `CodeTable.tla` and
+    `Continuation.tla` first; property P8.
+  - Groundwork for section 10, so M5 is not a retrofit:
+
+    | # | Item |
+    |---|------|
+    | G1 | `F_DEEP` set by every core constructor that qualifies (10.4); `eq?` slow path that can resolve forwarding |
+    | G2 | Heap interface takes a task context: allocation from the task's heap, `fork` and `join` hooks (no-ops on MMTk), a publish hook in the write-barrier slow path |
+    | G3 | Every pointer load from a mutable object goes through one accessor in the interpreter, the JIT and the primitives, so a read barrier can be compiled in for the M5.1 spike |
+    | G4 | Symbol table, module table and top-level cells are process-wide, lock-free for readers, behind small APIs |
+    | G5 | Effect summary per function in the code table and the whole-program top-level immutability pass (10.6); property P13 |
 - **M3.3 Buffers:** bytevectors and SRFI-4 vectors as typed pointer-free
   buffers behind a handle with a residency flag; per-function CPS store kept
   at run time. `Residency.tla` first.
 
-**M4: correctness at scale, then speed.** A real slice of Guile's test-suite
-passes; r7rs-benchmarks run. Then, each measured on those benchmarks:
-Guile level 3 as the default and, if open decision 1 goes that way, escape
-analysis with scalar replacement (R5); interpreter tuning (16-byte
-instructions, superinstructions), binary CPS and a compiled-code cache for
-start-up time, LXR if it is ready.
+**M4: correctness at scale, then single-thread speed.** A real slice of
+Guile's test-suite passes; r7rs-benchmarks run. Then, each measured on
+those benchmarks: Guile level 3 as the default and, if open decision 1 goes
+that way, escape analysis with scalar replacement (R5); interpreter tuning
+(16-byte instructions, superinstructions), binary CPS and a compiled-code
+cache for start-up time. Also the thread baseline for M5: speedup curves of
+`par-map` and futures on the MMTk build, ours and stock Guile's.
 
-**M5: self-hosting.** First `eval`, run-time `load` and run-time macros, the
+**M5: parallel runtime** (section 10, R12). Each step ends with its
+properties green, its benchmark curve recorded and two optimization passes.
+- **M5.1 Specs and spike:** `HeapTree.tla` and `Heartbeat.tla`. Prototype
+  both entanglement candidates (10.3) far enough to measure the
+  single-thread gate on the M4 set; settle open decision 2. If neither
+  passes, take the fallback in 10.10 and skip M5.3.
+- **M5.2 Scheduler:** work stealing, latent forks, heartbeat promotion,
+  cancellation; `par`, futures and `par-map` on it, still on the MMTk
+  baseline. P11. First speedup curves; they are the number M5.3 has to
+  beat.
+- **M5.3 Heap tree:** per-task heaps, local collection, O(1) join,
+  publish by copy, pinning, root collection, weak tables and finalizers
+  across heaps. P12, P14, P15.
+- **M5.4 Automatic parallelism:** pure `vector-map`, array loops and
+  `par-map` bodies as latent forks, with the error, cancellation and
+  dynamic-state rules of 10.6.
+- **M5.5 Fibers:** one stack per fiber, M:N on the workers, the Fibers
+  library API as the compatibility test.
+
+**M6: self-hosting.** First `eval`, run-time `load` and run-time macros, the
 way stock Guile does them: psyntax plus `eval.scm` plus a port of the
 memoizer. Then Guile's compiler on our VM: `compile` and a compiling REPL.
+Redefinition must invalidate top-level immutability and purity facts and
+recompile dependents (10.6).
 
 **Outside this plan ("extend Guile" project):** the array API, the
-expression graph engine of 8.4, the kernel compiler, SIMD and GPU backends.
+expression graph engine of 8.4, the kernel compiler, SIMD and GPU backends,
+and the immutable data API of 10.4 (`freeze`, immutable constructors,
+persistent vectors and maps as hidden layouts).
 This plan only guarantees they need no change to the core.
 
 ## Decided
@@ -845,16 +1102,22 @@ This plan only guarantees they need no change to the core.
 - **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06. See section 9.
   Template JIT, copy-and-patch and a speculative optimizing JIT were the
   alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.
-- **No `eval` before M5,** 2026-12-06. Facts checked in Guile 3.0.9: stock
+- **No `eval` before M6,** 2026-12-06. Facts checked in Guile 3.0.9: stock
   `eval` does not use the compiler. It is `primitive-eval` in
   `ice-9/eval.scm` (723 lines of Scheme): expand with psyntax, rewrite with
   `memoize-expression` (C, `memoize.c`), run as nested closures. An earlier
   slow `eval` by porting the memoizer was possible and was declined.
   Consequences: `boot-9.scm` calls `primitive-eval` in two places, one at
   expansion time (runs on stock Guile) and one in a deprecated
-  `record-constructor` path (fails on our VM until M5). The share of
+  `record-constructor` path (fails on our VM until M6). The share of
   Guile's test-suite that needs `eval` is unmeasured and is out of reach
   for M4.
+- **Parallel runtime after MPL,** 2026-12-06. See section 10. Per-task
+  heap tree with our own collector, deep-immutable bit, heartbeat work
+  stealing, purity inference, fibers. Accepted: it is research-grade, and
+  it is judged only by tests and benchmarks (10.9). Changing Guile's
+  defaults (immutable pairs, as Racket did) was rejected: compatibility
+  wins. Immutability enters through the deep bit and extension types.
 
 ## Open decisions
 
@@ -863,3 +1126,10 @@ This plan only guarantees they need no change to the core.
    pass list makes it addable at any time; the continuation rule and the
    no-pointers-into-the-stack constraint hold either way. Decide after
    self-tagging and level 3 are in and the benchmarks are rerun.
+2. **Entanglement of mutable objects: pin on publish or read barrier**
+   (10.3). Decided by the M5.1 spike against the single-thread gate.
+3. **Enforce immutable records or not.** Rejecting `struct-set!` on a
+   `define-immutable-record-type` record would let those records be
+   deep-immutable (10.4) and would diverge from Guile 3.0.9, which allows
+   it. Decide in M5.1 with a count of how much code in Guile's own tree
+   does that.
