@@ -11,6 +11,9 @@ gc-leak = []
 check = []
 # Count allocations by object type; report on stderr at exit.
 alloc-stats = []
+# G1: `eq?` resolves forwarded objects (per-task heaps, M5). Off on MMTk,
+# where nothing is ever forwarded while mutators run.
+forwarding = []
 
 [dependencies]
 mmtk = { version = "0.33.0", features = ["immix_non_moving"] }

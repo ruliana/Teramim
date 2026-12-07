@@ -215,6 +215,8 @@ pub enum O2Set {
     SetCdr,
     VarSet,
     FluidSet,
+    /// Fill a per-site cache cell (not a program-visible effect).
+    CacheSet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -41,10 +41,66 @@ pub const F_DEEP: u64 = 1 << 19;
 /// two spare; section 10.3). New flags go in bits 24-31.
 #[allow(dead_code)]
 pub const F_GC_RESERVED: u64 = 0xf << 20;
+/// Collector bit: the object was moved; payload word 0 holds the new address.
+pub const F_FORWARDED: u64 = 1 << 21;
+
+/// Types whose objects are deeply immutable by construction (10.4, G1):
+/// numbers, symbols and keywords.
+const DEEP_TYPES: u64 =
+    1 << T_FLONUM | 1 << T_SYMBOL | 1 << T_KEYWORD | 1 << T_BIGNUM | 1 << T_FRACTION | 1 << T_COMPLEX;
 
 #[inline(always)]
 pub fn make_header(ty: u16, flags: u64, len: u32) -> u64 {
-    ty as u64 | flags | ((len as u64) << 32)
+    let deep = if (ty as u64) < 64 && DEEP_TYPES >> ty & 1 != 0 { F_DEEP } else { 0 };
+    ty as u64 | flags | deep | ((len as u64) << 32)
+}
+
+/// `eq?` (G1). With per-task heaps (feature `forwarding`) an object
+/// published by copy leaves a forwarding pointer, so two different words
+/// may name the same object; MMTk never forwards while mutators run.
+#[inline(always)]
+pub fn eq(a: Value, b: Value) -> bool {
+    a == b || (cfg!(feature = "forwarding") && eq_slow(a, b))
+}
+
+#[cold]
+pub fn eq_slow(a: Value, b: Value) -> bool {
+    a.is_heap() && b.is_heap() && resolve(a) == resolve(b)
+}
+
+/// Follow a forwarding pointer (header bit 21, new address in word 1).
+pub fn resolve(v: Value) -> Value {
+    if v.is_heap() && header(v) & F_FORWARDED != 0 { Value(get_raw(v, 0)) } else { v }
+}
+
+/// G1: `v` is an immediate or a deeply immutable object.
+#[inline(always)]
+pub fn is_deep(v: Value) -> bool {
+    !v.is_heap() || header(v) & F_DEEP != 0
+}
+
+/// Whether storing `x` into a closure under construction keeps it deep: an
+/// immediate or a deep object that is not a closure with free variables (a
+/// captured closure may still be under construction in the same group, so
+/// it is conservatively not deep).
+#[inline(always)]
+pub fn capture_keeps_deep(x: Value) -> bool {
+    if !x.is_heap() {
+        return true;
+    }
+    let h = header(x);
+    h & F_DEEP != 0 && (h as u16 != T_CLOSURE || h >> 32 == 1)
+}
+
+/// Initialize free variable `i` of a closure under construction (the
+/// `FreeSet` instruction): clears the closure's deep bit unless `x` keeps
+/// it deep.
+#[inline(always)]
+pub fn closure_init_free(c: Value, i: usize, x: Value) {
+    if !capture_keeps_deep(x) {
+        unsafe { (*(ptr(c) as *const AtomicU64)).fetch_and(!F_DEEP, Relaxed) };
+    }
+    set(c, 1 + i, x);
 }
 
 #[inline(always)]
@@ -80,8 +136,11 @@ pub fn is_mut(v: Value, t: u16) -> bool {
     v.is_heap() && header(v) & (TYPE_MASK | F_RO) == t as u64
 }
 
+/// Payload word `i` as an atomic: the one accessor for value slots of
+/// heap objects (G3). `get`, `set` and the atomic-box primitives go through
+/// it; the JIT's equivalent is `codegen::load_field`.
 #[inline(always)]
-fn slot(v: Value, i: usize) -> &'static AtomicU64 {
+pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
     unsafe { &*(ptr(v).add(1 + i) as *const AtomicU64) }
 }
 
@@ -607,7 +666,7 @@ pub fn string_from_chars(cs: &[char]) -> Value {
 fn immortal_string(s: &str) -> Value {
     let cs: Vec<char> = s.chars().collect();
     let n = cs.len();
-    let v = new_immortal(T_STRING, F_RO, 1 + n.div_ceil(2));
+    let v = new_immortal(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
     set_raw(v, 0, n as u64);
     for (i, &c) in cs.iter().enumerate() {
         unsafe { string_ptr(v).add(i).write(c as u32) };
@@ -669,8 +728,10 @@ pub fn is_variable(v: Value) -> bool {
 
 /// A closure: payload [code (raw function id), free variables...].
 #[inline(always)]
+/// A closure with `nfree` free variables, all #f: deep until `FreeSet`
+/// stores a capture that is not (G1).
 pub fn closure(code: u32, nfree: usize) -> Value {
-    let v = new_obj(T_CLOSURE, 0, 1 + nfree);
+    let v = new_obj(T_CLOSURE, F_DEEP, 1 + nfree);
     set_raw(v, 0, code as u64);
     for i in 0..nfree {
         init(v, 1 + i, FALSE);
@@ -678,7 +739,7 @@ pub fn closure(code: u32, nfree: usize) -> Value {
     v
 }
 pub fn immortal_closure(code: u32) -> Value {
-    let v = new_immortal(T_CLOSURE, F_RO, 1);
+    let v = new_immortal(T_CLOSURE, F_RO | F_DEEP, 1);
     set_raw(v, 0, code as u64);
     v
 }
@@ -693,7 +754,7 @@ pub fn is_closure(v: Value) -> bool {
 // ---------------------------------------------------------------- primitives
 
 pub fn prim_object(id: u16) -> Value {
-    let v = new_immortal(T_PRIM, F_RO, 1);
+    let v = new_immortal(T_PRIM, F_RO | F_DEEP, 1);
     set_raw(v, 0, id as u64);
     v
 }
@@ -914,13 +975,15 @@ pub fn equal(a: Value, b: Value) -> bool {
 /// Build an immortal, read-only literal (used by the CPS loader for
 /// constants). Literals never move, so code can embed them directly.
 pub fn literal_pair(a: Value, b: Value) -> Value {
-    let v = new_immortal(T_PAIR, F_RO, 2);
+    let deep = if is_deep(a) && is_deep(b) { F_DEEP } else { 0 };
+    let v = new_immortal(T_PAIR, F_RO | deep, 2);
     init(v, 0, a);
     init(v, 1, b);
     v
 }
 pub fn literal_vector(items: &[Value]) -> Value {
-    let v = new_immortal(T_VECTOR, F_RO, items.len());
+    let deep = if items.iter().all(|&x| is_deep(x)) { F_DEEP } else { 0 };
+    let v = new_immortal(T_VECTOR, F_RO | deep, items.len());
     for (i, &x) in items.iter().enumerate() {
         init(v, i, x);
     }

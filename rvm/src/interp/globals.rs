@@ -190,8 +190,8 @@ pub fn register(b: &mut Builder) {
     });
     // Top-level resolution for runtime/kernel.scm itself (see
     // passes::toplevel::KERNEL_MODE): everything is in the root module.
-    prim!(b, "%rvm-root-variable", 2, 3, 0, |c, a| Ok(globals().variable(a[1])));
-    prim!(b, "%rvm-root-module-variable", 4, 4, 0, |c, a| Ok(globals().variable(a[1])));
+    prim!(b, "%rvm-root-variable", 2, 3, ALLOCATES, |c, a| Ok(globals().variable(a[1])));
+    prim!(b, "%rvm-root-module-variable", 4, 4, ALLOCATES, |c, a| Ok(globals().variable(a[1])));
     prim!(b, "%get-pre-modules-obarray", 0, 0, PURE, |c, a| Ok(globals().obarray()));
     prim!(b, "%module-system-booted?", 0, 0, PURE, |c, a| Ok(Value::bool(globals().booted())));
     prim!(b, "make-variable", 1, 1, ALLOCATES, |c, a| Ok(object::variable(a[0], object::FALSE)));

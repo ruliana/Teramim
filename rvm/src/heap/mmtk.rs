@@ -172,6 +172,7 @@ pub fn write_barrier(obj: Value, i: usize, x: Value) {
 
 #[inline(never)]
 fn barrier_slow(obj: Value, i: usize, x: Value) {
+    super::publish(obj, x);
     let src = match ObjectReference::from_raw_address(unsafe { Address::from_usize(obj.0 as usize) }) {
         Some(o) if mm::is_in_mmtk_spaces(o) => o,
         // Immortal objects (top-level variables) are roots.

@@ -615,3 +615,37 @@ pub fn thread_program(c: &mut Choices) -> String {
     );
     out
 }
+
+/// Property P13: functions mixing pure computation with writes, I/O,
+/// control capture and dynamic state, calling each other; every function
+/// is called at least once.
+pub fn purity_program(c: &mut Choices) -> String {
+    let n = 3 + c.pick(6);
+    let mut s = String::from("(define gv (make-vector 4 0))\n(define gc 0)\n(define gp (make-parameter 0))\n");
+    for i in 0..n {
+        let mut body = String::from("x");
+        for _ in 0..1 + c.pick(3) {
+            body = match c.pick(14) {
+                0 => format!("(+ {} 1)", body),
+                1 => format!("(* {} {})", body, c.int(-3, 3)),
+                2 => format!("(car (list {} 2 3))", body),
+                3 => format!("(length (map (lambda (y) (* y y)) (list {} 1 2)))", body),
+                4 => format!("(vector-ref (vector {} 1 2) 0)", body),
+                5 if i > 0 => format!("(f{} {})", c.pick(i), body),
+                6 => format!("(begin (vector-set! gv 1 {}) (vector-ref gv 1))", body),
+                7 => format!("(begin (set! gc (+ gc 1)) {})", body),
+                8 => format!("(begin (display {}) (newline) 0)", body),
+                9 => format!("(call/cc (lambda (k) (k {})))", body),
+                10 => format!("(parameterize ((gp 1)) (+ (gp) {}))", body),
+                11 => format!("(let ((v (make-vector 2 {}))) (vector-set! v 0 1) (vector-ref v 1))", body),
+                12 => format!("(let ((p (cons {} 0))) (set-car! p 5) (cdr p))", body),
+                _ => format!("(if (> {} 0) {} (- {}))", body, body, body),
+            };
+        }
+        s.push_str(&format!("(define (f{} x) (modulo {} 1000))\n", i, body));
+    }
+    for i in 0..n {
+        s.push_str(&format!("(display (f{} {}))\n(newline)\n", i, c.int(-5, 5)));
+    }
+    s
+}

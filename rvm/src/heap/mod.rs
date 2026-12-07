@@ -88,6 +88,39 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
     backend::alloc_slow(m, bytes)
 }
 
+/// G2, task context (section 10.2). A task is the unit that owns a heap
+/// in the M5 parallel runtime. On MMTk every thread is one task whose heap
+/// is the shared heap, so the context is the thread's mutator and `fork`,
+/// `join` and `publish` are no-ops. Allocation already goes through the
+/// current task's context (`current()`); M5 replaces these bodies, not
+/// their callers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Task(*mut Mutator);
+
+/// The calling thread's task.
+#[inline(always)]
+pub fn task() -> Task {
+    Task(current())
+}
+
+/// Start a child task of the current one (a promoted fork). MMTk: the
+/// child allocates in the same heap.
+#[inline(always)]
+pub fn fork() -> Task {
+    task()
+}
+
+/// The child task has finished: merge its heap into the parent's. MMTk:
+/// nothing to merge.
+#[inline(always)]
+pub fn join(_child: Task) {}
+
+/// Write-barrier slow-path hook: `x` was stored into `obj`. With per-task
+/// heaps a store of a more local object into a more global one publishes
+/// (copies) it; MMTk has one heap, so there is nothing to do.
+#[inline(always)]
+pub fn publish(_obj: Value, _x: Value) {}
+
 /// Allocate in the non-moving, never-collected space (outside the
 /// collector's spaces: literals, symbols, top-level variables, code
 /// constants). The collector never traces these; the ones that can hold

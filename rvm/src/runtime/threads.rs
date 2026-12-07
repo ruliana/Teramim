@@ -361,7 +361,7 @@ fn abox_arg(v: Value, who: &str) -> R<Value> {
 }
 
 fn abox_slot(v: Value) -> &'static std::sync::atomic::AtomicU64 {
-    unsafe { &*(o::ptr(v).add(1) as *const std::sync::atomic::AtomicU64) }
+    o::slot(v, 0)
 }
 
 pub fn register(b: &mut Builder) {

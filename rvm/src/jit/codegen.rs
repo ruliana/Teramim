@@ -469,6 +469,44 @@ impl<'a> Gen<'a> {
         self.b.ins().store(mf(), v, addr, 0);
     }
 
+    /// G1, `object::closure_init_free`: clear the closure `x`'s deep bit
+    /// unless the capture `y` keeps it deep.
+    fn capture_deep(&mut self, x: CV, y: CV) {
+        let lo = self.b.ins().band_imm_s(y, 7);
+        let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
+        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, y, 0);
+        let heap = self.b.ins().band(lo0, nz);
+        let chk = self.b.create_block();
+        let clear = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(heap, chk, &[], done, &[]);
+        self.b.switch_to_block(chk);
+        let hy = self.b.ins().load(I64, mf(), y, 0);
+        let d = self.b.ins().band_imm_s(hy, o::F_DEEP as i64);
+        let deep = self.b.ins().icmp_imm_s(IntCC::NotEqual, d, 0);
+        let ty = self.b.ins().band_imm_s(hy, o::TYPE_MASK as i64);
+        let notclo = self.b.ins().icmp_imm_s(IntCC::NotEqual, ty, o::T_CLOSURE as i64);
+        let len = self.b.ins().ushr_imm_s(hy, 32);
+        let nofree = self.b.ins().icmp_imm_s(IntCC::Equal, len, 1);
+        let either = self.b.ins().bor(notclo, nofree);
+        let ok = self.b.ins().band(deep, either);
+        self.b.ins().brif(ok, done, &[], clear, &[]);
+        self.b.switch_to_block(clear);
+        let hx = self.b.ins().load(I64, mf(), x, 0);
+        let hx2 = self.b.ins().band_imm_s(hx, !o::F_DEEP as i64);
+        self.b.ins().store(mf(), hx2, x, 0);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// G3: every load of a Scheme value from a heap object goes through
+    /// here (and `object::get` on the Rust side), so a read barrier for the
+    /// M5 entanglement spike is one change.
+    #[inline]
+    fn load_field(&mut self, base: CV, off: i32) -> CV {
+        self.b.ins().load(I64, mf(), base, off)
+    }
+
     /// Fast path of `d = op1(a)`; jumps to `slow` when it does not apply.
     /// Returns false when there is no fast path.
     fn fast_op1(&mut self, op: O1, x: CV, slow: Block) -> Option<CV> {
@@ -476,11 +514,11 @@ impl<'a> Gen<'a> {
             O1::Car | O1::Cdr => {
                 self.type_guard(x, o::T_PAIR, false, slow);
                 let off = if op == O1::Car { 8 } else { 16 };
-                self.b.ins().load(I64, mf(), x, off)
+                self.load_field(x, off)
             }
             O1::VarRef | O1::VarRefChecked => {
                 self.type_guard(x, o::T_VARIABLE, false, slow);
-                let v = self.b.ins().load(I64, mf(), x, 8);
+                let v = self.load_field(x, 8);
                 if op == O1::VarRefChecked {
                     let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, v, crate::object::UNDEFINED.0 as i64);
                     self.guard(c, slow);
@@ -600,7 +638,7 @@ impl<'a> Gen<'a> {
                 let hd = self.type_guard(x, o::T_VECTOR, false, slow);
                 let i = self.index_guard(hd, y, slow);
                 let a = self.payload_addr(x, i);
-                self.b.ins().load(I64, mf(), a, 0)
+                self.load_field(a, 0)
             }
             O2::Cons => self.call(h::cons as usize, &[I64, I64], Some(I64), &[x, y]).unwrap(),
             _ => return None,
@@ -609,18 +647,18 @@ impl<'a> Gen<'a> {
 
     fn fast_opi(&mut self, op: OI, x: CV, imm: i64, slow: Block) -> Option<CV> {
         Some(match op {
-            OI::FreeRef => self.b.ins().load(I64, mf(), x, (8 * (2 + imm)) as i32),
-            OI::PairRef => self.b.ins().load(I64, mf(), x, (8 * (1 + imm)) as i32),
+            OI::FreeRef => self.load_field(x, (8 * (2 + imm)) as i32),
+            OI::PairRef => self.load_field(x, (8 * (1 + imm)) as i32),
             OI::StructRefImm => {
                 self.type_guard(x, o::T_STRUCT, false, slow);
-                self.b.ins().load(I64, mf(), x, (8 * (2 + imm)) as i32)
+                self.load_field(x, (8 * (2 + imm)) as i32)
             }
             OI::VectorRefImm => {
                 let hd = self.type_guard(x, o::T_VECTOR, false, slow);
                 let len = self.b.ins().ushr_imm_s(hd, 32);
                 let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                 self.guard(c, slow);
-                self.b.ins().load(I64, mf(), x, (8 * (1 + imm)) as i32)
+                self.load_field(x, (8 * (1 + imm)) as i32)
             }
             OI::UAddImm | OI::SAddImm => self.b.ins().iadd_imm_s(x, imm),
             OI::USubImm | OI::SSubImm => self.b.ins().iadd_imm_s(x, imm.wrapping_neg()),
@@ -798,7 +836,10 @@ impl<'a> Gen<'a> {
             I::SetI { op, a, b, imm } => {
                 let (x, y) = (self.ld(a), self.ld(b));
                 let word = match op {
-                    OISet::FreeSet => Some(1 + imm),
+                    OISet::FreeSet => {
+                        self.capture_deep(x, y);
+                        Some(1 + imm)
+                    }
                     OISet::PairSet => Some(imm),
                     OISet::StructSetImm => {
                         self.type_guard(x, o::T_STRUCT, false, slow);
@@ -1048,7 +1089,12 @@ impl<'a> Gen<'a> {
             }
             I::BrEq { neg, a, b, t } => {
                 let (x, y) = (self.ld(a), self.ld(b));
-                let c = self.b.ins().icmp(IntCC::Equal, x, y);
+                let mut c = self.b.ins().icmp(IntCC::Equal, x, y);
+                if cfg!(feature = "forwarding") {
+                    let r = self.call(h::eq_slow as usize, &[I64, I64], Some(I8), &[x, y]).unwrap();
+                    let r = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+                    c = self.b.ins().bor(c, r);
+                }
                 self.branch(c, neg, t, next);
             }
             I::BrConst { neg, a, t, c } => {

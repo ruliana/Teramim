@@ -147,3 +147,20 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
     }
 }
+
+#[cfg(feature = "check")]
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), max_shrink_iters: 100, .. ProptestConfig::default() })]
+
+    /// P13 (instrumented build, `--features check`): no function the effect
+    /// analysis flags pure writes, does I/O or captures control while
+    /// running generated programs; the output still matches Guile.
+    #[test]
+    fn p13_pure_functions_have_no_effects(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
+        let mut c = Choices::new(&bytes);
+        let src = purity_program(&mut c);
+        let g = guile(&src);
+        let r = rvm(&src, &[("RVM_P13", "1"), ("RVM_JIT", "0")]);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+    }
+}

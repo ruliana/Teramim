@@ -136,7 +136,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "assq", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], |x, y| x == y)));
     prim!(b, "assv", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], eqv)));
     prim!(b, "assoc", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], equal)));
-    prim!(b, "eq?", 2, 2, PURE, |_c, a| Ok(Value::bool(a[0] == a[1])));
+    prim!(b, "eq?", 2, 2, PURE, |_c, a| Ok(Value::bool(crate::object::eq(a[0], a[1]))));
     prim!(b, "eqv?", 2, 2, PURE, |_c, a| Ok(Value::bool(eqv(a[0], a[1]))));
     prim!(b, "equal?", 2, 2, PURE, |_c, a| Ok(Value::bool(equal(a[0], a[1]))));
     prim!(b, "not", 1, 1, PURE, |_c, a| Ok(Value::bool(!a[0].is_true())));

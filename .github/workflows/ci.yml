@@ -18,6 +18,8 @@ jobs:
         run: cargo build --release --manifest-path rvm/Cargo.toml
       - name: Unit and property tests
         run: cargo test --release --manifest-path rvm/Cargo.toml
+      - name: Purity property P13 (instrumented build)
+        run: cargo test --release --features check --manifest-path rvm/Cargo.toml --test props p13
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
       - name: TLA+ specs (TLC)

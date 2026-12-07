@@ -8,7 +8,7 @@ use crate::ir::cps::{Label, Program};
 use crate::object::Value;
 use bytecode::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 /// Which frame slots hold values at one program point.
 #[derive(Default, Clone)]
@@ -107,6 +107,84 @@ pub struct Func {
     /// Retained CPS (section 6, item 3): the program and this function's
     /// `kfun` label.
     pub cps: Option<(Arc<Program>, Label)>,
+    /// Own effects and callees (G5, `passes::effects`).
+    pub eff: EffInfo,
+    /// The full effect summary once known for good (`NO_EFFECTS_YET`
+    /// until then).
+    pub eff_memo: AtomicU8,
+    /// Effects seen while running (feature `check`, property P13).
+    pub observed: AtomicU8,
+}
+
+/// A function's own effects and callees, resolved to the code table.
+#[derive(Default)]
+pub struct EffInfo {
+    pub local: u8,
+    pub callees: Box<[u32]>,
+    /// Callees fetched from top-level bindings: the unit's cache cell
+    /// (holds the variable once resolved) and the binding's name.
+    pub tops: Box<[(Value, String)]>,
+}
+
+pub const NO_EFFECTS_YET: u8 = 0xff;
+
+/// The effect summary of function `id` over its call graph (10.6). A
+/// callee through a mutable top-level binding, or one not resolved yet, is
+/// unknown (impure). Memoized once no binding is left unresolved.
+#[allow(dead_code)] // P13 (feature `check`) now, the M5 scheduler later.
+pub fn effects(id: u32) -> u8 {
+    use crate::passes::effects::*;
+    let f = get(id);
+    let m = f.eff_memo.load(Ordering::Relaxed);
+    if m != NO_EFFECTS_YET {
+        return m;
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut stack = vec![id];
+    let mut acc = 0u8;
+    let mut final_ = true;
+    while let Some(x) = stack.pop() {
+        if !seen.insert(x) {
+            continue;
+        }
+        let g = get(x);
+        let gm = g.eff_memo.load(Ordering::Relaxed);
+        if gm != NO_EFFECTS_YET {
+            acc |= gm;
+            continue;
+        }
+        acc |= g.eff.local;
+        stack.extend(g.eff.callees.iter().copied());
+        for (cell, name) in g.eff.tops.iter() {
+            let var = crate::object::get(*cell, 0);
+            if !crate::object::is_variable(var) {
+                acc |= UNKNOWN;
+                final_ = false;
+                continue;
+            }
+            if !immutable(name) {
+                acc |= UNKNOWN;
+                continue;
+            }
+            let v = crate::object::get(var, 0);
+            if crate::object::is_closure(v) {
+                stack.push(crate::object::closure_code(v));
+            } else if v.is_heap() && crate::object::type_of(v) == crate::object::T_PRIM {
+                let reg = crate::runtime::registry();
+                acc |= prim_effects(reg.prims[crate::object::prim_id(v) as usize].flags);
+            } else {
+                acc |= UNKNOWN;
+                final_ = false;
+            }
+        }
+        if acc & IMPURE == IMPURE {
+            break;
+        }
+    }
+    if final_ {
+        f.eff_memo.store(acc, Ordering::Relaxed);
+    }
+    acc
 }
 
 impl Func {
@@ -210,6 +288,9 @@ pub fn placeholder() -> &'static Func {
             counter: AtomicU32::new(0),
             entries: Box::new([]),
             cps: None,
+            eff: EffInfo::default(),
+            eff_memo: AtomicU8::new(0),
+            observed: AtomicU8::new(0),
         }))
     })
 }
