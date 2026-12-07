@@ -195,7 +195,17 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         T_FLONUM => out.push_str(&format_flonum(o::flonum_val(v))),
         T_SYMBOL => {
             let n = o::symbol_name(v).unwrap_or("");
-            if ascii() && !n.is_ascii() {
+            if symbol_needs_braces(n) {
+                out.push_str("#{");
+                for c in n.chars() {
+                    if c == ' ' || subsequent_ok(c) {
+                        out.push(if ascii() && !c.is_ascii() { '?' } else { c });
+                    } else {
+                        out.push_str(&format!("\\x{:x};", c as u32));
+                    }
+                }
+                out.push_str("}#");
+            } else if ascii() && !n.is_ascii() {
                 out.extend(n.chars().map(|c| if c.is_ascii() { c } else { '?' }));
             } else {
                 out.push_str(n)
@@ -281,4 +291,39 @@ pub fn to_string(v: Value, write: bool) -> String {
     let mut s = String::new();
     print(v, write, &mut s);
     s
+}
+
+fn initial_ok(c: char) -> bool {
+    matches!(
+        crate::runtime::chars::general_category(c),
+        "Lu" | "Ll" | "Lt" | "Lm" | "Lo" | "Mn" | "Nl" | "No" | "Pd" | "Pc" | "Po" | "Sc" | "Sm" | "Sk" | "So" | "Co"
+    )
+}
+
+fn subsequent_ok(c: char) -> bool {
+    initial_ok(c) || matches!(crate::runtime::chars::general_category(c), "Nd" | "Mc" | "Me")
+}
+
+/// Guile's `symbol_has_extended_read_syntax` (print.c), with the default
+/// keyword style (keyword-looking symbols print bare).
+fn symbol_needs_braces(n: &str) -> bool {
+    let Some(c) = n.chars().next() else { return true };
+    match c {
+        '\'' | '`' | ',' | '"' | ';' | '#' => return true,
+        ':' => return false,
+        '.' if n.len() == 1 => return true,
+        '.' | '+' | '-' | '0'..='9' => {
+            if crate::runtime::numbers::parse(n, 10).is_some() {
+                return true;
+            }
+        }
+        _ => {}
+    }
+    if !initial_ok(c) {
+        return true;
+    }
+    if n.ends_with(':') {
+        return false;
+    }
+    n.chars().skip(1).any(|c| !subsequent_ok(c) || c == '"' || c == ';' || c == '#')
 }

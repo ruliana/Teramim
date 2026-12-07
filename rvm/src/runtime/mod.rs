@@ -33,20 +33,31 @@ pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
 /// What a primitive may touch besides its arguments: per-thread runtime
 /// state. Allocation goes through `object`/`heap` directly.
 pub struct Ctx {
-    /// Buffered standard output.
-    pub out: String,
+    /// Buffered standard output (bytes in the port's encoding).
+    pub out: Vec<u8>,
     /// Set by `exit`: the process exit status requested.
     pub exit: Option<i32>,
+    /// A port whose output must be handed to Scheme (custom and soft
+    /// ports) before the primitive's result is returned: the general call
+    /// path then calls `%rvm-port-drain` with the port and the result.
+    pub drain: Value,
+    /// The port an `Error::Redirect` is about (see `ports`).
+    pub slow_port: Value,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { out: String::new(), exit: None }
+        Ctx { out: Vec::new(), exit: None, drain: FALSE, slow_port: FALSE }
+    }
+    /// Flush standard output and every buffered file port (at exit).
+    pub fn flush_all(&mut self) {
+        ports::flush_fd_ports(self);
+        self.flush();
     }
     pub fn flush(&mut self) {
         use std::io::Write;
         let mut so = std::io::stdout().lock();
-        let _ = so.write_all(self.out.as_bytes());
+        let _ = so.write_all(&self.out);
         let _ = so.flush();
         self.out.clear();
     }
@@ -230,6 +241,11 @@ pub enum Error {
     Object(Value),
     /// `(throw key . args)` with Scheme values (a CPS `throw` term).
     KeyArgs(Value, Value),
+    /// Not an error: call this procedure instead, with the primitive
+    /// itself prepended to the arguments (a slow path written in Scheme,
+    /// such as filling a custom port's buffer). Only the general call
+    /// path honours it; a direct `PrimCall` reports it as unsupported.
+    Redirect(Value),
 }
 
 impl Error {
@@ -315,6 +331,7 @@ impl Error {
             }
             Error::Object(v) => (object::intern("%exception"), object::list(&[*v])),
             Error::KeyArgs(k, a) => (*k, *a),
+            Error::Redirect(_) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
         }
     }
 
@@ -336,6 +353,7 @@ impl Error {
                 crate::printer::to_string(*k, false),
                 crate::printer::to_string(*a, true)
             ),
+            Error::Redirect(_) => "a port slow path from a direct primitive call is not supported yet".into(),
         }
     }
 }

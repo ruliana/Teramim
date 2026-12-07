@@ -379,8 +379,5 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%applicable-with-setter?", 1, 1, PURE, |c, a| Ok(Value::bool(
         o::is_struct(a[0]) && vtable_flags(vtable_of(a[0])) & F_SETTER != 0
     )));
-    prim!(b, "applicable-struct?", 1, 1, PURE, |c, a| Ok(Value::bool(
-        o::is_struct(a[0]) && o::is_struct(vtable_of(a[0])) && vtable_flags(vtable_of(a[0])) & F_APPLICABLE != 0
-    )));
     let _ = TRUE;
 }

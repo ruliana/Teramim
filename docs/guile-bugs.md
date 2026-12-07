@@ -53,6 +53,14 @@ Status values:
 - **Found by:** the numeric property test (`p7_numbers_match_guile`), on `(floor (floor (round (* -35/8 58.49))))`.
 - **Workaround:** none in rvm (the exporter uses Guile's compiler, so the file cannot be exported). The property test skips programs whose export fails inside Guile's compiler.
 
+## G6. `display` prints symbols in `#{...}#` extended syntax (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(display '1+)` prints `#{1+}#`; `(display (string->symbol "a b"))` prints `#{a b}#`.
+- **Expected:** R7RS leaves `display` of symbols loosely specified, but most Schemes print the bare name. Guile's `iprin1` calls `print_symbol` whether or not it is writing, so `display` and `write` agree.
+- **Also:** symbols starting with a digit always need braces (`#{1x}#`), because digits are not in Guile's initial-identifier category mask, even when the name does not parse as a number.
+- **Workaround:** none needed; rvm's printer matches (`symbol_needs_braces` in `rvm/src/printer.rs`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

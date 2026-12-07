@@ -321,8 +321,37 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 };
                                 match (pd.f)(&mut t.ctx, args) {
                                     Ok(v) => {
+                                        if t.ctx.drain != FALSE {
+                                            // Hand buffered output to Scheme,
+                                            // which returns `v`.
+                                            let port = std::mem::replace(&mut t.ctx.drain, FALSE);
+                                            match crate::runtime::ports::drain_proc() {
+                                                Some(d) => {
+                                                    setw!(nfp, d.0);
+                                                    setw!(nfp + 1, port.0);
+                                                    setw!(nfp + 2, v.0);
+                                                    nargs = 2;
+                                                    continue;
+                                                }
+                                                None => {}
+                                            }
+                                        }
                                         setw!(nfp, v.0);
                                         nret = 1;
+                                    }
+                                    Err(Error::Redirect(f)) => {
+                                        if nfp + nargs + 66 > t.stack_words {
+                                            err_pc = dpc;
+                                            break 'run Error::stack_overflow();
+                                        }
+                                        for i in (1..=nargs).rev() {
+                                            let w = unsafe { *st.add(nfp + i) };
+                                            setw!(nfp + i + 1, w);
+                                        }
+                                        setw!(nfp + 1, p.0);
+                                        setw!(nfp, f.0);
+                                        nargs += 1;
+                                        continue;
                                     }
                                     Err(e) => {
                                         err_pc = dpc;
