@@ -130,6 +130,19 @@ impl Jit {
             let bytes = unsafe { std::slice::from_raw_parts(body, body_len) };
             let _ = std::fs::write(format!("{}/f{}-{:x}.bin", dir, f.id, body as usize), bytes);
         }
+        // RVM_PERF_MAP=1: append "addr size name" to /tmp/perf-<pid>.map
+        // so `perf report` names JIT code.
+        if std::env::var_os("RVM_PERF_MAP").is_some() {
+            use std::io::Write;
+            let fname = crate::printer::to_string(f.name, false);
+            if let Ok(mut fh) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(format!("/tmp/perf-{}.map", std::process::id()))
+            {
+                let _ = writeln!(fh, "{:x} {:x} jit:{}#{}", body as usize, body_len, fname, f.id);
+            }
+        }
         Ok((self.module.get_finalized_function(wid), body))
     }
 }
@@ -359,6 +372,41 @@ impl<'a> Gen<'a> {
         self.b.ins().band(a, c)
     }
 
+    /// Both are immediate (self-tagged) flonums.
+    fn both_flo(&mut self, x: CV, y: CV) -> CV {
+        let a = self.b.ins().band(x, y);
+        let a = self.b.ins().band_imm_s(a, 6);
+        self.b.ins().icmp_imm_s(IntCC::Equal, a, 6)
+    }
+    fn flo_decode(&mut self, x: CV) -> CV {
+        use crate::object::value::enc::{FLO_BIAS, FLO_ROT};
+        let b = self.b.ins().iadd_imm_s(x, (FLO_BIAS as i64).wrapping_neg());
+        let k = self.iconst(I64, FLO_ROT as i64);
+        let b = self.b.ins().rotr(b, k);
+        self.f64_of(b)
+    }
+    /// Encode `f` as an immediate flonum, or go to `slow` (out of range).
+    fn flo_encode(&mut self, f: CV, slow: Block) -> CV {
+        use crate::object::value::enc::{FLO_BIAS, FLO_ROT};
+        let b = self.bits_of(f);
+        let k = self.iconst(I64, FLO_ROT as i64);
+        let r = self.b.ins().rotl(b, k);
+        let r = self.b.ins().iadd_imm_s(r, FLO_BIAS as i64);
+        let t = self.b.ins().band_imm_s(r, 6);
+        let g = self.b.ins().icmp_imm_s(IntCC::Equal, t, 6);
+        self.guard(g, slow);
+        r
+    }
+    fn flo_op(&mut self, op: O2, x: CV, y: CV) -> CV {
+        let (a, b) = (self.flo_decode(x), self.flo_decode(y));
+        match op {
+            O2::FAdd => self.b.ins().fadd(a, b),
+            O2::FSub => self.b.ins().fsub(a, b),
+            O2::FMul => self.b.ins().fmul(a, b),
+            _ => self.b.ins().fdiv(a, b),
+        }
+    }
+
     fn is_fix(&mut self, x: CV) -> CV {
         let a = self.b.ins().band_imm_s(x, 3);
         self.b.ins().icmp_imm_s(IntCC::Equal, a, 1)
@@ -387,7 +435,18 @@ impl<'a> Gen<'a> {
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
         let done = self.blocks[pc + 1];
-        self.b.ins().brif(guard, fast, &[], slow, &[]);
+        let notfix = self.b.create_block();
+        self.b.ins().brif(guard, fast, &[], notfix, &[]);
+        // Two immediate flonums: inline double arithmetic.
+        self.b.switch_to_block(notfix);
+        let g = self.both_flo(x, y);
+        let flo = self.b.create_block();
+        self.b.ins().brif(g, flo, &[], slow, &[]);
+        self.b.switch_to_block(flo);
+        let f = self.flo_op(if sub { O2::FSub } else { O2::FAdd }, x, y);
+        let r = self.flo_encode(f, slow);
+        self.st(d, r);
+        self.b.ins().jump(done, &[]);
         self.b.switch_to_block(fast);
         let y1 = self.b.ins().iadd_imm_s(y, -1);
         let (r, of) = if sub {
@@ -804,15 +863,33 @@ impl<'a> Gen<'a> {
                 let f = self.iconst(I64, FALSE.0 as i64);
                 self.b.ins().select(c, t, f)
             }
-            O2::Mul => {
-                let g = self.both_fix(x, y);
+            O2::Mul | O2::Div => {
+                let merge = self.b.create_block();
+                self.b.append_block_param(merge, I64);
+                let notfix = self.b.create_block();
+                if op == O2::Mul {
+                    let g = self.both_fix(x, y);
+                    let fixb = self.b.create_block();
+                    self.b.ins().brif(g, fixb, &[], notfix, &[]);
+                    self.b.switch_to_block(fixb);
+                    let a = self.b.ins().iadd_imm_s(x, -1);
+                    let j = self.b.ins().sshr_imm_s(y, 2);
+                    let (r, of) = self.b.ins().smul_overflow(a, j);
+                    let nof = self.b.ins().bxor_imm_s(of, 1);
+                    self.guard(nof, slow);
+                    let r = self.b.ins().bor_imm_s(r, 1);
+                    self.b.ins().jump(merge, &[r.into()]);
+                } else {
+                    self.b.ins().jump(notfix, &[]);
+                }
+                self.b.switch_to_block(notfix);
+                let g = self.both_flo(x, y);
                 self.guard(g, slow);
-                let a = self.b.ins().iadd_imm_s(x, -1);
-                let j = self.b.ins().sshr_imm_s(y, 2);
-                let (r, of) = self.b.ins().smul_overflow(a, j);
-                let nof = self.b.ins().bxor_imm_s(of, 1);
-                self.guard(nof, slow);
-                self.b.ins().bor_imm_s(r, 1)
+                let f = self.flo_op(if op == O2::Mul { O2::FMul } else { O2::FDiv }, x, y);
+                let r = self.flo_encode(f, slow);
+                self.b.ins().jump(merge, &[r.into()]);
+                self.b.switch_to_block(merge);
+                self.b.block_params(merge)[0]
             }
             O2::VectorRef => {
                 let hd = self.type_guard(x, o::T_VECTOR, false, slow);
@@ -900,6 +977,7 @@ impl<'a> Gen<'a> {
                     | O2::ULogsub
                     | O2::Eq
                     | O2::Mul
+                    | O2::Div
                     | O2::VectorRef
                     | O2::Cons
             ),
@@ -1327,8 +1405,18 @@ impl<'a> Gen<'a> {
                 let g = self.both_fix(x, y);
                 let fast = self.b.create_block();
                 let slow = self.b.create_block();
-        self.b.set_cold_block(slow);
-                self.b.ins().brif(g, fast, &[], slow, &[]);
+                self.b.set_cold_block(slow);
+                let notfix = self.b.create_block();
+                self.b.ins().brif(g, fast, &[], notfix, &[]);
+                self.b.switch_to_block(notfix);
+                let gf = self.both_flo(x, y);
+                let flo = self.b.create_block();
+                self.b.ins().brif(gf, flo, &[], slow, &[]);
+                self.b.switch_to_block(flo);
+                let (fa, fb) = (self.flo_decode(x), self.flo_decode(y));
+                let fc = if lt { FloatCC::LessThan } else { FloatCC::Equal };
+                let c = self.b.ins().fcmp(fc, fa, fb);
+                self.branch(c, neg, t, next);
                 self.b.switch_to_block(fast);
                 let cc = if lt { IntCC::SignedLessThan } else { IntCC::Equal };
                 let c = self.b.ins().icmp(cc, x, y);
