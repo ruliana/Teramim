@@ -1,0 +1,15 @@
+;; Calls through top-level bindings stay correct when the binding changes
+;; after the caller was compiled (JIT call hints guard on the procedure).
+(define (f x) (+ x 1))
+(define (g n acc) (if (= n 0) acc (g (- n 1) (+ acc (f n)))))
+(define (h n) (f n))
+(display (g 100000 0)) (newline)
+(display (h 5)) (newline)
+(set! f (lambda (x) (* x 2)))
+(display (g 100000 0)) (newline)
+(display (h 5)) (newline)
+(define (f x) (- x))
+(display (g 1000 0)) (newline)
+(display (h 5)) (newline)
+(set! f 42)
+(display (catch #t (lambda () (h 5)) (lambda (k . a) k))) (newline)

@@ -57,6 +57,8 @@ pub struct Thread {
     pub polls: u64,
     /// Highest frame pointer + frame length allowed (stack overflow check).
     pub limit: usize,
+    /// Address of slot `limit` (native code compares frame addresses).
+    pub limit_ptr: usize,
     /// Native code: argument count of a pending tail call (status TAILCALL).
     pub nargs: usize,
     /// Native code: function id of a pending known tail call, or u32::MAX.
@@ -208,6 +210,7 @@ impl Thread {
             native_limit: 0,
             polls: 0,
             limit: 0,
+            limit_ptr: 0,
             nargs: 0,
             tail_func: u32::MAX,
             unwind_base: 0,
@@ -220,6 +223,7 @@ impl Thread {
             rng: 0,
         });
         t.limit = words - STACK_MARGIN.min(words / 4);
+        t.limit_ptr = t.stack as usize + t.limit * 8;
         if super::safepoint::stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }

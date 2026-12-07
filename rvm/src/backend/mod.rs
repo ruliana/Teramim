@@ -95,6 +95,9 @@ pub fn dump(f: &Func) {
     for (pc, ins) in f.code.iter().enumerate() {
         eprintln!("  {:3} {:?}", pc, ins);
     }
+    if !f.call_hints.is_empty() {
+        eprintln!("  call-hints {:?}", f.call_hints.iter().map(|h| h.0).collect::<Vec<_>>());
+    }
     for &(pc, _) in &f.maps.calls {
         let sl: Vec<usize> = crate::code::StackMaps::slots(f.maps.at_call(pc).unwrap()).collect();
         eprintln!("  call-map ret {} {:?}", pc, sl);
@@ -137,6 +140,10 @@ struct FnC<'a> {
     handlers: rustc_hash::FxHashSet<Label>,
     fix_consts: HashMap<Var, i32>,
     check_err: Option<String>,
+    /// Call sites whose callee is a cached top-level binding: (pc, cache
+    /// cell), for the JIT (`Func::call_hints`).
+    hints: Vec<(u32, Value)>,
+    pending_hint: Option<String>,
 }
 
 /// Variables of this function bound to small fixnum constants.
@@ -241,6 +248,8 @@ impl<'a> FnC<'a> {
             handlers: Default::default(),
             fix_consts: fix_consts(prog, info),
             check_err: None,
+            hints: Vec::new(),
+            pending_hint: None,
         }
     }
 
@@ -473,6 +482,7 @@ impl<'a> FnC<'a> {
             throws: std::mem::take(&mut self.throws).into(),
             kwargs: std::mem::take(&mut self.kwargs).into(),
             consts: std::mem::take(&mut self.consts).into(),
+            call_hints: std::mem::take(&mut self.hints).into(),
             maps,
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             native_body: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -565,6 +575,12 @@ impl<'a> FnC<'a> {
         vs.iter().map(|&v| self.s(v)).collect()
     }
     fn emit(&mut self, i: I) {
+        if let I::Call { .. } | I::TailCall { .. } = i {
+            if let Some(key) = self.pending_hint.take() {
+                let cell = self.env.cache_cell(&key);
+                self.hints.push((self.code.len() as u32, cell));
+            }
+        }
         self.code.push(i);
     }
     fn f(&self) -> S {
@@ -863,6 +879,7 @@ impl<'a> FnC<'a> {
             Some(p) => {
                 let s = self.s(p)?;
                 self.emit(I::Mov(f, s));
+                self.pending_hint = self.prog.top_procs.get(&p).cloned();
             }
             // A known callee without a closure never reads its slot 0.
             None => {}

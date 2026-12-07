@@ -323,7 +323,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode1";
+const MAGIC: &[u8; 8] = b"rvmcode2";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -554,6 +554,11 @@ fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
     for &c in f.consts.iter() {
         u.put_val(w, c)?;
     }
+    w.uv(f.call_hints.len() as u64);
+    for &(pc, c) in f.call_hints.iter() {
+        w.uv(pc as u64);
+        u.put_val(w, c)?;
+    }
     let m = &f.maps;
     for v in [&m.calls, &m.polls, &m.labels] {
         w.uv(v.len() as u64);
@@ -611,6 +616,7 @@ struct FuncD {
     kwargs: Vec<(Vec<(u64, S)>, bool, S)>,
     throws: Vec<(u64, u64)>,
     consts: Vec<u64>,
+    hints: Vec<(u32, u64)>,
     maps: StackMaps,
     entries: Box<[u32]>,
     local: u8,
@@ -795,6 +801,14 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
     for _ in 0..r.len()? {
         consts.push(check_ref(get_val(r)?, nr)?);
     }
+    let mut hints = Vec::new();
+    for _ in 0..r.len()? {
+        let pc = r.u32()?;
+        if pc as usize >= ncode {
+            return Err("bad hint pc");
+        }
+        hints.push((pc, check_ref(get_val(r)?, nr)?));
+    }
     let mut pairs = || -> R<Vec<(u32, u32)>> {
         let n = r.len()?;
         let mut v = Vec::with_capacity(n);
@@ -849,6 +863,7 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         kwargs,
         throws,
         consts,
+        hints,
         maps,
         entries: entries.into(),
         local,
@@ -930,6 +945,7 @@ pub fn instantiate(u: Unit) -> Result<Value, String> {
                 .collect(),
             throws: f.throws.into_iter().map(|(a, b)| (val(a), val(b))).collect(),
             consts: f.consts.into_iter().map(val).collect(),
+            call_hints: f.hints.into_iter().map(|(pc, c)| (pc, val(c))).collect(),
             maps: f.maps,
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),
