@@ -226,9 +226,7 @@ pub fn register(b: &mut Builder) {
     });
     o::register_literal_ctor("bytevector", literal);
 
-    // In the root module too: compiled code uses `bytevector?` as a
-    // primcall, and boot-9 needs `array-type`.
-    prim!(b, "bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bv(a[0]))));
+    // boot-9 needs `array-type` in the root module.
     prim!(b, "array-type", 1, 1, PURE, |c, a| {
         let v = a[0];
         if is_bv(v) {

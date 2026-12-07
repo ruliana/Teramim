@@ -1617,8 +1617,7 @@ impl<'a> FnC<'a> {
             "bignum?" => Some(B1::Bignum),
             "fracnum?" => Some(B1::Fracnum),
             "compnum?" => Some(B1::Compnum),
-            "bitvector?"
-            | "atomic-box?" | "dynamic-state?" | "frame?"
+            "atomic-box?" | "dynamic-state?" | "frame?"
             | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "smob?"
             | "stringbuf?" => Some(B1::Never),
             _ => None,

@@ -8,8 +8,10 @@
 
 pub mod chars;
 pub mod charsets;
+pub mod bitvectors;
 pub mod bytevectors;
 pub mod hashtab;
+pub mod i18n;
 pub mod lists;
 pub mod numbers;
 pub mod ports;

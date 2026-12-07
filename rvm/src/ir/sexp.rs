@@ -403,6 +403,20 @@ impl<'a> Reader<'a> {
                 };
                 Ok(Sexp::Char(c))
             }
+            Some(b'*') => {
+                // #*0101: a bitvector literal.
+                self.pos += 2;
+                let t = self.token();
+                let mut out = vec![Sexp::Sym("%%rvm:bitvector%%".into())];
+                for ch in t.bytes() {
+                    match ch {
+                        b'0' => out.push(Sexp::Int(0)),
+                        b'1' => out.push(Sexp::Int(1)),
+                        _ => return self.err("bad bitvector literal"),
+                    }
+                }
+                Ok(Sexp::List(out, None))
+            }
             Some(b':') => {
                 self.pos += 2;
                 let t = self.token();

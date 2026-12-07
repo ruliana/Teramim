@@ -1236,3 +1236,23 @@
 (define (centered/ x y) (let ((p (%centered/ x y))) (values (car p) (cdr p))))
 (define (exact-integer-sqrt k)
   (let ((p (%exact-integer-sqrt k))) (values (car p) (cdr p))))
+
+;;; ------------------------------------------------------------------
+;;; scm_init_i18n (runtime/i18n.rs): the number readers return two values.
+
+(%register-extension!
+ "scm_init_i18n"
+ (let* ((ext (%extension-bindings "scm_init_i18n"))
+        (->int (cdr (assq '%locale-string->integer ext)))
+        (->inexact (cdr (assq '%locale-string->inexact ext))))
+   (append
+    (list
+     (cons 'locale-string->integer
+           (lambda* (str #:optional (base 10) (locale #f))
+             (let ((r (if locale (->int str base locale) (->int str base))))
+               (values (car r) (cdr r)))))
+     (cons 'locale-string->inexact
+           (lambda* (str #:optional (locale #f))
+             (let ((r (if locale (->inexact str locale) (->inexact str))))
+               (values (car r) (cdr r))))))
+    ext)))
