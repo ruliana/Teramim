@@ -440,3 +440,8 @@ pub fn register(b: &mut Builder) {
         }
     });
 }
+
+/// Exact integer value of `v`, if it is one.
+pub fn to_i128(v: Value) -> Option<i128> {
+    if v.is_fix() { Some(v.fix_val() as i128) } else { None }
+}

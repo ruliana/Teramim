@@ -1184,6 +1184,47 @@ impl<'a> Gen<'a> {
                 }
                 fallthrough!();
             }
+            I::ArityKw { req, opt, rest, alt, kw } => {
+                let n = self.b.use_var(self.nargs);
+                let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, n, req as i64);
+                let okb = self.b.create_block();
+                let bad = self.b.create_block();
+                self.b.ins().brif(ok, okb, &[], bad, &[]);
+                self.b.switch_to_block(bad);
+                if alt == NO_ALT {
+                    let k = self.iconst(I32, h::E_ARGS as i64);
+                    let p = self.ld(0);
+                    self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
+                    self.raise_at(self.fpi, fid, RA_PC_MASK);
+                } else {
+                    self.b.ins().jump(self.blocks[alt as usize], &[]);
+                }
+                self.b.switch_to_block(okb);
+                let packed = (req as u32) | ((opt as u32) << 16) | ((rest as u32) << 31);
+                let (fu, kwv, pk) = (
+                    self.iconst(I32, fid as i64),
+                    self.iconst(I32, kw as i64),
+                    self.iconst(I32, packed as i64),
+                );
+                let st = self
+                    .call(
+                        h::bind_kw as usize,
+                        &[I64, I64, I64, I32, I32, I32],
+                        Some(I32),
+                        &[self.t, self.fpi, n, fu, kwv, pk],
+                    )
+                    .unwrap();
+                let good = self.b.create_block();
+                let err = self.b.create_block();
+                self.b.set_cold_block(err);
+                self.b.ins().brif(st, err, &[], good, &[]);
+                self.b.switch_to_block(err);
+                self.raise_at(self.fpi, fid, RA_PC_MASK);
+                self.b.switch_to_block(good);
+                let all = self.all_slots();
+                self.reload(&all);
+                fallthrough!();
+            }
             I::Call { f: fs, nargs } => {
                 self.header(fs, pc);
                 let nfp = self.b.ins().iadd_imm_s(self.fpi, fs as i64);

@@ -304,6 +304,18 @@ pub unsafe extern "C" fn arity_fill(t: *mut Thread, fp: usize, nargs: usize, req
     }
 }
 
+/// Keyword clause binding (after the `nargs >= req` check).
+pub unsafe extern "C" fn bind_kw(t: *mut Thread, fp: usize, nargs: usize, func: u32, kw: u32, packed: u32) -> u32 {
+    let t = th(t);
+    let f = code::get(func);
+    let (req, opt, rest) = ((packed & 0xffff) as usize, ((packed >> 16) & 0x7fff) as usize, packed >> 31 != 0);
+    let p = t.val(fp);
+    match ops::bind_kwargs(t.stack, fp, nargs, req, opt, rest, &f.kwargs[kw as usize], p) {
+        Ok(()) => 0,
+        Err(e) => fail(t, e),
+    }
+}
+
 pub unsafe extern "C" fn recv(t: *mut Thread, fp: usize, func: u32, f: u32, rest: u32, list: u32, nret: usize) -> u32 {
     let t = th(t);
     let fun = code::get(func);

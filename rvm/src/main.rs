@@ -18,79 +18,132 @@ mod passes;
 mod printer;
 mod runtime;
 
-use std::process::{Command, exit};
+use std::path::Path;
+use std::process::exit;
 
 const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
-fn export(files: &[String]) -> Result<String, String> {
-    let script = format!("{}/export/export.scm", HOME);
-    let out = Command::new("guile")
-        .env("GUILE_AUTO_COMPILE", "0")
-        .arg(&script)
-        .args(files)
-        .output()
-        .map_err(|e| format!("cannot run guile: {}", e))?;
-    if !out.status.success() {
-        return Err(format!("guile export failed:\n{}", String::from_utf8_lossy(&out.stderr)));
-    }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
-}
-
 /// Kernel types, then every plugin, in order. Later rows with the same
 /// name override earlier ones.
-pub fn init_runtime() {
+///
+/// Plugins allocate while registering, so the calling thread must already
+/// be a mutator: `init_heap`, then `Thread::new`, then this.
+pub fn init_heap() {
     heap::init();
     heap::set_hooks(heap::VmHooks {
         scan_thread: interp::roots::scan_thread,
         scan_globals: interp::roots::scan_globals,
     });
     object::register_kernel_types();
+    object::hashtab::register_type();
+}
+
+pub fn init_runtime() {
     let mut b = runtime::Builder::new();
     interp::control::register(&mut b);
+    interp::globals::register(&mut b);
+    interp::load::register(&mut b);
     runtime::numbers::register(&mut b);
     runtime::lists::register(&mut b);
     runtime::chars::register(&mut b);
+    runtime::charsets::register(&mut b);
     runtime::strings::register(&mut b);
     runtime::symbols::register(&mut b);
     runtime::vectors::register(&mut b);
-    runtime::output::register(&mut b);
+    runtime::bytevectors::register(&mut b);
+    runtime::hashtab::register(&mut b);
+    runtime::structs::register(&mut b);
+    runtime::ports::register(&mut b);
+    runtime::system::register(&mut b);
+    runtime::threads::register(&mut b);
     b.finish();
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mode, file) = match args.as_slice() {
-        [f] => ("run", f.clone()),
-        [m, f] if m == "--cps" => ("cps", f.clone()),
-        [m, f] if m == "--dump" => ("dump", f.clone()),
+    let (mode, file, rest) = match args.as_slice() {
+        [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
+        [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), r.to_vec()),
+        [f, r @ ..] if !f.starts_with("--") => ("run", f.clone(), r.to_vec()),
         _ => {
-            eprintln!("usage: rvm [--cps|--dump] FILE");
+            eprintln!("usage: rvm [--cps|--dump] FILE [ARG...]");
             exit(2);
         }
     };
-    let prelude = format!("{}/runtime/prelude.scm", HOME);
-    let text = match mode {
-        "cps" => std::fs::read_to_string(&file).map_err(|e| e.to_string()),
-        _ => export(&[prelude, file]),
-    };
-    let text = text.unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        exit(2)
+    // Export the program while the VM boots (it needs only Guile).
+    let text = std::thread::spawn({
+        let (mode, file) = (mode, file.clone());
+        move || match mode {
+            "cps" => std::fs::read_to_string(&file).map_err(|e| e.to_string()),
+            _ => interp::load::exported(Path::new(&file), "guile-user"),
+        }
     });
+    let mut argv = vec![file.clone()];
+    argv.extend(rest);
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
         .stack_size(1 << 30)
-        .spawn(move || vm_main(mode, &text))
+        .spawn(move || vm_main(mode, text, argv))
         .unwrap();
     let code = h.join().unwrap_or(70);
     exit(code);
 }
 
-fn vm_main(mode: &str, text: &str) -> i32 {
+fn run_thunk(t: &mut interp::thread::Thread, thunk: object::Value, what: &str) -> Result<(), i32> {
+    if let Err(e) = interp::call_closure(t, thunk, &[]) {
+        t.ctx.flush();
+        eprintln!("error in {}: {}", what, e.message());
+        return Err(1);
+    }
+    Ok(())
+}
+
+fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, argv: Vec<String>) -> i32 {
+    init_heap();
+    let mut t = interp::thread::Thread::new();
     init_runtime();
     interp::globals::globals().define_primitives();
-    let forms = ir::sexp::read_all(text).unwrap_or_else(|e| {
+    runtime::system::set_program_arguments(&argv);
+    // Native code checks the machine stack against this (1 GiB VM thread,
+    // minus a margin for the error path and helpers).
+    let here = &t as *const _ as usize;
+    t.native_limit = here.saturating_sub((1 << 30) - (8 << 20));
+    // Boot: the kernel's Scheme half, then Guile's boot-9.scm.
+    let boot = || -> Result<Vec<(object::Value, String)>, String> {
+        let kernel = format!("{}/runtime/kernel.scm", HOME);
+        let k = interp::load::compile_kernel(Path::new(&kernel))?;
+        let cvars = format!("{}/runtime/cvars.scm", HOME);
+        let c = interp::load::compile_kernel(Path::new(&cvars))?;
+        Ok(vec![(k, "kernel.scm".to_string()), (c, "cvars.scm".to_string())])
+    };
+    let units = boot().unwrap_or_else(|e| {
+        eprintln!("{}", e);
+        exit(2)
+    });
+    for (thunk, what) in units {
+        if let Err(c) = run_thunk(&mut t, thunk, &what) {
+            return c;
+        }
+    }
+    if std::env::var("RVM_NO_BOOT").is_err() {
+        let b9 = interp::load::search_load_path("ice-9/boot-9").unwrap_or_else(|| {
+            eprintln!("ice-9/boot-9.scm not found in the load path");
+            exit(2)
+        });
+        let thunk = interp::load::compile_file(&b9, "guile").unwrap_or_else(|e| {
+            eprintln!("{}", e);
+            exit(2)
+        });
+        if let Err(c) = run_thunk(&mut t, thunk, "boot-9.scm") {
+            return c;
+        }
+    }
+    let text = text.join().unwrap().unwrap_or_else(|e| {
+        eprintln!("{}", e);
+        exit(2)
+    });
+    let forms = ir::sexp::read_all(&text).unwrap_or_else(|e| {
         eprintln!("{}", e);
         exit(2)
     });
@@ -98,11 +151,6 @@ fn vm_main(mode: &str, text: &str) -> i32 {
     if mode == "dump" {
         opts.dump = true;
     }
-    let mut t = interp::thread::Thread::new();
-    // Native code checks the machine stack against this (1 GiB VM thread,
-    // minus a margin for the error path and helpers).
-    let here = &t as *const _ as usize;
-    t.native_limit = here.saturating_sub((1 << 30) - (8 << 20));
     for form in &forms {
         let prog = ir::cps::parse_program(form).unwrap_or_else(|e| {
             eprintln!("bad CPS: {}", e);
@@ -115,10 +163,8 @@ fn vm_main(mode: &str, text: &str) -> i32 {
         if mode == "dump" {
             continue;
         }
-        if let Err(e) = interp::call_closure(&mut t, thunk, &[]) {
-            t.ctx.flush();
-            eprintln!("error: {}", e.message());
-            return 1;
+        if let Err(c) = run_thunk(&mut t, thunk, "program") {
+            return c;
         }
     }
     t.ctx.flush();

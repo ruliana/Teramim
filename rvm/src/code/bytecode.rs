@@ -228,6 +228,7 @@ pub enum OI {
     FreeRef,
     PairRef,
     StructRefImm,
+    AllocStruct,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,6 +323,15 @@ pub enum I {
         opt: u16,
         rest: bool,
         alt: u32,
+    },
+    /// Arity check and argument binding for a clause with keyword
+    /// parameters: `Func::kwargs[kw]` describes the keywords.
+    ArityKw {
+        req: u16,
+        opt: u16,
+        rest: bool,
+        alt: u32,
+        kw: u32,
     },
     Call {
         f: S,

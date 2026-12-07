@@ -49,6 +49,8 @@ struct Ids {
     fluid_set: u16,
     make_fluid: u16,
     make_prompt_tag: u16,
+    fluid_ref_star: u16,
+    suspendable: u16,
 }
 
 static IDS: OnceLock<Ids> = OnceLock::new();
@@ -105,22 +107,19 @@ pub fn register(b: &mut Builder) {
         }),
         make_fluid: b.add("make-fluid", 0, 1, 0, |_, a| Ok(o::make_fluid(a.first().copied().unwrap_or(FALSE)))),
         make_prompt_tag: b.add("make-prompt-tag", 0, 1, 0, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
+        fluid_ref_star: b.add("fluid-ref*", 2, 2, c, never),
+        suspendable: {
+            b.begin_extension("scm_init_ice_9_control");
+            let id = b.add("suspendable-continuation?", 1, 1, c, never);
+            b.end_extension();
+            id
+        },
     };
-    b.add("%exit-uncaught", 1, 1, 0, exit_uncaught);
     // Collect at the next safepoint poll (GC only runs at polls).
     b.add("gc", 0, 0, 0, |_, _| {
         crate::heap::request_collection();
         Ok(o::UNSPECIFIED)
     });
-    b.add("%make-parameter", 3, 3, 0, |_, a| Ok(o::make_struct(o::intern("<parameter>"), a, true)));
-    b.add("%parameter?", 1, 1, 0, |_, a| {
-        Ok(Value::bool(o::is_struct(a[0]) && o::get(a[0], 0) == o::intern("<parameter>")))
-    });
-    b.add("%exn-key", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 1) } else { o::intern("%exception") }));
-    b.add("%exn-args", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 2) } else { o::list(&[a[0]]) }));
-    b.add("%throw-key", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 1) } else { FALSE }));
-    b.add("%throw-args", 1, 1, 0, |_, a| Ok(if is_throw(a[0]) { o::get(a[0], 2) } else { NIL }));
-    b.add("%make-throw", 2, 2, 0, |_, a| Ok(make_throw(a[0], a[1])));
     let _ = (ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
     IDS.set(ids).ok();
 }
@@ -130,64 +129,6 @@ fn ids() -> &'static Ids {
 }
 
 // --- exceptions ------------------------------------------------------------
-
-fn throw_vtable() -> Value {
-    o::intern("%throw")
-}
-
-/// A thrown (key . args) pair as a Scheme object.
-pub fn make_throw(key: Value, args: Value) -> Value {
-    o::make_struct(throw_vtable(), &[key, args], false)
-}
-
-fn is_throw(v: Value) -> bool {
-    o::is_struct(v) && o::get(v, 0) == throw_vtable()
-}
-
-/// The Scheme exception object for a Rust error.
-pub fn make_exception(e: &Error) -> Value {
-    match e {
-        Error::Object(v) => *v,
-        _ => {
-            let (k, a) = e.to_key_args();
-            make_throw(k, a)
-        }
-    }
-}
-
-/// Recover a Rust error from a Scheme exception object (for the host).
-pub fn exception_error(v: Value) -> Error {
-    if is_throw(v) {
-        let key = o::get(v, 1);
-        let args = o::list_to_vec(o::get(v, 2)).unwrap_or_default();
-        if let (Some(name), [subr, msg, fargs, rest]) = (o::symbol_name(key), args.as_slice()) {
-            if o::is_string(*msg) {
-                let subr = if o::is_string(*subr) { Some(o::string_to_rust(*subr)) } else { None };
-                return Error::Throw {
-                    key: name,
-                    subr,
-                    msg: o::string_to_rust(*msg),
-                    args: o::list_to_vec(*fargs).unwrap_or_default(),
-                    rest: o::list_to_vec(*rest),
-                };
-            }
-        }
-        return Error::Throw {
-            key: o::symbol_name(key).unwrap_or("unknown"),
-            subr: None,
-            msg: "Throw to key `~A' with args ~S.".into(),
-            args: vec![key, o::get(v, 2)],
-            rest: None,
-        };
-    }
-    Error::Object(v)
-}
-
-fn exit_uncaught(c: &mut runtime::Ctx, a: &[Value]) -> runtime::R<Value> {
-    c.flush();
-    eprintln!("error: {}", exception_error(a[0]).message());
-    std::process::exit(1)
-}
 
 /// The error for a CPS `throw` term.
 pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
@@ -218,7 +159,7 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
                     }
                 }
             }
-            Error::Object(make_throw(key, a))
+            Error::KeyArgs(key, a)
         }
         "throw/value" | "throw/value+data" => {
             // param: key or #(key subr msg); args: (value)
@@ -234,7 +175,7 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
             }
             let rest = if k == "throw/value+data" { o::list(&[v]) } else { FALSE };
             let a = o::list(&[subr, msg, o::list(&[v]), rest]);
-            Error::Object(make_throw(key, a))
+            Error::KeyArgs(key, a)
         }
         _ => Error::misc(None, &format!("throw ~A"), vec![key]),
     }
@@ -506,6 +447,41 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     if id == ids.cont_winder {
         let e = cont_entry(arg(t, 0), arg(t, 1).fix_val() as usize);
         return Ctl::Value(if e.kind == DS_WIND { e.a } else { FALSE });
+    }
+    if id == ids.suspendable {
+        // Every frame up to a prompt is a VM frame we can copy.
+        let tag = arg(t, 0);
+        let found = t.dynstack.iter().any(|e| e.kind == DS_PROMPT && e.a == tag);
+        return Ctl::Value(Value::bool(found));
+    }
+    if id == ids.fluid_ref_star {
+        // The value of a fluid `depth` dynamic bindings ago: binding
+        // entries save the value they replaced.
+        let (fl, d) = (arg(t, 0), arg(t, 1));
+        if !o::is_fluid(fl) {
+            return Ctl::Err(Error::wrong_type("fluid-ref*", 1, "fluid", fl));
+        }
+        if !d.is_fix() || d.fix_val() < 0 {
+            return Ctl::Err(Error::wrong_type("fluid-ref*", 2, "index", d));
+        }
+        let depth = d.fix_val() as usize;
+        let mut v = o::get(fl, 0);
+        let mut n = 0;
+        if depth > 0 {
+            for e in t.dynstack.iter().rev() {
+                if e.kind == DS_FLUID && e.a == fl {
+                    v = Value(e.b);
+                    n += 1;
+                    if n == depth {
+                        break;
+                    }
+                }
+            }
+        }
+        if v == o::UNDEFINED {
+            return Ctl::Err(Error::throw("unbound-fluid", Some("fluid-ref*"), "Unbound fluid: ~S", vec![fl], None));
+        }
+        return Ctl::Value(v);
     }
     Ctl::Err(Error::unsupported("control primitive"))
 }

@@ -86,6 +86,15 @@ impl Sexp {
             Sexp::Char(c) => Value::chr(*c),
             Sexp::Bool(b) => Value::bool(*b),
             Sexp::Keyword(s) => object::keyword(object::intern(s)),
+            Sexp::List(items, None) if matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")) => {
+                let Some(Sexp::Sym(m)) = items.first() else { unreachable!() };
+                let name = &m[6..m.len() - 2];
+                let args: Vec<Value> = items[1..].iter().map(|x| x.to_literal()).collect();
+                match object::literal_ctor(name) {
+                    Some(f) => f(&args),
+                    None => panic!("no literal constructor for {}", name),
+                }
+            }
             Sexp::List(items, tail) => {
                 let mut acc = match tail {
                     Some(t) => t.to_literal(),
@@ -331,6 +340,19 @@ impl<'a> Reader<'a> {
                         let cp = u32::from_str_radix(&n[1..], 16).map_err(|e| e.to_string())?;
                         char::from_u32(cp).ok_or("bad char")?
                     }
+                    // Guile writes other non-graphic characters in octal.
+                    n if n.len() > 1 && n.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {
+                        let cp = u32::from_str_radix(n, 8).map_err(|e| e.to_string())?;
+                        char::from_u32(cp).ok_or("bad char")?
+                    }
+                    "soh" => '\x01', "stx" => '\x02', "etx" => '\x03', "eot" => '\x04',
+                    "enq" => '\x05', "ack" => '\x06', "bs" => '\x08', "ht" => '\t',
+                    "lf" => '\n', "vt" => '\x0b', "ff" => '\x0c', "cr" => '\r',
+                    "so" => '\x0e', "si" => '\x0f', "dle" => '\x10', "dc1" => '\x11',
+                    "dc2" => '\x12', "dc3" => '\x13', "dc4" => '\x14', "nak" => '\x15',
+                    "syn" => '\x16', "etb" => '\x17', "can" => '\x18', "em" => '\x19',
+                    "sub" => '\x1a', "fs" => '\x1c', "gs" => '\x1d', "rs" => '\x1e',
+                    "us" => '\x1f', "sp" => ' ',
                     n => return self.err(&format!("unknown char name {}", n)),
                 };
                 Ok(Sexp::Char(c))

@@ -69,6 +69,15 @@ impl StackMaps {
     }
 }
 
+/// Keyword parameters of one clause: each keyword and the slot it binds,
+/// and whether unknown keywords are allowed.
+pub struct KwSpec {
+    pub keys: Box<[(Value, S)]>,
+    pub allow_other: bool,
+    /// Slot of the rest list (if the clause has one).
+    pub rest_slot: S,
+}
+
 pub struct Func {
     pub id: u32,
     pub name: Value,
@@ -79,6 +88,8 @@ pub struct Func {
     pub frame_len: u32,
     pub lists: Box<[Box<[S]>]>,
     pub tables: Box<[Box<[u32]>]>,
+    /// Keyword parameter specs of `ArityKw` instructions.
+    pub kwargs: Box<[KwSpec]>,
     /// Key and parameter of each `throw` term.
     pub throws: Box<[(Value, Value)]>,
     /// Heap constants the code embeds (GC roots; they never move).
@@ -191,6 +202,7 @@ pub fn placeholder() -> &'static Func {
             lists: Box::new([]),
             tables: Box::new([]),
             throws: Box::new([]),
+            kwargs: Box::new([]),
             consts: Box::new([]),
             maps: StackMaps::default(),
             native: AtomicPtr::new(std::ptr::null_mut()),

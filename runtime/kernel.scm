@@ -1,0 +1,951 @@
+;;; kernel.scm -- the parts of Guile's C runtime (libguile) that call
+;;; Scheme procedures, written in Scheme.
+;;;
+;;; A Rust primitive never calls back into Scheme (docs/architecture.md,
+;;; section 3), so whatever libguile does with scm_call_* lives here:
+;;; module lookup (binders, duplicate handlers), loading, hooks, hash table
+;;; iteration, printing of structs with printers, and the control
+;;; operators.  This file is loaded into the root module before
+;;; boot-9.scm, and is compiled with the (guile) module as its starting
+;;; environment.  Names starting with %rvm- are the VM's own; the others
+;;; are Guile's names for the C procedures they replace.
+
+;;; ------------------------------------------------------------------
+;;; Module system (libguile/modules.c).  Module records are defined in
+;;; boot-9.scm; the field indices are libguile's (modules.h).
+
+(define (%module-obarray m) (struct-ref m 0))
+(define (%module-uses m) (struct-ref m 1))
+(define (%module-binder m) (struct-ref m 2))
+(define (%module-duplicates-handlers m) (struct-ref m 7))
+(define (%module-import-obarray m) (struct-ref m 8))
+
+(define (%root-module)
+  ;; scm_the_root_module: #f until the module system has booted.
+  (and (%module-system-booted?)
+       (let ((v (hashq-ref (%get-pre-modules-obarray) 'the-root-module)))
+         (and v (variable-bound? v) (variable-ref v)))))
+
+(define (%resolve-duplicate-binding module sym iface1 var1 iface2 var2)
+  (if (eq? var1 var2)
+      var1
+      (let* ((val (lambda (v) (if (variable-bound? v) (variable-ref v) #f)))
+             (args (list module sym iface1 (val var1) iface2 (val var2)))
+             (ivar (hashq-ref (%module-import-obarray module) sym #f))
+             (handlers (or (%module-duplicates-handlers module)
+                           ((variable-ref
+                             (hashq-ref (%get-pre-modules-obarray)
+                                        'default-duplicate-binding-procedures))))))
+        (let lp ((hs handlers))
+          (if (pair? hs)
+              (or (apply (car hs)
+                         (append args (list ivar (and ivar (val ivar)))))
+                  (lp (cdr hs)))
+              #f)))))
+
+(define (%module-imported-variable module sym)
+  (let ((imports (%module-import-obarray module)))
+    (or (hashq-ref imports sym #f)
+        (let lp ((uses (%module-uses module)) (found-var #f) (found-iface #f))
+          (if (pair? uses)
+              (let* ((iface (car uses))
+                     (var (module-variable iface sym)))
+                (cond
+                 ((not var) (lp (cdr uses) found-var found-iface))
+                 (found-var
+                  (let ((r (%resolve-duplicate-binding module sym found-iface
+                                                       found-var iface var)))
+                    (lp (cdr uses) r (if (eq? r var) iface found-iface))))
+                 (else (lp (cdr uses) var iface))))
+              (and found-var
+                   (begin
+                     (hashq-set! imports sym found-var)
+                     found-var)))))))
+
+(define (module-variable module sym)
+  (if (not module)
+      (hashq-ref (%get-pre-modules-obarray) sym #f)
+      (or (hashq-ref (%module-obarray module) sym #f)
+          (%module-imported-variable module sym)
+          (let ((binder (%module-binder module)))
+            (and binder (binder module sym #f))))))
+
+(define (module-local-variable module sym)
+  (if (not module)
+      (hashq-ref (%get-pre-modules-obarray) sym #f)
+      (or (hashq-ref (%module-obarray module) sym #f)
+          (let ((binder (%module-binder module)))
+            (and binder
+                 (not (%module-imported-variable module sym))
+                 (binder module sym #f))))))
+
+(define (module-import-interface module sym)
+  (let ((var (module-variable module sym)))
+    (and var
+         (if (eq? (hashq-ref (%module-obarray module) sym #f) var)
+             module
+             (let lp ((uses (%module-uses module)))
+               (and (pair? uses)
+                    (if (eq? (module-variable (car uses) sym) var)
+                        (car uses)
+                        (lp (cdr uses)))))))))
+
+(define (module-reverse-lookup module variable)
+  (let ((obarray (if module (%module-obarray module) (%get-pre-modules-obarray))))
+    (or (%hash-reverse-lookup obarray variable)
+        (and module
+             (let lp ((uses (%module-uses module)))
+               (and (pair? uses)
+                    (or (module-reverse-lookup (car uses) variable)
+                        (lp (cdr uses)))))))))
+
+(define (module-transformer module)
+  (if (not module)
+      (let ((v (hashq-ref (%get-pre-modules-obarray) 'macroexpand #f)))
+        (if v
+            (variable-ref v)
+            (error "no module, and `macroexpand' unbound")))
+      (struct-ref module 4)))
+
+;; scm_module_ensure_local_variable
+(define (%module-ensure-local-variable module sym)
+  (if (%module-system-booted?)
+      ((variable-ref (hashq-ref (%get-pre-modules-obarray) 'module-make-local-var!))
+       module sym)
+      (let ((h (hashq-create-handle! (%get-pre-modules-obarray) sym #f)))
+        (or (cdr h)
+            (let ((var (make-undefined-variable)))
+              (set-cdr! h var)
+              var)))))
+
+(define (%define-in-current-module! sym value)
+  (let ((var (%module-ensure-local-variable (current-module) sym)))
+    (variable-set! var value)
+    var))
+;; Guile's compiler turns calls to `define!' into its own primcall, so
+;; kernel code calls the procedure above instead.
+(define define! %define-in-current-module!)
+
+(define (%unbound-variable name)
+  (scm-error 'unbound-variable #f "Unbound variable: ~S" (list name) #f))
+
+;; Targets of passes/toplevel.rs: one call per reference site, cached.
+(define (%rvm-module-variable module name)
+  (module-variable (or module (%root-module)) name))
+
+(define (%rvm-lookup module name bound?)
+  (let ((var (%rvm-module-variable module name)))
+
+    (if (not (variable? var))
+        (%unbound-variable name))
+    (if (and bound? (not (variable-bound? var)))
+        (%unbound-variable name))
+    var))
+
+(define (%rvm-toplevel-box module name bound?)
+  (%rvm-lookup module name bound?))
+
+(define (%rvm-resolve-module name public?)
+  (if (not (%module-system-booted?))
+      #f
+      (let ((mod ((variable-ref (hashq-ref (%get-pre-modules-obarray) 'resolve-module))
+                  name #:ensure #f)))
+        (if (not mod)
+            (scm-error 'misc-error #f "Module named ~s does not exist"
+                       (list name) #f))
+        (if public?
+            (let ((iface (struct-ref mod 14)))
+              (if (not iface)
+                  (scm-error 'misc-error #f
+                             "Module named ~s has no public interface"
+                             (list name) #f))
+              iface)
+            mod))))
+
+(define (%rvm-module-box module-name name public? bound?)
+  (%rvm-lookup (%rvm-resolve-module module-name public?) name bound?))
+
+(define (%rvm-define! module sym)
+  (%module-ensure-local-variable module sym))
+
+(define (interaction-environment) (current-module))
+
+
+;;; ------------------------------------------------------------------
+;;; Loading (libguile/load.c).
+
+(define (primitive-load path)
+  (let ((hook (and (defined? '%load-hook) %load-hook)))
+    (if hook (hook path)))
+  ((%compile-file path "guile-user")))
+
+(define* (primitive-load-path name #:optional (exception-on-not-found #t))
+  (let ((path (%search-load-path name)))
+    (cond
+     (path
+      (let ((hook (and (defined? '%load-hook) %load-hook)))
+        (if hook (hook path)))
+      (if (getenv "RVM_TRACE_LOAD")
+          (begin (%write-error "[load] ") (%write-error path) (%write-error "\n")))
+      ((%compile-file path "guile")))
+     ((procedure? exception-on-not-found) (exception-on-not-found))
+     (exception-on-not-found
+      (scm-error 'system-error "primitive-load-path"
+                 "Unable to find file ~S in load path" (list name) #f))
+     (else #f))))
+
+(define (defined? sym . env)
+  (let ((v (module-variable (if (pair? env) (car env) (current-module)) sym)))
+    (and v (variable-bound? v))))
+
+;; C extensions: the primitives of an init function are defined in the
+;; current module, as scm_c_define does.
+;; Extensions written in Scheme (registered below) come first.
+(define %scheme-extensions (make-hash-table))
+(define (%register-extension! init bindings)
+  (hash-set! %scheme-extensions init bindings))
+(define (load-extension lib init)
+  (for-each (lambda (p) (%define-in-current-module! (car p) (cdr p)))
+            (or (hash-ref %scheme-extensions init)
+                (%extension-bindings init))))
+
+
+;;; ------------------------------------------------------------------
+;;; Control (M2.2).  The VM's control primitives only move stack words and
+;;; dynamic-stack entries; everything that calls Scheme (winders,
+;;; unwinders, handlers) is here.
+
+;; Pop dynamic-stack entries down to DEPTH, running unwinders.
+(define (%unwind-to-depth depth)
+  (let lp ()
+    (if (> (%dynstack-depth) depth)
+        (let ((u (%dynstack-pop!)))
+          (if u (u))
+          (lp)))))
+
+(define (abort-to-prompt* tag args)
+  (let ((idx (%prompt-index tag)))
+    (if (not idx)
+        (scm-error 'misc-error "abort-to-prompt" "Abort to unknown prompt"
+                   '() #f))
+    (let ((k (if (%prompt-escape? idx) #f (%capture-delimited idx))))
+      (if (%resumed? k)
+          (apply values (%resumed-values k))
+          (begin
+            (%unwind-to-depth (+ idx 1))
+            (apply %abort idx k args))))))
+
+(define (%rvm-abort-to-prompt tag . args)
+  (abort-to-prompt* tag args))
+(define abort-to-prompt %rvm-abort-to-prompt)
+
+(define (%rvm-call/cc f)
+  (let ((k (%capture-full)))
+    (if (%resumed? k)
+        (apply values (%resumed-values k))
+        (f k))))
+(define call-with-current-continuation %rvm-call/cc)
+(define call/cc %rvm-call/cc)
+
+(define (%rvm-call-with-values producer consumer)
+  ((@ (guile) call-with-values) producer
+   (lambda args (apply consumer args))))
+(define call-with-values %rvm-call-with-values)
+
+;; Applying a continuation object.  Full continuations unwind to the
+;; common dynamic-stack prefix first.  Winders of the reinstated entries
+;; run in order before the entries are pushed back.
+(define (%continuation-apply k . vals)
+  (let ((common (%cont-common k)))
+    (if common (%unwind-to-depth common))
+    (let ((start (or common 0)) (n (%cont-entries k)))
+      (let lp ((i start))
+        (if (< i n)
+            (let ((w (%cont-winder k i)))
+              (if w (w))
+              (lp (+ i 1)))))
+      (%resume k start (%make-resumed vals)))))
+
+(define (dynamic-wind in thunk out)
+  (in)
+  ((@@ primitive wind) in out)
+  (call-with-values thunk
+    (lambda vals
+      ((@@ primitive unwind))
+      (out)
+      (apply values vals))))
+
+
+;;; ------------------------------------------------------------------
+;;; Exceptions before boot-9 (libguile/exceptions.c, throw.c).  boot-9
+;;; takes %exception-handler, %active-exception-handlers and
+;;; %init-exceptions! from the root module and defines throw,
+;;; raise-exception and with-exception-handler.
+
+(define %exception-handler (make-thread-local-fluid #f))
+(define %active-exception-handlers (make-thread-local-fluid #f))
+(define (%init-exceptions! compound with-kind-and-args quit)
+  (%set-exception-types! compound with-kind-and-args quit))
+(define with-exception-handler #f)
+
+(define (%pre-boot-error what obj)
+  (%write-error (string-append "Pre-boot " what ": "))
+  (%write-error (%object->string obj))
+  (%write-error "\n")
+  (primitive-exit 1))
+
+(define (raise-exception exn . _) (%pre-boot-error "error" exn))
+(define (throw key . args) (%pre-boot-error "error" (cons key args)))
+
+(define (scm-error key subr message args rest)
+  (throw key subr message args rest))
+(define (error . args)
+  (scm-error 'misc-error #f "~A" (list args) #f))
+
+
+;;; ------------------------------------------------------------------
+;;; Hash table iteration (libguile/hashtab.c).
+
+(define (hash-fold proc init table)
+  (let lp ((hs (%hash-handles table)) (acc init))
+    (if (pair? hs)
+        (lp (cdr hs) (proc (car (car hs)) (cdr (car hs)) acc))
+        acc)))
+(define (hashq-fold proc init table) (hash-fold proc init table))
+(define (hashv-fold proc init table) (hash-fold proc init table))
+(define (hash-for-each proc table)
+  (for-each (lambda (h) (proc (car h) (cdr h))) (%hash-handles table)))
+(define (hash-for-each-handle proc table)
+  (for-each proc (%hash-handles table)))
+(define (hash-map->list proc table)
+  (map (lambda (h) (proc (car h) (cdr h))) (%hash-handles table)))
+(define (hash-count pred table)
+  (let lp ((hs (%hash-handles table)) (n 0))
+    (if (pair? hs)
+        (lp (cdr hs) (if (pred (car (car hs)) (cdr (car hs))) (+ n 1) n))
+        n)))
+
+;; User-supplied hash and association procedures.
+(define (%hashx-bucket hash table key)
+  (let ((v (%hashx-buckets table)))
+    (modulo (hash key (vector-length v)) (vector-length v))))
+(define (hashx-get-handle hash assoc table key)
+  (let ((v (%hashx-buckets table)))
+    (assoc key (vector-ref v (%hashx-bucket hash table key)))))
+(define (hashx-ref hash assoc table key . dflt)
+  (let ((h (hashx-get-handle hash assoc table key)))
+    (if h (cdr h) (if (pair? dflt) (car dflt) #f))))
+(define (hashx-create-handle! hash assoc table key init)
+  (or (hashx-get-handle hash assoc table key)
+      (let* ((v (%hashx-buckets table))
+             (i (%hashx-bucket hash table key))
+             (h (cons key init)))
+        (vector-set! v i (cons h (vector-ref v i)))
+        h)))
+(define (hashx-set! hash assoc table key val)
+  (set-cdr! (hashx-create-handle! hash assoc table key val) val)
+  val)
+(define (hashx-remove! hash assoc table key)
+  (let* ((v (%hashx-buckets table))
+         (i (%hashx-bucket hash table key))
+         (h (assoc key (vector-ref v i))))
+    (if h (vector-set! v i (delq! h (vector-ref v i))))
+    h))
+
+
+;;; ------------------------------------------------------------------
+;;; Hooks (libguile/hooks.c), as records of a kernel vtable.
+
+(define %hook-vtable (make-vtable "pwpw"))
+(define* (make-hook #:optional (n-args 0))
+  (make-struct/no-tail %hook-vtable n-args '()))
+(define (hook? x) (and (struct? x) (eq? (struct-vtable x) %hook-vtable)))
+(define (hook-empty? h) (null? (struct-ref h 1)))
+(define* (add-hook! h proc #:optional append?)
+  (let ((procs (delq! proc (struct-ref h 1))))
+    (struct-set! h 1 (if append? (append procs (list proc)) (cons proc procs)))))
+(define (remove-hook! h proc)
+  (struct-set! h 1 (delq! proc (struct-ref h 1))))
+(define (reset-hook! h) (struct-set! h 1 '()))
+(define (hook->list h) (list-copy (struct-ref h 1)))
+(define (run-hook h . args)
+  (for-each (lambda (p) (apply p args)) (struct-ref h 1)))
+
+
+;;; ------------------------------------------------------------------
+;;; Procedures with setters and procedure properties (procprop.c).
+
+(define %pws-vtable
+  (make-struct/no-tail <applicable-struct-with-setter-vtable> 'pwpw))
+(define (make-procedure-with-setter proc setter)
+  (make-struct/no-tail %pws-vtable proc setter))
+(define (procedure-with-setter? x)
+  (and (struct? x) (%applicable-with-setter? x)))
+(define (setter proc)
+  (if (and (struct? proc)
+           (%applicable-with-setter? proc))
+      (struct-ref proc 1)
+      (let ((s (procedure-property proc 'setter)))
+        (or s (scm-error 'wrong-type-arg "setter"
+                         "Wrong type argument in position ~A: ~S"
+                         (list 1 proc) (list proc))))))
+
+
+;;; ------------------------------------------------------------------
+;;; Printing (libguile/print.c).  The Rust printer prints everything that
+;;; contains no struct with a printer procedure; this handles the rest.
+
+(define (%struct-printer x)
+  (and (struct? x)
+       (let ((vt (struct-vtable x)))
+         (and (struct-vtable? vt)
+              (let ((p (struct-ref vt 3)))
+                (and (procedure? p) p))))))
+
+(define (%print x port write?)
+  (cond
+   ((%print-simple x port write?) #t)
+   ((%struct-printer x) => (lambda (p) (p x port)))
+   ((pair? x)
+    (%put-string "(" port)
+    (%print (car x) port write?)
+    (let lp ((x (cdr x)))
+      (cond
+       ((null? x) (%put-string ")" port))
+       ((pair? x)
+        (%put-string " " port)
+        (%print (car x) port write?)
+        (lp (cdr x)))
+       (else
+        (%put-string " . " port)
+        (%print x port write?)
+        (%put-string ")" port)))))
+   ((vector? x)
+    (%put-string "#(" port)
+    (let lp ((i 0))
+      (when (< i (vector-length x))
+        (if (> i 0) (%put-string " " port))
+        (%print (vector-ref x i) port write?)
+        (lp (+ i 1))))
+    (%put-string ")" port))
+   (else (%print-simple-force x port write?))))
+
+(define* (write x #:optional (port (%rvm-current-output-port)))
+  (%print x (%port-or-current port) #t))
+(define* (display x #:optional (port (%rvm-current-output-port)))
+  (%print x (%port-or-current port) #f))
+
+(define (object->string x . printer)
+  (let ((p (open-output-string)))
+    (if (pair? printer) ((car printer) x p) (write x p))
+    (get-output-string p)))
+
+;; simple-format (print.c): ~A ~S ~% ~~.  DEST #t is the current output
+;; port, #f means return a string.
+(define (simple-format dest msg . args)
+  (let ((port (cond ((eq? dest #t) (%rvm-current-output-port))
+                    ((not dest) (open-output-string))
+                    (else dest)))
+        (n (string-length msg)))
+    (let lp ((i 0) (args args))
+      (if (< i n)
+          (let ((c (string-ref msg i)))
+            (if (and (char=? c #\~) (< (+ i 1) n))
+                (let ((d (string-ref msg (+ i 1))))
+                  (case d
+                    ((#\A #\a) (display (car args) port) (lp (+ i 2) (cdr args)))
+                    ((#\S #\s) (write (car args) port) (lp (+ i 2) (cdr args)))
+                    ((#\%) (newline port) (lp (+ i 2) args))
+                    ((#\~) (write-char #\~ port) (lp (+ i 2) args))
+                    (else
+                     (scm-error 'misc-error "simple-format"
+                                "FORMAT: Unsupported format option ~~~A - use (ice-9 format) instead"
+                                (list d) #f))))
+                (begin (write-char c port) (lp (+ i 1) args))))))
+    (if (not dest) (get-output-string port) (if #f #f))))
+
+;; srfi-13 helpers boot-9 wraps (char-set predicates arrive with srfi-14).
+(define (%char-pred pred)
+  (if (char? pred) (lambda (c) (char=? c pred)) pred))
+(define* (string-any-c-code pred s #:optional (start 0) (end (string-length s)))
+  (let ((p (%char-pred pred)))
+    (let lp ((i start))
+      (and (< i end) (or (p (string-ref s i)) (lp (+ i 1)))))))
+(define* (string-every-c-code pred s #:optional (start 0) (end (string-length s)))
+  (let ((p (%char-pred pred)))
+    (let lp ((i start) (r #t))
+      (if (< i end)
+          (let ((v (p (string-ref s i)))) (and v (lp (+ i 1) v)))
+          r))))
+
+(define (vector-move-left! v1 start1 end1 v2 start2)
+  (let lp ((i start1) (j start2))
+    (when (< i end1)
+      (vector-set! v2 j (vector-ref v1 i))
+      (lp (+ i 1) (+ j 1)))))
+(define (vector-move-right! v1 start1 end1 v2 start2)
+  (let lp ((i (- end1 1)) (j (+ start2 (- end1 start1 1))))
+    (when (>= i start1)
+      (vector-set! v2 j (vector-ref v1 i))
+      (lp (- i 1) (- j 1)))))
+
+(define (array? x) (or (vector? x) (string? x)))
+(define (array-dimensions x)
+  (cond ((vector? x) (list (vector-length x)))
+        ((string? x) (list (string-length x)))
+        (else (scm-error 'wrong-type-arg "array-dimensions"
+                         "Wrong type argument in position ~A: ~S"
+                         (list 1 x) (list x)))))
+(define (file-encoding port) #f)
+
+;;; ------------------------------------------------------------------
+;;; Run-time options (options.c).  SPECS: (name kind value) with kind
+;;; boolean or value; the list form is libguile's.
+(define (%make-options-interface specs)
+  (define (current)
+    (let lp ((s specs) (out '()))
+      (if (null? s)
+          (reverse out)
+          (let ((name (car (car s))) (kind (cadr (car s))) (val (caddr (car s))))
+            (lp (cdr s)
+                (if (eq? kind 'boolean)
+                    (if val (cons name out) out)
+                    (cons* val name out)))))))
+  (define (change! args)
+    (for-each (lambda (s) (if (eq? (cadr s) 'boolean) (set-car! (cddr s) #f))) specs)
+    (let lp ((a args))
+      (when (pair? a)
+        (let ((s (assq (car a) specs)))
+          (cond
+           ((not s) (scm-error 'misc-error #f "Unknown option name: ~S" (list (car a)) #f))
+           ((eq? (cadr s) 'boolean) (set-car! (cddr s) #t) (lp (cdr a)))
+           (else (set-car! (cddr s) (cadr a)) (lp (cddr a))))))))
+  (lambda args
+    (cond
+     ((null? args) (current))
+     ((or (null? (car args)) (pair? (car args)))
+      (let ((old (current))) (change! (car args)) old))
+     (else (map (lambda (s) (list (car s) (caddr s) "")) specs)))))
+
+(define debug-options-interface
+  (%make-options-interface
+   (list (list 'show-file-name 'value #t) (list 'stack 'value 1048576)
+         (list 'backtrace 'boolean #t) (list 'depth 'value 20)
+         (list 'width 'value 79) (list 'warn-deprecated 'boolean #f))))
+(define read-options-interface
+  (%make-options-interface
+   (list (list 'copy 'boolean #f) (list 'positions 'boolean #t)
+         (list 'case-insensitive 'boolean #f) (list 'keywords 'value #f)
+         (list 'r6rs-hex-escapes 'boolean #f) (list 'square-brackets 'boolean #t)
+         (list 'hungry-eol-escapes 'boolean #f) (list 'curly-infix 'boolean #f)
+         (list 'r7rs-symbols 'boolean #f))))
+(define print-options-interface
+  (%make-options-interface
+   (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
+         (list 'quote-keywordish-symbols 'value 'reader)
+         (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f))))
+
+(define (get-print-state port) #f)
+(define (port-with-print-state port . pstate) port)
+
+;;; ------------------------------------------------------------------
+;;; The expander's output records (expand.c).  psyntax builds tree-il-like
+;;; structs with these vtables; the C expander itself is replaced by
+;;; psyntax when boot-9 loads it.
+(define %expanded-vtables
+  (let ((vtvt (make-vtable (string-append standard-vtable-fields "pwuwpw") #f))
+        (types
+         '((void src) (const src exp) (primitive-ref src name)
+           (lexical-ref src name gensym) (lexical-set src name gensym exp)
+           (module-ref src mod name public?) (module-set src mod name public? exp)
+           (toplevel-ref src mod name) (toplevel-set src mod name exp)
+           (toplevel-define src mod name exp)
+           (conditional src test consequent alternate) (call src proc args)
+           (primcall src name args) (seq src head tail) (lambda src meta body)
+           (lambda-case src req opt rest kw inits gensyms body alternate)
+           (let src names gensyms vals body)
+           (letrec src in-order? names gensyms vals body))))
+    (let lp ((ts types) (n 0) (out '()))
+      (if (null? ts)
+          (list->vector (reverse out))
+          (let* ((t (car ts))
+                 (layout (apply string-append (make-list (length (cdr t)) "pw"))))
+            (lp (cdr ts) (+ n 1)
+                (cons (make-struct/no-tail vtvt (make-struct-layout layout) #f
+                                           (car t) n (cdr t))
+                      out)))))))
+
+(define (macroexpand x . _)
+  (scm-error 'misc-error "macroexpand" "No expander before psyntax is loaded" '() #f))
+(define (macroexpanded? x) #f)
+
+;; Until boot-9 defines the real one.
+(define (print-exception port frame key args)
+  (%write-error (%object->string (cons key args)))
+  (%write-error "\n"))
+
+;;; Fluids and other non-constant variables libguile defines.
+(define %default-port-conversion-strategy (make-fluid 'substitute))
+(define %default-port-encoding (make-fluid "UTF-8"))
+(define %file-port-name-canonicalization (make-fluid #f))
+(define %read-hash-procedures (make-fluid '()))
+(define %stacks (make-thread-local-fluid #f))
+(define current-reader (make-fluid #f))
+(define after-gc-hook (make-hook))
+(define source-whash (make-weak-key-hash-table))
+
+;;; ------------------------------------------------------------------
+;;; List and vector procedures that call procedures (list.c, sort.c).
+
+(define (filter pred l)
+  (let lp ((l l) (acc '()))
+    (if (pair? l)
+        (lp (cdr l) (if (pred (car l)) (cons (car l) acc) acc))
+        (reverse! acc))))
+(define (filter! pred l) (filter pred l))
+
+(define (%merge-lists a b less)
+  (let lp ((a a) (b b) (acc '()))
+    (cond ((null? a) (append-reverse! acc b))
+          ((null? b) (append-reverse! acc a))
+          ((less (car b) (car a)) (lp a (cdr b) (cons (car b) acc)))
+          (else (lp (cdr a) b (cons (car a) acc))))))
+(define (append-reverse! rev tail)
+  (if (pair? rev)
+      (let ((next (cdr rev))) (set-cdr! rev tail) (append-reverse! next rev))
+      tail))
+(define (%sort-list l less)
+  ;; Stable bottom-up merge sort.
+  (let ((n (length l)))
+    (if (< n 2)
+        (list-copy l)
+        (let split ((l l) (n n))
+          (if (= n 1)
+              (list (car l))
+              (let* ((h (quotient n 2)))
+                (%merge-lists (split l h) (split (list-tail l h) (- n h)) less)))))))
+(define (%check-less less who)
+  (if (not (procedure? less))
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A: ~S"
+                 (list 2 less) (list less))))
+(define (sort seq less)
+  (%check-less less "sort")
+  (cond ((pair? seq) (%sort-list seq less))
+        ((null? seq) '())
+        ((vector? seq) (list->vector (%sort-list (vector->list seq) less)))
+        (else (scm-error 'wrong-type-arg "sort" "Wrong type argument in position ~A: ~S"
+                         (list 1 seq) (list seq)))))
+(define (sort! seq less)
+  (if (vector? seq)
+      (let ((l (%sort-list (vector->list seq) less)))
+        (let lp ((i 0) (l l))
+          (when (pair? l) (vector-set! seq i (car l)) (lp (+ i 1) (cdr l))))
+        seq)
+      (sort seq less)))
+(define stable-sort sort)
+(define stable-sort! sort!)
+(define (sort-list l less) (sort l less))
+(define (sort-list! l less) (sort l less))
+(define (restricted-vector-sort! v less start end)
+  (let ((l (%sort-list (let lp ((i (- end 1)) (acc '()))
+                         (if (< i start) acc (lp (- i 1) (cons (vector-ref v i) acc))))
+                       less)))
+    (let lp ((i start) (l l))
+      (when (pair? l) (vector-set! v i (car l)) (lp (+ i 1) (cdr l))))))
+(define (sorted? seq less)
+  (let ((l (if (vector? seq) (vector->list seq) seq)))
+    (or (null? l)
+        (let lp ((a (car l)) (r (cdr l)))
+          (or (null? r)
+              (and (not (less (car r) a)) (lp (car r) (cdr r))))))))
+(define (merge a b less)
+  (if (vector? a)
+      (list->vector (%merge-lists (vector->list a) (vector->list b) less))
+      (%merge-lists (list-copy a) (list-copy b) less)))
+(define (merge! a b less) (merge a b less))
+
+;;; ------------------------------------------------------------------
+;;; SRFI-13 and SRFI-14 procedures that take predicates (srfi-13.c,
+;;; srfi-14.c).  A "char predicate" is a char, a char-set or a procedure.
+
+(define (%char-pred pred)
+  (cond ((char? pred) (lambda (c) (char=? c pred)))
+        ((char-set? pred) (lambda (c) (char-set-contains? pred c)))
+        ((procedure? pred) pred)
+        (else (scm-error 'wrong-type-arg #f "Wrong type argument: ~S"
+                         (list pred) (list pred)))))
+(define (%opt-end s rest) (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) (string-length s)))
+(define (%opt-start rest) (if (pair? rest) (car rest) 0))
+
+(define (string-index s pred . r)
+  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+    (let lp ((i (%opt-start r)))
+      (and (< i end) (if (p (string-ref s i)) i (lp (+ i 1)))))))
+(define (string-index-right s pred . r)
+  (let ((p (%char-pred pred)) (start (%opt-start r)))
+    (let lp ((i (- (%opt-end s r) 1)))
+      (and (>= i start) (if (p (string-ref s i)) i (lp (- i 1)))))))
+(define string-rindex string-index-right)
+(define (string-skip s pred . r)
+  (let ((p (%char-pred pred)))
+    (apply string-index s (lambda (c) (not (p c))) r)))
+(define (string-skip-right s pred . r)
+  (let ((p (%char-pred pred)))
+    (apply string-index-right s (lambda (c) (not (p c))) r)))
+(define (string-count s pred . r)
+  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+    (let lp ((i (%opt-start r)) (n 0))
+      (if (< i end) (lp (+ i 1) (if (p (string-ref s i)) (+ n 1) n)) n))))
+(define (%string-select s pred r keep?)
+  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+    (let lp ((i (%opt-start r)) (acc '()))
+      (if (< i end)
+          (let ((c (string-ref s i)))
+            (lp (+ i 1) (if (eq? (not (p c)) (not keep?)) (cons c acc) acc)))
+          (reverse-list->string acc)))))
+(define (string-filter pred s . r)
+  (if (string? pred) (%string-select pred s r #t) (%string-select s pred r #t)))
+(define (string-delete pred s . r)
+  (if (string? pred) (%string-select pred s r #f) (%string-select s pred r #f)))
+(define (string-trim s . r)
+  (let* ((pred (if (pair? r) (car r) char-set:whitespace))
+         (r (if (pair? r) (cdr r) '()))
+         (end (%opt-end s r))
+         (i (or (string-skip s pred (%opt-start r) end) end)))
+    (substring s i end)))
+(define (string-trim-right s . r)
+  (let* ((pred (if (pair? r) (car r) char-set:whitespace))
+         (r (if (pair? r) (cdr r) '()))
+         (start (%opt-start r))
+         (j (string-skip-right s pred start (%opt-end s r))))
+    (if j (substring s start (+ j 1)) "")))
+(define (string-trim-both s . r)
+  (let* ((pred (if (pair? r) (car r) char-set:whitespace))
+         (r (if (pair? r) (cdr r) '()))
+         (start (%opt-start r)) (end (%opt-end s r))
+         (i (string-skip s pred start end)))
+    (if i
+        (substring s i (+ 1 (string-skip-right s pred i end)))
+        "")))
+(define (string-tokenize s . r)
+  (let* ((cs (if (pair? r) (car r) char-set:graphic))
+         (r (if (pair? r) (cdr r) '()))
+         (p (%char-pred cs))
+         (start (%opt-start r)) (end (%opt-end s r)))
+    (let lp ((i (- end 1)) (tok-end #f) (acc '()))
+      (cond
+       ((< i start) (if tok-end (cons (substring s start tok-end) acc) acc))
+       ((p (string-ref s i)) (lp (- i 1) (or tok-end (+ i 1)) acc))
+       (tok-end (lp (- i 1) #f (cons (substring s (+ i 1) tok-end) acc)))
+       (else (lp (- i 1) #f acc))))))
+(define (string-for-each proc s . r)
+  (if (and (pair? r) (string? (car r)))
+      ;; R7RS multi-string form.
+      (let ((n (apply min (string-length s) (map string-length r))))
+        (let lp ((i 0))
+          (when (< i n)
+            (apply proc (string-ref s i) (map (lambda (x) (string-ref x i)) r))
+            (lp (+ i 1)))))
+      (let ((end (%opt-end s r)))
+        (let lp ((i (%opt-start r)))
+          (when (< i end) (proc (string-ref s i)) (lp (+ i 1)))))))
+(define (string-for-each-index proc s . r)
+  (let ((end (%opt-end s r)))
+    (let lp ((i (%opt-start r)))
+      (when (< i end) (proc i) (lp (+ i 1))))))
+(define (string-map proc s . r)
+  (if (and (pair? r) (string? (car r)))
+      (let ((n (apply min (string-length s) (map string-length r))))
+        (let lp ((i 0) (acc '()))
+          (if (< i n)
+              (lp (+ i 1) (cons (apply proc (string-ref s i)
+                                       (map (lambda (x) (string-ref x i)) r))
+                                acc))
+              (reverse-list->string acc))))
+      (let ((end (%opt-end s r)))
+        (let lp ((i (%opt-start r)) (acc '()))
+          (if (< i end)
+              (lp (+ i 1) (cons (proc (string-ref s i)) acc))
+              (reverse-list->string acc))))))
+(define (string-map! proc s . r)
+  (let ((end (%opt-end s r)))
+    (let lp ((i (%opt-start r)))
+      (when (< i end) (string-set! s i (proc (string-ref s i))) (lp (+ i 1))))))
+(define (string-fold kons knil s . r)
+  (let ((end (%opt-end s r)))
+    (let lp ((i (%opt-start r)) (acc knil))
+      (if (< i end) (lp (+ i 1) (kons (string-ref s i) acc)) acc))))
+(define (string-fold-right kons knil s . r)
+  (let ((start (%opt-start r)))
+    (let lp ((i (- (%opt-end s r) 1)) (acc knil))
+      (if (>= i start) (lp (- i 1) (kons (string-ref s i) acc)) acc))))
+(define* (string-unfold p f g seed #:optional (base "") (make-final (lambda (x) "")))
+  (let lp ((seed seed) (acc '()))
+    (if (p seed)
+        (string-append base (reverse-list->string acc) (make-final seed))
+        (lp (g seed) (cons (f seed) acc)))))
+(define* (string-unfold-right p f g seed #:optional (base "") (make-final (lambda (x) "")))
+  (let lp ((seed seed) (acc '()))
+    (if (p seed)
+        (string-append (make-final seed) (list->string acc) base)
+        (lp (g seed) (cons (f seed) acc)))))
+(define (string-tabulate proc n)
+  (let lp ((i (- n 1)) (acc '()))
+    (if (< i 0) (list->string acc) (lp (- i 1) (cons (proc i) acc)))))
+(define (%string-compare s1 s2 lt eq gt ci? r)
+  (let* ((start1 (if (pair? r) (car r) 0))
+         (r (if (pair? r) (cdr r) r))
+         (end1 (if (pair? r) (car r) (string-length s1)))
+         (r (if (pair? r) (cdr r) r))
+         (start2 (if (pair? r) (car r) 0))
+         (r (if (pair? r) (cdr r) r))
+         (end2 (if (pair? r) (car r) (string-length s2)))
+         (norm (if ci? char-downcase (lambda (c) c))))
+    (let lp ((i start1) (j start2))
+      (cond ((and (= i end1) (= j end2)) (eq i))
+            ((= i end1) (lt i))
+            ((= j end2) (gt i))
+            (else (let ((a (norm (string-ref s1 i))) (b (norm (string-ref s2 j))))
+                    (cond ((char<? a b) (lt i))
+                          ((char>? a b) (gt i))
+                          (else (lp (+ i 1) (+ j 1))))))))))
+(define (string-compare s1 s2 lt eq gt . r) (%string-compare s1 s2 lt eq gt #f r))
+(define (string-compare-ci s1 s2 lt eq gt . r) (%string-compare s1 s2 lt eq gt #t r))
+
+(define (char-set-fold kons knil cs)
+  (let lp ((l (char-set->list cs)) (acc knil))
+    (if (pair? l) (lp (cdr l) (kons (car l) acc)) acc)))
+(define (char-set-for-each proc cs) (for-each proc (char-set->list cs)))
+(define (char-set-map proc cs) (list->char-set (map proc (char-set->list cs))))
+(define* (char-set-filter pred cs #:optional (base (char-set)))
+  (list->char-set (filter pred (char-set->list cs)) base))
+(define (char-set-filter! pred cs base)
+  (list->char-set! (filter pred (char-set->list cs)) base))
+(define (char-set-count pred cs)
+  (let lp ((l (char-set->list cs)) (n 0))
+    (if (pair? l) (lp (cdr l) (if (pred (car l)) (+ n 1) n)) n)))
+(define (char-set-every pred cs)
+  (let lp ((l (char-set->list cs)) (r #t))
+    (if (pair? l) (let ((v (pred (car l)))) (and v (lp (cdr l) v))) r)))
+(define (char-set-any pred cs)
+  (let lp ((l (char-set->list cs)))
+    (and (pair? l) (or (pred (car l)) (lp (cdr l))))))
+(define* (char-set-unfold p f g seed #:optional (base (char-set)))
+  (let lp ((seed seed) (acc '()))
+    (if (p seed) (list->char-set acc base) (lp (g seed) (cons (f seed) acc)))))
+(define (char-set-unfold! p f g seed base)
+  (let lp ((seed seed) (acc '()))
+    (if (p seed) (list->char-set! acc base) (lp (g seed) (cons (f seed) acc)))))
+(define (->char-set x)
+  (cond ((char-set? x) x)
+        ((string? x) (string->char-set x))
+        ((char? x) (char-set x))
+        (else (scm-error 'wrong-type-arg "->char-set" "Wrong type argument: ~S"
+                         (list x) (list x)))))
+(define (char-set-diff+intersection cs . rest)
+  (values (apply char-set-difference cs rest)
+          (char-set-intersection cs (apply char-set-union rest))))
+(define (char-set-diff+intersection! cs1 cs2 . rest)
+  (char-set-diff+intersection cs1 (apply char-set-union cs2 rest)))
+
+;;; ------------------------------------------------------------------
+;;; Object properties, promises, fluids, asyncs (objprop.c, promises.c,
+;;; fluids.c, async.c).
+
+(define %object-properties (make-weak-key-hash-table))
+(define (object-properties obj) (hashq-ref %object-properties obj '()))
+(define (set-object-properties! obj alist) (hashq-set! %object-properties obj alist))
+(define (object-property obj key) (assq-ref (object-properties obj) key))
+(define (set-object-property! obj key val)
+  (set-object-properties! obj (assq-set! (object-properties obj) key val))
+  val)
+
+(define %promise-vtable (make-vtable "pwpw"))
+(set-struct-vtable-name! %promise-vtable 'promise)
+(define (make-promise thunk) (make-struct/no-tail %promise-vtable #f thunk))
+(define (promise? x) (and (struct? x) (eq? (struct-vtable x) %promise-vtable)))
+(define (force p)
+  (if (not (promise? p))
+      p
+      (if (struct-ref p 0)
+          (struct-ref p 1)
+          (let ((v ((struct-ref p 1))))
+            (if (struct-ref p 0)
+                (struct-ref p 1)
+                (begin (struct-set! p 0 #t) (struct-set! p 1 v) v))))))
+
+(define (with-fluids* fluids values thunk)
+  (if (null? fluids)
+      (thunk)
+      (with-fluid* (car fluids) (car values)
+        (lambda () (with-fluids* (cdr fluids) (cdr values) thunk)))))
+(define (with-fluid* fluid value thunk)
+  (with-fluids ((fluid value)) (thunk)))
+(define (with-continuation-barrier thunk) (thunk))
+(define (call-with-blocked-asyncs thunk) (thunk))
+(define (call-with-unblocked-asyncs thunk) (thunk))
+(define (system-async-mark proc . _) (proc))
+(define (noop . args) #f)
+(define (make-guardian)
+  ;; Objects are never reported as collectable (no finalization yet).
+  (case-lambda (() #f) ((obj) (if #f #f)) ((obj throw?) (if #f #f))))
+(define (current-dynamic-state) #f)
+(define (dynamic-state? x) #f)
+
+;;; ------------------------------------------------------------------
+;;; The C half of SRFI-1 (srfi-1.c), the "scm_init_srfi_1" extension.
+
+(%register-extension!
+ "scm_init_srfi_1"
+ (let ()
+   (define (count pred l . ls)
+     (if (null? ls)
+         (let lp ((l l) (n 0))
+           (if (pair? l) (lp (cdr l) (if (pred (car l)) (+ n 1) n)) n))
+         (let lp ((ls (cons l ls)) (n 0))
+           (if (and-map pair? ls)
+               (lp (map cdr ls) (if (apply pred (map car ls)) (+ n 1) n))
+               n))))
+   (define* (delete x l #:optional (= equal?))
+     (let lp ((l l) (acc '()))
+       (if (pair? l)
+           (lp (cdr l) (if (= x (car l)) acc (cons (car l) acc)))
+           (reverse! acc))))
+   (define* (delete-duplicates l #:optional (= equal?))
+     (let lp ((l l) (acc '()))
+       (if (pair? l)
+           (lp (cdr l)
+               (if (let mem ((a acc)) (and (pair? a) (or (= (car a) (car l)) (mem (cdr a)))))
+                   acc
+                   (cons (car l) acc)))
+           (reverse! acc))))
+   (define (length+ l)
+     (let lp ((slow l) (fast l) (n 0))
+       (cond ((not (pair? fast)) n)
+             ((not (pair? (cdr fast))) (+ n 1))
+             (else
+              (let ((slow (cdr slow)) (fast (cddr fast)))
+                (if (eq? slow fast) #f (lp slow fast (+ n 2))))))))
+   (define (concatenate ls) (apply append ls))
+   (define (partition pred l)
+     (let lp ((l l) (in '()) (out '()))
+       (if (pair? l)
+           (if (pred (car l))
+               (lp (cdr l) (cons (car l) in) out)
+               (lp (cdr l) in (cons (car l) out)))
+           (values (reverse! in) (reverse! out)))))
+   (define (remove pred l) (filter (lambda (x) (not (pred x))) l))
+   (define (lset-difference! = l . ls)
+     (filter (lambda (x) (not (or-map (lambda (s) (member x s =)) ls))) l))
+   (define (append-reverse rev tail)
+     (if (pair? rev) (append-reverse (cdr rev) (cons (car rev) tail)) tail))
+   (list (cons 'append-reverse append-reverse)
+         (cons 'append-reverse! append-reverse!)
+         (cons 'concatenate concatenate) (cons 'concatenate! concatenate)
+         (cons 'count count) (cons 'delete delete) (cons 'delete! delete)
+         (cons 'delete-duplicates delete-duplicates)
+         (cons 'delete-duplicates! delete-duplicates)
+         (cons 'length+ length+) (cons 'list-copy list-copy)
+         (cons 'lset-difference! lset-difference!)
+         (cons 'partition partition) (cons 'partition! partition)
+         (cons 'remove remove) (cons 'remove! remove))))

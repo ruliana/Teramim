@@ -5,6 +5,7 @@
 
 pub mod liveness;
 pub mod solver;
+pub mod toplevel;
 
 use crate::ir::cps::Program;
 
@@ -37,10 +38,11 @@ impl Options {
     }
 }
 
-/// The default tier's pass list. Empty for now: Guile's optimizer already
-/// ran. Passes registered by plugins go here (section 8.2, table 3).
+/// The default tier's pass list. Guile's optimizer already ran; the
+/// kernel adds the lowering of top-level references. Passes registered by
+/// plugins go here too (section 8.2, table 3).
 pub fn default_passes() -> Vec<Pass> {
-    Vec::new()
+    vec![Pass { name: "toplevel", run: toplevel::run }]
 }
 
 pub fn run_passes(prog: &mut Program, passes: &[Pass], opts: Options) {

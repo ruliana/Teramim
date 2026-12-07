@@ -13,6 +13,7 @@
 //! a type for its size. Payload words that hold `Value`s are described by
 //! the type's `Scan` entry.
 
+pub mod hashtab;
 pub mod value;
 
 pub use value::*;
@@ -236,6 +237,28 @@ fn new_immortal(ty: u16, flags: u64, len: usize) -> Value {
     Value(p as u64)
 }
 
+/// An immortal plugin object (a code literal), payload set to `fill`.
+pub fn alloc_immortal_object(ty: u16, len: usize, fill: Value) -> Value {
+    let v = new_immortal(ty, F_RO, len);
+    for i in 0..len {
+        init(v, i, fill);
+    }
+    v
+}
+
+/// Constructors for literals the exporter encodes as `(%%rvm:NAME%% args...)`
+/// (objects `write` cannot print readably). Plugins register them.
+pub type LiteralCtor = fn(&[Value]) -> Value;
+static LITERAL_CTORS: Mutex<Vec<(&'static str, LiteralCtor)>> = Mutex::new(Vec::new());
+
+pub fn register_literal_ctor(name: &'static str, f: LiteralCtor) {
+    LITERAL_CTORS.lock().unwrap().push((name, f));
+}
+
+pub fn literal_ctor(name: &str) -> Option<LiteralCtor> {
+    LITERAL_CTORS.lock().unwrap().iter().find(|(n, _)| *n == name).map(|(_, f)| *f)
+}
+
 /// Allocate a plugin object with `len` payload words, all set to `fill`.
 pub fn alloc_object(ty: u16, len: usize, fill: Value) -> Value {
     let v = new_obj(ty, 0, len);
@@ -338,14 +361,54 @@ struct SymbolTable {
 }
 static SYMBOLS: OnceLock<Mutex<SymbolTable>> = OnceLock::new();
 
-fn hash_str(s: &str) -> u64 {
-    // FNV-1a: stable across runs, so symbol hashes are deterministic.
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+/// Guile's string hash (libguile/hash.c: Jenkins lookup3 `hashword2`
+/// over the code points). Symbols store it: compiled `case` dispatch reads
+/// it (`word-ref/immediate (symbol . 2)`) and switches on its top bits, so
+/// it must equal Guile's value bit for bit.
+pub fn guile_string_hash(s: &str) -> u64 {
+    let k: Vec<u32> = s.chars().map(|c| c as u32).collect();
+    let mut length = k.len();
+    let init = 0xdeadbeefu32.wrapping_add((length as u32) << 2).wrapping_add(47);
+    let (mut a, mut b, mut c) = (init, init, init);
+    let rot = |x: u32, n: u32| x.rotate_left(n);
+    let mut i = 0;
+    while length > 3 {
+        a = a.wrapping_add(k[i]);
+        b = b.wrapping_add(k[i + 1]);
+        c = c.wrapping_add(k[i + 2]);
+        // mix
+        a = a.wrapping_sub(c); a ^= rot(c, 4); c = c.wrapping_add(b);
+        b = b.wrapping_sub(a); b ^= rot(a, 6); a = a.wrapping_add(c);
+        c = c.wrapping_sub(b); c ^= rot(b, 8); b = b.wrapping_add(a);
+        a = a.wrapping_sub(c); a ^= rot(c, 16); c = c.wrapping_add(b);
+        b = b.wrapping_sub(a); b ^= rot(a, 19); a = a.wrapping_add(c);
+        c = c.wrapping_sub(b); c ^= rot(b, 4); b = b.wrapping_add(a);
+        length -= 3;
+        i += 3;
     }
-    h
+    if length > 0 {
+        if length == 3 {
+            c = c.wrapping_add(k[i + 2]);
+        }
+        if length >= 2 {
+            b = b.wrapping_add(k[i + 1]);
+        }
+        a = a.wrapping_add(k[i]);
+        // final
+        c ^= b; c = c.wrapping_sub(rot(b, 14));
+        a ^= c; a = a.wrapping_sub(rot(c, 11));
+        b ^= a; b = b.wrapping_sub(rot(a, 25));
+        c ^= b; c = c.wrapping_sub(rot(b, 16));
+        a ^= c; a = a.wrapping_sub(rot(c, 4));
+        b ^= a; b = b.wrapping_sub(rot(a, 14));
+        c ^= b; c = c.wrapping_sub(rot(b, 24));
+    }
+    let _ = a;
+    (((c as u64) << 32) | b as u64) >> 2
+}
+
+fn hash_str(s: &str) -> u64 {
+    guile_string_hash(s)
 }
 
 /// Intern a symbol. Symbols are immortal and never move, so their address
@@ -636,6 +699,17 @@ pub fn equal(a: Value, b: Value) -> bool {
         T_VECTOR => {
             len_of(a) == len_of(b) && (0..len_of(a)).all(|i| equal(get(a, i), get(b, i)))
         }
+        // Same vtable and equal fields (scm_i_struct_equalp); unboxed
+        // fields hold fixnums, so `equal` on them is `eqv`. A field that
+        // points at its own struct is skipped (R6RS enums).
+        T_STRUCT => {
+            get(a, 0) == get(b, 0)
+                && len_of(a) == len_of(b)
+                && (1..len_of(a)).all(|i| {
+                    let (x, y) = (get(a, i), get(b, i));
+                    x == y || x == a || y == b || equal(x, y)
+                })
+        }
         t => match desc(t).and_then(|d| d.equal) {
             Some(f) => f(a, b),
             None => false,
@@ -674,4 +748,45 @@ pub fn string_or_symbol(v: Value) -> Option<String> {
     } else {
         symbol_name(v).map(|s| s.to_string())
     }
+}
+
+// ---------------------------------------------------------------- roots
+
+/// A process-wide root: a word the collector scans and updates, for
+/// values the Rust side keeps (the root obarray, standard vtables).
+pub struct Root(AtomicU64);
+
+static ROOTS: Mutex<Vec<&'static Root>> = Mutex::new(Vec::new());
+
+impl Root {
+    #[inline]
+    pub fn get(&self) -> Value {
+        Value(self.0.load(Relaxed))
+    }
+    pub fn set(&self, v: Value) {
+        self.0.store(v.0, Relaxed);
+    }
+}
+
+/// Register a new root holding `v`.
+pub fn root(v: Value) -> &'static Root {
+    let r: &'static Root = Box::leak(Box::new(Root(AtomicU64::new(v.0))));
+    ROOTS.lock().unwrap().push(r);
+    r
+}
+
+/// Visit every registered root (the world is stopped).
+pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
+    for r in ROOTS.lock().unwrap().iter() {
+        f(r.0.as_ptr());
+    }
+}
+
+/// An immortal fluid (it never moves, so code can embed it). Its value
+/// slot is not traced by the collector: the caller must keep it in a
+/// root cell list (`interp::globals`).
+pub fn immortal_fluid(init_val: Value) -> Value {
+    let v = new_immortal(T_FLUID, 0, 1);
+    init(v, 0, init_val);
+    v
 }

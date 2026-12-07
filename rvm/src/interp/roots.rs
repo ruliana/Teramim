@@ -85,4 +85,5 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
 /// Process-wide roots: top-level variables. Code constants are immortal.
 pub fn scan_globals(f: &mut dyn FnMut(*mut u64)) {
     super::globals::globals().scan(f);
+    crate::object::scan_roots(f);
 }

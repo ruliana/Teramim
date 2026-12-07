@@ -7,16 +7,22 @@
 //! before the first thread starts; the table is read-only afterwards.
 
 pub mod chars;
+pub mod charsets;
+pub mod bytevectors;
+pub mod hashtab;
 pub mod lists;
 pub mod numbers;
-pub mod output;
+pub mod ports;
 pub mod strings;
+pub mod structs;
 pub mod symbols;
+pub mod system;
+pub mod threads;
 pub mod vectors;
 
 use crate::object::{self, FALSE, Value};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub type R<T> = Result<T, Error>;
 pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
@@ -64,6 +70,10 @@ pub struct PrimDef {
     pub max: usize,
     pub f: PrimFn,
     pub flags: u8,
+    /// The `load-extension` init function that defines this primitive in
+    /// the current module (as Guile's C extensions do), or None for a
+    /// primitive of the root module.
+    pub extension: Option<&'static str>,
 }
 
 pub struct Registry {
@@ -82,11 +92,58 @@ pub fn registry() -> &'static Registry {
 /// Collects rows while plugins register.
 pub struct Builder {
     prims: Vec<PrimDef>,
+    extension: Option<&'static str>,
+}
+
+/// Values (not procedures) the runtime binds in the root module.
+static VALUES: Mutex<Vec<(&'static str, &'static object::Root)>> = Mutex::new(Vec::new());
+
+/// Bind `name` to `v` in the root module at start-up (Guile's
+/// `scm_c_define` of a non-procedure). `v` stays rooted.
+pub fn define_value(name: &'static str, v: Value) {
+    VALUES.lock().unwrap().push((name, object::root(v)));
+}
+
+pub fn values() -> Vec<(&'static str, Value)> {
+    VALUES.lock().unwrap().iter().map(|(n, r)| (*n, r.get())).collect()
+}
+
+/// Values a C extension's init function defines (see `PrimDef::extension`).
+static EXT_VALUES: Mutex<Vec<(&'static str, &'static str, &'static object::Root)>> = Mutex::new(Vec::new());
+
+pub fn define_extension_value(init: &'static str, name: &'static str, v: Value) {
+    EXT_VALUES.lock().unwrap().push((init, name, object::root(v)));
+}
+
+/// `(%extension-bindings init)`: the (name . value) pairs `load-extension`
+/// defines in the current module.
+fn extension_bindings(_: &mut Ctx, a: &[Value]) -> R<Value> {
+    let init = object::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("load-extension", 2, "string", a[0]))?;
+    let reg = registry();
+    let mut out = Vec::new();
+    for (i, p) in reg.prims.iter().enumerate() {
+        if p.extension == Some(init.as_str()) {
+            out.push(object::cons(object::intern(p.name), reg.objects[i]));
+        }
+    }
+    for (i, n, r) in EXT_VALUES.lock().unwrap().iter() {
+        if *i == init {
+            out.push(object::cons(object::intern(n), r.get()));
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::misc(
+            Some("load-extension"),
+            "extension ~S is not available in this VM",
+            vec![a[0]],
+        ));
+    }
+    Ok(object::list(&out))
 }
 
 impl Builder {
     pub fn new() -> Builder {
-        Builder { prims: Vec::new() }
+        Builder { prims: Vec::new(), extension: None }
     }
     pub fn add(&mut self, name: &'static str, min: usize, max: usize, flags: u8, f: PrimFn) -> u16 {
         self.prims.push(PrimDef {
@@ -95,18 +152,35 @@ impl Builder {
             max,
             f,
             flags,
+            extension: self.extension,
         });
         (self.prims.len() - 1) as u16
+    }
+    /// Primitives added until `end_extension` belong to the C extension
+    /// init function `init` (see `PrimDef::extension`).
+    pub fn begin_extension(&mut self, init: &'static str) {
+        self.extension = Some(init);
+    }
+    pub fn end_extension(&mut self) {
+        self.extension = None;
     }
     pub fn len(&self) -> usize {
         self.prims.len()
     }
-    pub fn finish(self) {
+    pub fn finish(mut self) {
+        self.add("%extension-bindings", 1, 1, ALLOCATES, extension_bindings);
         let mut by_name = HashMap::new();
         let mut objects = Vec::new();
         for (i, p) in self.prims.iter().enumerate() {
-            // Later rows override earlier ones with the same name.
-            by_name.insert(p.name, i as u16);
+            // Later rows override earlier ones with the same name; root
+            // primitives win over extension ones.
+            let keep = match by_name.get(p.name) {
+                Some(&j) => !(p.extension.is_some() && self.prims[j as usize].extension.is_none()),
+                None => true,
+            };
+            if keep {
+                by_name.insert(p.name, i as u16);
+            }
             objects.push(object::prim_object(i as u16));
         }
         let _ = REGISTRY.set(Registry {
@@ -151,6 +225,8 @@ pub enum Error {
     },
     /// Raise this object.
     Object(Value),
+    /// `(throw key . args)` with Scheme values (a CPS `throw` term).
+    KeyArgs(Value, Value),
 }
 
 impl Error {
@@ -235,6 +311,7 @@ impl Error {
                 (object::intern(key), a)
             }
             Error::Object(v) => (object::intern("%exception"), object::list(&[*v])),
+            Error::KeyArgs(k, a) => (*k, *a),
         }
     }
 
@@ -251,6 +328,11 @@ impl Error {
                 }
             }
             Error::Object(v) => format!("Throw to key `%exception' with args ({}).", crate::printer::to_string(*v, true)),
+            Error::KeyArgs(k, a) => format!(
+                "Throw to key `{}' with args {}.",
+                crate::printer::to_string(*k, false),
+                crate::printer::to_string(*a, true)
+            ),
         }
     }
 }

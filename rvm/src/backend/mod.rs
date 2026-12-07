@@ -11,7 +11,7 @@
 pub mod check;
 
 use crate::code::bytecode::*;
-use crate::code::{Func, StackMaps};
+use crate::code::{Func, KwSpec, StackMaps};
 use crate::ir::cps::*;
 use crate::ir::sexp::Sexp;
 use crate::object::{self, FALSE, UNSPECIFIED, Value};
@@ -29,8 +29,13 @@ pub trait Env {
     fn builtin(&self, name: &str) -> Option<Value>;
     /// Registry index of a primitive callable through `PrimCall`.
     fn prim_index(&self, name: &str) -> Option<u16>;
-    /// The top-level variable object for a symbol.
+    /// The root module's variable object for a symbol.
     fn toplevel_var(&mut self, name: Value) -> Value;
+    /// The cache cell (a variable object) for `key`, private to the
+    /// compilation unit.
+    fn cache_cell(&mut self, key: &str) -> Value;
+    /// The fluid holding the current module.
+    fn the_module(&self) -> Value;
 }
 
 /// Compile a program; returns its functions (ids starting at `base`) and
@@ -103,6 +108,7 @@ struct FnC<'a> {
     lists: Vec<Box<[S]>>,
     tables: Vec<Box<[u32]>>,
     throws: Vec<(Value, Value)>,
+    kwargs: Vec<KwSpec>,
     consts: Vec<Value>,
     call_maps: Vec<(u32, BitSet)>,
     label_maps: Vec<(u32, BitSet)>,
@@ -206,6 +212,7 @@ impl<'a> FnC<'a> {
             lists: vec![],
             tables: vec![],
             throws: vec![],
+            kwargs: vec![],
             consts: vec![],
             call_maps: vec![],
             label_maps: vec![],
@@ -253,15 +260,9 @@ impl<'a> FnC<'a> {
                 Cont::Kclause { .. } => {
                     let mut c = Some(*ke);
                     while let Some(cl) = c {
-                        let Cont::Kclause {
-                            kbody, kalt, kw, ..
-                        } = self.cont(cl)
-                        else {
+                        let Cont::Kclause { kbody, kalt, .. } = self.cont(cl) else {
                             return Err("bad clause chain".into());
                         };
-                        if *kw {
-                            return Err("keyword arguments are not supported yet".into());
-                        }
                         let Cont::Kargs { vars, .. } = self.cont(*kbody) else {
                             return Err("clause body is not kargs".into());
                         };
@@ -421,7 +422,7 @@ impl<'a> FnC<'a> {
                 | I::BrLt { t, .. }
                 | I::BrNumEq { t, .. } => *t = pc(*t)?,
                 I::Prompt { handler, .. } => *handler = pc(*handler)?,
-                I::Arity { alt, .. } if *alt != NO_ALT => *alt = pc(*alt)?,
+                I::Arity { alt, .. } | I::ArityKw { alt, .. } if *alt != NO_ALT => *alt = pc(*alt)?,
                 _ => {}
             }
         }
@@ -450,6 +451,7 @@ impl<'a> FnC<'a> {
             lists: std::mem::take(&mut self.lists).into(),
             tables: std::mem::take(&mut self.tables).into(),
             throws: std::mem::take(&mut self.throws).into(),
+            kwargs: std::mem::take(&mut self.kwargs).into(),
             consts: std::mem::take(&mut self.consts).into(),
             maps,
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -627,14 +629,42 @@ impl<'a> FnC<'a> {
                 rest,
                 kbody,
                 kalt,
-                ..
+                kws,
+                allow_other_keys,
             } => {
-                self.emit(I::Arity {
-                    req: *req as u16,
-                    opt: *opt as u16,
-                    rest: *rest,
-                    alt: kalt.unwrap_or(NO_ALT),
-                });
+                if kws.is_empty() {
+                    self.emit(I::Arity {
+                        req: *req as u16,
+                        opt: *opt as u16,
+                        rest: *rest,
+                        alt: kalt.unwrap_or(NO_ALT),
+                    });
+                } else {
+                    // Body variables are bound to slots 1.. in order.
+                    let Cont::Kargs { vars, .. } = self.cont(*kbody) else {
+                        return Err("clause body is not kargs".into());
+                    };
+                    let mut keys = Vec::new();
+                    for (k, v) in kws {
+                        let i = vars
+                            .iter()
+                            .position(|x| x == v)
+                            .ok_or("keyword variable not in clause body")?;
+                        keys.push((object::keyword(object::intern(k)), (1 + i) as S));
+                    }
+                    self.kwargs.push(KwSpec {
+                        keys: keys.into(),
+                        allow_other: *allow_other_keys,
+                        rest_slot: (1 + req + opt) as S,
+                    });
+                    self.emit(I::ArityKw {
+                        req: *req as u16,
+                        opt: *opt as u16,
+                        rest: *rest,
+                        alt: kalt.unwrap_or(NO_ALT),
+                        kw: (self.kwargs.len() - 1) as u32,
+                    });
+                }
                 self.record_poll_map(*kbody);
                 self.emit(I::Enter);
                 self.goto(*kbody);
@@ -1053,48 +1083,30 @@ impl<'a> FnC<'a> {
         match name {
             // --- top level ---
             "current-module" => {
-                let v = object::intern("%current-module");
-                self.konst(d, v)
+                let fl = self.env.the_module();
+                self.konst(d, fl);
+                self.emit(I::Op1 { op: O1::FluidRef, d, a: d });
             }
-            "cache-current-module!" | "cache-set!" => return Ok(false),
-            "define!" => self.emit(I::Op1 {
-                op: O1::Define,
-                d,
-                a: arg(1)?,
-            }),
-            "lookup" | "module-variable" => self.emit(I::Op1 {
-                op: O1::Lookup,
-                d,
-                a: arg(1)?,
-            }),
-            "lookup-bound" => self.emit(I::Op1 {
-                op: O1::LookupBound,
-                d,
-                a: arg(1)?,
-            }),
-            "cached-toplevel-box" | "cached-module-box" => {
-                let parts = param_items()?;
-                let name = parts[parts.len() - 2].to_literal();
-                let var = self.env.toplevel_var(name);
-                self.konst(d, var);
-            }
+            // Per-unit cache cells (passes::toplevel names them).
             "cache-ref" => {
-                // Module-scoped reference caches: resolve at load time.
-                let key = param.items().map(|x| x.to_vec()).unwrap_or_default();
-                if key.len() == 3 && key[1].sym().is_some() {
-                    let var = self.env.toplevel_var(key[1].to_literal());
-                    self.konst(d, var);
-                } else if let Some((_, tail)) = param.pair().filter(|(_, t)| t.sym().is_some()) {
-                    let var = self.env.toplevel_var(tail.to_literal());
-                    self.konst(d, var);
-                } else {
-                    self.emit(I::Const(d, FALSE));
-                }
+                let key = match param {
+                    Sexp::Str(k) => k.to_string(),
+                    _ => return Err("cache-ref: unlowered key".into()),
+                };
+                let cell = self.env.cache_cell(&key);
+                self.konst(d, cell);
+                self.emit(I::Op1 { op: O1::VarRef, d, a: d });
             }
-            "lookup-bound-public" | "lookup-bound-private" => {
-                let parts = param_items()?;
-                let var = self.env.toplevel_var(parts[parts.len() - 1].to_literal());
-                self.konst(d, var);
+            "cache-set!" => {
+                let key = match param {
+                    Sexp::Str(k) => k.to_string(),
+                    _ => return Err("cache-set!: unlowered key".into()),
+                };
+                let cell = self.env.cache_cell(&key);
+                let t = self.scratch;
+                self.konst(t, cell);
+                self.emit(I::Set2 { op: O2Set::VarSet, a: t, b: arg(0)? });
+                return Ok(false);
             }
 
             // --- memory ops on Guile-annotated objects ---
@@ -1266,6 +1278,16 @@ impl<'a> FnC<'a> {
             // --- structs, fluids ---
             "struct-vtable" => op1!(StructVtable),
             "struct-ref/immediate" => opi!(StructRefImm),
+            "allocate-struct" => opi!(AllocStruct),
+            "struct-init!" => {
+                self.emit(I::SetI {
+                    op: OISet::StructSetImm,
+                    a: arg(0)?,
+                    b: arg(1)?,
+                    imm: imm()?,
+                });
+                return Ok(false);
+            }
             "struct-ref" => op2!(StructRef),
             "struct-set!/immediate" => {
                 self.emit(I::SetI {
@@ -1430,10 +1452,25 @@ impl<'a> FnC<'a> {
             "srsh/immediate" => opi!(SRshImm),
             _ => {
                 // Any registered primitive can be called by name.
-                let id = self
-                    .env
-                    .prim_index(name)
-                    .ok_or_else(|| format!("unsupported primcall {}", name))?;
+                let id = match self.env.prim_index(name) {
+                    Some(id) => id,
+                    None => {
+                        // Not implemented yet: raise when (if) it runs.
+                        if std::env::var("RVM_WARN_UNSUPPORTED").is_ok() {
+                            eprintln!("warning: unsupported primcall {}", name);
+                        }
+                        let id = self
+                            .env
+                            .prim_index("%unsupported-primcall")
+                            .ok_or_else(|| format!("unsupported primcall {}", name))?;
+                        let f = self.f();
+                        let c = object::literal_string(name);
+                        self.konst(f + 1, c);
+                        self.max_out = self.max_out.max(2);
+                        self.emit(I::PrimCall { d, id, f, nargs: 1 });
+                        return Ok(true);
+                    }
+                };
                 let f = self.f();
                 let t = self.scratch;
                 let _ = t;
@@ -1486,8 +1523,8 @@ impl<'a> FnC<'a> {
             "struct?" => Some(B1::Struct),
             "fluid?" => Some(B1::Fluid),
             "bignum?" | "bytevector?" | "bitvector?" | "compnum?" | "fracnum?"
-            | "atomic-box?" | "hash-table?" | "dynamic-state?" | "frame?" | "syntax?"
-            | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "port?" | "smob?"
+            | "atomic-box?" | "dynamic-state?" | "frame?"
+            | "weak-table?" | "weak-vector?" | "pointer?" | "array?" | "smob?"
             | "stringbuf?" => Some(B1::Never),
             _ => None,
         };
@@ -1574,7 +1611,22 @@ impl<'a> FnC<'a> {
             _ => None,
         };
         if let Some(op) = bi {
-            let imm = i32::try_from(imm()?).map_err(|_| format!("{}: immediate out of range", op_name(op)))?;
+            let wide = imm()?;
+            let Ok(imm) = i32::try_from(wide) else {
+                // Too wide for the instruction: compare against a register.
+                let r = self.scratch;
+                self.emit(I::Raw(r, wide as u64));
+                let (op, x, y) = match op {
+                    BImm::U64Lt => (B2::U64Lt, a[0], r),
+                    BImm::ImmU64Lt => (B2::U64Lt, r, a[0]),
+                    BImm::U64Eq => (B2::U64Eq, a[0], r),
+                    BImm::S64Lt => (B2::S64Lt, a[0], r),
+                    BImm::ImmS64Lt => (B2::S64Lt, r, a[0]),
+                    BImm::S64Eq => (B2::S64Eq, a[0], r),
+                };
+                self.emit(I::Br2 { op, neg, a: x, b: y, t });
+                return Ok(());
+            };
             self.emit(I::BrImm {
                 op,
                 neg,
@@ -1590,6 +1642,24 @@ impl<'a> FnC<'a> {
                 self.consts.push(c);
             }
             self.emit(I::BrConst { neg, a: a[0], t, c });
+            return Ok(());
+        }
+        // A predicate a plugin implements (hash-table?, syntax?, port?):
+        // call it, then branch on the result.
+        if let Some(id) = self.env.prim_index(op) {
+            let f = self.f();
+            let r = self.scratch;
+            for (i, s) in a.iter().enumerate() {
+                self.emit(I::Mov(f + 1 + i as S, *s));
+            }
+            self.max_out = self.max_out.max(1 + a.len() as u32);
+            self.emit(I::PrimCall {
+                d: r,
+                id,
+                f,
+                nargs: a.len() as u16,
+            });
+            self.emit(I::BrFalse { neg: !neg, a: r, t });
             return Ok(());
         }
         Err(format!("unsupported branch op {}", op))
