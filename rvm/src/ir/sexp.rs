@@ -72,6 +72,10 @@ impl Sexp {
         match self {
             Sexp::Int(i) => Some(*i as f64),
             Sexp::Flo(f) => Some(*f),
+            Sexp::BigInt(t) => match crate::runtime::numbers::parse(t, 10)? {
+                crate::runtime::numbers::Num::C(..) => None,
+                n => Some(n.f64()),
+            },
             _ => None,
         }
     }
@@ -255,14 +259,16 @@ impl<'a> Reader<'a> {
                         'v' => out.push('\x0b'),
                         'b' => out.push('\x08'),
                         '0' => out.push('\0'),
-                        'x' => {
+                        // Guile's writer: \xNN, \uNNNN, \UNNNNNN (fixed width).
+                        'x' | 'u' | 'U' => {
+                            let width = match e {
+                                'x' => 2,
+                                'u' => 4,
+                                _ => 6,
+                            };
                             let mut hex = String::new();
-                            loop {
-                                let h = self.next_char().ok_or("eof in \\x escape")?;
-                                if h == ';' {
-                                    break;
-                                }
-                                hex.push(h);
+                            for _ in 0..width {
+                                hex.push(self.next_char().ok_or("eof in escape")?);
                             }
                             let n = u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?;
                             out.push(char::from_u32(n).ok_or("bad code point")?);

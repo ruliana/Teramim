@@ -132,9 +132,14 @@
                   (resolve-module env-name)))
          (cps (call-with-input-file file
                 (lambda (port)
+                  ;; As compile-file: a coding: comment, else UTF-8.
+                  (set-port-encoding! port (or (file-encoding port) "UTF-8"))
                   (read-and-compile port #:from 'scheme #:to 'cps #:env env
                                     #:optimization-level level)))))
     (emit-program (lower cps (opts-for-level level)))))
+
+;; The output is UTF-8 whatever the locale (symbols cannot be escaped).
+(set-port-encoding! (current-output-port) "UTF-8")
 
 (match (command-line)
   ((_ "--env" env file)

@@ -59,6 +59,18 @@ pub fn raw_result(name: &str) -> bool {
             | "s64->u64"
             | "assume-u64"
             | "assume-s64"
+            | "word-ref/immediate"
+            | "pointer-ref/immediate"
+            | "u8-ref"
+            | "s8-ref"
+            | "u16-ref"
+            | "s16-ref"
+            | "u32-ref"
+            | "s32-ref"
+            | "u64-ref"
+            | "s64-ref"
+            | "f32-ref"
+            | "f64-ref"
     )
 }
 

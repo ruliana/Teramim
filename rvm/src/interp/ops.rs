@@ -143,6 +143,19 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             }
             v.0
         }
+        O1::SymbolHash => {
+            if !o::is_symbol(x) {
+                return Err(Error::wrong_type("symbol-hash", 1, "symbol", x));
+            }
+            o::get_raw(x, 0)
+        }
+        O1::BvLength => {
+            if !crate::runtime::bytevectors::is_bv(x) {
+                return Err(Error::wrong_type("bytevector-length", 1, "bytevector", x));
+            }
+            crate::runtime::bytevectors::len(x) as u64
+        }
+        O1::BvPointer => crate::runtime::bytevectors::data(x) as u64,
         O1::Sqrt => num::sqrt(x)?.0,
         O1::Abs => num::abs(x)?.0,
         O1::Inexact => flonum(num::to_f64(x, "exact->inexact")?).0,
@@ -206,6 +219,8 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
     let fy = || f64::from_bits(ry);
     Ok(match op {
         O2::Cons => o::cons(x, y).0,
+        O2::BvU8Ref | O2::BvS8Ref | O2::BvU16Ref | O2::BvS16Ref | O2::BvU32Ref | O2::BvS32Ref
+        | O2::BvU64Ref | O2::BvS64Ref | O2::BvF32Ref | O2::BvF64Ref => bv_ref(op, x, ry)?,
         O2::Mul => {
             if x.is_fix() && y.is_fix() {
                 if let Some(r) = x.fix_val().checked_mul(y.fix_val()) {
@@ -342,8 +357,55 @@ pub fn set2(op: O2Set, x: Value, y: Value) -> R<()> {
 }
 
 #[inline(always)]
+fn bv_size(n: u8) -> usize {
+    match n {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        4 | 5 | 8 => 4,
+        _ => 8,
+    }
+}
+
+fn bv_slice<'a>(x: Value, i: u64, size: usize, who: &str) -> R<&'a mut [u8]> {
+    use crate::runtime::bytevectors as bv;
+    if !bv::is_bv(x) {
+        return Err(Error::wrong_type(who, 1, "bytevector", x));
+    }
+    let b = bv::bytes(x);
+    let i = i as usize;
+    if i.checked_add(size).is_none_or(|e| e > b.len()) {
+        return Err(Error::out_of_range(who, 2, Value::fix(i as i64)));
+    }
+    Ok(&mut b[i..i + size])
+}
+
+fn bv_ref(op: O2, x: Value, i: u64) -> R<u64> {
+    let k = op as u8 - O2::BvU8Ref as u8;
+    let s = bv_slice(x, i, bv_size(k), "bytevector-ref")?;
+    let mut w = [0u8; 8];
+    w[..s.len()].copy_from_slice(s);
+    let u = u64::from_le_bytes(w);
+    Ok(match op {
+        O2::BvS8Ref => u as u8 as i8 as i64 as u64,
+        O2::BvS16Ref => u as u16 as i16 as i64 as u64,
+        O2::BvS32Ref => u as u32 as i32 as i64 as u64,
+        O2::BvF32Ref => (f32::from_bits(u as u32) as f64).to_bits(),
+        _ => u,
+    })
+}
+
 pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
+    if op as u8 >= O3Set::BvU8Set as u8 && op as u8 <= O3Set::BvF64Set as u8 {
+        let k = op as u8 - O3Set::BvU8Set as u8;
+        let s = bv_slice(x, y.0, bv_size(k), "bytevector-set!")?;
+        let w = if op == O3Set::BvF32Set { (f64::from_bits(z.0) as f32).to_bits() as u64 } else { z.0 };
+        let n = s.len();
+        s.copy_from_slice(&w.to_le_bytes()[..n]);
+        return Ok(());
+    }
     match op {
+        O3Set::BvU8Set | O3Set::BvS8Set | O3Set::BvU16Set | O3Set::BvS16Set | O3Set::BvU32Set | O3Set::BvS32Set
+        | O3Set::BvU64Set | O3Set::BvS64Set | O3Set::BvF32Set | O3Set::BvF64Set => unreachable!(),
         O3Set::VectorSet => {
             if !o::is_mut(x, o::T_VECTOR) {
                 return Err(Error::wrong_type("vector-set!", 1, "mutable vector", x));

@@ -99,6 +99,31 @@ pub fn run(prog: &mut Program) {
                     },
                 ..
             } => b.lower(name, param, args, *k),
+            // A primitive outside (guile) (reify-primitives'
+            // primitive-module): a private module box, then its value.
+            Cont::Kargs {
+                term: Term::Continue { k, exp: Exp::Prim(name) },
+                ..
+            } => primitive_module(name).map(|m| {
+                let bx = b.var();
+                let kref = b.add(Cont::Kargs {
+                    vars: vec![bx],
+                    term: Term::Continue {
+                        k: *k,
+                        exp: Exp::Primcall {
+                            name: "scm-ref/immediate".into(),
+                            param: Sexp::List(vec![Sexp::Sym("box".into())], Some(Box::new(Sexp::Int(1)))),
+                            args: vec![bx],
+                        },
+                    },
+                });
+                let modname = Sexp::List(m.iter().map(|s| Sexp::Sym((*s).into())).collect(), None);
+                let param = Sexp::List(
+                    vec![modname, Sexp::Sym(name.as_str().into()), Sexp::Bool(false), Sexp::Bool(true)],
+                    None,
+                );
+                b.lower("cached-module-box", &param, &[], kref).unwrap()
+            }),
             _ => None,
         };
         if let Some(term) = rewrite {
@@ -295,4 +320,32 @@ impl Lower {
             _ => return None,
         })
     }
+}
+
+/// The module of a Guile primitive that is not in (guile), as in
+/// language/cps/reify-primitives.scm.
+fn primitive_module(name: &str) -> Option<&'static [&'static str]> {
+    const BV: &[&str] = &["rnrs", "bytevectors"];
+    Some(match name {
+        "bytevector?" | "bytevector-length" | "bytevector-u8-ref" | "bytevector-u8-set!" | "bytevector-s8-ref"
+        | "bytevector-s8-set!" => BV,
+        n if n.starts_with("bytevector-")
+            && (n.contains("16") || n.contains("32") || n.contains("64") || n.contains("ieee")) =>
+        {
+            BV
+        }
+        "atomic-box?" | "make-atomic-box" | "atomic-box-ref" | "atomic-box-set!" | "atomic-box-swap!"
+        | "atomic-box-compare-and-swap!" => &["ice-9", "atomic"],
+        "current-thread" => &["ice-9", "threads"],
+        "class-of" => &["oop", "goops"],
+        n if n.ends_with("vector-ref") || n.ends_with("vector-set!") => {
+            let p = &n[..n.find("vector").unwrap()];
+            if matches!(p, "u8" | "s8" | "u16" | "s16" | "u32" | "s32" | "u64" | "s64" | "f32" | "f64") {
+                &["srfi", "srfi-4"]
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    })
 }

@@ -1103,6 +1103,66 @@ impl<'a> FnC<'a> {
                     self.emit(I::Mov(d, a[0]));
                 }
             }
+            // --- raw memory (Guile's low-level object access) ---
+            "word-ref/immediate" => {
+                let (k, i) = ann()?;
+                let op = match (k.as_str(), i) {
+                    ("symbol", 2) => O1::SymbolHash,
+                    ("bytevector", 1) => O1::BvLength,
+                    _ => return Err(format!("word-ref/immediate ({} . {}) unsupported", k, i)),
+                };
+                self.emit(I::Op1 { op, d, a: arg(0)? });
+            }
+            "pointer-ref/immediate" => {
+                let (k, i) = ann()?;
+                if (k.as_str(), i) != ("bytevector", 2) {
+                    return Err(format!("pointer-ref/immediate ({} . {}) unsupported", k, i));
+                }
+                self.emit(I::Op1 { op: O1::BvPointer, d, a: arg(0)? });
+            }
+            // A Scheme value (the fixnum length), unlike word-ref.
+            "bv-length" => {
+                self.emit(I::Op1 { op: O1::BvLength, d, a: arg(0)? });
+                self.emit(I::Op1 { op: O1::TagFixnum, d, a: d });
+            }
+            // (X-ref bv ptr idx): the data pointer is not used, so a
+            // moving collector between the two loads cannot break it.
+            "u8-ref" | "s8-ref" | "u16-ref" | "s16-ref" | "u32-ref" | "s32-ref" | "u64-ref" | "s64-ref"
+            | "f32-ref" | "f64-ref" => {
+                let op = match name {
+                    "u8-ref" => O2::BvU8Ref,
+                    "s8-ref" => O2::BvS8Ref,
+                    "u16-ref" => O2::BvU16Ref,
+                    "s16-ref" => O2::BvS16Ref,
+                    "u32-ref" => O2::BvU32Ref,
+                    "s32-ref" => O2::BvS32Ref,
+                    "u64-ref" => O2::BvU64Ref,
+                    "s64-ref" => O2::BvS64Ref,
+                    "f32-ref" => O2::BvF32Ref,
+                    _ => O2::BvF64Ref,
+                };
+                self.emit(I::Op2 { op, d, a: arg(0)?, b: arg(2)? });
+            }
+            "u8-set!" | "s8-set!" | "u16-set!" | "s16-set!" | "u32-set!" | "s32-set!" | "u64-set!"
+            | "s64-set!" | "f32-set!" | "f64-set!" => {
+                let op = match name {
+                    "u8-set!" => O3Set::BvU8Set,
+                    "s8-set!" => O3Set::BvS8Set,
+                    "u16-set!" => O3Set::BvU16Set,
+                    "s16-set!" => O3Set::BvS16Set,
+                    "u32-set!" => O3Set::BvU32Set,
+                    "s32-set!" => O3Set::BvS32Set,
+                    "u64-set!" => O3Set::BvU64Set,
+                    "s64-set!" => O3Set::BvS64Set,
+                    "f32-set!" => O3Set::BvF32Set,
+                    _ => O3Set::BvF64Set,
+                };
+                self.emit(I::Set3 { op, a: arg(0)?, b: arg(2)?, c: arg(3)? });
+                return Ok(false);
+            }
+            // with-dynamic-state: fluids are not switched (deviation; see
+            // docs/architecture.md M3 status).
+            "push-dynamic-state" | "pop-dynamic-state" => return Ok(false),
             // --- top level ---
             "current-module" => {
                 let fl = self.env.the_module();
@@ -1226,7 +1286,17 @@ impl<'a> FnC<'a> {
                     _ => return Err(format!("scm-ref/immediate {}", k)),
                 }
             }
-            "load-u64" | "load-s64" => self.emit(I::Raw(d, imm()? as u64)),
+            "load-u64" | "load-s64" => {
+                let w = match param {
+                    Sexp::BigInt(t) => t
+                        .parse::<u64>()
+                        .ok()
+                        .or_else(|| t.parse::<i64>().ok().map(|i| i as u64))
+                        .ok_or_else(|| format!("{}: bad param {}", name, t))?,
+                    _ => imm()? as u64,
+                };
+                self.emit(I::Raw(d, w));
+            }
             "load-f64" => {
                 let f = param.as_f64().ok_or("load-f64 param")?;
                 self.emit(I::Raw(d, f.to_bits()));

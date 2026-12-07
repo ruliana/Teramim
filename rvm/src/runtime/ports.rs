@@ -160,6 +160,15 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
         }
         K_FD => {
             let fd = o::get(p, FD).fix_val();
+            // A non-UTF-8 locale: Guile's port conversion strategy
+            // substitutes `?` for what the encoding cannot hold.
+            let sub;
+            let s = if !printer::locale_utf8() && !s.is_ascii() {
+                sub = s.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect::<String>();
+                sub.as_str()
+            } else {
+                s
+            };
             if fd == 1 {
                 c.out.push_str(s);
                 if c.out.len() > 1 << 16 {
@@ -345,7 +354,8 @@ pub fn register(b: &mut Builder) {
             return Ok(FALSE);
         }
         let p = out_port(a, 1, "write")?;
-        let s = printer::to_string(a[0], a[2] != FALSE);
+        let ascii = flags(p) & K_MASK == K_FD && !printer::locale_utf8();
+        let s = printer::to_string_for(a[0], a[2] != FALSE, ascii);
         put_str(c, p, &s)?;
         Ok(TRUE)
     });

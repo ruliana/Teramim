@@ -347,6 +347,15 @@ impl<'a, 'b> Gen<'a, 'b> {
 pub struct Outcome {
     pub stdout: String,
     pub status: i32,
+    pub stderr: String,
+}
+
+impl Outcome {
+    /// rvm could not export the program because Guile's own compiler
+    /// failed on it (docs/guile-bugs.md G5): not an rvm result.
+    pub fn guile_compiler_crashed(&self) -> bool {
+        self.status == 2 && self.stderr.contains("guile export of") && self.stderr.contains("language/cps/")
+    }
 }
 
 fn write_temp(src: &str) -> tempfile::Path {
@@ -378,6 +387,7 @@ fn run(cmd: &mut Command) -> Outcome {
     Outcome {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         status: out.status.code().unwrap_or(-1),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
 

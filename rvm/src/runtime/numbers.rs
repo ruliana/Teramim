@@ -606,9 +606,15 @@ pub fn int_div(op: IntDiv, a: Value, b: Value) -> R<Value> {
 
 // ---------------------------------------------------------------- unary ops
 
-fn round_even(f: f64) -> f64 {
-    let r = f.round();
-    if (f - f.trunc()).abs() == 0.5 { 2.0 * (f / 2.0).round() } else { r }
+/// Guile's scm_c_round: floor(x + 1/2), adjusted to even on ties (so
+/// small negatives round to 0.0, not -0.0).
+fn round_even(x: f64) -> f64 {
+    if x == x.floor() {
+        return x;
+    }
+    let plus_half = x + 0.5;
+    let result = plus_half.floor();
+    if plus_half == result && plus_half / 2.0 != (plus_half / 2.0).floor() { result - 1.0 } else { result }
 }
 
 fn rounding(v: Value, mode: Round) -> R<Value> {
