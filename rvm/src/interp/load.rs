@@ -537,6 +537,8 @@ pub fn register(b: &mut Builder) {
     define_value("%load-hook", FALSE);
     define_value("%load-should-auto-compile", FALSE);
     define_value("%fresh-auto-compile", FALSE);
+    // No .go files: `load` falls back to `primitive-load`.
+    define_value("%compile-fallback-path", FALSE);
     let features = [
         "record", "defmacro", "debug-extensions", "values", "array-for-each", "array", "sort",
         "regex", "popen", "fork", "EIDs", "posix", "readlink-port", "chdir-port", "inexact",
@@ -557,6 +559,50 @@ pub fn register(b: &mut Builder) {
     for (name, d) in dirs {
         DIRS.lock().unwrap().push((name, d));
     }
+    // libguile/libpath.h's build information (the keys Guile defines).
+    let datadir = std::path::Path::new(&data).parent().map(|p| p.display().to_string()).unwrap_or_default();
+    // The installed Guile's library directory (it holds
+    // guile-procedures.txt, which (ice-9 documentation) reads).
+    let pkglibdir = ["/usr/lib/x86_64-linux-gnu/guile", "/usr/lib64/guile", "/usr/lib/guile", "/usr/local/lib/guile"]
+        .iter()
+        .find(|d| std::path::Path::new(&format!("{}/3.0/guile-procedures.txt", d)).is_file())
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "/usr/lib/guile".into());
+    let libdir = std::path::Path::new(&pkglibdir).parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let info: Vec<(&str, String)> = vec![
+        ("guileversion", "3.0.9".into()),
+        ("libguileinterface", "7:0:6".into()),
+        ("buildstamp", "rvm".into()),
+        ("packager", "rvm".into()),
+        ("packager-version", env!("CARGO_PKG_VERSION").into()),
+        ("packager-bug-reports", "".into()),
+        ("CFLAGS", "".into()),
+        ("LIBS", "".into()),
+        ("extensiondir", format!("{}/3.0/extensions", pkglibdir)),
+        ("pkgincludedir", "/usr/include/guile".into()),
+        ("pkglibdir", pkglibdir.clone()),
+        ("pkgdatadir", data.clone()),
+        ("includedir", "/usr/include".into()),
+        ("mandir", format!("{}/man", datadir)),
+        ("infodir", format!("{}/info", datadir)),
+        ("ccachedir", format!("{}/3.0/ccache", pkglibdir)),
+        ("libdir", libdir.clone()),
+        ("localstatedir", "/var".into()),
+        ("sharedstatedir", "/usr/com".into()),
+        ("sysconfdir", "/etc".into()),
+        ("datadir", datadir.clone()),
+        ("libexecdir", libdir.clone()),
+        ("sbindir", "/usr/sbin".into()),
+        ("bindir", "/usr/bin".into()),
+        ("exec_prefix", "/usr".into()),
+        ("prefix", "/usr".into()),
+        ("top_srcdir", std::env::var("RVM_GUILE_SRCDIR").unwrap_or_else(|_| "/usr/src/guile".into())),
+        ("srcdir", std::env::var("RVM_GUILE_SRCDIR").map(|d| format!("{}/libguile", d)).unwrap_or_else(|_| "/usr/src/guile/libguile".into())),
+    ];
+    define_value(
+        "%guile-build-info",
+        o::list(&info.iter().map(|(k, v)| o::cons(o::intern(k), o::string(v))).collect::<Vec<_>>()),
+    );
     prim!(b, "%package-data-dir", 0, 0, 0, |_c, a| Ok(dir("%package-data-dir")));
     prim!(b, "%library-dir", 0, 0, 0, |_c, a| Ok(dir("%library-dir")));
     prim!(b, "%site-dir", 0, 0, 0, |_c, a| Ok(dir("%site-dir")));
