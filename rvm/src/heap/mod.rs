@@ -10,6 +10,7 @@
 //! Rust primitives may hold `Value`s in locals across allocations without
 //! handles: no collection can run while a primitive executes.
 
+pub mod handshake;
 #[cfg(not(feature = "gc-leak"))]
 pub mod mmtk;
 #[cfg(feature = "gc-leak")]
@@ -23,8 +24,10 @@ use std::cell::Cell;
 /// code can inline the fast path.
 #[repr(C)]
 pub struct Mutator {
-    pub cursor: usize,
-    pub limit: usize,
+    /// The bump pointer: `[cursor, limit]`. Points into the backend's
+    /// allocator (MMTk's `BumpPointer`) or at `local`.
+    pub bp: *mut [usize; 2],
+    pub local: [usize; 2],
     /// Backend-specific state (the MMTk mutator).
     pub backend: *mut u8,
     /// Bytes allocated by this thread (statistics).
@@ -34,13 +37,17 @@ pub struct Mutator {
 impl Mutator {
     pub const fn empty() -> Mutator {
         Mutator {
-            cursor: 0,
-            limit: 0,
+            bp: std::ptr::null_mut(),
+            local: [0, 0],
             backend: std::ptr::null_mut(),
             allocated: 0,
         }
     }
 }
+
+/// Larger objects always take the slow path (it picks the large-object
+/// space when the collector wants one).
+pub const MAX_FAST_BYTES: usize = 4096;
 
 thread_local! {
     static CURRENT: Cell<*mut Mutator> = const { Cell::new(std::ptr::null_mut()) };
@@ -63,10 +70,11 @@ pub fn alloc_words(words: usize) -> *mut u64 {
     debug_assert!(!m.is_null(), "allocation outside a VM thread");
     let m = unsafe { &mut *m };
     let bytes = words * 8;
-    let new = m.cursor + bytes;
-    if new <= m.limit {
-        let p = m.cursor as *mut u64;
-        m.cursor = new;
+    let bp = unsafe { &mut *m.bp };
+    let new = bp[0] + bytes;
+    if new <= bp[1] && bytes <= MAX_FAST_BYTES {
+        let p = bp[0] as *mut u64;
+        bp[0] = new;
         return p;
     }
     alloc_slow(m, bytes)
@@ -80,9 +88,31 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
     backend::alloc_slow(m, bytes)
 }
 
-/// Allocate in the non-moving, never-collected space.
+/// Allocate in the non-moving, never-collected space (outside the
+/// collector's spaces: literals, symbols, top-level variables, code
+/// constants). The collector never traces these; the ones that can hold
+/// heap references (top-level variables) are roots.
 pub fn alloc_immortal_words(words: usize) -> *mut u64 {
-    backend::alloc_immortal(words * 8)
+    const CHUNK: usize = 1 << 20;
+    static IMMORTAL: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+    let bytes = words * 8;
+    let chunk = |size: usize| -> usize {
+        let layout = std::alloc::Layout::from_size_align(size, 8).unwrap();
+        let p = unsafe { std::alloc::alloc(layout) };
+        assert!(!p.is_null(), "out of memory");
+        p as usize
+    };
+    let mut g = IMMORTAL.lock().unwrap();
+    if g.0 + bytes > g.1 {
+        if bytes > CHUNK / 4 {
+            return chunk(bytes) as *mut u64;
+        }
+        let c = chunk(CHUNK);
+        *g = (c, c + CHUNK);
+    }
+    let p = g.0;
+    g.0 += bytes;
+    p as *mut u64
 }
 
 /// Write barrier for storing `x` into payload word `i` of `obj`.
@@ -96,8 +126,10 @@ pub fn init() {
     backend::init();
 }
 
-/// Set up a mutator for the calling thread.
+/// Set up a mutator for the calling thread. `tls` is the thread's
+/// `interp::thread::Thread` (opaque here), whose roots the hooks scan.
 pub fn bind_mutator(m: &mut Mutator, tls: *mut u8) {
+    m.bp = &mut m.local;
     backend::bind_mutator(m, tls);
     set_current(m);
 }

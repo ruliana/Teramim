@@ -41,6 +41,29 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
+    /// P4: same output with GC stress on and off (collect at every
+    /// safepoint poll), on the non-moving and the generational plan.
+    #[test]
+    fn p4_gc_stress_same_output(bytes in prop::collection::vec(any::<u8>(), 0..400), generational in any::<bool>()) {
+        let src = gen_program(&bytes, Features { control: true, exceptions: true });
+        let plan = if generational { "GenImmix" } else { "Immix" };
+        let a = rvm(&src, &[("MMTK_PLAN", plan)]);
+        let b = rvm(&src, &[("MMTK_PLAN", plan), ("RVM_GC_STRESS", "1")]);
+        if let Err(e) = same(&src, &a, "no-stress", &b, "stress") { prop_assert!(false, "{}", e); }
+    }
+
+    /// P5: random allocate / mutate / drop / collect sequences leave the
+    /// reachable heap equal to the model's (stock Guile's).
+    #[test]
+    fn p5_heap_matches_model(bytes in prop::collection::vec(any::<u8>(), 0..600), generational in any::<bool>()) {
+        let mut c = Choices::new(&bytes);
+        let src = heap_program(&mut c);
+        let plan = if generational { "GenImmix" } else { "Immix" };
+        let g = guile(&src);
+        let r = rvm(&src, &[("MMTK_PLAN", plan), ("RVM_GC_STRESS", "1")]);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+    }
+
     /// P6: every pass on versus off gives the same output (slot reuse is
     /// the only optional pass so far).
     #[test]

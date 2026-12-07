@@ -1,0 +1,42 @@
+# Guile bugs and incorrect behavior
+
+A running log of the Guile bugs, spec deviations and surprises that we hit while
+building rvm. Each entry gives the Guile version, a repro, its status, and how we
+work around it. Every milestone thread adds to this file.
+
+Status values:
+- **confirmed**: reproduced with the repro below.
+- **unconfirmed**: seen once and not reproduced since. Do not cite it as a Guile bug until it is confirmed.
+- **quirk**: Guile behaves as documented, but not the way R7RS users would expect.
+
+## G1. `exact` is unbound in the default environment (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** `guile -c '(display (exact 1.5))'` prints `Unbound variable: exact`.
+- **Expected:** R6RS and R7RS both define `exact`. Guile only provides it from `(rnrs base)` or `(scheme base)`. The `(guile)` module, which is the default for `guile-user`, has only `inexact->exact`.
+- **Workaround:** Generated tests use `inexact->exact` (see `rvm/tests/common/mod.rs`).
+
+## G2. `raise-continuable` is unbound in the default environment (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** `guile -c '(display raise-continuable)'` prints `Unbound variable: raise-continuable`.
+- **Expected:** `raise-continuable` is R7RS. Guile provides it from `(ice-9 exceptions)` and `(scheme base)`. The `(guile)` module has only `raise-exception` with `#:continuable? #t`.
+- **Workaround:** Generated tests use `(raise-exception obj #:continuable? #t)`. The rvm prelude defines both names.
+
+## G3. `floor` of a flonum folded to its argument in compiled code (unconfirmed)
+
+- **Guile version:** 3.0.9
+- **Observed (M2.2):** A generated program of the form `(inexact->exact (floor <flonum expr>))` gave different results in exported CPS and in the Guile interpreter. Compiled Guile printed `512.2` for a `floor` of 512.2. The suspect was the CPS type folder treating `ffloor` of a constant-range flonum as the identity.
+- **Not reproduced (2026-12-07):** These all print the correct result, both compiled and under `--no-auto-compile`, and so does rvm at `-O2` and `-O3`:
+  - `(floor 512.2)`
+  - `(floor (+ 512.0 0.2))`
+  - `(let ((x 512.2)) (floor x))`
+  - floor of an argument-derived flonum
+
+  300 generated P7 cases with the `floor` form put back in also all passed. The original failing program was not saved, so this may have been a different bug, including one in our own export.
+- **Workaround still in place:** Generator case 13 avoids `floor` (`rvm/tests/common/mod.rs`). If this shows up again, save the program here and bisect it to Guile or to `export/export.scm` before calling it a Guile bug.
+
+## Not bugs (checked and found to match the spec)
+
+- **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
+- **Uncaught exceptions:** An uncaught exception runs the `dynamic-wind` unwinders before the program exits. The rvm prelude does the same.

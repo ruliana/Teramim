@@ -117,5 +117,8 @@ fn vm_main(mode: &str, text: &str) -> i32 {
         }
     }
     t.ctx.flush();
+    if std::env::var("RVM_GC_STATS").is_ok() {
+        eprintln!("gc: {} collections", heap::collections());
+    }
     0
 }

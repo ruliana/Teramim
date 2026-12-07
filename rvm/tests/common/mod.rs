@@ -178,10 +178,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.int(d),
                 self.c.pick(3)
             ),
-            // Not (inexact->exact (floor x)): Guile 3.0.9's CPS type folder
-            // can fold ffloor of a constant-range flonum to its argument
-            // (compiled Guile prints 512.2 for (floor 512.2)), so the
-            // exported CPS and the Guile interpreter disagree.
+            // Not (inexact->exact (floor x)): see docs/guile-bugs.md G3
+            // (unconfirmed floor mismatch seen in M2.2).
             13 => format!("(if (< {} 0.0) {} {})", self.flo(d), self.int(d), self.int(d)),
             // --- control (M2.2)
             14 => {
@@ -413,4 +411,44 @@ pub fn same(src: &str, a: &Outcome, an: &str, b: &Outcome, bn: &str) -> Result<(
         src, an, a.status, a.stdout, bn, b.status, b.stdout
     );
     Err(String::from_utf8_lossy(&s).into_owned())
+}
+
+/// Property P5: a random sequence of allocations, mutations, drops and
+/// collections over a few registers; the program prints what is reachable
+/// from the registers (depth-bounded, so cycles are fine).
+pub fn heap_program(c: &mut Choices) -> String {
+    let regs = 6;
+    let mut out = String::from(
+        "(define r (make-vector 6 #f))
+(define step #f)
+(set! step (lambda (th) (th)))
+(define (show x d)
+  (cond ((= d 0) '...)
+        ((pair? x) (cons (show (car x) (- d 1)) (show (cdr x) (- d 1))))
+        ((vector? x) (list->vector (map (lambda (e) (show e (- d 1))) (vector->list x))))
+        (else x)))
+(define (junk n) (if (= n 0) '() (cons (make-vector 3 n) (junk (- n 1)))))
+",
+    );
+    let n = 5 + c.pick(60);
+    for _ in 0..n {
+        let i = c.pick(regs);
+        let j = c.pick(regs);
+        let k = c.pick(3);
+        let v = c.int(-50, 50);
+        let op = match c.pick(9) {
+            0 => format!("(vector-set! r {i} (cons {v} (vector-ref r {j})))"),
+            1 => format!("(vector-set! r {i} (make-vector 3 (vector-ref r {j})))"),
+            2 => format!("(let ((x (vector-ref r {i}))) (if (pair? x) (set-car! x (vector-ref r {j}))))"),
+            3 => format!("(let ((x (vector-ref r {i}))) (if (vector? x) (vector-set! x {k} (vector-ref r {j}))))"),
+            4 => format!("(vector-set! r {i} #f)"),
+            5 => "(gc)".to_string(),
+            6 => format!("(junk {})", 10 + c.pick(200)),
+            7 => format!("(vector-set! r {i} (list {v} {}.5 (vector-ref r {j})))", c.int(-9, 9)),
+            _ => format!("(let ((x (vector-ref r {i}))) (if (pair? x) (set-cdr! x (cons {v} (vector-ref r {j})))))"),
+        };
+        out.push_str(&format!("(step (lambda () {op}))\n"));
+    }
+    out.push_str("(write (show r 7))\n(newline)\n");
+    out
 }
