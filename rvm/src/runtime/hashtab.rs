@@ -10,6 +10,11 @@ fn table(v: Value, who: &str) -> R<Value> {
     if ht::is_table(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "hash-table", v)) }
 }
 
+/// Guile refuses handle access on weak tables.
+fn strong_table(v: Value, who: &str) -> R<Value> {
+    if ht::is_table(v) && !ht::is_weak_table(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "hash-table", v)) }
+}
+
 fn size_arg(a: &[Value], i: usize, who: &str) -> R<usize> {
     match a.get(i) {
         None => Ok(31),
@@ -44,12 +49,12 @@ macro_rules! family {
             Ok(ht::remove(t, a[1]).unwrap_or(FALSE))
         });
         prim!($b, $get, 2, 2, 0, |c, a| {
-            let t = table(a[0], $get)?;
+            let t = strong_table(a[0], "scm_hash_fn_get_handle")?;
             check_kind(t, $kind, $get)?;
             Ok(ht::get_handle(t, a[1]).unwrap_or(FALSE))
         });
         prim!($b, $create, 3, 3, ALLOCATES, |c, a| {
-            let t = table(a[0], $create)?;
+            let t = strong_table(a[0], "scm_hash_fn_create_handle_x")?;
             check_kind(t, $kind, $create)?;
             Ok(ht::create_handle(t, a[1], a[2]))
         });
@@ -115,7 +120,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(FALSE)
     });
-    prim!(b, "%hashx-buckets", 1, 1, 0, |c, a| Ok(ht::buckets(table(a[0], "hashx-ref")?)));
+    prim!(b, "%hashx-buckets", 1, 1, 0, |c, a| Ok(ht::buckets(strong_table(a[0], "hashx-ref")?)));
     prim!(b, "hashq", 2, 2, PURE, |c, a| bounded(Kind::Eq, a, "hashq"));
     prim!(b, "hashv", 2, 2, PURE, |c, a| bounded(Kind::Eqv, a, "hashv"));
     prim!(b, "hash", 2, 2, PURE, |c, a| bounded(Kind::Equal, a, "hash"));

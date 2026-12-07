@@ -117,7 +117,7 @@ pub fn register(b: &mut Builder) {
     };
     // Collect at the next safepoint poll (GC only runs at polls).
     b.add("gc", 0, 0, 0, |_, _| {
-        crate::heap::request_collection();
+        crate::heap::request_full_collection();
         Ok(o::UNSPECIFIED)
     });
     let _ = (ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);

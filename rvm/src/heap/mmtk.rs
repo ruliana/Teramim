@@ -15,6 +15,7 @@ use mmtk::util::opaque_pointer::{OpaquePointer, VMMutatorThread, VMThread, VMWor
 use mmtk::util::{Address, ObjectReference};
 use mmtk::vm::slot::{Slot, UnimplementedMemorySlice};
 use mmtk::vm::*;
+use mmtk::scheduler::GCWorker;
 use mmtk::{AllocationSemantics, MMTK, MMTKBuilder, Mutator, memory_manager as mm};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
@@ -178,11 +179,25 @@ fn poll_flag(tp: usize) -> &'static std::sync::atomic::AtomicU32 {
 /// poll with its top frame published.
 pub fn safepoint(tls: *mut u8) {
     if hs().take_user_request() {
+        if FULL_REQUEST.swap(false, Relaxed) {
+            if let Some(g) = mmtk().get_plan().generational() {
+                g.force_full_heap_collection();
+            }
+        }
         // Blocks in `block_for_gc` until the collection is done.
         mm::handle_user_collection_request(mmtk(), tls_of(tls));
         return;
     }
     hs().park_at_poll();
+}
+
+static FULL_REQUEST: AtomicBool = AtomicBool::new(false);
+
+/// A full-heap collection (Guile's `gc`) at the next poll; generational
+/// plans would otherwise collect only the nursery.
+pub fn request_full_collection() {
+    FULL_REQUEST.store(true, Relaxed);
+    request_collection();
 }
 
 /// Collect at the calling thread's next poll.
@@ -385,6 +400,41 @@ impl Scanning<Rvm> for Sc {
         false
     }
     fn prepare_for_roots_re_scanning() {}
+
+    fn process_weak_refs(worker: &mut GCWorker<Rvm>, tracer_context: impl ObjectTracerContext<Rvm>) -> bool {
+        let mut again = false;
+        tracer_context.with_tracer(worker, |t| {
+            let mut w = Weak(t);
+            again = (super::hooks().process_weak)(&mut w);
+        });
+        again
+    }
+}
+
+struct Weak<'a, T: ObjectTracer>(&'a mut T);
+
+#[inline]
+fn managed(v: Value) -> Option<ObjectReference> {
+    if !v.is_heap() {
+        return None;
+    }
+    let o = ObjectReference::from_raw_address(unsafe { Address::from_usize(v.0 as usize) })?;
+    if mm::is_in_mmtk_spaces(o) { Some(o) } else { None }
+}
+
+impl<T: ObjectTracer> super::WeakTracer for Weak<'_, T> {
+    fn is_live(&self, v: Value) -> bool {
+        match managed(v) {
+            Some(o) => o.is_reachable(),
+            None => true,
+        }
+    }
+    fn trace(&mut self, v: Value) -> Value {
+        match managed(v) {
+            Some(o) => Value(self.0.trace_object(o).to_raw_address().as_usize() as u64),
+            None => v,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the rest

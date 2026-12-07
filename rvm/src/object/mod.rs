@@ -14,6 +14,7 @@
 //! the type's `Scan` entry.
 
 pub mod hashtab;
+pub mod weak;
 pub mod value;
 
 pub use value::*;
