@@ -514,11 +514,13 @@ fn exact_quotient(x: &RBig, y: &RBig, mode: Round) -> IBig {
         }
         Round::Centered => {
             // q = round-half-up of x/y in the sense of -|y|/2 <= r < |y|/2.
+            // y > 0: q = floor(t + 1/2); y < 0: q = ceiling(t - 1/2).
             let two = IBig::from(2);
-            let shifted = RBig::from_parts_signed(&n * &two + &d, &d * &two);
-            let (sn, sd) = (shifted.numerator().clone(), IBig::from(shifted.denominator().clone()));
-            let q = floor(&sn, &sd);
-            if y.is_positive() { q } else { q }
+            if y.is_positive() {
+                floor(&(&n * &two + &d), &(&d * &two))
+            } else {
+                -floor(&(-(&n * &two) + &d), &(&d * &two))
+            }
         }
     }
 }
@@ -533,7 +535,9 @@ fn float_quotient(x: f64, y: f64, mode: Round) -> f64 {
         Round::Euclidean => {
             if y > 0.0 { t.floor() } else { t.ceil() }
         }
-        Round::Centered => (t + 0.5).floor(),
+        Round::Centered => {
+            if y > 0.0 { (t + 0.5).floor() } else { (t - 0.5).ceil() }
+        }
     }
 }
 
@@ -552,7 +556,8 @@ fn round_name(mode: Round) -> &'static str {
 pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
     let x = real(a, who, 1)?;
     let y = real(b, who, 2)?;
-    if y.is_zero() && y.exact() {
+    // Any zero divisor, exact or not (libguile scm_num_overflow).
+    if y.is_zero() {
         return Err(Error::overflow(who));
     }
     if x.exact() && y.exact() {
@@ -645,7 +650,7 @@ pub fn abs(v: Value) -> R<Value> {
 fn to_exact(v: Value, who: &str) -> R<Value> {
     match num(v, who, 1)? {
         Num::F(f) if f.is_finite() => Ok(val(f64_to_exact(f))),
-        Num::F(_) => Err(Error::wrong_type(who, 1, "finite real", v)),
+        Num::F(_) => Err(Error::out_of_range(who, 1, v)),
         Num::C(..) => Err(Error::wrong_type(who, 1, "real number", v)),
         _ => Ok(v),
     }
@@ -720,8 +725,64 @@ fn cexp(re: f64, im: f64) -> (f64, f64) {
     (m * im.cos(), m * im.sin())
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CDouble {
+    re: f64,
+    im: f64,
+}
+unsafe extern "C" {
+    // libm's C99 complex functions (`double _Complex` is passed and
+    // returned like this struct on the SysV ABI), as libguile uses them.
+    #[link_name = "clog"]
+    fn c_clog(z: CDouble) -> CDouble;
+    #[link_name = "clog10"]
+    fn c_clog10(z: CDouble) -> CDouble;
+}
+
 fn clog(re: f64, im: f64) -> (f64, f64) {
-    ((re * re + im * im).sqrt().ln(), im.atan2(re))
+    let r = unsafe { c_clog(CDouble { re, im }) };
+    (r.re, r.im)
+}
+
+/// libguile's `log_of_shifted_double`: log(x * 2^shift).
+fn log_shifted(x: f64, shift: i64) -> Value {
+    let ans = x.abs().ln() + shift as f64 * std::f64::consts::LN_2;
+    if x.is_sign_negative() && !x.is_nan() {
+        val(Num::C(ans, std::f64::consts::PI))
+    } else {
+        flonum(ans)
+    }
+}
+
+/// `scm_integer_frexp_z`: |significand| in [0.5, 1) (truncated to 53
+/// bits, like `mpz_get_d_2exp`) and the exponent.
+fn big_frexp(b: &IBig) -> (f64, i64) {
+    let bits = b.bit_len();
+    let mag = b.unsigned_abs();
+    let top: u64 = if bits > 53 { u64::try_from(&(mag >> (bits - 53))).unwrap() } else { u64::try_from(&mag).unwrap() << (53 - bits) };
+    let f = top as f64 / (1u64 << 53) as f64;
+    (if b.is_negative() { -f } else { f }, bits as i64)
+}
+
+/// libguile's `log_of_exact_integer`.
+fn log_exact_int(n: &IBig) -> Value {
+    let (f, e) = big_frexp(n);
+    log_shifted(f, e)
+}
+
+/// libguile's `log_of_fraction`: log(n/d) for exact non-zero n, d.
+fn log_fraction(n: &IBig, d: &IBig) -> R<Value> {
+    let (ns, ds) = (integer_length(n) as i64, integer_length(d) as i64);
+    if (ns - ds).abs() > 1 {
+        return arith(Op::Sub, log_exact_int(n), log_exact_int(d));
+    }
+    let q = |num: IBig| Num::Q(RBig::from_parts(num, d.unsigned_abs())).f64();
+    if !n.is_negative() {
+        Ok(flonum(q(n - d).ln_1p()))
+    } else {
+        Ok(val(Num::C(q(IBig::from(n.unsigned_abs()) - d).ln_1p(), std::f64::consts::PI)))
+    }
 }
 
 fn exp(v: Value) -> R<Value> {
@@ -737,29 +798,37 @@ fn exp(v: Value) -> R<Value> {
 
 fn log(v: Value) -> R<Value> {
     Ok(match num(v, "log", 1)? {
-        Num::I(1) => Value::fix(0),
         Num::C(re, im) => {
             let (a, b) = clog(re, im);
             val(Num::C(a, b))
         }
-        Num::B(b) if b.is_positive() => {
-            // Big enough to overflow f64: log2 from the bit length.
-            let bits = b.bit_len();
-            if bits > 1000 {
-                let shift = bits - 64;
-                let top = (b >> shift).to_f64().value();
-                return Ok(flonum(top.ln() + shift as f64 * std::f64::consts::LN_2));
-            }
-            flonum(b.to_f64().value().ln())
+        Num::F(f) => log_shifted(f, 0),
+        Num::I(0) => return Err(Error::overflow("log")),
+        Num::I(i) => log_shifted(i as f64, 0),
+        Num::B(b) => log_exact_int(&b),
+        Num::Q(q) => log_fraction(q.numerator(), &IBig::from(q.denominator().clone()))?,
+    })
+}
+
+fn log10(v: Value) -> R<Value> {
+    let log10e = std::f64::consts::LOG10_E;
+    Ok(match num(v, "log10", 1)? {
+        Num::C(re, im) => {
+            let r = unsafe { c_clog10(CDouble { re, im }) };
+            val(Num::C(r.re, r.im))
         }
-        n => {
-            let f = n.f64();
-            if f < 0.0 {
-                val(Num::C((-f).ln(), std::f64::consts::PI))
+        Num::I(0) => return Err(Error::overflow("log10")),
+        n @ (Num::F(_) | Num::I(_)) => {
+            let re = n.f64();
+            let l = re.abs().log10();
+            if re.is_sign_negative() && !re.is_nan() {
+                val(Num::C(l, log10e * std::f64::consts::PI))
             } else {
-                flonum(f.ln())
+                flonum(l)
             }
         }
+        Num::B(b) => arith(Op::Mul, flonum(log10e), log_exact_int(&b))?,
+        Num::Q(q) => arith(Op::Mul, flonum(log10e), log_fraction(q.numerator(), &IBig::from(q.denominator().clone()))?)?,
     })
 }
 
@@ -968,6 +1037,46 @@ fn logbit(i: usize, x: &IBig) -> bool {
     if x.is_negative() { !(!x.clone()).unsigned_abs().bit(i) } else { x.unsigned_abs().bit(i) }
 }
 
+fn integer_expt(n: Value, k: Value) -> R<Value> {
+    let who = "integer-expt";
+    let kn = num(k, who, 2)?;
+    if !matches!(kn, Num::I(_) | Num::B(_)) {
+        return Err(Error::wrong_type(who, 2, "exact integer", k));
+    }
+    let x = num(n, who, 1)?;
+    if kn.is_zero() {
+        return Ok(Value::fix(1));
+    }
+    if matches!(x, Num::I(-1)) {
+        return Ok(if kn.ibig().bit(0) { n } else { Value::fix(1) });
+    }
+    if x.is_zero() {
+        return Ok(if kn.ibig().is_positive() { n } else { flonum(f64::NAN) });
+    }
+    if x.exact() {
+        return expt(n, k);
+    }
+    let mut e = kn.ibig();
+    let mut base = x;
+    if e.is_negative() {
+        base = arith_num(Op::Div, Num::I(1), base)?;
+        e = -e;
+    }
+    let mut e = e.unsigned_abs();
+    let mut acc = Num::I(1);
+    loop {
+        if e.bit(0) {
+            acc = arith_num(Op::Mul, acc, base.clone())?;
+        }
+        e >>= 1;
+        if e.is_zero() {
+            break;
+        }
+        base = arith_num(Op::Mul, base.clone(), base)?;
+    }
+    Ok(val(acc))
+}
+
 fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
     let who = "modulo-expt";
     let n = exact_int(n, who, 1)?;
@@ -985,7 +1094,7 @@ fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
         // Inverse modulo m.
         let (g, s, _) = dashu_base::ExtendedGcd::gcd_ext(base.clone(), m.clone());
         if !IBig::from(g).is_one() {
-            return Err(Error::misc(Some(who), "No inverse", vec![]));
+            return Err(Error::overflow(who));
         }
         base = floor_mod(s);
         k = -k;
@@ -1012,8 +1121,188 @@ fn float_str(f: f64) -> String {
     crate::printer::format_flonum(f)
 }
 
+/// A flonum in `radix` (2..=36): libguile's `idbl2str` (Burger and
+/// Dybvig's free-format algorithm), digit for digit.
+fn float_str_radix(dbl: f64, radix: u32) -> String {
+    if radix == 10 {
+        return float_str(dbl);
+    }
+    const CH: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut a: Vec<u8> = Vec::new();
+    let mut dbl = dbl;
+    if dbl.is_infinite() {
+        return if dbl > 0.0 { "+inf.0".into() } else { "-inf.0".into() };
+    } else if dbl > 0.0 {
+    } else if dbl < 0.0 {
+        dbl = -dbl;
+        a.push(b'-');
+    } else if dbl == 0.0 {
+        if dbl.is_sign_negative() {
+            a.push(b'-');
+        }
+        a.extend_from_slice(b"0.0");
+        return String::from_utf8(a).unwrap();
+    } else {
+        return "+nan.0".into();
+    }
+    const MANT: i32 = 53;
+    const MIN_EXP: i32 = -1021;
+    // frexp: dbl = m * 2^e, 0.5 <= m < 1.
+    let (mut f, mut e) = {
+        let bits = dbl.to_bits();
+        let exp = ((bits >> 52) & 0x7ff) as i32;
+        let frac = bits & ((1u64 << 52) - 1);
+        if exp == 0 {
+            // Subnormal: normalize.
+            let lz = frac.leading_zeros() as i32 - 11;
+            (IBig::from(frac << lz), -1021 - lz)
+        } else {
+            (IBig::from(frac | (1u64 << 52)), exp - 1022)
+        }
+    };
+    if e < MIN_EXP {
+        f = f >> (MIN_EXP - e) as usize;
+        e = MIN_EXP;
+    }
+    e -= MANT;
+    let f_is_even = !f.bit(0);
+    let f_is_odd = !f_is_even;
+    let min_normal = IBig::ONE << (MANT as usize - 1);
+    let (mut r, mut s, mut mplus, mut mminus);
+    if e < 0 {
+        mminus = IBig::ONE;
+        if f != min_normal || e == MIN_EXP - MANT {
+            mplus = IBig::ONE;
+            r = &f << 1;
+            s = &mminus << (1 - e) as usize;
+        } else {
+            mplus = IBig::from(2);
+            r = &f << 2;
+            s = &mminus << (2 - e) as usize;
+        }
+    } else {
+        mminus = IBig::ONE << e as usize;
+        if f != min_normal {
+            mplus = mminus.clone();
+            r = &f << (1 + e) as usize;
+            s = IBig::from(2);
+        } else {
+            mplus = &mminus << 1;
+            r = &f << (2 + e) as usize;
+            s = IBig::from(4);
+        }
+    }
+    let rad = IBig::from(radix);
+    let cmp = |a: &IBig, b: &IBig| -> i32 {
+        match a.cmp(b) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        }
+    };
+    let odd = f_is_odd as i32;
+    let even = f_is_even as i32;
+    let mut hi = &r + &mplus;
+    let mut k: i32 = 0;
+    while cmp(&hi, &s) >= odd {
+        s = &s * &rad;
+        k += 1;
+    }
+    if k == 0 {
+        hi = &hi * &rad;
+        while cmp(&hi, &s) < odd {
+            r = &r * &rad;
+            mplus = &mplus * &rad;
+            mminus = &mminus * &rad;
+            hi = &hi * &rad;
+            k -= 1;
+        }
+    }
+    let expon = k - 1;
+    let mut show_exp = false;
+    if k <= 0 {
+        if k <= -3 {
+            show_exp = true;
+            k = 1;
+        } else {
+            a.extend_from_slice(b"0.");
+            let mut i = 0;
+            while i > k {
+                a.push(b'0');
+                i -= 1;
+            }
+        }
+    }
+    loop {
+        mplus = &mplus * &rad;
+        mminus = &mminus * &rad;
+        r = &r * &rad;
+        let (digit, rem) = r.div_rem(&s);
+        r = rem;
+        let mut d: u32 = u32::try_from(&digit).unwrap_or(0);
+        hi = &r + &mplus;
+        let end1 = cmp(&r, &mminus) < even;
+        let end2 = cmp(&s, &hi) < even;
+        if end1 || end2 {
+            r = &r << 1;
+            if !end2 {
+            } else if !end1 {
+                d += 1;
+            } else if cmp(&r, &s) >= (d & 1 == 0) as i32 {
+                d += 1;
+            }
+            a.push(CH[d as usize]);
+            k -= 1;
+            if k == 0 {
+                a.push(b'.');
+            }
+            break;
+        } else {
+            a.push(CH[d as usize]);
+            k -= 1;
+            if k == 0 {
+                a.push(b'.');
+            }
+        }
+    }
+    if k > 0 {
+        if expon >= 7 && k >= 4 && expon >= k {
+            k -= expon;
+            let ch = a.len() as i32;
+            let at = (ch + k) as usize;
+            a.insert(at, b'.');
+            show_exp = true;
+        } else {
+            while k > 0 {
+                a.push(b'0');
+                k -= 1;
+            }
+            a.push(b'.');
+        }
+    }
+    if k == 0 {
+        a.push(b'0');
+    }
+    let mut out = String::from_utf8(a).unwrap();
+    if show_exp {
+        out.push('e');
+        out.push_str(&digits(&IBig::from(expon), radix));
+    }
+    out
+}
+
 pub fn num_to_string(n: &Num, radix: u32) -> String {
     match n {
+        Num::F(f) if radix != 10 => float_str_radix(*f, radix),
+        Num::C(re, im) if radix != 10 => {
+            let mut out = float_str_radix(*re, radix);
+            if im.is_sign_positive() && im.is_finite() {
+                out.push('+');
+            }
+            out.push_str(&float_str_radix(*im, radix));
+            out.push('i');
+            out
+        }
         Num::I(i) => digits(&IBig::from(*i), radix),
         Num::B(b) => digits(b, radix),
         Num::Q(q) => format!("{}/{}", digits(q.numerator(), radix), digits(&IBig::from(q.denominator().clone()), radix)),
@@ -1216,6 +1505,54 @@ fn parse_decimal(t: &str) -> Option<Num> {
     t.parse::<f64>().ok().map(Num::F)
 }
 
+/// libguile's `mem2decimal_from_point` rejects decimal exponents beyond
+/// DBL_MAX_10_EXP (308; 308 + DBL_DIG + 1 when negative) with an
+/// out-of-range error instead of returning #f.
+fn exponent_check(s: &str, radix: u32) -> R<()> {
+    let mut radix = radix;
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() && b[i] == b'#' {
+        match b[i + 1].to_ascii_lowercase() {
+            b'x' => radix = 16,
+            b'b' => radix = 2,
+            b'o' => radix = 8,
+            b'd' => radix = 10,
+            _ => {}
+        }
+        i += 2;
+    }
+    if radix != 10 {
+        return Ok(());
+    }
+    while i < b.len() {
+        if (b[i] == b'e' || b[i] == b'E') && i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.' || b[i - 1] == b'#') {
+            let mut j = i + 1;
+            let neg = j < b.len() && b[j] == b'-';
+            if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+                j += 1;
+            }
+            let st = j;
+            let mut e: i64 = 0;
+            while j < b.len() && b[j].is_ascii_digit() {
+                if e <= 308 {
+                    e = e * 10 + (b[j] - b'0') as i64;
+                }
+                j += 1;
+            }
+            if j > st && e > if neg { 308 + 15 + 1 } else { 308 } {
+                let digits = &s[st..j];
+                let n = parse(digits, 10).map(val).unwrap_or(FALSE);
+                return Err(Error::out_of_range("string->number", 1, n));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- primitives
 
 fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
@@ -1329,7 +1666,7 @@ pub fn register(b: &mut Builder) {
     divs!(Round::Round, "round-quotient", "round-remainder", "%round/");
     divs!(Round::Euclidean, "euclidean-quotient", "euclidean-remainder", "%euclidean/");
     divs!(Round::Centered, "centered-quotient", "centered-remainder", "%centered/");
-    fn minmax(a: &[Value], who: &str, take: fn(&Num, &Num) -> bool) -> R<Value> {
+    fn minmax(a: &[Value], who: &str, is_max: bool, take: fn(&Num, &Num) -> bool) -> R<Value> {
         let mut m = real(a[0], who, 1)?;
         let mut mv = a[0];
         let mut inexact = !m.exact();
@@ -1339,15 +1676,22 @@ pub fn register(b: &mut Builder) {
             if n.f64().is_nan() {
                 return Ok(flonum(f64::NAN));
             }
-            if take(&m, &n) {
+            let tie_zero = || {
+                let (a0, b0) = (m.f64(), n.f64());
+                a0 == 0.0 && b0 == 0.0 && {
+                    let (sa, sb) = (!m.exact() && a0.is_sign_negative(), !n.exact() && b0.is_sign_negative());
+                    if is_max { sa && !sb } else { sb && !sa }
+                }
+            };
+            if take(&m, &n) || tie_zero() {
                 m = n;
                 mv = x;
             }
         }
         if inexact { Ok(flonum(m.f64())) } else { Ok(mv) }
     }
-    prim!(b, "max", 1, VARIADIC, PURE, |_c, a| minmax(a, "max", |m, x| cmp_num(m, x) == Some(Ordering::Less)));
-    prim!(b, "min", 1, VARIADIC, PURE, |_c, a| minmax(a, "min", |m, x| cmp_num(x, m) == Some(Ordering::Less)));
+    prim!(b, "max", 1, VARIADIC, PURE, |_c, a| minmax(a, "max", true, |m, x| cmp_num(m, x) == Some(Ordering::Less)));
+    prim!(b, "min", 1, VARIADIC, PURE, |_c, a| minmax(a, "min", false, |m, x| cmp_num(x, m) == Some(Ordering::Less)));
     prim!(b, "abs", 1, 1, PURE, |_c, a| abs(a[0]));
     prim!(b, "magnitude", 1, 1, PURE, |_c, a| match num(a[0], "magnitude", 1)? {
         Num::C(re, im) => Ok(flonum(re.hypot(im))),
@@ -1364,7 +1708,6 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "imag-part", 1, 1, PURE, |_c, a| match num(a[0], "imag-part", 1)? {
         Num::C(_, im) => Ok(flonum(im)),
-        Num::F(_) => Ok(flonum(0.0)),
         _ => Ok(Value::fix(0)),
     });
     prim!(b, "make-rectangular", 2, 2, PURE, |_c, a| {
@@ -1378,7 +1721,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "make-polar", 2, 2, PURE, |_c, a| {
         let m = real(a[0], "make-polar", 1)?;
         let t = real(a[1], "make-polar", 2)?;
-        if t.exact() && t.is_zero() {
+        if (t.exact() && t.is_zero()) || (m.exact() && m.is_zero()) {
             return Ok(a[0]);
         }
         let (m, t) = (m.f64(), t.f64());
@@ -1387,19 +1730,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "sqrt", 1, 1, PURE, |_c, a| sqrt(a[0]));
     prim!(b, "%exact-integer-sqrt", 1, 1, PURE, |c, a| pair(c, exact_integer_sqrt(a[0])?));
     prim!(b, "expt", 2, 2, PURE, |_c, a| expt(a[0], a[1]));
-    prim!(b, "integer-expt", 2, 2, PURE, |_c, a| {
-        integer(a[1], "integer-expt", 2)?;
-        expt(a[0], to_exact(a[1], "integer-expt")?)
-    });
+    prim!(b, "integer-expt", 2, 2, PURE, |_c, a| integer_expt(a[0], a[1]));
     prim!(b, "exp", 1, 1, PURE, |_c, a| exp(a[0]));
-    prim!(b, "log", 1, 2, PURE, |_c, a| {
-        let l = log(a[0])?;
-        match a.get(1) {
-            Some(&base) => arith(Op::Div, l, log(base)?),
-            None => Ok(l),
-        }
-    });
-    prim!(b, "log10", 1, 1, PURE, |_c, a| arith(Op::Div, log(a[0])?, flonum(std::f64::consts::LN_10)));
+    prim!(b, "log", 1, 1, PURE, |_c, a| log(a[0]));
+    prim!(b, "log10", 1, 1, PURE, |_c, a| log10(a[0]));
     prim!(b, "sin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "sin", f64::sin) });
     prim!(b, "cos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(Value::fix(1)) } else { float_fn(a[0], "cos", f64::cos) });
     prim!(b, "tan", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "tan", f64::tan) });
@@ -1514,6 +1848,7 @@ pub fn register(b: &mut Builder) {
             None => 10,
         };
         let s = o::string_to_rust(a[0]);
+        exponent_check(&s, radix)?;
         Ok(match parse(&s, radix) {
             Some(n) => val(n),
             None => FALSE,
@@ -1558,6 +1893,10 @@ pub fn register(b: &mut Builder) {
             return ash(a[0], s, "round-ash");
         }
         let x = exact_int(a[0], "round-ash", 1)?;
+        // |x| / 2^k < 1/2 rounds to 0 (and 2^k may not fit in memory).
+        if (-(s as i128)) as u128 > x.bit_len() as u128 + 1 {
+            return Ok(Value::fix(0));
+        }
         let q = exact_quotient(&RBig::from(x), &RBig::from(IBig::from(UBig::ONE << (-s) as usize)), Round::Round);
         Ok(val(norm_int(q)))
     });
