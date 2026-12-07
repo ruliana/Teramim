@@ -14,6 +14,11 @@ alloc-stats = []
 
 [dependencies]
 mmtk = { version = "0.33.0", features = ["immix_non_moving"] }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }

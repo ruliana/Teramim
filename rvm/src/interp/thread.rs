@@ -55,9 +55,29 @@ pub struct Thread {
     pub native_limit: usize,
     /// Slow-path polls taken (GC stress mode).
     pub polls: u64,
+    /// Highest frame pointer + frame length allowed (stack overflow check).
+    pub limit: usize,
+    /// Native code: argument count of a pending tail call (status TAILCALL).
+    pub nargs: usize,
+    /// Native code: function id of a pending known tail call, or u32::MAX.
+    pub tail_func: u32,
+    /// Lowest stack word a control transfer rewrote (status UNWIND); the
+    /// interpreter activation whose entry frame is at or below it resumes.
+    pub unwind_base: usize,
+    /// 1: return `nret` values from the frame at `fp`. 2: resume `func` at
+    /// `pc` in the frame at `fp`.
+    pub unwind_kind: u8,
+    /// Error raised by native code or a helper (status ERROR or FATAL).
+    pub err: Option<crate::runtime::Error>,
 }
 
 pub const STACK_WORDS: usize = 1 << 25;
+
+/// Margin kept free above the deepest frame for raising stack overflow.
+pub const STACK_MARGIN: usize = 1 << 16;
+
+pub const UNWIND_RETURN: u8 = 1;
+pub const UNWIND_GOTO: u8 = 2;
 
 /// VM stack size in words: `RVM_STACK_WORDS` or the default. A small
 /// stack makes property P1 (tail calls run in constant space) observable.
@@ -91,7 +111,14 @@ impl Thread {
             max_sp: 0,
             native_limit: 0,
             polls: 0,
+            limit: 0,
+            nargs: 0,
+            tail_func: u32::MAX,
+            unwind_base: 0,
+            unwind_kind: 0,
+            err: None,
         });
+        t.limit = words - STACK_MARGIN.min(words / 4);
         if super::safepoint::stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }

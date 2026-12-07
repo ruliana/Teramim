@@ -34,9 +34,6 @@ pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
     Ok(o::immortal_closure(entry))
 }
 
-/// Margin kept free above the deepest frame for raising stack overflow.
-const STACK_MARGIN: usize = 1 << 16;
-
 /// Call `proc` with `args` from the host; returns its values.
 pub fn call_closure(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
     let fp = 2;
@@ -46,8 +43,29 @@ pub fn call_closure(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Vec<
     for (i, a) in args.iter().enumerate() {
         t.set_word(fp + 1 + i, a.0);
     }
-    let rfp = run(t, fp, args.len())?;
+    let rfp = match run(t, fp, args.len(), Start::Dispatch)? {
+        Exit::Ret(rfp) => rfp,
+        Exit::Unwind => return Err(Error::misc(None, "control transfer below the host boundary", vec![])),
+    };
     Ok((0..t.nret).map(|i| t.val(rfp + i)).collect())
+}
+
+/// How an interpreter activation ends.
+pub enum Exit {
+    /// The entry frame returned `t.nret` values at this frame pointer.
+    Ret(usize),
+    /// A control transfer (`t.unwind_kind`) targets a frame below this
+    /// activation's entry frame: the caller must pass it down.
+    Unwind,
+}
+
+/// How an interpreter activation starts.
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// Dispatch the procedure in the entry frame's slot 0.
+    Dispatch,
+    /// Enter this function at pc 0 (a known call: slot 0 may not hold it).
+    Func(u32),
 }
 
 #[inline(always)]
@@ -76,15 +94,17 @@ pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> 
     Ok(callee)
 }
 
-/// Run until the frame at `fp0` returns to its host caller. The procedure
-/// is at `stack[fp0]` with `nargs0` arguments after it; the frame header
-/// at `fp0-2`, `fp0-1` is already written. Returns the frame pointer where
-/// the values are (`t.nret` of them).
-pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
+/// Run until the frame at `fp0` returns to its caller (the host or native
+/// code). The procedure is at `stack[fp0]` with `nargs0` arguments after
+/// it; the frame header at `fp0-2`, `fp0-1` is already written. Returns the
+/// frame pointer where the values are (`t.nret` of them).
+pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Exit, Error> {
     let reg = runtime::registry();
     let fslots = code::slots();
     let st: *mut u64 = t.stack;
-    let limit = t.stack_words - STACK_MARGIN.min(t.stack_words / 4);
+    let limit = t.limit;
+    let jit_on = crate::jit::enabled();
+    let threshold = crate::jit::threshold();
     let mut fp: usize = fp0;
     let mut nargs: usize = nargs0;
     let mut nret: usize = 0;
@@ -135,8 +155,87 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
     let mut tail = true;
     // The initial procedure is dispatched like a tail call into fp0.
     let mut pending_dispatch = true;
+    // A known callee (CallK-like) for the next dispatch, or u32::MAX.
+    let mut pending_known: u32 = match start {
+        Start::Dispatch => u32::MAX,
+        Start::Func(f) => f,
+    };
     loop {
         let e: Error = 'run: loop {
+            // Return from the frame at `fp` with `nret` values at fp.
+            macro_rules! ret_from {
+                () => {{
+                    let delta = w!(fp - 2) as usize;
+                    let ra_ = w!(fp - 1);
+                    if delta == 0 || fp == fp0 {
+                        t.nret = nret;
+                        return Ok(Exit::Ret(fp));
+                    }
+                    fp -= delta;
+                    func = ra_func(ra_);
+                    if ra_ & RA_RAISE != 0 {
+                        err_pc = RA_PC_MASK;
+                        break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
+                    }
+                    fun = code::get_in(fslots, func);
+                    code = &fun.code;
+                    pc = (ra_ & RA_PC_MASK) as usize;
+                }};
+            }
+            // Act on a control transfer (abort or reinstatement) described
+            // by `t.unwind_*`.
+            macro_rules! unwind {
+                () => {{
+                    if t.unwind_base + 2 < fp0 {
+                        return Ok(Exit::Unwind);
+                    }
+                    fp = t.fp;
+                    nret = t.nret;
+                    if t.unwind_kind == UNWIND_RETURN {
+                        ret_from!();
+                    } else {
+                        func = t.func;
+                        fun = code::get_in(fslots, func);
+                        code = &fun.code;
+                        pc = t.pc as usize;
+                    }
+                    pending_dispatch = false;
+                    continue 'run;
+                }};
+            }
+            // Native code ran the frame at `$xfp` and stopped with `$st`.
+            macro_rules! native_done {
+                ($xfp:expr, $st:expr) => {{
+                    let xfp: usize = $xfp;
+                    match $st {
+                        crate::jit::RETURN => {
+                            fp = xfp;
+                            nret = t.nret;
+                            ret_from!();
+                            pending_dispatch = false;
+                            continue 'run;
+                        }
+                        crate::jit::TAILCALL => {
+                            nfp = xfp;
+                            fp = xfp;
+                            func = t.func;
+                            nargs = t.nargs;
+                            pending_known = t.tail_func;
+                            tail = true;
+                            pending_dispatch = true;
+                            continue 'run;
+                        }
+                        crate::jit::UNWIND => unwind!(),
+                        crate::jit::ERROR => {
+                            fp = t.fp;
+                            func = t.func;
+                            err_pc = t.pc as u64;
+                            break 'run t.err.take().unwrap();
+                        }
+                        _ => return Err(t.err.take().unwrap()),
+                    }
+                }};
+            }
             // --- call dispatch -------------------------------------------
             // Dispatch the procedure at stack[nfp] with `nargs` arguments.
             // `tail`: the callee frame replaces the frame at `fp`.
@@ -145,20 +244,26 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                 loop {
                     // A failed tail call has overwritten its frame's slots.
                     let dpc = if tail { RA_PC_MASK } else { pc as u64 - 1 };
+                    let known = std::mem::replace(&mut pending_known, u32::MAX);
                     let p = Value(w!(nfp));
-                    if !p.is_heap() {
+                    if known == u32::MAX && !p.is_heap() {
                         err_pc = dpc;
                         break 'run Error::not_a_procedure(p);
                     }
-                    let h = o::header(p);
+                    let h = if known == u32::MAX { o::header(p) } else { o::T_CLOSURE as u64 };
                     match h as u16 {
                         o::T_CLOSURE => {
-                            func = o::closure_code(p);
+                            func = if known == u32::MAX { o::closure_code(p) } else { known };
                             fun = code::get_in(fslots, func);
                             fp = nfp;
                             if fp + fun.frame_len as usize > limit {
                                 err_pc = RA_PC_MASK;
                                 break 'run Error::stack_overflow();
+                            }
+                            let n = fun.native.load(Relaxed);
+                            if !n.is_null() {
+                                let st = crate::jit::enter(n, t, fp, nargs, 0);
+                                native_done!(fp, st);
                             }
                             code = &fun.code;
                             pc = 0;
@@ -184,22 +289,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                                         nargs = n;
                                         continue;
                                     }
-                                    Ctl::Return => {
-                                        // Resume: return t.nret values at t.fp.
-                                        fp = t.fp;
-                                        nret = t.nret;
-                                        tail = true;
-                                        nfp = fp;
-                                    }
-                                    Ctl::Goto => {
-                                        fp = t.fp;
-                                        func = t.func;
-                                        fun = code::get_in(fslots, func);
-                                        code = &fun.code;
-                                        pc = t.pc as usize;
-                                        nret = t.nret;
-                                        break;
-                                    }
+                                    Ctl::Return | Ctl::Goto => unwind!(),
                                     Ctl::Err(e) => {
                                         err_pc = dpc;
                                         break 'run e;
@@ -222,23 +312,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                             }
                             if tail {
                                 // Values are at fp: return from this frame.
-                                let delta = w!(fp - 2) as usize;
-                                let ra_ = w!(fp - 1);
-                                if delta == 0 || ra_ & RA_NATIVE != 0 {
-                                    t.nret = nret;
-                                    return Ok(fp);
-                                }
-                                if ra_ & RA_RAISE != 0 {
-                                    fp -= delta;
-                                    func = ra_func(ra_);
-                                    err_pc = RA_PC_MASK;
-                                    break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
-                                }
-                                fp -= delta;
-                                func = ra_func(ra_);
-                                fun = code::get_in(fslots, func);
-                                code = &fun.code;
-                                pc = (ra_ & RA_PC_MASK) as usize;
+                                ret_from!();
                             }
                             break;
                         }
@@ -290,21 +364,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                 }
                 macro_rules! do_return {
                     () => {{
-                        let delta = w!(fp - 2) as usize;
-                        let ra_ = w!(fp - 1);
-                        if delta == 0 || ra_ & RA_NATIVE != 0 {
-                            t.nret = nret;
-                            return Ok(fp);
-                        }
-                        fp -= delta;
-                        func = ra_func(ra_);
-                        if ra_ & RA_RAISE != 0 {
-                            err_pc = RA_PC_MASK;
-                            break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
-                        }
-                        fun = code::get_in(fslots, func);
-                        code = &fun.code;
-                        pc = (ra_ & RA_PC_MASK) as usize;
+                        ret_from!();
                     }};
                 }
                 match *ins {
@@ -315,16 +375,27 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                     I::Loop(tg) => {
                         let loop_pc = pc - 1;
                         pc = tg as usize;
-                        bump(&fun.counter);
+                        if bump(&fun.counter) == threshold && jit_on {
+                            crate::jit::compile(func);
+                        }
                         if t.poll.load(Relaxed) != 0 {
                             t.fp = fp;
                             t.func = func;
                             t.pc = loop_pc as u32;
                             safepoint::poll_slow(t);
                         }
+                        // On-stack replacement at the loop head.
+                        let n = fun.native.load(Relaxed);
+                        if !n.is_null() {
+                            t.nret = nret;
+                            let st = crate::jit::enter(n, t, fp, nargs, tg);
+                            native_done!(fp, st);
+                        }
                     }
                     I::Enter => {
-                        bump(&fun.counter);
+                        if bump(&fun.counter) == threshold && jit_on {
+                            crate::jit::compile(func);
+                        }
                         #[cfg(feature = "check")]
                         if fp > t.max_sp {
                             t.max_sp = fp;
@@ -458,6 +529,11 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
+                        let nat = fun.native.load(Relaxed);
+                        if !nat.is_null() {
+                            let st = crate::jit::enter(nat, t, fp, nargs, 0);
+                            native_done!(fp, st);
+                        }
                         code = &fun.code;
                         pc = 0;
                     }
@@ -481,6 +557,11 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
                         if fp + fun.frame_len as usize > limit {
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
+                        }
+                        let nat = fun.native.load(Relaxed);
+                        if !nat.is_null() {
+                            let st = crate::jit::enter(nat, t, fp, nargs, 0);
+                            native_done!(fp, st);
                         }
                         code = &fun.code;
                         pc = 0;
@@ -694,6 +775,8 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize) -> Result<usize, Error> {
 /// Tier-up counter increment: a plain load and store (not a locked
 /// read-modify-write); lost updates between threads do not matter.
 #[inline(always)]
-fn bump(c: &std::sync::atomic::AtomicU32) {
-    c.store(c.load(Relaxed).wrapping_add(1), Relaxed);
+fn bump(c: &std::sync::atomic::AtomicU32) -> u32 {
+    let n = c.load(Relaxed).wrapping_add(1);
+    c.store(n, Relaxed);
+    n
 }
