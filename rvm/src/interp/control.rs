@@ -96,13 +96,14 @@ pub fn register(b: &mut Builder) {
             if !o::is_fluid(a[0]) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", a[0]));
             }
-            Ok(o::get(a[0], 0))
+            // The dynamic value, as the inline instruction reads it.
+            Ok(o::fluid_ref(a[0]))
         }),
         fluid_set: b.add("fluid-set!", 2, 2, 0, |_, a| {
             if !o::is_fluid(a[0]) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", a[0]));
             }
-            o::set(a[0], 0, a[1]);
+            o::fluid_set(a[0], a[1]);
             Ok(o::UNSPECIFIED)
         }),
         make_fluid: b.add("make-fluid", 0, 1, 0, |_, a| Ok(o::make_fluid(a.first().copied().unwrap_or(FALSE)))),

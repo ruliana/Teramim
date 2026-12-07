@@ -135,7 +135,11 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let exp = *EXP.get_or_init(|| fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325));
+    // The exporter and the pipeline module it shares with (rvm compile).
+    let exp = *EXP.get_or_init(|| {
+        let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
+        fnv(&std::fs::read(format!("{}/runtime/modules/rvm/lower.scm", HOME)).unwrap_or_default(), h)
+    });
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
     let mut h = exp;
     h = fnv(level.as_bytes(), h);
@@ -527,6 +531,14 @@ pub fn register(b: &mut Builder) {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
         compile_file(Path::new(&path), &env).map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)]))
+    });
+    // (%compile-cps-text text) => thunk: lowered CPS in the exporter's
+    // text form, from rvm's own compiler ((rvm compile)).
+    prim!(b, "%compile-cps-text", 1, 1, 0, |_c, a| {
+        if !o::is_string(a[0]) {
+            return Err(Error::wrong_type("%compile-cps-text", 1, "string", a[0]));
+        }
+        compile_text(&o::string_to_rust(a[0])).map_err(|e| Error::misc(Some("compile"), "~A", vec![o::string(&e)]))
     });
     // Variables of libguile/load.c and friends.
     use crate::runtime::define_value;

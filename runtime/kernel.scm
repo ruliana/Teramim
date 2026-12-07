@@ -184,6 +184,10 @@
 ;; so that pure procedures run as latent forks ((rvm parallel)).
 ;; (srfi srfi-43)'s variant passes the index and is left alone.
 (define (%after-load name)
+  ;; Guile's compiler and REPL on rvm (M6): compiling to a value goes
+  ;; through rvm's backend.
+  (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
+        ((string=? name "system/repl/common") (resolve-interface '(rvm repl))))
   (let ((mod (cond ((string=? name "rnrs/base") '(rnrs base))
                    ((string=? name "scheme/base") '(scheme base))
                    (else #f))))
@@ -729,6 +733,38 @@
   (scm-error 'misc-error "macroexpand" "No expander before psyntax is loaded" '() #f))
 (define (macroexpanded? x) #f)
 
+;;; eval (M6).  The memoizer (runtime/modules/rvm/memoize.scm, a port of
+;;; memoize.c) and Guile's ice-9/eval.scm load into the root module on
+;;; first use; loading eval.scm redefines `primitive-eval'.
+(define (%rvm-load-eval!)
+  (let ((m (current-module)))
+    (dynamic-wind
+      (lambda () (set-current-module (%root-module)))
+      (lambda ()
+        (primitive-load-path "rvm/memoize")
+        (primitive-load-path "ice-9/eval"))
+      (lambda () (set-current-module m)))))
+
+(define (primitive-eval exp)
+  (%rvm-load-eval!)
+  (primitive-eval exp))
+
+(define (eval exp env)
+  (if (and (%module-system-booted?) (not (module? env)))
+      (scm-error 'wrong-type-arg "eval"
+                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 2 "module" env) (list env)))
+  (let ((outer #f))
+    (dynamic-wind
+      (lambda ()
+        (set! outer (current-module))
+        (if (%module-system-booted?) (set-current-module env)))
+      (lambda () (primitive-eval exp))
+      (lambda ()
+        (let ((inner (current-module)))
+          (set-current-module outer)
+          (set! env inner))))))
+
 ;; Until boot-9 defines the real one.
 (define (print-exception port frame key args)
   (%write-error (%object->string (cons key args)))
@@ -1175,6 +1211,170 @@
     (- end start))
   (%define-in-current-module! 'read-string!/partial read-string!/partial)
   (%define-in-current-module! 'write-string/partial write-string/partial))
+
+;; (system vm loader) (loader.c): there are no ELF images; Guile's
+;; bytecode cannot run here.  `compile' to a value goes through rvm's own
+;; backend instead ((rvm compile)).
+(%register-extension!
+ "scm_init_loader"
+ (list (cons 'load-thunk-from-file
+             (lambda (file)
+               (scm-error 'misc-error "load-thunk-from-file"
+                          "Guile object files cannot be loaded by rvm: ~S" (list file) #f)))
+       (cons 'load-thunk-from-memory
+             (lambda (bv)
+               (scm-error 'misc-error "load-thunk-from-memory"
+                          "Guile bytecode cannot be loaded by rvm" '() #f)))
+       (cons 'find-mapped-elf-image (lambda (addr) #f))
+       (cons 'all-mapped-elf-images (lambda () '()))))
+
+;; (system vm program) (programs.c).  rvm procedures have no ELF debug
+;; info: `program-code' is 0, which no mapped image contains, so the
+;; debug lookups of (system vm debug) answer #f.
+(%register-extension!
+ "scm_init_programs"
+ (list (cons 'program? (lambda (x) (and (procedure? x) (not (struct? x)))))
+       (cons 'program-code (lambda (x) 0))
+       (cons 'primitive-code? (lambda (x) #f))
+       (cons 'primitive-call-ip (lambda (x) #f))
+       (cons 'primitive-code-name (lambda (x) #f))
+       (cons 'program-num-free-variables (lambda (x) 0))
+       (cons 'program-free-variable-ref
+             (lambda (x i)
+               (scm-error 'out-of-range "program-free-variable-ref"
+                          "Argument ~A out of range: ~S" (list 2 i) (list i))))
+       (cons 'program-free-variable-set!
+             (lambda (x i v)
+               (scm-error 'out-of-range "program-free-variable-set!"
+                          "Argument ~A out of range: ~S" (list 2 i) (list i))))))
+
+;; (language bytecode) (instructions.c, intrinsics.c, vm.c): the tables of
+;; Guile 3.0.9, dumped from stock Guile.  Guile`s assembler and
+;; disassembler load with them; rvm never runs Guile bytecode.
+(define %guile-instruction-list (quote ((halt 0 ! X32) (instrument-entry 1 ! X32 N32) (instrument-loop 2 ! X32 N32) (call 3 ! X8_F24 X8_C24) (call-label 4 ! X8_F24 X8_C24 L32) (tail-call 5 ! X32) (tail-call-label 6 ! X32 L32) (return-values 7 ! X32) (receive 8 <- X8_F12_F12 X8_C24) (receive-values 9 ! X8_F24 B1_X7_C24) (assert-nargs-ee 10 ! X8_C24) (assert-nargs-ge 11 ! X8_C24) (assert-nargs-le 12 ! X8_C24) (assert-nargs-ee/locals 13 ! X8_C12_C12) (arguments<=? 14 ! X8_C24) (positional-arguments<=? 15 ! X8_C24 X8_C24) (bind-kwargs 16 ! X8_C24 C8_C24 X8_C24 N32) (bind-rest 17 <- X8_F24) (alloc-frame 18 ! X8_C24) (reset-frame 19 ! X8_C24) (mov 20 <- X8_S12_S12) (long-mov 21 <- X8_S24 X8_S24) (long-fmov 22 <- X8_F24 X8_F24) (push 23 ! X8_S24) (pop 24 <- X8_S24) (drop 25 ! X8_C24) (shuffle-down 26 ! X8_F12_F12) (expand-apply-argument 27 ! X32) (subr-call 28 ! X8_C24) (foreign-call 29 ! X8_C12_C12) (continuation-call 30 ! X8_C24) (compose-continuation 31 ! X8_C24) (capture-continuation 32 <- X8_S24) (abort 33 ! X32) (prompt 34 ! X8_S24 B1_X7_F24 X8_L24) (builtin-ref 35 <- X8_S12_C12) (throw 36 ! X8_S12_S12) (throw/value 37 ! X8_S24 N32) (throw/value+data 38 ! X8_S24 N32) (handle-interrupts 39 ! X32) (return-from-interrupt 40 ! X32) (call-thread 41 ! X32 C32) (call-thread-scm 42 ! X8_S24 C32) (call-thread-scm-scm 43 ! X8_S12_S12 C32) (call-scm-sz-u32 44 ! X8_S8_S8_S8 C32) (call-scm<-thread 45 <- X8_S24 C32) (call-s64<-scm 46 <- X8_S12_S12 C32) (call-scm<-u64 47 <- X8_S12_S12 C32) (call-scm<-s64 48 <- X8_S12_S12 C32) (call-scm<-scm 49 <- X8_S12_S12 C32) (call-f64<-scm 50 <- X8_S12_S12 C32) (call-u64<-scm 51 <- X8_S12_S12 C32) (call-scm<-scm-scm 52 <- X8_S8_S8_S8 C32) (call-scm<-scm-uimm 53 <- X8_S8_S8_C8 C32) (call-scm<-thread-scm 54 <- X8_S12_S12 C32) (call-scm<-scm-u64 55 <- X8_S8_S8_S8 C32) (make-short-immediate 56 <- X8_S8_I16) (make-long-immediate 57 <- X8_S24 I32) (make-long-long-immediate 58 <- X8_S24 A32 B32) (make-non-immediate 59 <- X8_S24 N32) (load-label 60 <- X8_S24 L32) (load-f64 61 <- X8_S24 AF32 BF32) (load-u64 62 <- X8_S24 AU32 BU32) (load-s64 63 <- X8_S24 AS32 BS32) (current-thread 64 <- X8_S24) (allocate-words 65 <- X8_S12_S12) (allocate-words/immediate 66 <- X8_S12_C12) (scm-ref 67 <- X8_S8_S8_S8) (scm-set! 68 ! X8_S8_S8_S8) (scm-ref/tag 69 <- X8_S8_S8_C8) (scm-set!/tag 70 ! X8_S8_C8_S8) (scm-ref/immediate 71 <- X8_S8_S8_C8) (scm-set!/immediate 72 ! X8_S8_C8_S8) (word-ref 73 <- X8_S8_S8_S8) (word-set! 74 ! X8_S8_S8_S8) (word-ref/immediate 75 <- X8_S8_S8_C8) (word-set!/immediate 76 ! X8_S8_C8_S8) (pointer-ref/immediate 77 <- X8_S8_S8_C8) (pointer-set!/immediate 78 ! X8_S8_C8_S8) (tail-pointer-ref/immediate 79 <- X8_S8_S8_C8) (atomic-scm-ref/immediate 80 <- X8_S8_S8_C8) (atomic-scm-set!/immediate 81 ! X8_S8_C8_S8) (atomic-scm-swap!/immediate 82 <- X8_S24 X8_S24 C8_S24) (atomic-scm-compare-and-swap!/immediate 83 <- X8_S24 X8_S24 C8_S24 X8_S24) (static-ref 84 <- X8_S24 R32) (static-set! 85 ! X8_S24 LO32) (static-patch! 86 ! X32 LO32 L32) (tag-char 87 <- X8_S12_S12) (untag-char 88 <- X8_S12_S12) (tag-fixnum 89 <- X8_S12_S12) (untag-fixnum 90 <- X8_S12_S12) (uadd 91 <- X8_S8_S8_S8) (usub 92 <- X8_S8_S8_S8) (umul 93 <- X8_S8_S8_S8) (uadd/immediate 94 <- X8_S8_S8_C8) (usub/immediate 95 <- X8_S8_S8_C8) (umul/immediate 96 <- X8_S8_S8_C8) (ulogand 97 <- X8_S8_S8_S8) (ulogior 98 <- X8_S8_S8_S8) (ulogsub 99 <- X8_S8_S8_S8) (ulogxor 100 <- X8_S8_S8_S8) (ursh 101 <- X8_S8_S8_S8) (srsh 102 <- X8_S8_S8_S8) (ulsh 103 <- X8_S8_S8_S8) (ursh/immediate 104 <- X8_S8_S8_C8) (srsh/immediate 105 <- X8_S8_S8_C8) (ulsh/immediate 106 <- X8_S8_S8_C8) (fadd 107 <- X8_S8_S8_S8) (fsub 108 <- X8_S8_S8_S8) (fmul 109 <- X8_S8_S8_S8) (fdiv 110 <- X8_S8_S8_S8) (u64=? 111 ! X8_S12_S12) (u64<? 112 ! X8_S12_S12) (s64<? 113 ! X8_S12_S12) (s64-imm=? 114 ! X8_S12_Z12) (u64-imm<? 115 ! X8_S12_C12) (imm-u64<? 116 ! X8_S12_C12) (s64-imm<? 117 ! X8_S12_Z12) (imm-s64<? 118 ! X8_S12_Z12) (f64=? 119 ! X8_S12_S12) (f64<? 120 ! X8_S12_S12) (=? 121 ! X8_S12_S12) (heap-numbers-equal? 122 ! X8_S12_S12) (<? 123 ! X8_S12_S12) (immediate-tag=? 124 ! X8_S24 C16_C16) (heap-tag=? 125 ! X8_S24 C16_C16) (eq? 126 ! X8_S12_S12) (j 127 ! X8_L24) (jl 128 ! X8_L24) (je 129 ! X8_L24) (jnl 130 ! X8_L24) (jne 131 ! X8_L24) (jge 132 ! X8_L24) (jnge 133 ! X8_L24) (u8-ref 134 <- X8_S8_S8_S8) (u16-ref 135 <- X8_S8_S8_S8) (u32-ref 136 <- X8_S8_S8_S8) (u64-ref 137 <- X8_S8_S8_S8) (u8-set! 138 ! X8_S8_S8_S8) (u16-set! 139 ! X8_S8_S8_S8) (u32-set! 140 ! X8_S8_S8_S8) (u64-set! 141 ! X8_S8_S8_S8) (s8-ref 142 <- X8_S8_S8_S8) (s16-ref 143 <- X8_S8_S8_S8) (s32-ref 144 <- X8_S8_S8_S8) (s64-ref 145 <- X8_S8_S8_S8) (s8-set! 146 ! X8_S8_S8_S8) (s16-set! 147 ! X8_S8_S8_S8) (s32-set! 148 ! X8_S8_S8_S8) (s64-set! 149 ! X8_S8_S8_S8) (f32-ref 150 <- X8_S8_S8_S8) (f64-ref 151 <- X8_S8_S8_S8) (f32-set! 152 ! X8_S8_S8_S8) (f64-set! 153 ! X8_S8_S8_S8) (bind-optionals 154 <- X8_F24) (call-f64<-f64 155 <- X8_S12_S12 C32) (call-f64<-f64-f64 156 <- X8_S8_S8_S8 C32) (allocate-pointerless-words 157 <- X8_S12_S12) (allocate-pointerless-words/immediate 158 <- X8_S12_C12) (s64->f64 159 <- X8_S12_S12) (call-scm-scm 160 ! X8_S12_S12 C32) (call-scm-scm-scm 161 ! X8_S8_S8_S8 C32) (call-scm-uimm-scm 162 ! X8_S8_C8_S8 C32) (jtable 163 ! X8_S24 V32_X8_L24) (make-immediate 164 <- X8_S8_ZI16) (eq-immediate? 165 ! X8_S8_ZI16) (call-scm<-scmn-scmn 166 <- X8_S24 N32 N32 C32))))
+(define %guile-intrinsic-list (quote ((lookup-bound-private . 113) (lookup-bound-public . 112) (lookup-bound . 111) (lookup . 110) ($struct-set!/immediate . 109) ($struct-ref/immediate . 108) ($struct-set! . 107) ($struct-ref . 106) ($struct-vtable . 105) ($allocate-struct . 104) ($vector-set!/immediate . 103) ($vector-ref/immediate . 102) ($vector-set! . 101) ($vector-ref . 100) ($vector-length . 99) ($variable-set! . 98) ($variable-ref . 97) ($set-cdr! . 96) ($set-car! . 95) ($cdr . 94) ($car . 93) (s64->f64 . 92) (inexact . 91) (allocate-pointerless-words/freelist . 90) (allocate-pointerless-words . 89) (fatan2 . 88) (fatan . 87) (facos . 86) (fasin . 85) (ftan . 84) (fcos . 83) (fsin . 82) (fceiling . 81) (ffloor . 80) (atan2 . 79) (atan . 78) (acos . 77) (asin . 76) (tan . 75) (cos . 74) (sin . 73) (ceiling . 72) (floor . 71) (fsqrt . 70) (fabs . 69) (sqrt . 68) (abs . 67) (allocate-words/freelist . 66) (%handle-interrupt-code . 65) (unpack-values-object . 64) (push-prompt . 63) (current-module . 62) (allocate-words . 61) (get-callee-vcode . 60) (wrong-number-of-values . 59) (not-enough-values . 58) (no-values . 57) (wrong-num-args . 56) (throw/value+data . 55) (throw/value . 54) (throw . 53) (abort-to-prompt . 52) (expand-apply-argument . 51) (compose-continuation . 50) (capture-continuation . 49) (reinstate-continuation! . 48) (foreign-call . 47) (push-interrupt-frame . 46) (bind-kwargs . 45) (compute-kwargs-npositional . 44) (cons-rest . 43) (expand-stack . 42) (define! . 41) (module-variable . 40) (resolve-module . 39) (=? . 38) (<? . 37) (heap-numbers-equal? . 36) (rsh/immediate . 35) (lsh/immediate . 34) (rsh . 33) (lsh . 32) (pop-dynamic-state . 31) (push-dynamic-state . 30) (fluid-set! . 29) (fluid-ref . 28) (pop-fluid . 27) (push-fluid . 26) (unwind . 25) (wind . 24) (logsub . 23) (s64->scm . 22) (u64->scm . 21) (scm->s64 . 20) (scm->u64/truncate . 19) (scm->u64 . 18) (scm->f64 . 17) (class-of . 16) (symbol->keyword . 15) (string->symbol . 14) (string->number . 13) (string-set! . 12) (logxor . 11) (logior . 10) (logand . 9) (mod . 8) (rem . 7) (quo . 6) (div . 5) (mul . 4) (sub/immediate . 3) (sub . 2) (add/immediate . 1) (add . 0))))
+(define %guile-builtins (quote #(apply values abort-to-prompt call-with-values call-with-current-continuation)))
+(%register-extension!
+ "scm_init_instructions"
+ (list (cons 'instruction-list (lambda () %guile-instruction-list))))
+(%register-extension!
+ "scm_init_intrinsics"
+ (list (cons 'intrinsic-list (lambda () %guile-intrinsic-list))))
+(%register-extension!
+ "scm_init_vm_builtins"
+ (list (cons 'builtin-name->index
+             (lambda (name)
+               (let lp ((i 0))
+                 (cond ((= i (vector-length %guile-builtins)) #f)
+                       ((eq? (vector-ref %guile-builtins i) name) i)
+                       (else (lp (+ i 1)))))))
+       (cons 'builtin-index->name
+             (lambda (i)
+               (and (exact-integer? i) (<= 0 i) (< i (vector-length %guile-builtins))
+                    (vector-ref %guile-builtins i))))))
+
+;; (system vm vm) (vm.c): no hooks, one engine, no trace levels.
+(define %vm-trace-level 0)
+(define %vm-engine 'regular)
+(%register-extension!
+ "scm_init_vm"
+ (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
+       (cons 'call-with-stack-overflow-handler
+             (lambda (limit thunk handler) (thunk)))
+       (cons 'vm-trace-level (lambda () %vm-trace-level))
+       (cons 'set-vm-trace-level! (lambda (l) (set! %vm-trace-level l)))
+       (cons 'vm-engine (lambda () %vm-engine))
+       (cons 'set-vm-engine! (lambda (e) (set! %vm-engine e)))
+       (cons 'set-default-vm-engine! (lambda (e) (set! %vm-engine e)))
+       (cons 'vm-add-apply-hook! (lambda (f) #t))
+       (cons 'vm-add-return-hook! (lambda (f) #t))
+       (cons 'vm-add-next-hook! (lambda (f) #t))
+       (cons 'vm-add-abort-hook! (lambda (f) #t))
+       (cons 'vm-remove-apply-hook! (lambda (f) #t))
+       (cons 'vm-remove-return-hook! (lambda (f) #t))
+       (cons 'vm-remove-next-hook! (lambda (f) #t))
+       (cons 'vm-remove-abort-hook! (lambda (f) #t))))
+
+;; sigaction (scmsigs.c).  SIG_DFL and SIG_IGN set the process's
+;; disposition; a Scheme handler is recorded and returned by later calls
+;; but never run (rvm does not deliver signals to Scheme code), and the
+;; signal keeps its default action.
+(define %signal-handlers (make-vector 65 #f))
+(define (sigaction signum . rest)
+  (if (not (and (exact-integer? signum) (< 0 signum 65)))
+      (scm-error 'out-of-range "sigaction" "Argument ~A out of range: ~S"
+                 (list 1 signum) (list signum)))
+  (let ((old (or (vector-ref %signal-handlers signum) (cons SIG_DFL 0))))
+    (if (pair? rest)
+        (let ((handler (car rest))
+              (flags (if (pair? (cdr rest)) (cadr rest) 0)))
+          (cond
+           ((not handler)
+            (%signal-disposition signum 0)
+            (vector-set! %signal-handlers signum #f))
+           ((procedure? handler)
+            (%signal-disposition signum 0)
+            (vector-set! %signal-handlers signum (cons handler flags)))
+           (else
+            (%signal-disposition signum handler)
+            (vector-set! %signal-handlers signum (cons handler flags))))))
+    old))
+(define (restore-signals)
+  (let lp ((i 1))
+    (if (< i 65)
+        (begin
+          (if (vector-ref %signal-handlers i)
+              (begin (%signal-disposition i 0)
+                     (vector-set! %signal-handlers i #f)))
+          (lp (+ i 1))))))
+
+;; Stacks and frames (stacks.c, frames.c).  rvm does not reify VM frames
+;; (no debugger): a stack is one opaque frame that knows nothing, enough
+;; for the code of Guile's REPL and backtraces that expects a stack.
+(define %frame-vtable (make-vtable "pw"))
+(define %stack-vtable (make-vtable "pwpw"))
+(define (%make-frame) (make-struct/no-tail %frame-vtable #f))
+(define (frame? x) (and (struct? x) (eq? (struct-vtable x) %frame-vtable)))
+(define (stack? x) (and (struct? x) (eq? (struct-vtable x) %stack-vtable)))
+(define (make-stack obj . args)
+  (make-struct/no-tail %stack-vtable (vector (%make-frame)) #t))
+(define (%check-stack who s)
+  (if (not (stack? s))
+      (scm-error 'wrong-type-arg who
+                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "stack" s) (list s))))
+(define (%check-frame who f)
+  (if (not (frame? f))
+      (scm-error 'wrong-type-arg who
+                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "frame" f) (list f))))
+(define (stack-id s) (%check-stack "stack-id" s) (struct-ref s 1))
+(define (stack-length s) (%check-stack "stack-length" s) (vector-length (struct-ref s 0)))
+(define (stack-ref s i)
+  (%check-stack "stack-ref" s)
+  (if (not (and (exact-integer? i) (<= 0 i) (< i (stack-length s))))
+      (scm-error 'out-of-range "stack-ref" "Argument ~A out of range: ~S"
+                 (list 2 i) (list i)))
+  (vector-ref (struct-ref s 0) i))
+(define (frame-arguments f) (%check-frame "frame-arguments" f) '())
+(define (frame-address f) (%check-frame "frame-address" f) 0)
+(define (frame-stack-pointer f) (%check-frame "frame-stack-pointer" f) 0)
+(define (frame-instruction-pointer f) (%check-frame "frame-instruction-pointer" f) 0)
+(define (frame-return-address f) (%check-frame "frame-return-address" f) 0)
+(define (frame-dynamic-link f) (%check-frame "frame-dynamic-link" f) #f)
+(define (frame-previous f) (%check-frame "frame-previous" f) #f)
+(%register-extension!
+ "scm_init_frames_builtins"
+ (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 0))
+       (cons 'frame-local-ref
+             (lambda (f i r)
+               (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
+                          (list 2 i) (list i))))
+       (cons 'frame-local-set!
+             (lambda (f i v r)
+               (scm-error 'out-of-range "frame-local-set!" "Argument ~A out of range: ~S"
+                          (list 2 i) (list i))))
+       (cons 'frame-return-values (lambda (f) '()))))
 
 ;; GOOPS builtins (goops.c).  The primitives are in rvm/src/runtime/goops.rs;
 ;; class-of falls back to Scheme for classes made on demand.

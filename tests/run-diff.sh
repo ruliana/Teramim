@@ -24,7 +24,8 @@ for f in "$@"; do
       [ $e1 -ne 124 ] && break
     done
   fi
-  timeout 60 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
+  # Cold runs may export Guile's compiler (compile.scm): allow time.
+  timeout 600 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
   timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ] \
      && cmp -s "$tmp/expected" "$tmp/warm" && [ $e1 -eq $e3 ]; then

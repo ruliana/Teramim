@@ -33,7 +33,9 @@ pub fn register(b: &mut Builder) {
             _ => " g".into(),
         };
         let n = GENSYM.fetch_add(1, Relaxed);
-        Ok(o::make_uninterned_symbol(&format!("{}{}", prefix, n)))
+        // Interned, as in Guile (symbol-interned? is #t): code that is
+        // written out and read back (compiled macros) must find it again.
+        Ok(o::intern(&format!("{}{}", prefix, n)))
     });
     prim!(b, "keyword->symbol", 1, 1, PURE, |_c, a| {
         if !o::is_keyword(a[0]) {

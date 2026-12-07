@@ -585,6 +585,16 @@ pub fn register(b: &mut Builder) {
         crate::interp::thread::blocking(true, || unsafe { libc::pause() });
         Ok(UNSPECIFIED)
     });
+    // (%signal-disposition signum how): how 0 = SIG_DFL, 1 = SIG_IGN.
+    // Scheme handlers are not delivered (kernel.scm, `sigaction').
+    prim!(b, "%signal-disposition", 2, 2, 0, |c, a| {
+        let sig = int_arg(a[0], "sigaction", 1)? as i32;
+        let how = if int_arg(a[1], "sigaction", 2)? == 1 { libc::SIG_IGN } else { libc::SIG_DFL };
+        if unsafe { libc::signal(sig, how) } == libc::SIG_ERR {
+            return Err(Error::misc(Some("sigaction"), "~A", vec![o::string("invalid signal")]));
+        }
+        Ok(UNSPECIFIED)
+    });
     prim!(b, "alarm", 1, 1, 0, |c, a| Ok(fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));
 
     // Files and directories.

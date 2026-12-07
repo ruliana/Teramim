@@ -263,6 +263,9 @@ pub fn register(b: &mut Builder) {
         }
         s
     });
+    // A pair whose cdr is an encoded literal: `write' would print
+    // (a %%rvm:syntax%% ...), indistinguishable from a longer list.
+    o::register_literal_ctor("cons", |a| o::literal_pair(a[0], a[1]));
     let _ = TABLES.set(Tables {
         symprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
         // Weak keys, as in Guile (scm_source_whash, procedure overrides):
@@ -620,8 +623,6 @@ pub fn register(b: &mut Builder) {
         let v = a[0];
         Ok(Value::bool(!(o::is_pair(v) || o::is_symbol(v) || v == NIL)))
     });
-    prim!(b, "eval", 1, 2, 0, |c, a| Err(Error::unsupported("eval (milestone M6)")));
-    prim!(b, "primitive-eval", 1, 1, 0, |c, a| Err(Error::unsupported("eval (milestone M6)")));
     prim!(b, "%unsupported-primcall", 1, 1, 0, |c, a| Err(Error::unsupported(&format!(
         "primcall {}",
         o::string_to_rust(a[0])

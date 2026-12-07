@@ -101,8 +101,10 @@ fn main() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), r.to_vec()),
         [f, r @ ..] if !f.starts_with("--") => ("run", f.clone(), r.to_vec()),
+        // No program: Guile's REPL, compiled by Guile's compiler on rvm.
+        [] => ("run", format!("{}/runtime/repl.scm", HOME), vec![]),
         _ => {
-            eprintln!("usage: rvm [--cps|--dump] FILE [ARG...]");
+            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]]");
             exit(2);
         }
     };
