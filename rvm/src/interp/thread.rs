@@ -109,6 +109,9 @@ pub struct Thread {
     /// The value a fiber passed to `%fiber-suspend`, on its way to the
     /// resumer.
     pub fiber_val: u64,
+    /// A value the fiber scheduler keeps per OS thread (its local run
+    /// queue); 0 if none.
+    pub sched_slot: u64,
     /// What `%fiber-resume` set aside, innermost last: the resumer's
     /// stack and dynamic state.
     pub fiber_saves: Vec<FiberSave>,
@@ -294,6 +297,7 @@ impl Thread {
             sticky_poll: false,
             fiber: 0,
             fiber_val: 0,
+            sched_slot: 0,
             fiber_saves: Vec::new(),
         });
         t.steal_rng ^= &*t as *const Thread as u64;
