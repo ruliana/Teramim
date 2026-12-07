@@ -31,6 +31,14 @@ pub const F_RO: u64 = 1 << 16;
 pub const F_APPLICABLE: u64 = 1 << 17;
 /// Reserved for the GC (generational log bit).
 pub const F_GC_LOG: u64 = 1 << 18;
+/// Deeply immutable: this object and everything reachable from it never
+/// changes (docs/architecture.md, 10.4). Reserved; set from M3.2 (G1).
+#[allow(dead_code)]
+pub const F_DEEP: u64 = 1 << 19;
+/// Bits 20-23 are reserved for the parallel collector (pinned, forwarded,
+/// two spare; section 10.3). New flags go in bits 24-31.
+#[allow(dead_code)]
+pub const F_GC_RESERVED: u64 = 0xf << 20;
 
 #[inline(always)]
 pub fn make_header(ty: u16, flags: u64, len: u32) -> u64 {
