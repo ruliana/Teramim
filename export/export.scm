@@ -52,10 +52,15 @@
                                                     (reflective-file? file))
                                                '(#:seal-private-bindings? #f)
                                                '()))))))
-    (emit-program (lower cps (opts-for-level level)))))
+    (emit-program (lower cps (opts-for-level level)) %cps-out)))
 
 ;; The output is UTF-8 whatever the locale (symbols cannot be escaped).
-(set-port-encoding! (current-output-port) "UTF-8")
+;; Whatever the compiled code prints while it is expanded (the LALR
+;; generator reports conflicts on the current output port) goes to
+;; stderr, not into the CPS.
+(define %cps-out (current-output-port))
+(set-port-encoding! %cps-out "UTF-8")
+(set-current-output-port (current-error-port))
 
 ;; Modules of ours that replace one of Guile's: Guile would still pick
 ;; its own compiled file, so load ours from source now.

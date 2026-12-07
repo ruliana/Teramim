@@ -215,7 +215,8 @@
   ;; Guile's compiler and REPL on rvm (M6): compiling to a value goes
   ;; through rvm's backend.
   (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
-        ((string=? name "system/repl/common") (resolve-interface '(rvm repl))))
+        ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
+        ((string=? name "ice-9/eval-string") (resolve-interface '(rvm eval-string))))
   (let ((mod (cond ((string=? name "rnrs/base") '(rnrs base))
                    ((string=? name "scheme/base") '(scheme base))
                    (else #f))))
@@ -801,7 +802,8 @@
 
 ;;; Fluids and other non-constant variables libguile defines.
 (define %default-port-conversion-strategy (make-fluid 'substitute))
-(define %default-port-encoding (make-fluid "UTF-8"))
+(define %default-port-encoding (make-fluid (%rvm-locale-encoding)))
+(%set-default-port-encoding-fluid! %default-port-encoding)
 (define %file-port-name-canonicalization (make-fluid #f))
 ;; fports.c: file port names follow this fluid (ports.rs, open-file).
 (%set-port-name-canonicalization-fluid! %file-port-name-canonicalization)
@@ -1703,8 +1705,8 @@
             (if (< start (%rvm-bv-length bv))
                 (let ((n (write! bv start (- (%rvm-bv-length bv) start))))
                   (lp (+ start (max n 1)))))))
-        (if (positive? (%rvm-bv-length bv))
-            ((vector-ref procs 1) (%rvm-utf8->string bv))))
+        (if (positive? (string-length bv))
+            ((vector-ref procs 1) bv)))
     result))
 (define (%rvm-port-close-slow prim port)
   (let ((procs (%rvm-port-procs port)))
@@ -1738,7 +1740,9 @@
                  (list 1 port) (list port))))))
 
 (define (make-soft-port pv modes)
-  (%rvm-make-soft-port pv modes))
+  (let ((p (%rvm-make-soft-port pv modes)))
+    (set-port-encoding! p (or (fluid-ref %default-port-encoding) "ISO-8859-1"))
+    p))
 
 (%register-extension!
  "scm_init_r6rs_ports"

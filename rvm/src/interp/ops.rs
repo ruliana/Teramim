@@ -37,9 +37,9 @@ pub fn num_eq(x: Value, y: Value) -> R<bool> {
 #[inline(always)]
 pub fn br1(op: B1, v: Value) -> R<bool> {
     Ok(match op {
-        B1::Null => v == NIL,
+        B1::Null => v == NIL || v == o::ELISP_NIL,
         B1::Pair => o::is_pair(v),
-        B1::False => v == FALSE,
+        B1::False => !v.is_true(),
         B1::Nil => v == FALSE || v == NIL || v == o::ELISP_NIL,
         B1::HeapObject => v.is_heap(),
         B1::Fixnum => v.is_fix(),

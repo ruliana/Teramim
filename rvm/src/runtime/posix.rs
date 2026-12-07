@@ -797,7 +797,15 @@ pub fn register(b: &mut Builder) {
         if r.is_null() {
             return Err(Error::throw("system-error", Some("setlocale"), "~A", vec![o::string("Invalid argument")], Some(vec![fix(libc::EINVAL as i64)])));
         }
-        Ok(from_c(r))
+        let out = from_c(r);
+        if matches!(a.get(1), Some(v) if *v != o::UNDEFINED) && (cat == libc::LC_ALL || cat == libc::LC_CTYPE) {
+            // posix.c: the default port encoding follows the locale.
+            let cs = unsafe { libc::nl_langinfo(libc::CODESET) };
+            if !cs.is_null() {
+                super::ports::set_default_encoding(from_c(cs));
+            }
+        }
+        Ok(out)
     });
     prim!(b, "gettext", 1, 3, PURE, |c, a| Ok(a[0]));
     prim!(b, "ngettext", 3, 5, PURE, |c, a| {

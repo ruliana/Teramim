@@ -1451,6 +1451,12 @@ impl<'a> FnC<'a> {
                     b: arg(1)?,
                     c: arg(2)?,
                 });
+                // Guile's struct-set! (a call to the C primitive) returns
+                // the value; r6rs enums rely on it.
+                if d != self.scratch {
+                    self.emit(I::Mov(d, arg(2)?));
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             "fluid-ref" => op1!(FluidRef),

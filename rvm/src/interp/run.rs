@@ -575,7 +575,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         }
                     }
                     I::BrFalse { neg, a, t: tg } => {
-                        if (get!(a) == FALSE) != neg {
+                        if ((get!(a).0 | o::FALSE_MASK) == (FALSE.0 | o::FALSE_MASK)) != neg {
                             pc = tg as usize;
                         }
                     }
