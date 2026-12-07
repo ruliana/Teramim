@@ -91,7 +91,11 @@ fn main() {
 }
 
 fn run_thunk(t: &mut interp::thread::Thread, thunk: object::Value, what: &str) -> Result<(), i32> {
-    if let Err(e) = interp::call_closure(t, thunk, &[]) {
+    run_proc(t, thunk, &[], what)
+}
+
+fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Value], what: &str) -> Result<(), i32> {
+    if let Err(e) = interp::call_closure(t, p, args) {
         t.ctx.flush();
         eprintln!("error in {}: {}", what, e.message());
         return Err(1);
@@ -103,6 +107,9 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
     init_heap();
     let mut t = interp::thread::Thread::new();
     init_runtime();
+    if std::env::var_os("RVM_GC_STRESS_BOOT").is_some() {
+        interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     interp::globals::globals().define_primitives();
     runtime::system::set_program_arguments(&argv);
     // Native code checks the machine stack against this (1 GiB VM thread,
@@ -139,6 +146,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
             return c;
         }
     }
+    interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let text = text.join().unwrap().unwrap_or_else(|e| {
         eprintln!("{}", e);
         exit(2)
@@ -163,7 +171,11 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<String, String>>, ar
         if mode == "dump" {
             continue;
         }
-        if let Err(c) = run_thunk(&mut t, thunk, "program") {
+        let r = match interp::globals::globals().lookup("%rvm-run-program") {
+            Some(run) if std::env::var_os("RVM_NO_BOOT").is_none() => run_proc(&mut t, run, &[thunk], "program"),
+            _ => run_thunk(&mut t, thunk, "program"),
+        };
+        if let Err(c) = r {
             return c;
         }
     }

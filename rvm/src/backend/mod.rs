@@ -992,6 +992,15 @@ impl<'a> FnC<'a> {
                     // Guile primitives the prelude implements in Scheme
                     // (abort-to-prompt, call/cc, ...): read the top-level
                     // variable when the code runs.
+                    // Use the prelude's own name: boot-9 rebinds the
+                    // plain names in the root module to wrappers that
+                    // call back into the primitive.
+                    let name = match name.as_str() {
+                        "abort-to-prompt" => "%rvm-abort-to-prompt",
+                        "call-with-current-continuation" | "call/cc" => "%rvm-call/cc",
+                        "call-with-values" => "%rvm-call-with-values",
+                        n => n,
+                    };
                     let var = self.env.toplevel_var(object::intern(name));
                     self.konst(d, var);
                     self.emit(I::Op1 {

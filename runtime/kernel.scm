@@ -223,7 +223,7 @@
           (if u (u))
           (lp)))))
 
-(define (abort-to-prompt* tag args)
+(define (%rvm-abort* tag args)
   (let ((idx (%prompt-index tag)))
     (if (not idx)
         (scm-error 'misc-error "abort-to-prompt" "Abort to unknown prompt"
@@ -236,7 +236,10 @@
             (apply %abort idx k args))))))
 
 (define (%rvm-abort-to-prompt tag . args)
-  (abort-to-prompt* tag args))
+  (%rvm-abort* tag args))
+;; Guile treats a call to abort-to-prompt* as the abort-to-prompt
+;; primcall, which lowers to %rvm-abort-to-prompt: keep the name an alias.
+(define abort-to-prompt* %rvm-abort*)
 (define abort-to-prompt %rvm-abort-to-prompt)
 
 (define (%rvm-call/cc f)
@@ -949,3 +952,24 @@
          (cons 'lset-difference! lset-difference!)
          (cons 'partition partition) (cons 'partition! partition)
          (cons 'remove remove) (cons 'remove! remove))))
+
+;;; ------------------------------------------------------------------
+;;; Running the program (libguile's continuation barrier in scm_shell):
+;;; an uncaught throw is printed before the stack unwinds, the unwind
+;;; runs dynamic-wind exit thunks, then the process exits.  `quit'
+;;; exits with its status after unwinding.
+
+(define (%rvm-quit-status args)
+  (cond ((null? args) 0)
+        ((eq? (car args) #t) 0)
+        ((eq? (car args) #f) 1)
+        ((and (exact? (car args)) (integer? (car args))) (car args))
+        (else 1)))
+
+(define (%rvm-run-program thunk)
+  (catch #t thunk
+    (lambda (key . args)
+      (primitive-exit (if (eq? key 'quit) (%rvm-quit-status args) 1)))
+    (lambda (key . args)
+      (if (not (eq? key 'quit))
+          (print-exception (current-error-port) #f key args)))))

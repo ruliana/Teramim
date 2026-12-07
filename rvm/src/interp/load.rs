@@ -154,12 +154,26 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
 /// Compile exported CPS text; returns the entry thunk of its last
 /// program (there is one per file).
 pub fn compile_text(text: &str) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();
     let forms = crate::ir::sexp::read_all(text)?;
+    let t1 = std::time::Instant::now();
     let opts = crate::passes::Options::from_env();
     let mut thunk = FALSE;
+    let mut tp = std::time::Duration::ZERO;
     for form in &forms {
+        let a = std::time::Instant::now();
         let prog = crate::ir::cps::parse_program(form).map_err(|e| format!("bad CPS: {}", e))?;
+        tp += a.elapsed();
         thunk = super::load_program(prog, opts).map_err(|e| format!("compile error: {}", e))?;
+    }
+    if std::env::var_os("RVM_TIME").is_some() {
+        eprintln!(
+            "[time] read {:?} cps {:?} compile {:?} ({} bytes)",
+            t1 - t0,
+            tp,
+            t1.elapsed() - tp,
+            text.len()
+        );
     }
     Ok(thunk)
 }

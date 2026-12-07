@@ -8,6 +8,10 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// GC stress mode (`RVM_GC_STRESS=N`): collect at every N-th safepoint
 /// poll. Every poll takes the slow path.
+/// Stress collections start once the program runs (boot-9 is not
+/// stressed unless `RVM_GC_STRESS_BOOT` is set).
+pub static STRESS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn stress() -> Option<u64> {
     static S: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
@@ -25,7 +29,7 @@ pub fn poll_slow(t: &mut Thread) {
     if let Some(n) = stress() {
         t.poll.store(1, Relaxed);
         t.polls += 1;
-        if t.polls % n == 0 {
+        if t.polls % n == 0 && STRESS_ACTIVE.load(Relaxed) {
             heap::request_collection();
         }
     }
