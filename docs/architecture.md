@@ -75,8 +75,11 @@ What `export/export.scm` does (implemented in M1):
   `&all-effects` and Guile's CSE, DCE and LICM left them alone (added
   2026-12-07; a loop with repeated `vector-ref`/`car` went from 0.34 s to
   0.20 s).
-- Compiles the unit as non-declarative, so `-O3` keeps the prelude
-  definitions the runtime looks up by name.
+- Compiles kernel and boot units as non-declarative, so `-O3` keeps the
+  prelude definitions the runtime looks up by name. User programs compile
+  as declarative modules, as `compile-file` does (since M4): top-level
+  definitions may be inlined, called directly, or dropped when nothing
+  references them.
 - Guile's closure conversion still emits raw memory ops, but each carries a
   kind annotation such as `(closure . 2)`. The Rust compiler maps those to
   closure, environment and variable operations and drops header-word writes.
@@ -239,8 +242,7 @@ What follows from it, in order of payoff:
    pass on first-order CPS. Per function, at level 2, it removes nothing in
    the table: pairs and closures are returned, stored or passed to calls.
    At level 3 `points` becomes one function and its 3.0M vectors become
-   removable. Whether to build it is open
-   decision 1.
+   removable. Decided 2026-12-07: not built in M4 (measurement below).
    - Not stack allocation: that would break constraint 1 in section 3.
    - Continuation rule: a mutable object may be scalar-replaced only if no
      call that could capture a continuation happens during its lifetime. A
@@ -248,6 +250,31 @@ What follows from it, in order of payoff:
      that must be shared. Immutable objects have no such limit.
 4. **A generational nursery** (R4) makes whatever is left cheap: lists and
    closures that escape their function but die young.
+
+**M4 measurement** (2026-12-07, level 3, the 55 r7rs-benchmarks programs
+that finish; `alloc-stats` build, `RVM_GC_STATS=1`):
+- Allocation is dominated by 2-word objects (pairs) in every list program
+  (deriv, divrec, nqueens, mperm, browse, destruc, primes: 160M to 620M
+  each), built to be returned or stored. cpstak allocates 600M closures
+  passed as continuations; ctak and fibc allocate captured continuations.
+  None of these is removable by per-function escape analysis.
+- Collection, not allocation, is the cost: before the M4 sizing fix,
+  mperm spent 7.2 s of 13.8 s paused, earley 3.4 s of 7.3 s, read1 2.2 s
+  of 8.9 s (a leak: a strong source-property table). Tracing a large live
+  set of linked lists runs at 400 to 800 MB/s.
+- GenImmix and StickyImmix were slower than non-moving Immix on both
+  mperm (27.7 and 17.3 s vs 12.5 s) and earley (10.4 and 7.0 s vs 6.5 s):
+  the long-lived data survives, and the write barrier costs.
+
+Heap sizing (M4): after a full collection the limit is the pages in use
+plus traced live bytes (MMTk `count_live_bytes_in_gc`) times
+(`RVM_HEAP_FACTOR` - 1, default 2), at least 32 MiB of headroom. When
+the last pause took more than 20% of the mutator time since the previous
+one, the headroom grows in proportion up to `RVM_HEAP_BOOST` (default
+2x), a cheap form of MemBalancer's rule. Pages in use include fragmented
+Immix blocks, which non-moving Immix cannot compact: graphs keeps about
+600 MB resident where Guile needs 58 MB, and mperm and earley run in about
+2.3 GB (Guile: 0.7 and 1.1 GB).
 
 ## 5. Multithreading groundwork
 
@@ -823,7 +850,7 @@ store is always visible to the write barrier.
 | X is mutable, candidate 2 | **Read barrier, as MPL does.** A load from a mutable object checks whether the result lies outside the loader's ancestor chain and pins it then | A check on every pointer load from a mutable object, in single-threaded code too |
 
 Publish by copy is decided. Between the two candidates for mutable
-objects the choice is by measurement (spike M5.1, open decision 2).
+objects the choice is by measurement (spike M5.1, open decision 1).
 Candidate 1 is the default because the standing rule is that
 single-threaded code must not pay for parallelism.
 
@@ -846,7 +873,7 @@ forwarded, and two spare).
   all deep and include no assigned variable.
 - **Not in the core:** records from `define-immutable-record-type`.
   Verified on Guile 3.0.9: `struct-set!` still mutates them, so marking
-  them deep would diverge from Guile. Open decision 3.
+  them deep would diverge from Guile. Open decision 2.
 - **Extension project:** `freeze`, immutable constructors for pairs and
   vectors, and persistent vectors and maps as hidden layouts behind
   `vector?` and hash tables (storage strategies). The core guarantees the
@@ -1096,17 +1123,80 @@ found in the fidelity check:
 
 **M4: correctness at scale, then single-thread speed.** A real slice of
 Guile's test-suite passes; r7rs-benchmarks run. Then, each measured on
-those benchmarks: Guile level 3 as the default and, if open decision 1 goes
-that way, escape analysis with scalar replacement (R5); interpreter tuning
+those benchmarks: Guile level 3 as the default and, if the measurement favors
+it, escape analysis with scalar replacement (R5); interpreter tuning
 (16-byte instructions, superinstructions), binary CPS and a compiled-code
 cache for start-up time. Also the thread baseline for M5: speedup curves of
 `par-map` and futures on the MMTk build, ours and stock Guile's.
+
+**M4 status, 2026-12-07: done** (PRs 19 to 29).
+- Guile's own test-suite (3.0.9, 176 files, run file by file against
+  stock Guile's results): 37,653 of Guile's 38,900 passes at level 3
+  (37,663 at level 2); 57 files match exactly. Most of the rest needs
+  `eval` (M6), or checks error message texts and `defined?` on bindings
+  that `-O3` removes.
+- r7rs-benchmarks (`bench/r7rs.sh`, 56 programs, Guile 3.0.9
+  `compile-file -O3` with its JIT vs rvm at level 3, wall seconds incl.
+  start-up, one run each, 2 programs at a time on 4 cores): rvm is faster
+  on 34 (ctak finishes only on rvm: 60 s; Guile times out at 300 s), 1.34x
+  faster by geometric mean over the other 55. Largest gains: sumfp 12x,
+  fibfp 9x, ray 7.8x, nucleic 7x, fft 5x, fibc 4.9x (self-tagged flonums
+  in the float programs; `call/cc` in fibc and ctak). Still slower: array1 (5.6 s vs
+  1.4), pi (0.70 vs 0.18) and chudnovsky (bignums on dashu), wc and
+  parsing (character I/O), bv2string, ack, compiler, gcbench, sum, takl
+  and ntakl (calls), between 0.26x and 0.8x.
+- Level 3 is the default (`RVM_OPT_LEVEL=2` for level 2): 6% faster by
+  geometric mean over 56 programs, 18 faster by more than 10%, 5 slower.
+- Escape analysis: not built (Decided; measurement in section 4).
+- Interpreter tuning: instructions were already 16 bytes (checked by a
+  compile-time assertion). Superinstructions were not built: hot code runs
+  native, and the interpreter loop is about 1% of the compiler benchmark's
+  profile.
+- Binary CPS and the compiled-code cache: start-up with a warm cache is
+  about 50 ms (Guile: 20 ms; M3: 450 ms).
+- Thread baseline (`bench/par/run.sh`, taskset, median of 3, seconds,
+  4-core container):
+
+  | program | cores | Guile 3.0.9 | rvm |
+  |---------|-------|-------------|-----|
+  | par-map, 64 x fib 30 | 1 / 2 / 4 | 0.85 / 0.41 / 0.21 | 0.77 / 0.42 / 0.25 |
+  | futures tree, fib 36 | 1 / 2 / 4 | 0.22 / 0.12 / 0.07 | 0.25 / 0.15 / 0.11 |
+  | par-map, allocating | 1 / 2 / 4 | 2.36 / 2.02 / 3.04 | 2.66 / 1.58 / 0.75 |
+
+  Speedup at 4 cores: Guile 4.0x, 3.1x and 0.8x; rvm 3.1x, 2.3x and 3.5x.
+  Guile's allocating case gets slower with more cores (its collector
+  serializes allocation); rvm's thread-local allocation scales. M5.2 has
+  to beat the rvm column.
+- Arrays, GOOPS builtins (classes for every built-in type, primitive
+  generics on `+`, `<` and the other arithmetic operators) and the
+  dynamic FFI (`(system foreign)`, `dynamic-link`) are in.
+
+Deviations found in the fidelity check:
+- Units loaded from the compiled-code cache do not keep their CPS, and the
+  cache key covers the source file, the exporter, the level and the rvm
+  executable, but not the macros a file imports from other files.
+- Primitive generics dispatch on the general call path and on the inline
+  arithmetic and comparison instructions (on a wrong-type error, with
+  the frame resumed after the method returns); a nested `equal?` on GOOPS
+  instances does not dispatch.
+- The FFI calls C through a variadic function pointer with scalar
+  arguments only: no struct arguments or returns, no `procedure->pointer`
+  (no libffi).
+- The exporter adds Guile type inferrers for the high-level primcalls it
+  keeps (`vector-ref`, `string-length`, `car`, ...), since Guile's own
+  inferrers only know the lowered forms.
+- The JIT compiles on a background thread; the interpreter keeps running
+  the function until the native code is published. Cranelift runs with
+  `opt_level` none: "speed" measured no faster (fib, nqueens, array1, ack,
+  compiler: equal or up to 12% slower, from compile time).
+- Heap sizing is our own live-ratio trigger with pause-cost feedback
+  (section 4), not MMTk's MemBalancer.
 
 **M5: parallel runtime** (section 10, R12). Each step ends with its
 properties green, its benchmark curve recorded and two optimization passes.
 - **M5.1 Specs and spike:** `HeapTree.tla` and `Heartbeat.tla`. Prototype
   both entanglement candidates (10.3) far enough to measure the
-  single-thread gate on the M4 set; settle open decision 2. If neither
+  single-thread gate on the M4 set; settle open decision 1. If neither
   passes, take the fallback in 10.10 and skip M5.3.
 - **M5.2 Scheduler:** work stealing, latent forks, heartbeat promotion,
   cancellation; `par`, futures and `par-map` on it, still on the MMTk
@@ -1156,6 +1246,12 @@ This plan only guarantees they need no change to the core.
   `record-constructor` path (fails on our VM until M6). The share of
   Guile's test-suite that needs `eval` is unmeasured and is out of reach
   for M4.
+- **No escape analysis in M4,** 2026-12-07, by measurement (section 4,
+  "M4 measurement"). At level 3 on r7rs-benchmarks the allocations are
+  pairs and closures that escape, and captured continuations; full-heap
+  tracing of large live sets costs more than allocation. The pass list
+  still makes it addable; revisit when the M5 heap tree changes the cost
+  of allocation.
 - **Parallel runtime after MPL,** 2026-12-06. See section 10. Per-task
   heap tree with our own collector, deep-immutable bit, heartbeat work
   stealing, purity inference, fibers. Accepted: it is research-grade, and
@@ -1165,14 +1261,9 @@ This plan only guarantees they need no change to the core.
 
 ## Open decisions
 
-1. **Build escape analysis or not.** The measurement in section 4 shows no
-   gain from it at level 2 and a gain on record-like code at level 3. The
-   pass list makes it addable at any time; the continuation rule and the
-   no-pointers-into-the-stack constraint hold either way. Decide after
-   self-tagging and level 3 are in and the benchmarks are rerun.
-2. **Entanglement of mutable objects: pin on publish or read barrier**
+1. **Entanglement of mutable objects: pin on publish or read barrier**
    (10.3). Decided by the M5.1 spike against the single-thread gate.
-3. **Enforce immutable records or not.** Rejecting `struct-set!` on a
+2. **Enforce immutable records or not.** Rejecting `struct-set!` on a
    `define-immutable-record-type` record would let those records be
    deep-immutable (10.4) and would diverge from Guile 3.0.9, which allows
    it. Decide in M5.1 with a count of how much code in Guile's own tree
