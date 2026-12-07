@@ -45,6 +45,14 @@ Status values:
 - **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
 - **Workaround:** `tests/run-diff.sh` compares rvm against compiled Guile (`guild compile -O2`), since rvm runs Guile-compiled CPS.
 
+## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** a file containing `(write (floor (floor -256.0)))`, compiled with `compile-file` (or `guild compile`) at the default level, fails in `language/cps/type-fold.scm` (`materialize-constant`): `In procedure =: Wrong type argument in position 1: #<unspecified>`. `(floor -256.0)` alone compiles, and so does the same nesting inside a procedure on an argument. The interpreter (`--no-auto-compile`) prints `-256.0`.
+- **Expected:** `-256.0`.
+- **Found by:** the numeric property test (`p7_numbers_match_guile`), on `(floor (floor (round (* -35/8 58.49))))`.
+- **Workaround:** none in rvm (the exporter uses Guile's compiler, so the file cannot be exported). The property test skips programs whose export fails inside Guile's compiler.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

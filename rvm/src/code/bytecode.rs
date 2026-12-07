@@ -115,6 +115,10 @@ pub enum CmpI {
 #[repr(u8)]
 pub enum O1 {
     Car,
+    /// Raw words: symbol hash, bytevector length and data address.
+    SymbolHash,
+    BvLength,
+    BvPointer,
     Cdr,
     VectorLength,
     StringLength,
@@ -157,6 +161,17 @@ pub enum O1 {
 #[repr(u8)]
 pub enum O2 {
     Cons,
+    /// (bv, raw byte index) -> raw word; native endianness.
+    BvU8Ref,
+    BvS8Ref,
+    BvU16Ref,
+    BvS16Ref,
+    BvU32Ref,
+    BvS32Ref,
+    BvU64Ref,
+    BvS64Ref,
+    BvF32Ref,
+    BvF64Ref,
     Mul,
     Div,
     Quo,
@@ -206,6 +221,17 @@ pub enum O2Set {
 #[repr(u8)]
 pub enum O3Set {
     VectorSet,
+    /// (bv, raw byte index, raw value).
+    BvU8Set,
+    BvS8Set,
+    BvU16Set,
+    BvS16Set,
+    BvU32Set,
+    BvS32Set,
+    BvU64Set,
+    BvS64Set,
+    BvF32Set,
+    BvF64Set,
     StringSet,
     StructSet,
 }

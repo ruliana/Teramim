@@ -50,6 +50,7 @@ proptest! {
         let g = guile(&src);
         let env: Vec<(&str, &str)> = if jit { vec![("RVM_JIT_THRESHOLD", "1")] } else { vec![("RVM_JIT", "0")] };
         let r = rvm(&src, &env);
+        prop_assume!(!r.guile_compiler_crashed());
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
