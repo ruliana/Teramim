@@ -453,6 +453,7 @@ impl<'a> FnC<'a> {
             consts: std::mem::take(&mut self.consts).into(),
             maps,
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            native_body: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             counter: std::sync::atomic::AtomicU32::new(0),
             entries: entries.into(),
             cps: Some((self.prog.clone(), self.info.kfun)),

@@ -86,6 +86,9 @@ pub struct Func {
     pub maps: StackMaps,
     /// Native entry point, null until the JIT compiles the function (J3).
     pub native: AtomicPtr<u8>,
+    /// The same code with the JIT's internal (tail) calling convention,
+    /// for calls between native functions.
+    pub native_body: AtomicPtr<u8>,
     /// Tier-up counter: calls plus loop back-edges.
     pub counter: AtomicU32,
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
@@ -191,6 +194,7 @@ pub fn placeholder() -> &'static Func {
             consts: Box::new([]),
             maps: StackMaps::default(),
             native: AtomicPtr::new(std::ptr::null_mut()),
+            native_body: AtomicPtr::new(std::ptr::null_mut()),
             counter: AtomicU32::new(0),
             entries: Box::new([]),
             cps: None,

@@ -44,6 +44,10 @@ fn mmtk() -> &'static MMTK<Rvm> {
 /// Whether the plan needs the write barrier (generational).
 static GENERATIONAL: AtomicBool = AtomicBool::new(false);
 
+pub fn barrier_flag() -> usize {
+    &GENERATIONAL as *const AtomicBool as usize
+}
+
 pub fn init() {
     let mut b = MMTKBuilder::new_no_env_vars();
     // Defaults; MMTK_* environment variables override them.

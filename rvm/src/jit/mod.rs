@@ -97,8 +97,9 @@ pub fn compile(id: u32) {
         return;
     }
     match j.compile(f) {
-        Ok(p) => {
-            f.native.store(p as *mut u8, Release);
+        Ok((wrapper, body)) => {
+            f.native_body.store(body as *mut u8, Release);
+            f.native.store(wrapper as *mut u8, Release);
             COMPILED.fetch_add(1, Relaxed);
         }
         Err(e) => {
