@@ -154,7 +154,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 }
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, argv: Vec<String>) -> i32 {
-    interp::load::start_prefetch();
+    interp::load::start_prefetch(argv.first().map(|s| s.as_str()));
     jit::warm();
     // Leaked: other threads (workers, the collector) may look at this
     // thread's stack until the process exits.

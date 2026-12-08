@@ -96,9 +96,20 @@ fn exporter() -> PathBuf {
 
 /// Run the exporter on `file`, starting in module `env`.
 pub fn export(file: &Path, env: &str) -> Result<String, String> {
-    let out = Command::new("guile")
-        .env("GUILE_AUTO_COMPILE", "0")
-        .arg("--no-auto-compile")
+    // RVM_EXPORTER=rvm: the exporter runs on rvm itself (self-hosted
+    // compiler, M6). The child exports what it loads itself with Guile,
+    // from the code cache after the first time.
+    let self_hosted = std::env::var("RVM_EXPORTER").as_deref() == Ok("rvm");
+    let mut cmd = if self_hosted {
+        let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.env_remove("RVM_EXPORTER");
+        c
+    } else {
+        let mut c = Command::new("guile");
+        c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile");
+        c
+    };
+    let out = cmd
         .arg(exporter())
         .arg("--env")
         .arg(env)
@@ -107,7 +118,8 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
         .map_err(|e| format!("cannot run guile: {}", e))?;
     if !out.status.success() {
         return Err(format!(
-            "guile export of {} failed:\n{}",
+            "{} export of {} failed:\n{}",
+            if self_hosted { "rvm" } else { "guile" },
             file.display(),
             String::from_utf8_lossy(&out.stderr)
         ));
@@ -138,7 +150,9 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     // The exporter and the pipeline module it shares with (rvm compile).
     let exp = *EXP.get_or_init(|| {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
-        fnv(&std::fs::read(format!("{}/runtime/modules/rvm/lower.scm", HOME)).unwrap_or_default(), h)
+        ["lower", "lower-effects", "lower-types"].iter().fold(h, |h, f| {
+            fnv(&std::fs::read(format!("{}/runtime/modules/rvm/{}.scm", HOME, f)).unwrap_or_default(), h)
+        })
     });
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
     let mut h = exp;
@@ -321,20 +335,53 @@ fn manifest_path() -> PathBuf {
     cache_dir().join("boot-manifest")
 }
 
-/// Start reading and parsing the files the last run's boot loaded.
-pub fn start_prefetch() {
+/// Files a manifest lists, in order.
+fn read_manifest(path: &Path) -> Vec<Key> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(env, f)| (PathBuf::from(f), env.to_string()))
+        .collect()
+}
+
+/// The manifest of the files `program` loaded after boot last time.
+fn program_manifest_path(program: &str) -> PathBuf {
+    let canon = std::fs::canonicalize(program).unwrap_or_else(|_| PathBuf::from(program));
+    cache_dir().join(format!("prog-{:016x}", fnv(canon.to_string_lossy().as_bytes(), 0xcbf29ce484222325)))
+}
+
+/// Files the program has loaded after boot, and its manifest's path.
+struct ProgramLoads {
+    path: PathBuf,
+    known: std::collections::HashSet<Key>,
+}
+static PROGRAM_LOADS: std::sync::Mutex<Option<ProgramLoads>> = std::sync::Mutex::new(None);
+
+/// Only the kernel's own files are compiled in kernel mode.
+fn is_kernel_file(f: &Path) -> bool {
+    f.parent() == Some(HOME_CANON.as_path())
+        && matches!(f.file_name().and_then(|n| n.to_str()), Some("kernel.scm" | "cvars.scm"))
+}
+
+/// Start reading and parsing the files the last run's boot loaded, then
+/// the modules `program` loaded after boot (`(system base compile)` and
+/// friends for the REPL: about a hundred files).
+pub fn start_prefetch(program: Option<&str>) {
     if std::env::var_os("RVM_NO_PREFETCH").is_some() {
         return;
     }
-    let Ok(text) = std::fs::read_to_string(manifest_path()) else { return };
-    let keys: Vec<Key> = text
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(env, f)| (PathBuf::from(f), env.to_string()))
-        .collect();
+    let mut keys = read_manifest(&manifest_path());
+    if let Some(prog) = program {
+        let path = program_manifest_path(prog);
+        let more = read_manifest(&path);
+        *PROGRAM_LOADS.lock().unwrap() = Some(ProgramLoads { path, known: more.iter().cloned().collect() });
+        let seen: std::collections::HashSet<Key> = keys.iter().cloned().collect();
+        keys.extend(more.into_iter().filter(|k| !seen.contains(k)));
+    }
     if keys.is_empty() {
         return;
     }
+    let nboot = read_manifest(&manifest_path()).len().min(keys.len());
     {
         let mut g = PREFETCH.lock().unwrap();
         let mut ready = std::collections::HashMap::new();
@@ -343,10 +390,13 @@ pub fn start_prefetch() {
         }
         *g = Some(Prefetch { ready });
     }
-    // Largest first, so the long ones start early.
-    let mut order: Vec<(u64, Key)> =
-        keys.into_iter().map(|k| (std::fs::metadata(&k.0).map(|m| m.len()).unwrap_or(0), k)).collect();
-    order.sort_by(|a, b| b.0.cmp(&a.0));
+    // Boot's files first, then the program's; largest first within
+    // each, so the long ones start early.
+    let size = |k: &Key| std::fs::metadata(&k.0).map(|m| m.len()).unwrap_or(0);
+    let mut order: Vec<(usize, u64, Key)> =
+        keys.into_iter().enumerate().map(|(i, k)| ((i >= nboot) as usize, size(&k), k)).collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let order: Vec<(u64, Key)> = order.into_iter().map(|(_, s, k)| (s, k)).collect();
     let queue = std::sync::Arc::new(std::sync::Mutex::new(order.into_iter().map(|x| x.1).collect::<Vec<_>>()));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     for _ in 0..n {
@@ -359,7 +409,7 @@ pub fn start_prefetch() {
                 }
                 q.remove(0)
             };
-            let kernel = k.0.starts_with(HOME_CANON.as_path());
+            let kernel = is_kernel_file(&k.0);
             let r = fetch(&k.0, &k.1, kernel);
             let mut g = PREFETCH.lock().unwrap();
             if let Some(p) = g.as_mut() {
@@ -377,6 +427,15 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
     let key = (canon, env.to_string());
     if RECORDING.load(std::sync::atomic::Ordering::Relaxed) {
         LOADED.lock().unwrap().push(key.clone());
+    } else if let Some(p) = PROGRAM_LOADS.lock().unwrap().as_mut() {
+        // A file the program's manifest lacks: add it (first runs only).
+        if p.known.insert(key.clone()) {
+            use std::io::Write;
+            let _ = std::fs::create_dir_all(cache_dir());
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p.path) {
+                let _ = writeln!(f, "{}\t{}", key.1, key.0.display());
+            }
+        }
     }
     let mut g = PREFETCH.lock().unwrap();
     loop {

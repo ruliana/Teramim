@@ -235,9 +235,16 @@
         (if hook (hook path)))
       (if (getenv "RVM_TRACE_LOAD")
           (begin (%write-error "[load] ") (%write-error path) (%write-error "\n")))
-      (let* ((env (%rvm-load-env path "guile"))
-             (r (if env ((%compile-file path env)) (%rvm-eval-file path))))
+      (let* ((t0 (get-internal-real-time))
+             (env (%rvm-load-env path "guile"))
+             (th (if env (%compile-file path env) #f))
+             (t1 (get-internal-real-time))
+             (r (if env (th) (%rvm-eval-file path))))
         (%after-load name)
+        (if (getenv "RVM_TRACE_LOAD")
+            (begin (%write-error "[loadtime] ") (%write-error name) (%write-error " ")
+                   (%write-error (number->string (- t1 t0))) (%write-error " ")
+                   (%write-error (number->string (- (get-internal-real-time) t1))) (%write-error "\n")))
         r))
      ((procedure? exception-on-not-found) (exception-on-not-found))
      (exception-on-not-found
@@ -1456,11 +1463,14 @@
 (define (frame-previous f) (%check-frame "frame-previous" f) #f)
 (%register-extension!
  "scm_init_frames_builtins"
- (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 0))
+ ;; One local, the procedure, which rvm does not record: shown as `_'.
+ (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 1))
        (cons 'frame-local-ref
              (lambda (f i r)
-               (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
-                          (list 2 i) (list i))))
+               (if (eqv? i 0)
+                   '_
+                   (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
+                              (list 2 i) (list i)))))
        (cons 'frame-local-set!
              (lambda (f i v r)
                (scm-error 'out-of-range "frame-local-set!" "Argument ~A out of range: ~S"

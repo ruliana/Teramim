@@ -12,13 +12,24 @@
   #:use-module (system base compile)
   #:use-module (system base language)
   #:use-module (language tree-il)
-  #:use-module ((language tree-il compile-cps) #:select (compile-cps))
-  #:use-module (rvm lower)
   #:export (tree-il->cps-text rvm-compile-tree-il compile-thunk))
 
 ;; Guile's levels 0 and 1 use its baseline compiler, which never makes
 ;; CPS: rvm compiles those at level 2.
 (define (cps-level level) (max 2 (min 3 level)))
+
+;; The CPS pipeline (~100 modules) loads on the first compilation, as
+;; Guile's does, not when the REPL or (system base compile) starts.
+(define-syntax-rule (lazy name module)
+  (define name
+    (let ((proc #f))
+      (lambda args
+        (unless proc (set! proc (module-ref (resolve-interface 'module) 'name)))
+        (apply proc args)))))
+(lazy compile-cps (language tree-il compile-cps))
+(lazy opts-for-level (rvm lower))
+(lazy lower (rvm lower))
+(lazy emit-program (rvm lower))
 
 (define (tree-il->cps-text exp env level)
   (let ((opts (opts-for-level (cps-level level))))
