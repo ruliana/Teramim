@@ -17,9 +17,11 @@
              (ice-9 match)
              (rvm lower))
 
+;; Levels 0 and 1 are 2: below -O2 Guile compiles tree-il straight to
+;; bytecode, with no CPS to export.
 (define level
   (let ((v (getenv "RVM_OPT_LEVEL")))
-    (if v (string->number v) 3)))
+    (max 2 (or (and v (string->number v)) 3))))
 
 ;; FILE is compiled the way `compile-file' compiles it: forms are read and
 ;; expanded one at a time, so `define-module', `eval-when' and macro

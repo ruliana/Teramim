@@ -125,6 +125,14 @@ Status values:
 - **Expected:** the test should import SRFI-18 in `define-module` (or `eval-when`) so it means the same compiled and interpreted.
 - **rvm:** compiles a loaded file as Guile's compiler does, so it dies the same way; the 36 lines after the crash are in the "threads and SRFI-18" bucket of tests/guile-suite/known-differences.txt (M8 decides whether top-level `load` expands form by form, as the evaluator does).
 
+## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define (id x) x) (write (* (exact->inexact (if (id #f) 1 0)) -1))`, compiled with `compile-file` at `#:optimization-level 2` or 3.
+- **Result:** `0.0`. The type-fold pass (module/language/cps/type-fold.scm, `mul/immediate` reducer) rewrites `(* arg -1)` to `(- 0 arg)` for any number. For a flonum `+0.0`, `0 - 0.0` is `0.0`, but `0.0 * -1` is `-0.0`. The evaluator and -O1 print `-0.0`, so the result depends on the optimization level and on how much the compiler knows about the argument's type.
+- **Expected:** `-0.0` (IEEE 754 sign rules; the evaluator agrees).
+- **rvm:** fixed. runtime/modules/language/cps/type-fold.scm is a copy of Guile's with the rewrite limited to exact arguments; the copy is part of the code-cache key. Found by property P7 in CI. Test: tests/diff/flonum-negate.scm.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
