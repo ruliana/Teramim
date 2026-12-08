@@ -1147,9 +1147,6 @@ impl<'a> FnC<'a> {
                 return Ok(false);
             }};
         }
-        let param_items = || -> R<Vec<Sexp>> {
-            Ok(param.items().ok_or("bad param")?.to_vec())
-        };
         match name {
             // (primcall values #f x): the identity on one value.
             "values" if a.len() == 1 => {
@@ -1829,8 +1826,4 @@ impl<'a> FnC<'a> {
         }
         Err(format!("unsupported branch op {}", op))
     }
-}
-
-fn op_name(op: BImm) -> String {
-    format!("{:?}", op)
 }

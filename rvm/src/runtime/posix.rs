@@ -262,7 +262,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(print_dir),
             equal: None,
-            finalize: None,
         })
     });
 

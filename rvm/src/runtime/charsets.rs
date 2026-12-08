@@ -333,10 +333,6 @@ fn xor(a: &Ranges, b: &Ranges) -> Ranges {
     union(&difference(a, b), &difference(b, a))
 }
 
-pub fn contains_char(cs: Value, c: char) -> bool {
-    contains(&ranges(cs), c as u32)
-}
-
 pub fn register(b: &mut Builder) {
     T_CHARSET.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -344,7 +340,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(0),
             print: Some(print_charset),
             equal: Some(equal_charset),
-            finalize: None,
         })
     });
     for (kind, name) in STD_NAMES.iter().enumerate().skip(1) {

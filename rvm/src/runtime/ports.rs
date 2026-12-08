@@ -1029,7 +1029,6 @@ pub fn register(b: &mut Builder) {
                 }
             }),
             equal: None,
-            finalize: None,
         })
     });
     let _ = FD_PORTS.set(o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 31)));

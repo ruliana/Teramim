@@ -13,9 +13,10 @@
 (*   Request      heap::handshake stop_all: phase, then poll flags         *)
 (*   Poll         interp::safepoint::poll_slow -> heap::safepoint          *)
 (*                (handshake::park_at_poll)                                *)
-(*   RequestGC    heap::safepoint: a thread asks for a collection          *)
-(*                and blocks (handshake::block_for_gc)                     *)
-(*   Wake/WakeRequester  the waits in park_at_poll / block_for_gc return   *)
+(*   RequestGC/WakeRequester  not taken by the heap tree: a thread that    *)
+(*                wants a collection sets every poll flag                  *)
+(*                (heap::request_collection) and parks at its own poll     *)
+(*   Wake         the wait in park_at_poll returns                         *)
 (*   StartCollect heap::handshake stop_all returns (all parked)            *)
 (*   Finish       heap::handshake resume                                   *)
 (*   Enter/LeaveNative  heap::enter_native / heap::leave_native            *)
@@ -104,7 +105,7 @@ Wake(t) ==
   /\ st' = [st EXCEPT ![t] = "run"]
   /\ UNCHANGED <<phase, poll, fin>>
 
-\* block_for_gc returns once its collection finished and no other pause
+\* A blocked requester returns once its collection finished and no other pause
 \* is under way. (Returning on `fin` alone let a requester that woke late
 \* run during the next pause, which still counted it as parked.)
 WakeRequester(t) ==

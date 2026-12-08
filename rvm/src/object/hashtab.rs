@@ -52,7 +52,6 @@ pub fn register_type() {
             scan: Scan::From(0),
             print: Some(print_table),
             equal: None,
-            finalize: None,
         })
     });
 }

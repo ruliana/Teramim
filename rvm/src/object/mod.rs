@@ -31,8 +31,6 @@ pub const TYPE_MASK: u64 = 0xffff;
 pub const F_RO: u64 = 1 << 16;
 /// Applicable struct: calling it calls payload field 1 (Guile semantics).
 pub const F_APPLICABLE: u64 = 1 << 17;
-/// Reserved for the GC (generational log bit).
-pub const F_GC_LOG: u64 = 1 << 18;
 /// Deeply immutable: this object and everything reachable from it never
 /// changes (docs/architecture.md, 10.4). Reserved; set from M3.2 (G1).
 #[allow(dead_code)]
@@ -161,10 +159,6 @@ pub fn set_raw(v: Value, i: usize, x: u64) {
     slot(v, i).store(x, Relaxed);
 }
 
-pub fn set_flags(v: Value, flags: u64) {
-    unsafe { (*(ptr(v) as *const AtomicU64)).fetch_or(flags, Relaxed) };
-}
-
 // ---------------------------------------------------------------- types
 
 /// Kernel type ids. Plugin types get ids from `register_type`.
@@ -206,7 +200,6 @@ pub struct TypeDesc {
     pub scan: Scan,
     pub print: Option<PrintFn>,
     pub equal: Option<EqualFn>,
-    pub finalize: Option<fn(Value)>,
 }
 
 static TYPES: [OnceLock<TypeDesc>; MAX_TYPES] = [const { OnceLock::new() }; MAX_TYPES];
@@ -254,7 +247,6 @@ pub fn register_kernel_types() {
         scan,
         print: None,
         equal: None,
-        finalize: None,
     };
     register_kernel_type(T_PAIR, k("pair", Scan::From(0)));
     register_kernel_type(T_FLONUM, k("flonum", Scan::None));

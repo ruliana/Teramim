@@ -16,7 +16,7 @@
 //! "extend Guile" project) adds the other transitions of the spec.
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
-use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value};
+use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -59,7 +59,6 @@ const W_PTR: usize = 2;
 const W_RES: usize = 3;
 const HEADER_WORDS: usize = 4;
 pub const HOST: u64 = 1;
-pub const DEVICE: u64 = 2;
 /// Larger buffers live off the GC heap.
 const INLINE_MAX: usize = 512;
 const ALIGN: usize = 64;
@@ -289,11 +288,6 @@ fn set_int(v: Value, i: usize, size: usize, signed: bool, end: End, x: i128, who
     Ok(())
 }
 
-fn utf8_string(v: Value, who: &str) -> R<String> {
-    let b = bytes(bv_arg(v, who, 1)?);
-    Ok(String::from_utf8_lossy(b).into_owned())
-}
-
 pub fn register(b: &mut Builder) {
     T_BV.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -301,7 +295,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(print_bv),
             equal: Some(equal_bv),
-            finalize: None,
         })
     });
     o::register_literal_ctor("bytevector", literal);

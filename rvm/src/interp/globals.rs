@@ -60,11 +60,6 @@ impl Globals {
         self.booted.store(true, Relaxed);
     }
 
-    /// The current module (#f until the module system has booted).
-    pub fn current_module(&self) -> Value {
-        if self.booted() { object::fluid_ref(self.the_module) } else { object::FALSE }
-    }
-
     /// A new immortal cell holding `v`, scanned as a root.
     pub fn cell(&self, v: Value) -> Value {
         let c = object::immortal_variable(v, object::FALSE);

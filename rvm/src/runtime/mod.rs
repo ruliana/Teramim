@@ -194,9 +194,6 @@ impl Builder {
     pub fn end_extension(&mut self) {
         self.extension = None;
     }
-    pub fn len(&self) -> usize {
-        self.prims.len()
-    }
     pub fn finish(mut self) {
         self.add("%extension-bindings", 1, 1, ALLOCATES, extension_bindings);
         let mut by_name = HashMap::new();
@@ -253,8 +250,6 @@ pub enum Error {
         args: Vec<Value>,
         rest: Option<Vec<Value>>,
     },
-    /// Raise this object.
-    Object(Value),
     /// `(throw key . args)` with Scheme values (a CPS `throw` term).
     KeyArgs(Value, Value),
     /// Not an error: call this procedure instead, with the primitive
@@ -345,7 +340,6 @@ impl Error {
                 let a = object::list(&[subr, object::string(msg), object::list(args), rest]);
                 (object::intern(key), a)
             }
-            Error::Object(v) => (object::intern("%exception"), object::list(&[*v])),
             Error::KeyArgs(k, a) => (*k, *a),
             Error::Redirect(_) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
         }
@@ -363,7 +357,6 @@ impl Error {
                     None => body,
                 }
             }
-            Error::Object(v) => format!("Throw to key `%exception' with args ({}).", crate::printer::to_string(*v, true)),
             Error::KeyArgs(k, a) => format!(
                 "Throw to key `{}' with args {}.",
                 crate::printer::to_string(*k, false),

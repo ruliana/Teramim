@@ -49,7 +49,6 @@ pub fn ra(func: u32, pc: u32) -> u64 {
 pub enum B1 {
     Null,
     Pair,
-    False,
     Nil,
     HeapObject,
     Fixnum,
@@ -78,12 +77,9 @@ pub enum B1 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum B2 {
-    Eq,
     Eqv,
     Equal,
-    Lt,
     Le,
-    NumEq,
     U64Lt,
     U64Eq,
     S64Lt,
@@ -156,12 +152,8 @@ pub enum O1 {
     Lognot,
     Identity,
     AllocVector,
-    Define,
-    Lookup,
-    LookupBound,
     FluidRef,
     StructVtable,
-    MakeFluid,
     FSin,
     FCos,
     FTan,
@@ -216,7 +208,6 @@ pub enum O2 {
     Logsub,
     Lsh,
     Rsh,
-    Eq,
     StructRef,
     FAtan2,
 }

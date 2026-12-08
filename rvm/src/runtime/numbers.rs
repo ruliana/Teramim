@@ -113,16 +113,6 @@ fn norm_i128(i: i128) -> Num {
     }
 }
 
-pub fn is_bignum(v: Value) -> bool {
-    o::is(v, o::T_BIGNUM)
-}
-pub fn is_fraction(v: Value) -> bool {
-    o::is(v, o::T_FRACTION)
-}
-pub fn is_complex(v: Value) -> bool {
-    o::is(v, o::T_COMPLEX)
-}
-
 fn big_of(v: Value) -> IBig {
     let n = o::len_of(v) - 1;
     let words: Vec<u64> = (0..n).map(|i| o::get_raw(v, 1 + i)).collect();
@@ -1803,15 +1793,15 @@ fn pair(c: &mut super::Ctx, (a, b): (Value, Value)) -> R<Value> {
 pub fn register(b: &mut Builder) {
     o::register_kernel_type(
         o::T_BIGNUM,
-        o::TypeDesc { name: "bignum", scan: o::Scan::None, print: Some(print_heap), equal: None, finalize: None },
+        o::TypeDesc { name: "bignum", scan: o::Scan::None, print: Some(print_heap), equal: None },
     );
     o::register_kernel_type(
         o::T_FRACTION,
-        o::TypeDesc { name: "fraction", scan: o::Scan::From(0), print: Some(print_heap), equal: None, finalize: None },
+        o::TypeDesc { name: "fraction", scan: o::Scan::From(0), print: Some(print_heap), equal: None },
     );
     o::register_kernel_type(
         o::T_COMPLEX,
-        o::TypeDesc { name: "complex", scan: o::Scan::None, print: Some(print_heap), equal: None, finalize: None },
+        o::TypeDesc { name: "complex", scan: o::Scan::None, print: Some(print_heap), equal: None },
     );
     let _ = o::hashtab::NUMBER_HASH.set(hash_heap);
 
