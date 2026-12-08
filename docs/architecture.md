@@ -1376,6 +1376,10 @@ Deviations, all deliberate:
 - **`#nil`** now differs from `#f` in one bit, so a truth test is one OR
   and one compare; `null?` accepts it.
 
+**After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
+parity, speed, debugging, multithreading, release) are planned in
+[final-push.md](final-push.md).
+
 **Outside this plan ("extend Guile" project):** the array API, the
 expression graph engine of 8.4, the kernel compiler, SIMD and GPU backends,
 and the immutable data API of 10.4 (`freeze`, immutable constructors,
