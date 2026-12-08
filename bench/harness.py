@@ -86,9 +86,10 @@ class Program:
         else:
             self.src = os.path.join(HERE, 'apps', name + '.scm')
             self.cwd = WORK
-            exp = self.src[:-4] + '.expected'
-            self.expected = open(exp, 'rb').read() if os.path.exists(exp) else None
-            self.check = (lambda out: out == self.expected) if self.expected is not None else (lambda out: True)
+            # Every set B program has its expected output (Guile's).
+            with open(self.src[:-4] + '.expected', 'rb') as f:
+                self.expected = f.read()
+            self.check = lambda out: out == self.expected
 
     def command(self, impl):
         if impl == 'guile':
