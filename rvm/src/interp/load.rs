@@ -94,15 +94,69 @@ fn exporter() -> PathBuf {
     PathBuf::from(format!("{}/export/export.scm", HOME))
 }
 
+/// Whether a valid exported-CPS cache entry exists for `file`.
+fn cps_cached(file: &Path, env: &str) -> bool {
+    let Ok((_, st)) = stamp(file, env) else { return false };
+    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
+    let Ok(mut f) = std::fs::File::open(&cached) else { return false };
+    let mut head = vec![0u8; st.stamp.len()];
+    use std::io::Read;
+    f.read_exact(&mut head).is_ok() && head == st.stamp.as_bytes()
+}
+
+/// Whether rvm's own compiler can run without exporting any of its
+/// files: every file the boot and `export/export.scm` loaded last time
+/// (their manifests) has a cache entry, from earlier runs or from a
+/// bootstrap image.
+fn compiler_ready() -> bool {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(|| {
+        let exp = exporter();
+        let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
+        let boot = read_manifest(&manifest_path());
+        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
+    })
+}
+
+/// Which exporter runs: rvm itself (self-hosted, the default since M7)
+/// or stock Guile (`RVM_EXPORTER=guile`, the stage-0 bootstrap). A run
+/// that is itself an exporter (`RVM_EXPORT_CHILD`) uses rvm only when
+/// the whole compiler is cached; otherwise exporting a file of the
+/// compiler would start another exporter that needs that same file.
+fn self_hosted() -> bool {
+    match std::env::var("RVM_EXPORTER").as_deref() {
+        Ok("guile") => false,
+        Ok("rvm") => true,
+        _ => std::env::var_os("RVM_EXPORT_CHILD").is_none() || compiler_ready(),
+    }
+}
+
+fn guile_available() -> bool {
+    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *G.get_or_init(|| {
+        Command::new("guile")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
 /// Run the exporter on `file`, starting in module `env`.
 pub fn export(file: &Path, env: &str) -> Result<String, String> {
-    // RVM_EXPORTER=rvm: the exporter runs on rvm itself (self-hosted
-    // compiler, M6). The child exports what it loads itself with Guile,
-    // from the code cache after the first time.
-    let self_hosted = std::env::var("RVM_EXPORTER").as_deref() == Ok("rvm");
+    let self_hosted = self_hosted();
+    if !self_hosted && !guile_available() {
+        return Err(format!(
+            "cannot compile {}: rvm's compiler is not in the code cache and stock Guile 3.0.9 \
+             is not installed; install a bootstrap image (rvm --image install FILE)",
+            file.display()
+        ));
+    }
     let mut cmd = if self_hosted {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        c.env_remove("RVM_EXPORTER");
+        c.env("RVM_EXPORT_CHILD", "1");
         c
     } else {
         let mut c = Command::new("guile");
@@ -115,7 +169,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
         .arg(env)
         .arg(file)
         .output()
-        .map_err(|e| format!("cannot run guile: {}", e))?;
+        .map_err(|e| format!("cannot run the exporter: {}", e))?;
     if !out.status.success() {
         return Err(format!(
             "{} export of {} failed:\n{}",
@@ -150,8 +204,8 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     // The exporter and the pipeline module it shares with (rvm compile).
     let exp = *EXP.get_or_init(|| {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
-        ["lower", "lower-effects", "lower-types"].iter().fold(h, |h, f| {
-            fnv(&std::fs::read(format!("{}/runtime/modules/rvm/{}.scm", HOME, f)).unwrap_or_default(), h)
+        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch"].iter().fold(h, |h, f| {
+            fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", HOME, f)).unwrap_or_default(), h)
         })
     });
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
