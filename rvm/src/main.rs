@@ -88,8 +88,6 @@ fn main() {
         hook(i);
         std::process::abort();
     }));
-    // MMTk reserves its fixed address range first: mimalloc's hinted
-    // mappings start at the same address (2 TiB) and must land elsewhere.
     init_heap();
     // Like guile's main: install the environment's locale unless
     // GUILE_INSTALL_LOCALE is 0.

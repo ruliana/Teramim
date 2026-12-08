@@ -121,9 +121,8 @@ pub fn spawn(thunk: Value) -> R<Value> {
         crate::heap::publish(thunk);
         crate::heap::publish(me);
     }
-    // Registration may wait for a pause to end: a blocking region (the
-    // primitive rereads nothing afterwards).
-    let t = vt::blocking(true, Thread::new_child);
+    // Registration may wait for a pause to end: a blocking region.
+    let t = vt::blocking(Thread::new_child);
     if detached {
         for &w in t.fluids.iter() {
             crate::heap::publish(Value(w));
@@ -228,13 +227,9 @@ fn try_take(st: &mut MState, kind: i64, me: u64) -> Option<R<()>> {
     None
 }
 
-/// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout. `a[0]` is
-/// reread after waiting (a moving collection may have run), with
-/// `vt::reread`: a plain `a[0]` was served from a register and kept the
-/// pre-collection address.
+/// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout.
 fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
-    // Volatile: `wait_cv` calls this after its own blocking region.
-    let m = mutex_arg(vt::reread(a, 0), "lock-mutex")?;
+    let m = mutex_arg(a[0], "lock-mutex")?;
     let kind = o::get(m, M_KIND).fix_val();
     let me = current_thread().0;
     let inner = minner(m);
@@ -247,7 +242,7 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
             return Ok(true);
         }
     }
-    let got = vt::blocking(true, || {
+    let got = vt::blocking(|| {
         let mut st = inner.st.lock().unwrap();
         loop {
             if let Some(Ok(())) = try_take(&mut st, kind, me) {
@@ -269,7 +264,7 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
         }
     });
     if got {
-        let m = vt::reread(a, 0);
+        let m = a[0];
         let _st = minner(m).st.lock().unwrap();
         o::set(m, M_OWNER, current_thread());
     }
@@ -348,7 +343,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
         drop(st);
         inner.cv.notify_one();
     }
-    let woken = vt::blocking(true, || {
+    let woken = vt::blocking(|| {
         let mut g = g;
         loop {
             if *g != start {
@@ -366,7 +361,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
             };
         }
     });
-    // Reacquire (args reread: `a` is on the stack).
+    // Reacquire.
     lock(&a[1..2], None)?;
     Ok(Value::bool(woken))
 }

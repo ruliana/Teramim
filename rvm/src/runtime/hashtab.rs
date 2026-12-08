@@ -27,7 +27,7 @@ fn bounded(kind: Kind, a: &[Value], who: &str) -> R<Value> {
     if n <= 0 {
         return Err(Error::out_of_range(who, 2, a[1]));
     }
-    Ok(Value::fix((ht::hash_for(kind, a[0]).0 % n as u64) as i64))
+    Ok(Value::fix((ht::hash_for(kind, a[0]) % n as u64) as i64))
 }
 
 macro_rules! family {

@@ -1,7 +1,6 @@
 //! Heap interface. Kernel: allocation fast path, write barrier, roots and
-//! safepoints. Only this module knows which collector is in use; the
-//! collector is a build-time choice (`gc-leak` feature: never collect;
-//! default: MMTk, see `mmtk.rs`).
+//! safepoints. The collector is the heap tree (`tree.rs`, section 10.2):
+//! per-task heaps, non-moving.
 //!
 //! Rooting rule (section 4): collections happen only at safepoint polls
 //! in Scheme code (`Enter` and `Loop` instructions), never inside an
@@ -11,12 +10,7 @@
 //! handles: no collection can run while a primitive executes.
 
 pub mod handshake;
-#[cfg(not(any(feature = "gc-leak", feature = "heap-tree")))]
-pub mod mmtk;
-#[cfg(feature = "heap-tree")]
 pub mod tree;
-#[cfg(feature = "gc-leak")]
-mod leak;
 
 use crate::object::Value;
 use std::cell::Cell;
@@ -26,11 +20,10 @@ use std::cell::Cell;
 /// code can inline the fast path.
 #[repr(C)]
 pub struct Mutator {
-    /// The bump pointer: `[cursor, limit]`. Points into the backend's
-    /// allocator (MMTk's `BumpPointer`) or at `local`.
+    /// The bump pointer: `[cursor, limit]`. Points at `local`.
     pub bp: *mut [usize; 2],
     pub local: [usize; 2],
-    /// Backend-specific state (the MMTk mutator).
+    /// Collector state of this thread.
     pub backend: *mut u8,
     /// Bytes allocated by this thread (statistics).
     pub allocated: u64,
@@ -96,11 +89,8 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 }
 
 /// G2, task context (section 10.2). A task is the unit that owns a heap
-/// in the M5 parallel runtime. On MMTk every thread is one task whose heap
-/// is the shared heap, so the context is the thread's mutator and `fork`,
-/// `join` and `publish` are no-ops. Allocation already goes through the
-/// current task's context (`current()`); M5 replaces these bodies, not
-/// their callers.
+/// in the parallel runtime; allocation goes through the current task's
+/// context (`current()`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Task(*mut Mutator);
 
@@ -111,58 +101,17 @@ pub fn task() -> Task {
 }
 
 /// Task heaps (section 10.2). The scheduler calls these around a promoted
-/// fork; the heap tree gives the fork its own heap, MMTk has one heap for
-/// everyone and does nothing.
+/// fork; the heap tree gives the fork its own heap.
 ///
 /// `task_promote(f)`: fork object `f` of the calling task becomes
 /// stealable. `task_unpromote(f)`: the calling task runs it itself after
 /// all. `task_begin(f)` / `task_end(saved)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
-#[cfg(feature = "heap-tree")]
 pub use tree::{
     detach_next_thread, detach_pending, fiber_shared, is_published, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
 };
 
-#[cfg(not(feature = "heap-tree"))]
-mod no_tasks {
-    use crate::object::Value;
-    #[inline(always)]
-    pub fn task_promote(_f: Value) {}
-    #[inline(always)]
-    pub fn task_unpromote(_f: Value) {}
-    #[inline(always)]
-    pub fn task_begin(_f: Value) -> [usize; 2] {
-        [0, 0]
-    }
-    #[inline(always)]
-    pub fn task_end(_saved: [usize; 2]) {}
-    /// The next thread registered is a scheduler worker.
-    #[inline(always)]
-    pub fn detach_next_thread() {}
-    #[inline(always)]
-    pub fn detach_pending() -> bool {
-        false
-    }
-    #[inline(always)]
-    pub fn fiber_shared(_f: Value) -> bool {
-        false
-    }
-    #[inline(always)]
-    pub fn task_collapse() {}
-    /// Publish `x` to other tasks (the write-barrier slow path of the
-    /// heap tree: pin on publish, 10.3).
-    #[inline(always)]
-    pub fn publish(_x: Value) {}
-    #[inline(always)]
-    pub fn request_local_collection() {}
-    #[inline(always)]
-    pub fn is_published(_v: Value) -> bool {
-        false
-    }
-}
-#[cfg(not(feature = "heap-tree"))]
-pub use no_tasks::*;
 
 /// Allocate in the non-moving, never-collected space (outside the
 /// collector's spaces: literals, symbols, top-level variables, code
@@ -210,7 +159,7 @@ pub fn init() {
 
 /// Set up a mutator for the calling thread. `tls` is the thread's
 /// `interp::thread::Thread` (opaque here), whose roots the hooks scan.
-/// `parked` and `init`: see `mmtk::bind_mutator`. The caller makes the
+/// `parked` and `init`: see `tree::bind_mutator`. The caller makes the
 /// mutator current on the thread that runs it (`set_current`).
 pub fn bind_mutator(m: &mut Mutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
     m.bp = &mut m.local;
@@ -229,11 +178,6 @@ pub fn enter_native() {
 
 pub fn leave_native() {
     backend::leave_native();
-}
-
-/// Whether collections may move objects (generational plans).
-pub fn moving() -> bool {
-    !cfg!(feature = "heap-tree") && unsafe { *(barrier_flag() as *const bool) }
 }
 
 /// Force a full collection at the next safepoint (`(gc)`).
@@ -255,21 +199,11 @@ pub fn collections() -> u64 {
     backend::collections()
 }
 
-#[cfg(not(feature = "gc-leak"))]
 pub fn gc_stats() -> String {
     backend::stats()
 }
-#[cfg(feature = "gc-leak")]
-pub fn gc_stats() -> String {
-    format!("{} collections", backend::collections())
-}
 
-#[cfg(not(any(feature = "gc-leak", feature = "heap-tree")))]
-use mmtk as backend;
-#[cfg(feature = "heap-tree")]
 use tree as backend;
-#[cfg(feature = "gc-leak")]
-use leak as backend;
 
 /// The roots and stack scanning the collector needs from the interpreter.
 /// `interp` provides these at start-up; the heap never names it.

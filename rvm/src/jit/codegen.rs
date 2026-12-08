@@ -746,25 +746,9 @@ impl<'a> Gen<'a> {
     }
 
     /// G3: every load of a Scheme value from a heap object goes through
-    /// here (and `object::get` on the Rust side), so a read barrier for the
-    /// M5 entanglement spike is one change.
+    /// here (and `object::get` on the Rust side).
     #[inline]
     fn load_field(&mut self, base: CV, off: i32) -> CV {
-        // M5.1 spike, entanglement candidate 2 (10.3): the read barrier
-        // MPL uses, a test of a header bit of the object loaded from.
-        // Measured and rejected; kept behind the feature for re-measuring.
-        if cfg!(feature = "read-barrier") {
-            let hd = self.b.ins().load(I64, mf(), base, 0);
-            let t = self.b.ins().band_imm_s(hd, 1 << 22);
-            let slow = self.b.create_block();
-            self.b.set_cold_block(slow);
-            let done = self.b.create_block();
-            self.b.ins().brif(t, slow, &[], done, &[]);
-            self.b.switch_to_block(slow);
-            self.call(h::read_barrier as usize, &[I64], None, &[base]);
-            self.b.ins().jump(done, &[]);
-            self.b.switch_to_block(done);
-        }
         self.b.ins().load(I64, mf(), base, off)
     }
 
@@ -1414,12 +1398,7 @@ impl<'a> Gen<'a> {
             }
             I::BrEq { neg, a, b, t } => {
                 let (x, y) = (self.ld(a), self.ld(b));
-                let mut c = self.b.ins().icmp(IntCC::Equal, x, y);
-                if cfg!(feature = "forwarding") {
-                    let r = self.call(h::eq_slow as usize, &[I64, I64], Some(I8), &[x, y]).unwrap();
-                    let r = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
-                    c = self.b.ins().bor(c, r);
-                }
+                let c = self.b.ins().icmp(IntCC::Equal, x, y);
                 self.branch(c, neg, t, next);
             }
             I::BrConst { neg, a, t, c } => {

@@ -22,7 +22,7 @@ Every later section refers to these by number.
 | R1 | Guaranteed tail calls | 3 (done in M1) |
 | R2 | `call/cc` and delimited continuations | 3 |
 | R3 | `dynamic-wind`, fluids, parameters, catchable exceptions | 3 |
-| R4 | GC: MMTk (Immix, GenImmix) as the baseline build; the per-task heap tree of section 10 as the target | 4, 10 |
+| R4 | GC: the per-task heap tree of section 10 (MMTk was the baseline from M2 to M5; removed 2026-12-08) | 4, 10 |
 | R5 | Allocation avoidance: immediate flonums first, then scalar replacement if measured gains justify it | 4 |
 | R6 | Multithreading groundwork: no global lock, per-thread VM state, relaxed atomic fields, per-thread allocation buffers, safepoints, immutable literals | 5 |
 | R7 | SIMD and GPU groundwork: typed pointer-free buffers behind a handle with a residency flag, per-function CPS kept at run time, array ops as a fusable expression graph | 6 |
@@ -165,7 +165,14 @@ prerequisite for the GC, so they are scheduled first in M2 (M2.1). The
 
 ## 4. GC
 
-Target (R4): [MMTk](https://www.mmtk.io/). Checked 2026-12-06: mmtk-core
+**Current state (2026-12-08):** the heap tree of section 10 is the only
+collector: non-moving, per-task heaps, Immix block and line layout.
+MMTk, the never-collect `gc-leak` build, the M5.1 read barrier, `eq?`
+across forwarding pointers and the rehash-after-move paths were removed
+under the lean-codebase principle ([principles.md](principles.md)). The
+rest of this section records how the collector was chosen.
+
+Original target (R4): [MMTk](https://www.mmtk.io/). Checked 2026-12-06: mmtk-core
 master (0.33.0) offers NoGC, MarkSweep, Immix, GenImmix, StickyImmix,
 ConcurrentImmix and LXR. The crates.io release (0.32.0) does not include LXR
 yet.
@@ -481,7 +488,7 @@ important it is.
 | Primitive registry (the table, not its rows) | Kernel | The interpreter calls through it and the compiler reads it |
 | CPS reader, CPS store, pass manager, bytecode backend | Kernel | Nothing runs without them |
 | Liveness analysis and slot allocation | Kernel | Stack maps depend on them, so GC correctness does |
-| The collector itself (MMTk plan) | Neither: a build-time choice behind the heap interface | Barriers and allocation are inlined, so it cannot be a run-time plugin |
+| The collector itself (the heap tree) | Neither: kernel code behind the heap interface | Barriers and allocation are inlined, so it cannot be a run-time plugin |
 | Numeric tower beyond fixnum and flonum (bignums, rationals, complex) | Plugin | Reached only through arithmetic slow paths |
 | Strings, chars, symbols' string operations | Plugin | Primitives over a registered type |
 | Hash tables, including weak ones | Plugin | Uses the kernel's hash and weak-reference services |
@@ -577,7 +584,7 @@ flowchart TD
     end
 
     text --> ir
-    heap --> mmtk["MMTk plan<br/>(build-time choice)"]
+    heap --> tree["heap tree<br/>(section 10)"]
 
     subgraph P["PLUGINS (register at start-up)"]
         lib["runtime libraries:<br/>numbers, strings, hash tables,<br/>structs, ports, threads API"]
@@ -606,7 +613,7 @@ when build time or reuse demands it.
 | `code` | Kernel | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
 | `interp` | Kernel | Dispatch loop, calls, continuations, dynamic stack | `run(thread, closure, args)` | None wanted: keep it small and closed |
 | `object` | Kernel (mechanism and core types). Other types: plugins | Value tagging, header, core layouts, type-descriptor table | Typed accessors and constructors; the only code that knows core layouts | Register a type descriptor |
-| `heap` | Kernel interface; collector chosen at build time | Allocation, write barrier, roots, safepoints | `alloc`, `barrier`, `safepoint`, handles | GC plan is an MMTk option |
+| `heap` | Kernel interface; the collector is the heap tree | Allocation, write barrier, roots, safepoints | `alloc`, `barrier`, `safepoint`, handles | None |
 | `runtime` | Registry: kernel. Rows: plugins | Primitives | Table rows: name, arity, function, flags | Add a row |
 | `arrays` | Plugin | Buffers, expression graph, kernel backends | 8.4 | `KernelBackend` implementations |
 | `driver` | Wiring: holds the plugin list | CLI, wiring | | |
@@ -617,7 +624,7 @@ Rules that keep it simple:
    knows CPS exists, except `arrays`, which asks for a function's CPS by id.
    The compiler side uses `object` only for constants.
 2. **Only `object` knows layouts; only `heap` knows the collector.** This is
-   what makes the GC swap (leak, Immix, GenImmix, LXR) a local change. M1
+   what made the GC swap (MMTk to the heap tree) a local change. M1
    violates it: `Obj` is matched directly in `prims.rs` and `vm.rs`.
 3. **The pass list is data.** A tier is a list of passes: a short list for
    fast loading, a longer one for hot functions. Every pass can dump its
@@ -636,7 +643,7 @@ How each requirement lands:
 | R1 tail calls | `backend`, `interp` | `ktail` call reuses the frame |
 | R2 continuations | `interp`, `object` | Stack slice copied into a heap object; constraints 1 to 4 in section 3 |
 | R3 dynamic-wind | `interp`, `runtime` | Dynamic stack plus primitives; Scheme code from `boot-9.scm` |
-| R4 GC | `heap`, `object`, `backend` | MMTk binding; stack maps from liveness |
+| R4 GC | `heap`, `object`, `backend` | Heap tree; stack maps from liveness |
 | R5 allocation avoidance | `passes` | Escape analysis and scalar replacement as passes on the shared solver |
 | R6 threads | `interp`, `code`, `heap` | Per-thread struct, shared append-only code table, TLABs, safepoints |
 | R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
@@ -987,7 +994,8 @@ Nothing on a hot path takes a lock or writes shared memory.
 - **A custom collector.** MMTk has one plan per process and no notion of
   per-task spaces (assumed; not verified against MMTk internals). The
   heap tree is our own code behind the `heap` interface, reusing Immix's
-  block and line layout. MMTk stays as the baseline build and the fallback.
+  block and line layout. (MMTk stayed as the baseline build until
+  2026-12-08, when it was removed: the heap tree passed its gate.)
 - **Research-grade.** MPL is the result of several PhD theses. Entanglement
   under Scheme's mutation rate is untested anywhere.
 - **Fallback if M5.1 fails its gate:** MMTk LXR or GenImmix with the
@@ -1247,8 +1255,8 @@ cores, timing noise about 10%.
   operations layer in Scheme. No reference numbers: the Fibers library
   could not be installed in the build environment.
 - **Open decision 1, settled: pin on publish.** The read barrier
-  (feature `read-barrier`: a header test on every field load, no slow
-  path) costs 2.6% geometric mean on 11 r7rs programs and up to 22%
+  (feature `read-barrier`, removed 2026-12-08: a header test on every
+  field load, no slow path) costs 2.6% geometric mean on 11 r7rs programs and up to 22%
   (graphs); pin on publish costs sequential code nothing.
 - **Open decision 2, settled: immutable records are not enforced.**
   Guile allows `struct-set!` on them and compatibility wins; they are not
@@ -1291,7 +1299,8 @@ Knobs added in M5: `RVM_WORKERS`, `RVM_HEARTBEAT_US` (100),
 `RVM_LOCAL_GC_STRESS=N`, `RVM_HEAP_CHECK=1`, `RVM_PIN_ALL=1`,
 `RVM_NO_AUTOPAR=1`, `RVM_FIBER_STACK_WORDS`, `RVM_PROP_TIMEOUT`,
 `RVM_TRACE_ERRORS=2`. `RVM_GC_STATS=1` also prints fork, steal and wait
-counts. The MMTk build is `--no-default-features`.
+counts. (The MMTk build, `--no-default-features`, was removed on
+2026-12-08.)
 
 **M6: self-hosting.** First `eval`, run-time `load` and run-time macros, the
 way stock Guile does them: psyntax plus `eval.scm` plus a port of the

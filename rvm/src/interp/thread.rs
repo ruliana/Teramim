@@ -179,12 +179,11 @@ impl Drop for Thread {
 /// Run `f`, which must not touch the heap, as a blocking region: if the
 /// thread's frame is published (a blocking primitive called through the
 /// general call path), it enters native code so collections do not wait
-/// for it (spec/Safepoint.tla EnterNative/LeaveNative). `rereads_args`:
-/// the caller keeps no heap values in Rust locals across `f` (it rereads
-/// its arguments from the stack), which a moving collector requires.
-pub fn blocking<R>(rereads_args: bool, f: impl FnOnce() -> R) -> R {
+/// for it (spec/Safepoint.tla EnterNative/LeaveNative). Heap values held
+/// across `f` stay valid: the collector never moves an object.
+pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     let t = current();
-    if t.is_null() || !unsafe { (*t).can_native } || (!rereads_args && heap::moving()) {
+    if t.is_null() || !unsafe { (*t).can_native } {
         return f();
     }
     let t = unsafe { &*t };
@@ -194,21 +193,6 @@ pub fn blocking<R>(rereads_args: bool, f: impl FnOnce() -> R) -> R {
     heap::leave_native();
     t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
     r
-}
-
-/// Argument `i` of a blocking primitive, read from the VM stack. After a
-/// blocking region a moving collection may have updated the slot, but `a`
-/// is a shared slice, so a plain `a[i]` may be served from a register
-/// loaded before the region: reread through a volatile load.
-#[inline]
-pub fn reread(a: &[Value], i: usize) -> Value {
-    assert!(i < a.len());
-    unsafe { std::ptr::read_volatile(a.as_ptr().add(i)) }
-}
-
-/// All arguments, reread as by `reread`.
-pub fn reread_all(a: &[Value]) -> Vec<Value> {
-    (0..a.len()).map(|i| reread(a, i)).collect()
 }
 
 pub const STACK_WORDS: usize = 1 << 25;
