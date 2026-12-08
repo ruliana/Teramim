@@ -4,9 +4,8 @@
 # The list only shrinks: remove lines as they start to match.
 #
 # EXCLUDED    203 lines
-# M8         2208 lines
+# M8         2211 lines
 # M10          41 lines
-# ?             3 lines
 # total      2455 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
@@ -2388,8 +2387,9 @@ PASS: threads.test: join-thread: join-thread returns timeoutval on timeout
 PASS: threads.test: join-thread: timed joining fails if timeout exceeded
 
 ## encodings of output ports (M8)
+# non-ASCII host names under a non-UTF-8 locale
 # non-UTF-8 port encodings, escapes and substitution on output
-# 31 lines
+# 34 lines
 PASS: encoding-escapes.test: display output errors: Rashomon
 PASS: encoding-escapes.test: display output errors: tekniko
 PASS: encoding-escapes.test: display output errors: ultima
@@ -2421,6 +2421,9 @@ PASS: print.test: truncated-print: (tprint testv 8 ISO-8859-1)
 PASS: reader.test: read-options: r6rs-hex-escapes: display R6RS string escapes
 PASS: reader.test: read-options: r6rs-hex-escapes: write R6RS escapes
 PASS: reader.test: read-options: r6rs-hex-escapes: write R6RS string escapes
+PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
+PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
+PASS: web-uri.test: build-uri: http://ill?gal.com
 
 ## fluids, parameters and dynamic states (M8)
 # dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers
@@ -2556,9 +2559,3 @@ PASS: srcprop.test: source-properties: read properties: complex numbers
 PASS: srcprop.test: source-properties: read properties: floats
 PASS: srcprop.test: source-properties: read properties: fractions
 PASS: statprof.test: return values
-
-## other (?)
-# 3 lines
-PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
-PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
-PASS: web-uri.test: build-uri: http://ill?gal.com

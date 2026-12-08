@@ -30,3 +30,39 @@ jobs:
             java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -deadlock "${cfg%.cfg}" | tee /tmp/tlc.out
             grep -q "No error has been found" /tmp/tlc.out
           done
+  guile-suite:
+    # Guile's own test-suite on rvm; fails when a reference pass line
+    # outside tests/guile-suite/known-differences.txt stops matching.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile 3.0 and locales
+        run: |
+          sudo apt-get update && sudo apt-get install -y guile-3.0
+          tests/guile-suite/setup-locales.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Cache Guile source
+        uses: actions/cache@v4
+        with:
+          path: tests/guile-suite/src
+          key: guile-3.0.9-src
+      - name: Cache rvm exports
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/rvm
+          key: rvm-cache-${{ hashFiles('export/**', 'runtime/modules/rvm/lower*.scm') }}-${{ github.run_id }}
+          restore-keys: rvm-cache-${{ hashFiles('export/**', 'runtime/modules/rvm/lower*.scm') }}-
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Test-suite ratchet
+        run: tests/guile-suite/check.sh /tmp/gsuite
+      - name: Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guile-suite
+          path: /tmp/gsuite
