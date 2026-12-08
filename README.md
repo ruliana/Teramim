@@ -13,3 +13,16 @@ runs it. See [docs/architecture.md](docs/architecture.md) and
     bench/run.sh           # speed vs Guile
 
 Needs Guile 3.0.x on PATH (tested with 3.0.9).
+
+## License
+
+Teramim is free software under the GNU Lesser General Public License,
+version 3 or (at your option) any later version, the same terms as
+Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
+General Public License in [COPYING](COPYING). Copyright (C) 2026 Ronie
+Uliana. Before 2026-12-08 the repository was MIT-licensed.
+
+Files copied or adapted from Guile 3.0.9 keep their original copyright
+notices. Guile's own test-suite (GPL) is downloaded by
+`tests/guile-suite/fetch.sh` for testing only and is not part of the
+repository or of any package.
