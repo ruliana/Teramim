@@ -41,82 +41,17 @@
 ;;; knows the lowered forms (scm-ref/immediate, ...); without entries
 ;;; these would get &all-effects, and CSE, DCE and LICM could not touch
 ;;; them.  Same descriptions Guile 2.2 used for the high-level forms.
-(eval
- '(define-primitive-effects
-    ((car p)                        (&read-field &pair 0)      &type-check)
-    ((cdr p)                        (&read-field &pair 1)      &type-check)
-    ((set-car! p x)                 (&write-field &pair 0)     &type-check)
-    ((set-cdr! p x)                 (&write-field &pair 1)     &type-check)
-    ((cons a b)                     (&allocate &pair))
-    ((box v)                        (&allocate &box))
-    ((%box-ref b)                   (&read-object &box)        &type-check)
-    ((%box-set! b v)                (&write-object &box)       &type-check)
-    ((box-ref b)                    (&read-object &box)        &type-check)
-    ((box-set! b v)                 (&write-object &box)       &type-check)
-    ((vector-length v)              &type-check)
-    ((vector-ref v i)               (&read-object &vector)     &type-check)
-    ((vector-ref/immediate v)       (&read-object &vector)     &type-check)
-    ((vector-set! v i x)            (&write-object &vector)    &type-check)
-    ((vector-set!/immediate v x)    (&write-object &vector)    &type-check)
-    ((vector-init! v x)             (&write-object &vector))
-    ((allocate-vector)              (&allocate &vector))
-    ((make-vector n x)              (&allocate &vector)        &type-check)
-    ((make-vector/immediate x)      (&allocate &vector))
-    ((struct-vtable s)              &type-check)
-    ((struct-ref s i)               (&read-object &struct)     &type-check)
-    ((struct-ref/immediate s)       (&read-object &struct)     &type-check)
-    ((struct-set! s i x)            (&write-object &struct)    &type-check)
-    ((struct-set!/immediate s x)    (&write-object &struct)    &type-check)
-    ((string-length s)              &type-check)
-    ((string-ref s i)               (&read-object &string)     &type-check)
-    ((string-set! s i c)            (&write-object &string)    &type-check)
-    ((integer->char i)              &type-check)
-    ((char->integer c)              &type-check))
- (resolve-module '(language cps effects-analysis)))
+;; (rvm lower-effects), compiled ahead like any module: expanding these
+;; forms with `eval' at run time took ~100 ms of every compiler start.
+(save-module-excursion (lambda () (primitive-load-path "rvm/lower-effects")))
 
 ;;; Type inference for the same primcalls.  Guile infers index and size
 ;;; types from the lowered forms (the u64 range checks around scm-ref);
 ;;; without these, a loop counter used as a vector index stays a generic
 ;;; number and specialize-numbers cannot unbox arithmetic on it (mbrot:
 ;;; (inexact x) after (vector-ref m x) stayed a generic `mul').
-(eval
- '(begin
-    ;; (target-max-size-t/scm) is a fraction in 3.0.9 ((2^48-1)/8); an
-    ;; index or length range must stay integral (ash on it throws).
-    (define (scm-size-max) (floor (target-max-size-t/scm)))
-    (define-syntax-rule (&size-max x) (min (&max x) (scm-size-max)))
-    (define-syntax-rule (&index-max v) (1- (&size-max v)))
-    (define-type-inferrer (vector-ref v idx result)
-      (restrict! v &vector (1+ (&min/0 idx)) (scm-size-max))
-      (restrict! idx &fixnum 0 (&index-max v))
-      (define! result &all-types -inf.0 +inf.0))
-    (define-type-inferrer (vector-set! v idx val)
-      (restrict! v &mutable-vector (1+ (&min/0 idx)) (scm-size-max))
-      (restrict! idx &fixnum 0 (&index-max v)))
-    (define-type-inferrer (vector-length v result)
-      (restrict! v &vector 0 (scm-size-max))
-      (define! result &fixnum (&min/0 v) (&size-max v)))
-    (define-type-inferrer (make-vector n init result)
-      (restrict! n &fixnum 0 (scm-size-max))
-      (define! result &mutable-vector (&min/0 n) (&size-max n)))
-    (define-type-inferrer (string-ref s idx result)
-      (restrict! s &string (1+ (&min/0 idx)) (scm-size-max))
-      (restrict! idx &fixnum 0 (&index-max s))
-      (define! result &char 0 #x10ffff))
-    (define-type-inferrer (string-set! s idx c)
-      (restrict! s &string (1+ (&min/0 idx)) (scm-size-max))
-      (restrict! idx &fixnum 0 (&index-max s))
-      (restrict! c &char 0 #x10ffff))
-    (define-type-inferrer (string-length s result)
-      (restrict! s &string 0 (scm-size-max))
-      (define! result &fixnum (&min/0 s) (&size-max s)))
-    (define-type-inferrer (car p result)
-      (restrict! p &pair -inf.0 +inf.0)
-      (define! result &all-types -inf.0 +inf.0))
-    (define-type-inferrer (cdr p result)
-      (restrict! p &pair -inf.0 +inf.0)
-      (define! result &all-types -inf.0 +inf.0)))
- (resolve-module '(language cps types)))
+;; Defined in (rvm lower-types), for the same reason.
+(save-module-excursion (lambda () (primitive-load-path "rvm/lower-types")))
 
 ;;; The tree-il optimizer resolves its passes' modules lazily
 ;;; (make-optimizer).  Compiling one of those files would otherwise create

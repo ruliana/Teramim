@@ -539,7 +539,15 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "%guardian-pop!", 1, 1, 0, |c, a| Ok(o::weak::guardian_pop(a[0]).unwrap_or(FALSE)));
-    prim!(b, "object-address", 1, 1, PURE, |c, a| Ok(Value::fix((a[0].0 >> 3) as i64)));
+    // Guile's SCM bits: a fixnum is (n << 2) | 2 (r6rs fixnum? tests bit
+    // 1); other objects have that bit clear.
+    prim!(b, "object-address", 1, 1, PURE, |c, a| {
+        if a[0].is_fix() {
+            super::numbers::from_i128(((a[0].fix_val() as i128) << 2) | 2)
+        } else {
+            Ok(super::numbers::from_u64(a[0].0 & !2))
+        }
+    });
     prim!(b, "system-file-name-convention", 0, 0, PURE, |c, a| Ok(sym("posix")));
     prim!(b, "getcwd", 0, 0, ALLOCATES, |c, a| {
         let d = std::env::current_dir().map_err(|e| sys_error("getcwd", e, vec![]))?;
