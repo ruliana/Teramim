@@ -1333,7 +1333,22 @@ recompile dependents (10.6).
   depends on a top-level variable, so `%pure?` (auto-parallelism)
   recomputes them. Compiled code holds no purity facts, so nothing is
   recompiled.
-- **Guile test-suite:** TESTSUITE_RESULT
+- **Guile test-suite** (reference: Guile's evaluator, as `check-guile`
+  runs it, 40,096 pass lines; procedure printing, addresses, file
+  descriptors and temporary names normalized): 38,991 match, up from
+  36,684 before M6 (raw: 38,518, up from 36,225); 84 files match fully,
+  up from 58; no file does worse. The `eval` tests deferred from M4 pass
+  except frame and stack introspection. What is left, by size: `numbers`
+  (148, number printing and inexact corner cases), port internals
+  (`ports`, `r6rs-ports`: Guile's buffer objects), GOOPS class lists of
+  types rvm does not make classes of, `filesys` and `sandbox` (hang:
+  `setitimer` and signal delivery), `types` (reads Guile's object
+  layout through the FFI), Guile bytecode and ELF (`rtl`, `dwarf`,
+  `cross-compilation`), sockets.
+- **Parallel benchmarks** (`bench/par/run.sh`, seconds on 1, 2, 4 cores,
+  rvm): `par-map` 0.89, 0.48, 0.33; futures tree 0.28, 0.19, 0.13;
+  allocating `par-map` 2.85, 1.62, 0.79; `vector-map` 0.85, 0.50, 0.28.
+  All at or below the M5 numbers.
 - **r7rs-benchmarks:** all 56 print their result. Against Guile's JIT,
   one noisy run of all: faster on 34, 1.36x geometric mean (M5: 35,
   1.40x). Alternating runs against the M5 build on six call-heavy
