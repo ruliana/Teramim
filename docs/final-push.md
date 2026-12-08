@@ -52,7 +52,9 @@ normalization (procedure printing, addresses, file descriptors, temporary
 names). "100%" means the known-difference list is empty except for the
 exclusions below.
 
-**Exclusions (the only ones allowed).** Tests of libguile's
+**Exclusions (the only ones allowed; confirmed by Ronie 2026-12-08:
+"100%" means the language, and bytecode and the C API are
+infrastructure).** Tests of libguile's
 implementation rather than of the language. Guile's bytecode bakes in
 Guile's object layout (the reason `export.scm` strips the converters), so
 running a `.go` file faithfully means emulating Guile's heap. Excluded,
@@ -99,8 +101,10 @@ start-up, median of 5 alternating runs.
   latency (after sockets, M8);
 - memory: peak RSS on every program of sets A and B.
 
-**Machines.** Single-thread numbers on the 4-vCPU cloud VM. Scaling
-numbers need a machine with at least 16 cores; see risk R1.
+**Machines.** Everything in this plan is measured on the 4-vCPU cloud
+VM, where no runtime gets past about 3.5x on 4 cores. Scaling to 16
+cores and beyond is a later push (decided by Ronie 2026-12-08); see
+risk R1.
 
 ## Rules for every milestone
 
@@ -316,11 +320,14 @@ Steps:
    swap or the root scan.
 
 Exit criteria:
-- Coarse CPU-bound (`par-map`, futures tree): speedup at least Guile's
-  at every core count measured, and at least 0.85 parallel efficiency
-  up to 16 cores.
-- Allocating `par-map`: at least 0.8 efficiency up to 16 cores.
-- Global collection: mark phase at least 3x faster on 4 threads than
+- Coarse CPU-bound (`par-map`, futures tree): wall time at or below
+  Guile's on 1, 2 and 4 cores, and speedup at 4 cores at least Guile's
+  (today 3.0x against 3.5x).
+- Allocating `par-map`: at least 3.5x on 4 cores (the VM's ceiling).
+- Nothing in the design caps at 4: no global lock or shared counter on
+  a hot path (checked with `perf` on the parallel benchmarks), so the
+  16-core push starts from measurement, not from rework.
+- Global collection: mark phase at least 2.5x faster on 4 threads than
   on 1, on a 1 GB live heap; longest pause on gcbench at or below
   Guile's.
 - Single-thread cost: set A within 2% of the M9 numbers with
@@ -369,8 +376,8 @@ Exit criteria:
 
 | # | Risk | Effect | Answer |
 |---|------|--------|--------|
-| R1 | Scaling cannot be measured: the cloud VM has 4 vCPUs and tops out near 3.5x | M11's 16-core targets are unverified | Ask Ronie for a 16-core machine or runner when M11 starts. Without one, the targets are checked at 4 cores only and the report says so |
-| R2 | "100%" needs exclusions (Guile bytecode, object layout, C API) | The headline number is 100% of the language, not of libguile | Exclusions listed by name and counted in M7; reported if above 150 lines |
+| R1 | Scaling is measured on 4 vCPUs only | Contention that shows up at 16 cores or more stays hidden; "great at multithreading" is proven to 4 cores | Accepted. M11 targets are 4-core targets; scaling beyond is a separate push after M12 |
+| R2 | "100%" needs exclusions (Guile bytecode, object layout, C API) | The headline number is 100% of the language, not of libguile | Accepted by Ronie. Exclusions listed by name and counted in M7; reported if above 150 lines |
 | R3 | Calls as jumps is a rewrite of the JIT calling convention | Weeks of instability; stack maps, `call/cc`, fibers and overflow handling all touch it | Gate on measurement after the cheap steps; advisor review; behind a feature flag until it wins on set A with the test-suite green |
 | R4 | Bignum target needs GMP | A C dependency (LGPL) in a pure-Rust build | Backend behind a feature; default chosen by the numbers; pure-Rust build stays available |
 | R5 | Signals meet the parallel runtime | Async delivery at safepoints interacts with pin rules, fiber swaps and forks; new hangs | `Asyncs.tla` before code; stress runs; the hang counters in every exit criterion |
@@ -388,5 +395,6 @@ Exit criteria:
 - The "extend Guile" project (multimethods, array API, SIMD and GPU
   backends, immutable data API).
 - libguile's C API and C extensions.
+- Scaling targets beyond 4 cores (a later push, on a 16-core machine).
 - Guile versions after 3.0.9.
 - Windows.
