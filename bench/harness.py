@@ -6,7 +6,8 @@
       Each program: one warm-up run per implementation (fills Guile's .go
       and rvm's code cache), then RUNS alternating runs.  Records wall
       seconds of every run, the median, peak RSS (KiB) and whether the
-      output matched the expected result.
+      output matched the expected result.  Saved after each program; an
+      existing -o file is resumed (its programs are skipped).
   harness.py report RESULTS.json [BASELINE.json]
       Table: Guile and rvm medians, speedup, RSS ratio, geometric means;
       with a baseline, rvm's change against it.
@@ -156,7 +157,20 @@ def cmd_run(args):
                         'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                         'runs': runs, 'rvm': RVM},
                'programs': {}}
+    # -o FILE that exists: resume, keeping the programs it already has
+    # (a full run of both sets takes hours).
+    if outp and os.path.exists(outp):
+        with open(outp) as f:
+            results['programs'] = json.load(f).get('programs', {})
+
+    def save():
+        if outp:
+            with open(outp + '.tmp', 'w') as f:
+                json.dump(results, f, indent=1, sort_keys=True)
+            os.replace(outp + '.tmp', outp)
     for bset, name in progs:
+        if name in results['programs']:
+            continue
         prog = Program(name, bset)
         entry = {'set': bset}
         cmds = {impl: prog.command(impl) for impl in impls}
@@ -178,9 +192,8 @@ def cmd_run(args):
             impl, entry[impl]['median'], entry[impl]['rss_kb'] / 1024.0,
             '' if entry[impl]['ok'] else ' FAILED') for impl in impls))
         print(line, flush=True)
-    if outp:
-        with open(outp, 'w') as f:
-            json.dump(results, f, indent=1, sort_keys=True)
+        save()
+    save()
     return 0
 
 
