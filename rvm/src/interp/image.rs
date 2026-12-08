@@ -175,6 +175,12 @@ fn build(out: &Path) -> Result<(), String> {
         .ok_or("export/export.scm is not in the code cache (run it on rvm once)")?;
     cps.push(Entry { kind: "exp".into(), env: "guile-user".into(), path: tag(&exp).unwrap(), data: body.into_bytes() });
     let mut all = source_entries(&cps)?;
+    // Guile's procedure documentation, read by (ice-9 documentation).
+    if let Some(lib) = load::guile_pkglibdir() {
+        if let Ok(data) = std::fs::read(format!("{}/3.0/guile-procedures.txt", lib)) {
+            all.push(Entry { kind: "lib".into(), env: String::new(), path: "3.0/guile-procedures.txt".into(), data });
+        }
+    }
     let n = cps.len();
     all.extend(cps);
     write_image(out, &all)?;
@@ -205,6 +211,14 @@ fn install(image: &Path) -> Result<(), String> {
                 let f = std::fs::File::options().append(true).open(&p).map_err(|e| e.to_string())?;
                 f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SRC_MTIME))
                     .map_err(|e| e.to_string())?;
+            }
+            let lib = PathBuf::from(load::image_lib_dir());
+            for e in entries.iter().filter(|e| e.kind == "lib") {
+                let p = lib.join(&e.path);
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&p, &e.data).map_err(|x| format!("{}: {}", p.display(), x))?;
             }
             d
         }

@@ -1331,6 +1331,30 @@ pub fn register(b: &mut Builder) {
         Ok(Value::fix((fx(p, REND) - fx(p, RPOS)) as i64))
     });
 
+    // Guile's scm_i_scan_for_encoding: "coding: NAME" in a comment in
+    // the next 500 bytes of a file port, read without moving it.
+    prim!(b, "file-encoding", 1, 1, BLOCKS, |_c, a| {
+        let p = port_arg(a[0], "file-encoding", 1)?;
+        if kind(p) != K_FD || o::get(p, UNREAD) != NIL {
+            return Ok(FALSE);
+        }
+        let fd = o::get(p, FD).fix_val() as i32;
+        let buffered = (fx(p, REND) - fx(p, RPOS)) as i64;
+        let cur = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+        if cur < 0 {
+            return Ok(FALSE);
+        }
+        let mut buf = [0u8; 500];
+        // SAFETY: reads into a local buffer of the given length.
+        let n = unsafe { libc::pread(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), cur - buffered) };
+        if n <= 0 {
+            return Ok(FALSE);
+        }
+        Ok(match scan_for_encoding(&buf[..n as usize]) {
+            Some(name) => o::string(&name),
+            None => FALSE,
+        })
+    });
     // Both in the root module and in (ice-9 ports).
     for ext in [None, Some("scm_init_ice_9_ports")] {
         match ext {
@@ -2057,4 +2081,30 @@ fn canonical_port_name(name: Value) -> Value {
         }
         _ => name,
     }
+}
+
+/// The encoding a source file declares ("coding: NAME" or "coding=NAME"
+/// on a comment line), upper-cased, as Guile's scm_i_scan_for_encoding.
+fn scan_for_encoding(text: &[u8]) -> Option<String> {
+    let mut from = 0;
+    while let Some(at) = text[from..].windows(6).position(|w| w == b"coding").map(|i| i + from) {
+        from = at + 6;
+        let mut i = at + 6;
+        if i >= text.len() || !matches!(text[i], b':' | b'=') {
+            continue;
+        }
+        i += 1;
+        while i < text.len() && matches!(text[i], b' ' | b'\t') {
+            i += 1;
+        }
+        let start = i;
+        while i < text.len() && (text[i].is_ascii_alphanumeric() || matches!(text[i], b'-' | b'_' | b'.')) {
+            i += 1;
+        }
+        let line_start = text[..at].iter().rposition(|&c| c == b'\n').map(|x| x + 1).unwrap_or(0);
+        if i > start && text[line_start..at].contains(&b';') {
+            return Some(String::from_utf8_lossy(&text[start..i]).to_ascii_uppercase());
+        }
+    }
+    None
 }

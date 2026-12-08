@@ -7,6 +7,9 @@ use std::sync::Arc as Rc;
 
 thread_local! {
     static LIT_INTERN: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
+    /// Literal pairs of the unit by (car, cdr): the tails of equal lists
+    /// are one object too, as in Guile ('(b) is the cdr of '(a b)).
+    static PAIR_INTERN: std::cell::RefCell<std::collections::HashMap<(u64, u64), Value>> = Default::default();
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +92,7 @@ impl Sexp {
     /// Start a new compilation unit: literals are shared only within one.
     pub fn new_literal_unit() {
         LIT_INTERN.with(|t| t.borrow_mut().clear());
+        PAIR_INTERN.with(|t| t.borrow_mut().clear());
     }
 
     /// Convert to an immortal, read-only heap value.
@@ -140,7 +144,16 @@ impl Sexp {
                     None => object::NIL,
                 };
                 for x in items.iter().rev() {
-                    acc = object::literal_pair(x.to_literal(), acc);
+                    let car = x.to_literal();
+                    let key = (car.0, acc.0);
+                    acc = match PAIR_INTERN.with(|t| t.borrow().get(&key).copied()) {
+                        Some(p) => p,
+                        None => {
+                            let p = object::literal_pair(car, acc);
+                            PAIR_INTERN.with(|t| t.borrow_mut().insert(key, p));
+                            p
+                        }
+                    };
                 }
                 acc
             }
