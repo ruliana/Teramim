@@ -23,3 +23,9 @@
 (t 'ash1 (lambda () (let ((f (lambda (x) (ash x 3)))) (f 7))))
 (t 'eqc (lambda () (= 1.0 1.0+0.0i (exact->inexact 1))))
 (t 'expt (lambda () (list (expt 0 0) (expt 0.0 0) (expt 0 0.0) (expt 2 0.5) (expt -8 1/3) (expt 1/2 -2) (expt 2.0 -1074))))
+
+;; (- 0 x) with an exact 0 is (- x): -0.0 for a flonum zero, also when
+;; the 0 is a literal and x is only known at run time.
+(define (neg-via-sub x) (- 0 (round x)))
+(write (list (neg-via-sub 0.0) (neg-via-sub -0.0) (- 0 (round (* 0 1.0))) (- 0.0 0.0)))
+(newline)

@@ -427,6 +427,8 @@ pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
     if let Some((x, y)) = flo_pair(a, b) {
         return Ok(flonum(match op {
             Op::Add => x + y,
+            // As Guile: (- 0 y) with an exact 0 is (- y), so -0.0 for 0.0.
+            Op::Sub if a.is_fix() && a.fix_val() == 0 => -y,
             Op::Sub => x - y,
             Op::Mul => x * y,
             Op::Div => x / y,
