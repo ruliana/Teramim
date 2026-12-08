@@ -307,7 +307,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(1),
             print: Some(print_ptr),
             equal: Some(equal_ptr),
-            finalize: None,
         })
     });
 

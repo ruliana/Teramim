@@ -222,7 +222,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(print),
             equal: None,
-            finalize: None,
         })
     });
     b.begin_extension("scm_init_i18n");

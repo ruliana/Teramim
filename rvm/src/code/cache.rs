@@ -656,7 +656,7 @@ pub fn decode(bytes: &[u8]) -> R<Vec<Unit>> {
         let nn = r.len()?;
         let mut nodes = Vec::with_capacity(nn);
         for i in 0..nn as u32 {
-            let mut idx = |r: &mut Rd| -> R<u32> {
+            let idx = |r: &mut Rd| -> R<u32> {
                 let x = r.u32()?;
                 if x >= i {
                     return Err("bad literal ref");

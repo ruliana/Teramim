@@ -32,19 +32,11 @@ pub const F_SETTER: i64 = 32;
 
 struct Std {
     standard: &'static o::Root,
-    applicable: &'static o::Root,
-    with_setter: &'static o::Root,
 }
 static STD: OnceLock<Std> = OnceLock::new();
 
 pub fn standard_vtable() -> Value {
     STD.get().unwrap().standard.get()
-}
-pub fn applicable_struct_vtable() -> Value {
-    STD.get().unwrap().applicable.get()
-}
-pub fn applicable_with_setter_vtable() -> Value {
-    STD.get().unwrap().with_setter.get()
 }
 
 #[inline]
@@ -233,25 +225,6 @@ pub fn make_vtable_vtable(fields: &str) -> Value {
     obj
 }
 
-/// Struct equality (scm_i_struct_equalp).
-pub fn struct_equal(a: Value, b: Value) -> bool {
-    if vtable_of(a) != vtable_of(b) || size(a) != size(b) {
-        return false;
-    }
-    for i in 0..size(a) {
-        let (x, y) = (field(a, i), field(b, i));
-        if x != y {
-            if field_unboxed(a, i) {
-                return false;
-            }
-            if x != a && y != b && !o::equal(x, y) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 fn struct_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     if o::is_struct(v) { Ok(v) } else { Err(Error::wrong_type(who, pos, "struct", v)) }
 }
@@ -275,8 +248,6 @@ pub fn register(b: &mut Builder) {
     );
     let _ = STD.set(Std {
         standard: o::root(standard),
-        applicable: o::root(applicable),
-        with_setter: o::root(with_setter),
     });
     super::define_value("<standard-vtable>", standard);
     super::define_value("<applicable-struct-vtable>", applicable);

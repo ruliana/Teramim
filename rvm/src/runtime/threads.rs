@@ -392,7 +392,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(0),
             print: Some(print),
             equal: None,
-            finalize: None,
         })
     };
     T_THREAD.get_or_init(|| reg("thread", print_thread));

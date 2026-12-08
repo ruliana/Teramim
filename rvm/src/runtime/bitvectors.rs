@@ -130,7 +130,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(print),
             equal: Some(equal),
-            finalize: None,
         })
     });
     o::register_literal_ctor("bitvector", literal);

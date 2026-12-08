@@ -118,6 +118,7 @@ pub struct Func {
     /// until then).
     pub eff_memo: AtomicU8,
     /// Effects seen while running (feature `check`, property P13).
+    #[cfg_attr(not(feature = "check"), allow(dead_code))]
     pub observed: AtomicU8,
 }
 
@@ -274,15 +275,6 @@ pub fn get(id: u32) -> &'static Func {
 pub fn try_get(id: u32) -> Option<&'static Func> {
     let p = table().slots.get(id as usize)?.load(Ordering::Acquire);
     if p.is_null() { None } else { Some(unsafe { &*p }) }
-}
-
-/// Visit every installed function.
-pub fn for_each(mut f: impl FnMut(&'static Func)) {
-    for i in 0..table().len() {
-        if let Some(func) = try_get(i as u32) {
-            f(func)
-        }
-    }
 }
 
 /// An empty function, for initializing references before any call.

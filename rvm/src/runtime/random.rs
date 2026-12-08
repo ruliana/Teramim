@@ -173,7 +173,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(print_rstate),
             equal: None,
-            finalize: None,
         })
     });
     prim!(b, "%random", 2, 2, ALLOCATES, |c, a| {

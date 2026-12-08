@@ -98,7 +98,6 @@ pub struct FnInfo {
     pub extra: Vec<BitSet>,
     /// Per var: holds an unboxed word, not a value.
     pub raw: Vec<bool>,
-    pub succs: Vec<Vec<usize>>,
 }
 
 impl FnInfo {
@@ -276,7 +275,6 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
         uses: gen_,
         extra,
         raw,
-        succs,
     }
 }
 

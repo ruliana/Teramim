@@ -68,7 +68,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::Custom(scan_cont),
             print: None,
             equal: None,
-            finalize: None,
         },
     );
     let c = CONTROL;
