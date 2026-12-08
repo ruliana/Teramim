@@ -163,7 +163,6 @@ const T_NRET: i32 = offset_of!(Thread, nret) as i32;
 const T_NARGS: i32 = offset_of!(Thread, nargs) as i32;
 const T_TAIL_FUNC: i32 = offset_of!(Thread, tail_func) as i32;
 const T_NATIVE_LIMIT: i32 = offset_of!(Thread, native_limit) as i32;
-const T_LIMIT: i32 = offset_of!(Thread, limit) as i32;
 const T_LIMIT_PTR: i32 = offset_of!(Thread, limit_ptr) as i32;
 const OFF_NATIVE_BODY: i32 = offset_of!(code::Func, native_body) as i32;
 const OFF_FRAME_LEN: i32 = offset_of!(code::Func, frame_len) as i32;
@@ -863,12 +862,6 @@ impl<'a> Gen<'a> {
             O2::ULogior => self.b.ins().bor(x, y),
             O2::ULogxor => self.b.ins().bxor(x, y),
             O2::ULogsub => self.b.ins().band_not(x, y),
-            O2::Eq => {
-                let c = self.b.ins().icmp(IntCC::Equal, x, y);
-                let t = self.iconst(I64, crate::object::TRUE.0 as i64);
-                let f = self.iconst(I64, FALSE.0 as i64);
-                self.b.ins().select(c, t, f)
-            }
             O2::Quo | O2::Rem | O2::Mod => {
                 // Fixnums with a non-zero divisor; the rest (and a
                 // quotient that leaves the fixnum range) in the runtime.
@@ -1011,7 +1004,6 @@ impl<'a> Gen<'a> {
                     | O2::ULogior
                     | O2::ULogxor
                     | O2::ULogsub
-                    | O2::Eq
                     | O2::Mul
                     | O2::Div
                     | O2::Quo
@@ -1222,10 +1214,6 @@ impl<'a> Gen<'a> {
                 let b = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::ELISP_NIL.0 as i64);
                 self.b.ins().bor(a, b)
             }
-            B1::False => {
-                let m = self.b.ins().bor_imm(x, crate::object::FALSE_MASK as i64);
-                self.b.ins().icmp_imm_s(IntCC::Equal, m, (FALSE.0 | crate::object::FALSE_MASK) as i64)
-            }
             B1::Undefined => self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::UNDEFINED.0 as i64),
             B1::Nil => {
                 let a = self.b.ins().icmp_imm_s(IntCC::Equal, x, FALSE.0 as i64);
@@ -1265,7 +1253,7 @@ impl<'a> Gen<'a> {
 
     fn fast_br2(&mut self, op: B2, x: CV, y: CV) -> Option<CV> {
         Some(match op {
-            B2::Eq | B2::U64Eq | B2::S64Eq => self.b.ins().icmp(IntCC::Equal, x, y),
+            B2::U64Eq | B2::S64Eq => self.b.ins().icmp(IntCC::Equal, x, y),
             B2::U64Lt => self.b.ins().icmp(IntCC::UnsignedLessThan, x, y),
             B2::S64Lt => self.b.ins().icmp(IntCC::SignedLessThan, x, y),
             B2::F64Lt | B2::F64Le | B2::F64Eq => {

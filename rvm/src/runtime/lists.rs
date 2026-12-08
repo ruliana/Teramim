@@ -109,7 +109,7 @@ pub fn register(b: &mut Builder) {
         let Some(&last_arg) = a.last() else { return Ok(NIL) };
         let mut ret: Option<Value> = None;
         let mut loc: Option<Value> = None; // pair whose cdr receives the next list
-        let mut put = |x: Value, ret: &mut Option<Value>, loc: Option<Value>| match loc {
+        let put = |x: Value, ret: &mut Option<Value>, loc: Option<Value>| match loc {
             Some(p) => o::set(p, 1, x),
             None => *ret = Some(x),
         };

@@ -185,7 +185,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::Custom(scan),
             print: Some(print),
             equal: None,
-            finalize: None,
         })
     });
     IDS.set(Ids {

@@ -12,4 +12,4 @@ pub mod run;
 pub mod safepoint;
 pub mod thread;
 
-pub use run::{call_closure, load_program};
+pub use run::call_closure;

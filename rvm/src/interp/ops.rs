@@ -2,9 +2,8 @@
 //! inlines them; native code calls the same functions through the
 //! `extern "C"` shims in `jit`.
 
-use super::globals::globals;
 use crate::code::bytecode::*;
-use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value, flonum, flonum_val};
+use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value, flonum};
 use crate::runtime::numbers::{self as num, IntDiv, Op};
 use crate::runtime::{Error, R, index_arg, int_arg};
 
@@ -39,7 +38,6 @@ pub fn br1(op: B1, v: Value) -> R<bool> {
     Ok(match op {
         B1::Null => v == NIL || v == o::ELISP_NIL,
         B1::Pair => o::is_pair(v),
-        B1::False => !v.is_true(),
         B1::Nil => v == FALSE || v == NIL || v == o::ELISP_NIL,
         B1::HeapObject => v.is_heap(),
         B1::Fixnum => v.is_fix(),
@@ -70,12 +68,9 @@ pub fn br1(op: B1, v: Value) -> R<bool> {
 pub fn br2(op: B2, x: Value, y: Value) -> R<bool> {
     let (rx, ry) = (x.0, y.0);
     Ok(match op {
-        B2::Eq => o::eq(x, y),
         B2::Eqv => o::eqv(x, y),
         B2::Equal => o::equal(x, y),
-        B2::Lt => num::lt(x, y)?,
         B2::Le => num::le(x, y)?,
-        B2::NumEq => num::num_eq(x, y)?,
         B2::U64Lt => rx < ry,
         B2::U64Eq => rx == ry,
         B2::S64Lt => (rx as i64) < (ry as i64),
@@ -194,14 +189,6 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::Lognot => Value::fix(!fix(x, "lognot")?).0,
         O1::Identity => rx,
         O1::AllocVector => o::make_vector(rx as usize, FALSE).0,
-        O1::Define | O1::Lookup => globals().variable(x).0,
-        O1::LookupBound => {
-            let var = globals().variable(x);
-            if o::get(var, 0) == UNDEFINED {
-                return Err(Error::unbound_variable(x));
-            }
-            var.0
-        }
         O1::FluidRef => {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", x));
@@ -214,7 +201,6 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             }
             o::get(x, 0).0
         }
-        O1::MakeFluid => o::make_fluid(x).0,
     })
 }
 
@@ -285,7 +271,6 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
         // Guile's lsh/rsh take the count unboxed (u64).
         O2::Lsh => num::ash(x, y.0.min(1 << 40) as i64, "ash")?.0,
         O2::Rsh => num::ash(x, -(y.0.min(1 << 40) as i64), "ash")?.0,
-        O2::Eq => Value::bool(x == y).0,
         O2::StructRef => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
@@ -464,10 +449,6 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
         }
     }
     Ok(())
-}
-
-pub fn flonum_value(v: Value) -> f64 {
-    flonum_val(v)
 }
 
 /// Slow path of `BrCmpI`: `x` is not a fixnum.

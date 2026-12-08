@@ -17,10 +17,6 @@ impl BitSet {
         self.w[i / 64] |= 1 << (i % 64);
     }
     #[inline]
-    pub fn remove(&mut self, i: usize) {
-        self.w[i / 64] &= !(1 << (i % 64));
-    }
-    #[inline]
     pub fn contains(&self, i: usize) -> bool {
         self.w[i / 64] & (1 << (i % 64)) != 0
     }
@@ -52,9 +48,6 @@ impl BitSet {
                 }
             })
         })
-    }
-    pub fn is_empty(&self) -> bool {
-        self.w.iter().all(|&x| x == 0)
     }
 }
 

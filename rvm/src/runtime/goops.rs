@@ -4,7 +4,7 @@
 //! plugin types; for those it returns #f and the Scheme wrapper
 //! (runtime/kernel.scm, `%goops-class-of-slow`) makes the class.
 
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{Builder, Error, R, ALLOCATES, PURE};
 use super::structs::{self as st, OFFSET_USER};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;

@@ -75,7 +75,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::None,
             print: Some(|v, _w, out| out.push_str(&format!("#<regexp {:x}>", v.0))),
             equal: None,
-            finalize: None,
         })
     });
     prim!(b, "make-regexp", 1, VARIADIC, ALLOCATES, |c, a| {

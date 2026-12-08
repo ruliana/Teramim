@@ -470,7 +470,6 @@ pub fn register(b: &mut Builder) {
                 out.push_str(&format!("#<future {:x} {}>", v.0, s));
             }),
             equal: None,
-            finalize: None,
         })
     });
     // A dynamic state: the raw fluid slots (0: no value of its own).
@@ -480,7 +479,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(0),
             print: None,
             equal: None,
-            finalize: None,
         })
     });
     crate::interp::safepoint::set_poll_hook(at_poll);

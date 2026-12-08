@@ -7,6 +7,9 @@
 //! This file is the driver: it lists the plugins (section 8.2) and starts
 //! the VM thread. The kernel never names a plugin.
 
+// Lean codebase (docs/principles.md): unused code is an error.
+#![deny(dead_code, unused_imports, unused_variables, unused_mut, unused_assignments)]
+
 mod backend;
 mod code;
 mod heap;

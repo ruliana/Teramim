@@ -22,10 +22,6 @@ struct State {
     phase: Phase,
     /// Threads parked: stopped at a poll, blocked for a GC, or in native.
     parked: usize,
-    /// Collections completed.
-    done: u64,
-    /// A thread asked for a collection at its next poll.
-    user_request: bool,
 }
 
 pub struct Handshake {
@@ -45,8 +41,6 @@ impl Handshake {
             m: Mutex::new(State {
                 phase: Phase::Idle,
                 parked: 0,
-                done: 0,
-                user_request: false,
             }),
             cv: Condvar::new(),
         }
@@ -98,7 +92,6 @@ impl Handshake {
     pub fn resume(&self) {
         let mut g = self.m.lock().unwrap();
         g.phase = Phase::Idle;
-        g.done += 1;
         self.cv.notify_all();
     }
 
@@ -116,19 +109,9 @@ impl Handshake {
         g.parked -= 1;
     }
 
-    /// Mutator that requested a collection from a safepoint: park until
-    /// one more collection has completed.
-    pub fn block_for_gc(&self) {
-        let mut g = self.m.lock().unwrap();
-        let start = g.done;
-        g.parked += 1;
-        self.cv.notify_all();
-        // Also wait out a pause that started before this thread woke:
-        // until it leaves, the new pause counts it as parked.
-        while g.done == start || g.phase != Phase::Idle {
-            g = self.cv.wait(g).unwrap();
-        }
-        g.parked -= 1;
+    #[cfg(test)]
+    pub fn phase(&self) -> Phase {
+        self.m.lock().unwrap().phase
     }
 
     /// `EnterNative`: the thread will not touch the heap until
@@ -148,17 +131,6 @@ impl Handshake {
         g.parked -= 1;
     }
 
-    pub fn set_user_request(&self) {
-        self.m.lock().unwrap().user_request = true;
-    }
-
-    pub fn take_user_request(&self) -> bool {
-        std::mem::take(&mut self.m.lock().unwrap().user_request)
-    }
-
-    pub fn phase(&self) -> Phase {
-        self.m.lock().unwrap().phase
-    }
 }
 
 #[cfg(test)]

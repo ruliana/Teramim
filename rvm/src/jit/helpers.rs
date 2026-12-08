@@ -260,10 +260,6 @@ pub unsafe extern "C" fn cmpi(t: *mut Thread, op: u32, a: u64, imm: i64) -> u32 
     let op: CmpI = unsafe { std::mem::transmute(op as u8) };
     test_result!(th(t), ops::cmp_imm(op, Value(a), imm as i32))
 }
-pub extern "C" fn br_imm(op: u32, r: u64, imm: i64) -> u32 {
-    let op: BImm = unsafe { std::mem::transmute(op as u8) };
-    ops::br_imm(op, r, imm as i32) as u32
-}
 
 /// Store a result word to `*out`; 0 on success, 1 on error.
 macro_rules! out_result {

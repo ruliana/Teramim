@@ -245,7 +245,6 @@ pub fn register(b: &mut Builder) {
             print: Some(print_syntax),
             // As eq.c: wrap, module and expression; not the source.
             equal: Some(|a, b| (0..3).all(|i| o::equal(o::get(a, i), o::get(b, i)))),
-            finalize: None,
         })
     });
     T_MACRO.get_or_init(|| {
@@ -254,7 +253,6 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(0),
             print: Some(print_macro),
             equal: None,
-            finalize: None,
         })
     });
     o::register_literal_ctor("syntax", |a| {

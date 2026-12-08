@@ -88,18 +88,6 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
     backend::alloc_slow(m, bytes)
 }
 
-/// G2, task context (section 10.2). A task is the unit that owns a heap
-/// in the parallel runtime; allocation goes through the current task's
-/// context (`current()`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Task(*mut Mutator);
-
-/// The calling thread's task.
-#[inline(always)]
-pub fn task() -> Task {
-    Task(current())
-}
-
 /// Task heaps (section 10.2). The scheduler calls these around a promoted
 /// fork; the heap tree gives the fork its own heap.
 ///

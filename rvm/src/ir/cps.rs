@@ -10,7 +10,6 @@ pub enum Cont {
     Kfun {
         name: Sexp,
         self_var: Option<Var>,
-        ktail: Label,
         kentry: Option<Label>,
     },
     Kclause {
@@ -167,7 +166,6 @@ fn parse_cont(p: &[Sexp]) -> R<Cont> {
             Cont::Kfun {
                 name,
                 self_var: opt_int(&p[2])?,
-                ktail: int(&p[3])?,
                 kentry: opt_int(&p[4])?,
             }
         }

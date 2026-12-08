@@ -15,11 +15,6 @@ use crate::runtime::{self, CONTROL, Error};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// Compile a program and return its entry thunk as a closure.
-pub fn load_program(prog: Program, opts: Options) -> Result<Value, String> {
-    load_program_into(prog, opts, None)
-}
-
 /// `load_program`, also adding the compiled unit to a code-cache writer.
 pub fn load_program_into(
     prog: Program,
@@ -134,17 +129,11 @@ fn ra_func(ra: u64) -> u32 {
 /// at `fp`, which raised at `pc` (or `RA_PC_MASK`: frame has no live
 /// slots). Returns the new frame pointer, with the callee set up.
 pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
-    // As Guile's scm_error: (throw key subr message args rest), or
-    // (raise-exception obj) for a raised object.
-    let (name, args): (&str, Vec<Value>) = match e {
-        Error::Object(v) => ("raise-exception", vec![*v]),
-        _ => {
-            let (key, rest) = e.to_key_args();
-            let mut a = vec![key];
-            a.extend(o::list_to_vec(rest).unwrap_or_default());
-            ("throw", a)
-        }
-    };
+    // As Guile's scm_error: (throw key subr message args rest).
+    let (key, rest) = e.to_key_args();
+    let mut args = vec![key];
+    args.extend(o::list_to_vec(rest).unwrap_or_default());
+    let name = "throw";
     if std::env::var_os("RVM_TRACE_ERRORS").is_some() {
         eprintln!("[raise] {} (in {:?}, pc {})", e.message(), code::get(func).name, pc & 0xffffffff);
         if std::env::var("RVM_TRACE_ERRORS").as_deref() == Ok("2") && e.message().contains("overflow") {
@@ -348,7 +337,6 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                 continue 'run;
             }
             if pending_dispatch {
-                pending_dispatch = false;
                 loop {
                     // A failed tail call has overwritten its frame's slots.
                     let dpc = if tail { RA_PC_MASK } else { pc as u64 - 1 };

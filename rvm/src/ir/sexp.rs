@@ -57,9 +57,6 @@ impl Sexp {
     pub fn is_false(&self) -> bool {
         matches!(self, Sexp::Bool(false))
     }
-    pub fn is_nil(&self) -> bool {
-        matches!(self, Sexp::List(v, None) if v.is_empty())
-    }
     /// `(a . b)` pair parts.
     pub fn pair(&self) -> Option<(&Sexp, Sexp)> {
         match self {

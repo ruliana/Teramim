@@ -194,12 +194,6 @@ impl Lower {
         self.conts.push(c);
         self.base + self.conts.len() as Label - 1
     }
-    fn reserve(&mut self) -> Label {
-        self.add(Cont::Ktail)
-    }
-    fn fill(&mut self, l: Label, c: Cont) {
-        self.conts[(l - self.base) as usize] = c;
-    }
 
     /// Build: evaluate `args` (constants bound first), call the kernel
     /// procedure `proc_`, receive one value, then run `after(result)`.

@@ -44,15 +44,15 @@ pub fn add_finalizer(obj: Value, data: usize, free: fn(usize)) {
 
 pub fn register_types() {
     T_WEAK_ENTRY.get_or_init(|| {
-        register_type(TypeDesc { name: "weak-entry", scan: Scan::None, print: None, equal: None, finalize: None })
+        register_type(TypeDesc { name: "weak-entry", scan: Scan::None, print: None, equal: None })
     });
     T_WEAK_BUCKETS.get_or_init(|| {
-        register_type(TypeDesc { name: "weak-buckets", scan: Scan::None, print: None, equal: None, finalize: None })
+        register_type(TypeDesc { name: "weak-buckets", scan: Scan::None, print: None, equal: None })
     });
     // payload 0: registered chain (weak), payload 1: ready chain (kept
     // alive by `process`, not by scanning). Both are `weak-entry` chains.
     T_GUARDIAN.get_or_init(|| {
-        register_type(TypeDesc { name: "guardian", scan: Scan::None, print: None, equal: None, finalize: None })
+        register_type(TypeDesc { name: "guardian", scan: Scan::None, print: None, equal: None })
     });
 }
 
@@ -112,10 +112,6 @@ pub fn make_guardian() -> Value {
     g
 }
 
-pub fn is_guardian(v: Value) -> bool {
-    is(v, guardian_type())
-}
-
 pub fn guard(g: Value, obj: Value) {
     if !obj.is_heap() {
         return; // never collected
@@ -132,23 +128,6 @@ pub fn guardian_pop(g: Value) -> Option<Value> {
     }
     put(g, 1, get(r, 2));
     Some(get(r, 0))
-}
-
-/// (registered, ready) counts, for printing.
-pub fn guardian_counts(g: Value) -> (usize, usize) {
-    let mut n = 0;
-    let mut e = get(g, 0);
-    while e != NIL {
-        n += 1;
-        e = get(e, 2);
-    }
-    let mut m = 0;
-    let mut r = get(g, 1);
-    while r != NIL {
-        m += 1;
-        r = get(r, 2);
-    }
-    (n, m)
 }
 
 // ---------------------------------------------------------------- collector

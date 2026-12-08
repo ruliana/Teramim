@@ -88,9 +88,3 @@ pub fn poll_slow(t: &mut Thread) {
     }
     heap::safepoint(t as *mut Thread as *mut u8);
 }
-
-/// Ask the thread to stop at its next poll (used by the collector and by
-/// GC stress mode).
-pub fn request(t: &Thread) {
-    t.poll.store(1, Relaxed);
-}
