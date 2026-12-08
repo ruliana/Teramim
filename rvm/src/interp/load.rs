@@ -96,9 +96,20 @@ fn exporter() -> PathBuf {
 
 /// Run the exporter on `file`, starting in module `env`.
 pub fn export(file: &Path, env: &str) -> Result<String, String> {
-    let out = Command::new("guile")
-        .env("GUILE_AUTO_COMPILE", "0")
-        .arg("--no-auto-compile")
+    // RVM_EXPORTER=rvm: the exporter runs on rvm itself (self-hosted
+    // compiler, M6). The child exports what it loads itself with Guile,
+    // from the code cache after the first time.
+    let self_hosted = std::env::var("RVM_EXPORTER").as_deref() == Ok("rvm");
+    let mut cmd = if self_hosted {
+        let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.env_remove("RVM_EXPORTER");
+        c
+    } else {
+        let mut c = Command::new("guile");
+        c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile");
+        c
+    };
+    let out = cmd
         .arg(exporter())
         .arg("--env")
         .arg(env)
@@ -107,7 +118,8 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
         .map_err(|e| format!("cannot run guile: {}", e))?;
     if !out.status.success() {
         return Err(format!(
-            "guile export of {} failed:\n{}",
+            "{} export of {} failed:\n{}",
+            if self_hosted { "rvm" } else { "guile" },
             file.display(),
             String::from_utf8_lossy(&out.stderr)
         ));
