@@ -1039,6 +1039,20 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
+    // The exporter's own files are loaded: stop adding to its program
+    // manifest (the compiler's file list), so the modules the exported
+    // file imports are not taken for parts of the compiler. Returns
+    // whether the manifest was still being written (a cold cache).
+    prim!(b, "%rvm-end-program-manifest", 0, 0, 0, |_c, _a| {
+        let mut g = PROGRAM_LOADS.lock().unwrap();
+        Ok(match g.as_mut() {
+            Some(p) if !p.frozen => {
+                p.frozen = true;
+                o::TRUE
+            }
+            _ => FALSE,
+        })
+    });
     // (%compile-file path env) => thunk. ENV is the starting module's
     // name as a string ("guile" or "guile-user").
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {

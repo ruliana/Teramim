@@ -200,7 +200,10 @@ Steps:
    (trampolines generated with Cranelift, no libffi dependency).
 7. **Stack overflow:** `call-with-stack-overflow-handler` honors its
    limit.
-8. **`guile`-compatible command line:** every option of `guile` and the
+8. **`guile`-compatible command line, installed as `tera`:** (Ronie,
+   2026-12-08: the implementation is Teramim and its command is `tera`,
+   never `guile`, so it and stock Guile can be installed side by side;
+   not `rvm`, which is Ruby Version Manager.) Every option of `guile` and the
    `guild` subcommands that make sense (`compile`, `disassemble` of rvm
    code, `help`, `list`), `GUILE_LOAD_PATH`, `GUILE_AUTO_COMPILE`,
    `--no-auto-compile` (runs the evaluator, like Guile), `-e`, `-s`,
@@ -346,8 +349,9 @@ Exit criteria:
 Steps:
 1. **Install:** `make install` with a prefix, the directory layout
    Guile uses (`share/guile/3.0`, site directories, `%load-path`,
-   `%load-compiled-path` mapped to the code cache), `guile` and `guild`
-   names as optional links, `pkg-config`-free.
+   `%load-compiled-path` mapped to the code cache), the `tera` command
+   (no `guile` or `guild` names installed, so stock Guile can stay),
+   `pkg-config`-free.
 2. **Platforms:** Linux x86-64 and AArch64, macOS arm64, each in CI
    with the full test-suite. Release binaries with the bootstrap image
    inside.

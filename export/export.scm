@@ -32,11 +32,21 @@
 ;; `primitive-load-path'.  The module the code runs in is decided at run
 ;; time (`current-module'); ENV only decides which macros the expander
 ;; sees.
+;; On rvm with a cold cache, load all of the compiler (the CPS pipeline
+;; and the evaluator a macro transformer needs) before the file, then
+;; tell rvm the compiler's file list is complete.
+(define (finish-compiler-manifest!)
+  (when (defined? '%rvm-end-program-manifest)
+    (compile '(lambda () 1) #:from 'scheme #:to 'cps #:env (make-fresh-user-module))
+    (primitive-eval '(define-syntax rvm-seed (syntax-rules () ((_ x) x))))
+    (%rvm-end-program-manifest)))
+
 (define (export-file file env-name)
   ;; User programs are declarative, as `guile FILE' and compile-file
   ;; compile them (top-level definitions may be inlined and called
   ;; directly).  Not the kernel and boot files: the VM looks their
   ;; definitions up by name, so -O3 must not drop or inline them away.
+  (finish-compiler-manifest!)
   (user-modules-declarative? (equal? env-name '(guile-user)))
   (let* ((env (if (equal? env-name '(guile-user))
                   (make-fresh-user-module)
