@@ -1,0 +1,13 @@
+;; data: bytevectors (u8 and ieee/native accessors, copy)
+(use-modules (rnrs bytevectors))
+(define n 1000000)
+(define bv (make-bytevector (* 8 n) 0))
+(do ((i 0 (+ i 1))) ((= i n))
+  (bytevector-u32-native-set! bv (* 8 i) (modulo (* i 2654435761) 4294967296))
+  (bytevector-ieee-single-native-set! bv (+ 4 (* 8 i)) (exact->inexact i)))
+(define (sum)
+  (let lp ((i 0) (s 0))
+    (if (= i n) s
+        (lp (+ i 1) (+ s (bytevector-u8-ref bv (* 8 i)) (bytevector-u32-native-ref bv (* 8 i)))))))
+(define c (bytevector-copy bv))
+(display (+ (sum) (sum) (bytevector-length c))) (newline)

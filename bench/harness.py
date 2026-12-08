@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Benchmark harness: sets A (r7rs-benchmarks) and B (bench/apps).
+
+  harness.py run [--set A|B|AB] [--only N1,N2] [--runs 5] [--impl guile,rvm]
+                 [-o results.json]
+      Each program: one warm-up run per implementation (fills Guile's .go
+      and rvm's code cache), then RUNS alternating runs.  Records wall
+      seconds of every run, the median, peak RSS (KiB) and whether the
+      output matched the expected result.
+  harness.py report RESULTS.json [BASELINE.json]
+      Table: Guile and rvm medians, speedup, RSS ratio, geometric means;
+      with a baseline, rvm's change against it.
+  harness.py compare BASELINE.json RESULTS.json [--tolerance 0.05]
+      The ratchet: exits 1 when a program's rvm/Guile time ratio grew by
+      more than the tolerance against the baseline (ratios, so baselines
+      carry across machines of one class).  Peak RSS ratios likewise
+      with --rss-tolerance (default 0.10).
+
+Set A needs R7RS (a checkout of ecraven/r7rs-benchmarks; bench/fetch-r7rs.sh).
+Timing method (docs/final-push.md): Guile 3.0.9 `compile-file -O3` with
+its JIT, rvm at its default level from a warm code cache, wall time
+including start-up, median of alternating runs.
+"""
+import json
+import os
+import platform
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+RVM = os.environ.get('RVM', os.path.join(ROOT, 'rvm/target/release/rvm'))
+R7RS = os.environ.get('R7RS', os.path.join(HERE, 'src/r7rs-benchmarks'))
+WORK = os.environ.get('BENCH_WORK', os.path.join(tempfile.gettempdir(), 'rvm-bench'))
+TIMEOUT = int(os.environ.get('BENCH_TIMEOUT', '600'))
+
+# Set A: the 56 r7rs-benchmarks that run on Guile 3.0.9 (`equal` times
+# out on Guile too and is left out, as since M4).
+SET_A = """browse deriv destruc diviter divrec puzzle triangl tak takl ntakl cpstak ctak
+fib fibc fibfp sum sumfp fft mbrot mbrotZ nucleic pi pnpoly ray simplex ack
+array1 string sum1 cat tail wc read1 compiler conform dynamic earley graphs
+lattice matrix maze mazefun nqueens paraffins parsing peval primes quicksort
+scheme slatex chudnovsky nboyer sboyer gcbench mperm bv2string""".split()
+
+
+def set_b():
+    names = sorted(f[:-4] for f in os.listdir(os.path.join(HERE, 'apps')) if f.endswith('.scm'))
+    return names + ['repl']
+
+
+def guile_go(src, go):
+    if not os.path.exists(go) or os.path.getmtime(go) < os.path.getmtime(src):
+        subprocess.run(['guile', '--no-auto-compile', '-c',
+                        '(use-modules (system base compile)) (compile-file "%s" #:output-file "%s" #:optimization-level 3)'
+                        % (src, go)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+class Program:
+    """Commands to run one program on each implementation."""
+
+    def __init__(self, name, bset):
+        self.name = name
+        self.set = bset
+        self.stdin = None
+        os.makedirs(WORK, exist_ok=True)
+        if bset == 'A':
+            src = os.path.join(WORK, name + '.scm')
+            with open(src, 'w') as out:
+                for part in ['src/Guile3-prelude.scm', 'src/%s.scm' % name,
+                             'src/common.scm', 'src/common-postlude.scm']:
+                    with open(os.path.join(R7RS, part)) as f:
+                        out.write(f.read())
+            self.src = src
+            self.stdin = os.path.join(R7RS, 'inputs/%s.input' % name)
+            self.cwd = R7RS
+            self.check = lambda out: b'CSVLINE' in out and b'+!CSVLINE!+' in out
+        elif name == 'repl':
+            self.src = None
+            self.stdin = os.path.join(HERE, 'apps/repl.input')
+            self.cwd = WORK
+            self.check = lambda out: b'3' in out
+        else:
+            self.src = os.path.join(HERE, 'apps', name + '.scm')
+            self.cwd = WORK
+            exp = self.src[:-4] + '.expected'
+            self.expected = open(exp, 'rb').read() if os.path.exists(exp) else None
+            self.check = (lambda out: out == self.expected) if self.expected is not None else (lambda out: True)
+
+    def command(self, impl):
+        if impl == 'guile':
+            if self.src is None:
+                return ['guile', '-q']
+            go = os.path.join(WORK, self.name + '.' + self.set + '.go')
+            guile_go(self.src, go)
+            return ['guile', '--no-auto-compile', '-c', '(load-compiled "%s")' % go]
+        if self.src is None:
+            return [RVM]
+        return [RVM, self.src]
+
+
+def run_once(cmd, stdin_path, cwd):
+    """Wall seconds, peak RSS in KiB, exit status and stdout of one run."""
+    env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=WORK)
+    fin = open(stdin_path, 'rb') if stdin_path else subprocess.DEVNULL
+    with tempfile.TemporaryFile() as out:
+        t0 = time.perf_counter()
+        p = subprocess.Popen(cmd, stdin=fin, stdout=out, stderr=subprocess.DEVNULL, cwd=cwd, env=env)
+        deadline = t0 + TIMEOUT
+        while True:
+            pid, status, ru = os.wait4(p.pid, os.WNOHANG)
+            if pid:
+                break
+            if time.perf_counter() > deadline:
+                p.kill()
+                pid, status, ru = os.wait4(p.pid, 0)
+                status = -1
+                break
+            time.sleep(0.002)
+        t = time.perf_counter() - t0
+        if fin is not subprocess.DEVNULL:
+            fin.close()
+        out.seek(0)
+        data = out.read()
+    code = os.waitstatus_to_exitcode(status) if status != -1 else 124
+    return t, ru.ru_maxrss, code, data
+
+
+def cmd_run(args):
+    sets, only, runs, impls, outp = 'AB', None, 5, ['guile', 'rvm'], None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--set':
+            sets = args[i + 1]; i += 2
+        elif a == '--only':
+            only = args[i + 1].split(','); i += 2
+        elif a == '--runs':
+            runs = int(args[i + 1]); i += 2
+        elif a == '--impl':
+            impls = args[i + 1].split(','); i += 2
+        elif a == '-o':
+            outp = args[i + 1]; i += 2
+        else:
+            raise SystemExit('unknown argument ' + a)
+    progs = []
+    if 'A' in sets:
+        progs += [('A', n) for n in SET_A]
+    if 'B' in sets:
+        progs += [('B', n) for n in set_b()]
+    if only:
+        progs = [p for p in progs if p[1] in only]
+    results = {'meta': {'machine': platform.node(), 'cpus': os.cpu_count(),
+                        'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                        'runs': runs, 'rvm': RVM},
+               'programs': {}}
+    for bset, name in progs:
+        prog = Program(name, bset)
+        entry = {'set': bset}
+        cmds = {impl: prog.command(impl) for impl in impls}
+        for impl in impls:  # warm-up
+            t, rss, code, out = run_once(cmds[impl], prog.stdin, prog.cwd)
+            entry[impl] = {'times': [], 'rss_kb': 0, 'ok': code == 0 and prog.check(out), 'exit': code}
+        for _ in range(runs):
+            for impl in impls:
+                t, rss, code, out = run_once(cmds[impl], prog.stdin, prog.cwd)
+                e = entry[impl]
+                e['times'].append(round(t, 4))
+                e['rss_kb'] = max(e['rss_kb'], rss)
+                e['ok'] = e['ok'] and code == 0 and prog.check(out)
+        for impl in impls:
+            e = entry[impl]
+            e['median'] = round(statistics.median(e['times']), 4)
+        results['programs'][name] = entry
+        line = '%-20s %s' % (name, '  '.join('%s %7.3fs %6.1fMB%s' % (
+            impl, entry[impl]['median'], entry[impl]['rss_kb'] / 1024.0,
+            '' if entry[impl]['ok'] else ' FAILED') for impl in impls))
+        print(line, flush=True)
+    if outp:
+        with open(outp, 'w') as f:
+            json.dump(results, f, indent=1, sort_keys=True)
+    return 0
+
+
+def geomean(xs):
+    xs = [x for x in xs if x > 0]
+    if not xs:
+        return 0.0
+    import math
+    return math.exp(sum(math.log(x) for x in xs) / len(xs))
+
+
+def cmd_report(path, base_path=None):
+    r = json.load(open(path))['programs']
+    base = json.load(open(base_path))['programs'] if base_path else {}
+    for bset in 'AB':
+        names = [n for n in r if r[n]['set'] == bset]
+        if not names:
+            continue
+        print('Set %s' % bset)
+        print('%-20s %9s %9s %8s %8s %8s%s' % ('program', 'guile s', 'rvm s', 'speedup', 'rss g MB', 'rss rvm', '  vs base' if base else ''))
+        sp, rs = [], []
+        for n in names:
+            e = r[n]
+            if 'guile' not in e or 'rvm' not in e:
+                continue
+            g, v = e['guile']['median'], e['rvm']['median']
+            s = g / v if v else 0
+            rr = e['rvm']['rss_kb'] / e['guile']['rss_kb'] if e['guile']['rss_kb'] else 0
+            sp.append(s); rs.append(rr)
+            extra = ''
+            if n in base and 'rvm' in base[n]:
+                extra = '  %+6.1f%%' % (100.0 * (v / base[n]['rvm']['median'] - 1))
+            flag = '' if e['guile']['ok'] and e['rvm']['ok'] else '  (output wrong: %s)' % ','.join(
+                i for i in ('guile', 'rvm') if not e[i]['ok'])
+            print('%-20s %9.3f %9.3f %7.2fx %8.1f %8.1f%s%s' % (
+                n, g, v, s, e['guile']['rss_kb'] / 1024.0, e['rvm']['rss_kb'] / 1024.0, extra, flag))
+        faster = sum(1 for s in sp if s > 1)
+        print('  rvm faster on %d of %d; geometric mean speedup %.2fx; slowest %.2fx; RSS ratio geomean %.2fx'
+              % (faster, len(sp), geomean(sp), min(sp) if sp else 0, geomean(rs)))
+    return 0
+
+
+def cmd_compare(base_path, path, tol, rss_tol):
+    base = json.load(open(base_path))['programs']
+    r = json.load(open(path))['programs']
+    bad = []
+    for n, e in sorted(r.items()):
+        if n not in base or 'rvm' not in e or 'guile' not in e:
+            continue
+        b = base[n]
+        ratio = e['rvm']['median'] / e['guile']['median']
+        bratio = b['rvm']['median'] / b['guile']['median']
+        if ratio > bratio * (1 + tol):
+            bad.append('%s: time ratio rvm/guile %.3f, baseline %.3f (%+.1f%%)'
+                       % (n, ratio, bratio, 100 * (ratio / bratio - 1)))
+        rr = e['rvm']['rss_kb'] / max(1, e['guile']['rss_kb'])
+        br = b['rvm']['rss_kb'] / max(1, b['guile']['rss_kb'])
+        if rr > br * (1 + rss_tol):
+            bad.append('%s: RSS ratio rvm/guile %.2f, baseline %.2f' % (n, rr, br))
+        if not e['rvm']['ok']:
+            bad.append('%s: rvm output wrong' % n)
+    for line in bad:
+        print('REGRESSION ' + line)
+    print('%d programs compared, %d regressions' % (len(r), len(bad)))
+    return 1 if bad else 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    c = argv[1]
+    if c == 'run':
+        return cmd_run(argv[2:])
+    if c == 'report':
+        return cmd_report(*argv[2:4])
+    if c == 'compare':
+        args = argv[2:]
+        tol, rss_tol = 0.05, 0.10
+        if '--tolerance' in args:
+            i = args.index('--tolerance'); tol = float(args[i + 1]); del args[i:i + 2]
+        if '--rss-tolerance' in args:
+            i = args.index('--rss-tolerance'); rss_tol = float(args[i + 1]); del args[i:i + 2]
+        return cmd_compare(args[0], args[1], tol, rss_tol)
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

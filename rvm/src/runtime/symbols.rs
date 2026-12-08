@@ -59,7 +59,8 @@ pub fn register(b: &mut Builder) {
         if !o::is_symbol(a[0]) {
             return Err(Error::wrong_type("symbol-hash", 1, "symbol", a[0]));
         }
-        Ok(Value::fix(o::symbol_hash(a[0]) as i64))
+        // Up to 2^62 - 1: a bignum past the fixnum range, as in Guile.
+        Ok(crate::runtime::numbers::from_u64(o::symbol_hash(a[0])))
     });
     prim!(b, "symbol-interned?", 1, 1, PURE, |_c, a| {
         let name = o::symbol_name(a[0]).ok_or_else(|| Error::wrong_type("symbol-interned?", 1, "symbol", a[0]))?;

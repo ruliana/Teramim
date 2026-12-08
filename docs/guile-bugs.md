@@ -117,6 +117,14 @@ Status values:
 - **Expected:** a warning and a procedure that raises `wrong-number-of-args` when called.
 - **Workaround:** none needed in rvm: optargs.test reaches this through `compile` at -O0/-O2, which works because the call is not inside a letrec. rvm's backend compiles a `kfun` with no clause to an arity check that always fails (it used to fall through to garbage and crash).
 
+## G11. srfi-18.test sends SIGUSR1 to itself when compiled (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** run `test-suite/tests/srfi-18.test` with auto-compilation on (Guile's default), for example `guile` on a driver that `load`s it (tests/guile-suite/driver.scm without `--no-auto-compile`).
+- **Result:** the process dies of SIGUSR1 (exit 138) in "current-exception-handler: multiple levels of handler nesting". The file imports SRFI-18 with `(if (provided? 'threads) (use-modules (srfi srfi-18)))`, which takes effect only when that form runs. The evaluator (`--no-auto-compile`, how `check-guile` runs) expands each form after running the previous one, so the later `(raise 10)` is SRFI-18's `raise`. The compiler expands the whole file first, so `raise` is `(guile)`'s, which sends signal 10 (SIGUSR1) to the process.
+- **Expected:** the test should import SRFI-18 in `define-module` (or `eval-when`) so it means the same compiled and interpreted.
+- **rvm:** compiles a loaded file as Guile's compiler does, so it dies the same way; the 36 lines after the crash are in the "threads and SRFI-18" bucket of tests/guile-suite/known-differences.txt (M8 decides whether top-level `load` expands form by form, as the evaluator does).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

@@ -1,0 +1,5 @@
+0
+(x 5 a b c end)
+(1 2 30 40)
+(quote a)(quote a)(quasiquote (b (unquote c) (unquote-splicing d)))
+#(1 5)

@@ -1,0 +1,28 @@
+;; dispatch: GOOPS generic function calls
+(use-modules (oop goops))
+(define-class <shape> ())
+(define-class <circle> (<shape>) (r #:init-keyword #:r #:getter radius))
+(define-class <rect> (<shape>) (w #:init-keyword #:w #:getter width) (h #:init-keyword #:h #:getter height))
+(define-class <square> (<rect>))
+(define-generic area)
+(define-method (area (c <circle>)) (* 3 (radius c) (radius c)))
+(define-method (area (r <rect>)) (* (width r) (height r)))
+(define-method (area (s <square>)) (+ 1 (next-method)))
+(define-generic combine)
+(define-method (combine (a <shape>) (b <shape>)) (+ (area a) (area b)))
+(define-method (combine (a <circle>) (b <circle>)) 0)
+(define shapes
+  (list->vector
+   (map (lambda (i)
+          (case (modulo i 3)
+            ((0) (make <circle> #:r i))
+            ((1) (make <rect> #:w i #:h 2))
+            (else (make <square> #:w i #:h i))))
+        (iota 1000))))
+(define (run)
+  (let lp ((i 0) (s 0))
+    (if (= i 2000000) s
+        (lp (+ i 1) (+ s (area (vector-ref shapes (modulo i 1000)))
+                       (combine (vector-ref shapes (modulo i 1000))
+                                (vector-ref shapes (modulo (* i 7) 1000))))))))
+(display (run)) (newline)

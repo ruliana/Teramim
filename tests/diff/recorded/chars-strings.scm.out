@@ -1,0 +1,13 @@
+0
+"xyx"
+(#\h #\e #\l #\l #\o)
+"ab"
+"world"
+"abc"
+#t
+(#\A #\B #\C)
+"MIXED"
+"ff"
+42#f
+#t#t#t
+(a b c 1.5)

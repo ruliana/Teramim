@@ -1,0 +1,8 @@
+0
+in body out 
+(1 2 1)
+(foo (1 2))
+wrong-type-arg
+(misc-error (#f "bad ~S" (1) #f))
+43
+[]esc

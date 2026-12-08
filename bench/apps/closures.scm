@@ -1,0 +1,11 @@
+;; dispatch: closures and higher-order list code
+(use-modules (srfi srfi-1))
+(define (compose . fs) (if (null? fs) (lambda (x) x) (lambda (x) ((car fs) ((apply compose (cdr fs)) x)))))
+(define (adder n) (lambda (x) (+ x n)))
+(define (run k)
+  (let* ((l (iota 1000))
+         (f (compose (adder 1) (adder k) (lambda (x) (* x 2)))))
+    (fold + 0 (filter even? (map f (filter-map (lambda (x) (and (odd? x) x)) l))))))
+(let lp ((k 0) (s 0))
+  (if (= k 4000) (begin (display s) (newline))
+      (lp (+ k 1) (+ s (run k) (reduce max 0 (map (lambda (x) (* x k)) (iota 100)))))))

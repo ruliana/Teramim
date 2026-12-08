@@ -1119,7 +1119,7 @@
 (define (call-with-blocked-asyncs thunk) (thunk))
 (define (call-with-unblocked-asyncs thunk) (thunk))
 (define (system-async-mark proc . _) (proc))
-(define (noop . args) #f)
+(define (noop . args) (if (pair? args) (car args) #f))
 ;;; Random numbers (random.c): the optional state defaults to the
 ;;; current value of *random-state*.
 (define *random-state* (seed->random-state "URL:http://stat.fsu.edu/~geo/diehard.html"))

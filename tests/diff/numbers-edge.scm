@@ -29,3 +29,6 @@
 (define (neg-via-sub x) (- 0 (round x)))
 (write (list (neg-via-sub 0.0) (neg-via-sub -0.0) (- 0 (round (* 0 1.0))) (- 0.0 0.0)))
 (newline)
+(t 'expt-flo (lambda () (list (expt 0.0 0) (expt 2.0 -1074) (expt 1.5 -3) (expt -2.0 3) (expt 0 -1) (expt 0.0 -1) (expt -0.0 -3) (expt 0 (- (expt 2 70))))))
+(t '=c (lambda () (list (= 1.0+0.0i 1) (= 1.0+0.0i 1.0) (= (+ 0.0+0.0i (exact->inexact (ash 1 58))) (1+ (ash 1 58))))))
+(t 'sqrt-big (lambda () (list (sqrt (+ 1 (expt 10 400))) (sqrt (- -1 (expt 10 400))) (sqrt (/ (+ 1 (expt 10 400)) 3)) (sqrt (/ 3 (+ 1 (expt 10 400)))) (sqrt (+ 1 (expt 10 700))) (sqrt 2/3) (sqrt -2/3))))

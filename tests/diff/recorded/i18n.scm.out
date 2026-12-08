@@ -1,0 +1,15 @@
+0
+#t #t #f 
+(42 4) (255 2) (#f 0) (350.0 5) 
+#t #f #t #t #t #t 
+#\A #\a #\A "ABC" "abc" "Hello World" 
+"." "" () "ANSI_X3.4-1968" "AM" "PM" 
+"Sunday" "Sat" "January" "Dec" 
+"%a %b %e %H:%M:%S %Y" "%m/%d/%y" "%H:%M:%S" 
+"1234567" "1234.50" 
+"-" "" "^[yY]" 
+"." "Monday" 
+system-error 
+"2020-01-02 03:04:05 Thu Jan Thursday January" 
+2021 
+60 

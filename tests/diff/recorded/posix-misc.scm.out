@@ -1,0 +1,18 @@
+0
+hello world
+second
+line
+
+"last"#<eof>
+#(1 1 2 3 5)
+((1 0 #f) (1 1 #f) (1 0 #t) #t #f)
+(+inf.0 +nan.0 2 5 (#t #t #f) 5 2)
+((/a /b c) #t 5 3)
+1970-01-02 00:00:00
+86400
+#(0 0 0 5 2 124 2 64 -1 0 #f)
+yzxdef
+piped
+symlink
+#t
+No such file or directory

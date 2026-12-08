@@ -1,0 +1,10 @@
+;; Printing cyclic lists and vectors (Guile print.c: #N# references).
+(define foo (list 'a 'b 'c))
+(set-cdr! (cddr foo) (cdr foo))
+(write foo) (newline)
+(define l (list 1 2 3)) (set-car! (cdr l) l) (write l) (newline)
+(define v (vector 1 2 3)) (vector-set! v 1 v) (write v) (newline)
+(define c (list 1 2)) (set-cdr! (cdr c) c) (write (list c c)) (newline)
+(define d (list 1)) (set-cdr! d d) (write d) (newline)
+(write (list v l)) (newline)
+(define s (list 'x)) (write (list s s (vector s s))) (newline)
