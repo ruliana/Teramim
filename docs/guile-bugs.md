@@ -133,6 +133,14 @@ Status values:
 - **Expected:** `-0.0` (IEEE 754 sign rules; the evaluator agrees).
 - **rvm:** fixed. runtime/modules/language/cps/type-fold.scm is a copy of Guile's with the rewrite limited to exact arguments; the copy is part of the code-cache key. Found by property P7 in CI. Test: tests/diff/flonum-negate.scm.
 
+## G13. `join-thread` can return before the thread has exited (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** 2,000 times: `(let ((t (call-with-new-thread (lambda () i)))) (join-thread t) (thread-exited? t))`.
+- **Result:** `#f` in 171 of 2,000 joins on the 4-vCPU VM. `join-thread` (module/ice-9/threads.scm) returns as soon as the thread has stored its results, which happens inside the thread's thunk, before the thread terminates.
+- **Expected:** `#t` every time. Its docstring says it suspends "until the target thread terminates".
+- **rvm:** same race (135 of 2,000), since it runs Guile's `join-thread`. It made tests/diff/threads.scm flaky under CI load. The test now waits for the exit before asking. To fix in M8: `join-thread` also waits for the thread's exit.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

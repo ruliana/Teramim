@@ -71,7 +71,8 @@ path is treated as stale and the source is compiled instead. M7 counts
 the excluded lines; the plan assumes fewer than 150. If the count is
 higher, M7 reports it before M8 starts.
 
-**Guile bugs.** Confirmed bugs are fixed (G4, G5, G8, G10; G7 and G9
+**Guile bugs.** Confirmed bugs are fixed (G4, G5, G8, G10, G13; G12
+fixed in M7; G7 and G9
 are already deterministic in rvm). Quirks that Guile documents (G1, G2,
 G6) stay as Guile has them: compatibility wins. G3 stays open until
 reproduced. Each fix has a diff test with a recorded expected output,
