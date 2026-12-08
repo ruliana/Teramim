@@ -527,13 +527,13 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-hash", 1, 4, PURE, |_c, a| {
         let s = sub(a, 0, "string-hash")?;
         let s: Vec<Value> = vec![o::string_from_chars(&s)];
-        let h = crate::object::hashtab::hash_equal(s[0]).0;
+        let h = crate::object::hashtab::hash_equal(s[0]);
         let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash", 2)?.max(1) as u64, None => 1 << 40 };
         Ok(Value::fix((h % bound) as i64))
     });
     prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| {
         let s: Vec<char> = down(&sub(a, 0, "string-hash-ci")?);
-        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&s)).0;
+        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&s));
         let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash-ci", 2)?.max(1) as u64, None => 1 << 40 };
         Ok(Value::fix((h % bound) as i64))
     });
