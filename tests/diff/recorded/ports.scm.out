@@ -1,0 +1,22 @@
+0
+1 2 #vu8(2 3) #vu8(4 5) #t 
+#vu8(65 67 68) 
+#vu8(1) 
+#vu8(10 20 30 40 50) #vu8(60 70) 
+(1 2 3) 
+"hi!x" 
+#\a #\b #\c #t 
+"line one" 9 
+#\l "ine" 
+"one" "line two" "? three" #t 
+"ANSI_X3.4-1968" 
+"ISO-8859-1" #vu8(108 105 110 101) 
+7 
+"line one\nline two\n? three\n" 
+#\h #\351 3 
+#\Z llo world 
+"acd!" 
+"42\"x\"" 
+#vu8(0 255 128 7) 
+255 2 
+#t #t #t 

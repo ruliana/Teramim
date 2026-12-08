@@ -58,7 +58,7 @@ RULES = [
     ('GOOPS class graph', 'M8', r'goops', None,
      'class-precedence-list of built-in classes rvm does not create'),
     ('threads and SRFI-18', 'M8', r'srfi-18|threads', None,
-     'SRFI-18 file crashes (SIGUSR1); timed join and cancel-thread'),
+     'srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread'),
     ('strings, SRFI-13/14 and Unicode', 'M8',
      r'strings|srfi-13|srfi-14|chars|r6rs-unicode|i18n|symbols|regexp', None,
      'string-split/join argument forms, normalization tables, titlecase, shared substrings, error cases'),

@@ -6,6 +6,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile 3.0
@@ -16,6 +17,16 @@ jobs:
           workspaces: rvm
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Restore rvm's code cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/rvm
+          key: rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}
+          restore-keys: |
+            rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
+            rvm-cache-
+      - name: Warm the code cache (rvm's compiler, once)
+        run: time rvm/target/release/rvm tools/seed.scm
       - name: Unit and property tests
         run: cargo test --release --manifest-path rvm/Cargo.toml
       - name: Purity property P13 (instrumented build)
@@ -32,6 +43,12 @@ jobs:
             java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -deadlock "${cfg%.cfg}" | tee /tmp/tlc.out
             grep -q "No error has been found" /tmp/tlc.out
           done
+      - name: Save rvm's code cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/rvm
+          key: rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
   guile-suite:
     # Guile's own test-suite on rvm; fails when a reference pass line
     # outside tests/guile-suite/known-differences.txt stops matching.
@@ -52,14 +69,18 @@ jobs:
         with:
           path: tests/guile-suite/src
           key: guile-3.0.9-src
-      - name: Cache rvm exports
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/rvm
-          key: rvm-cache-${{ hashFiles('export/**', 'runtime/modules/rvm/lower*.scm') }}-${{ github.run_id }}
-          restore-keys: rvm-cache-${{ hashFiles('export/**', 'runtime/modules/rvm/lower*.scm') }}-
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Restore rvm's code cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/rvm
+          key: rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}
+          restore-keys: |
+            rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
+            rvm-cache-
+      - name: Warm the code cache (rvm's compiler, once)
+        run: time rvm/target/release/rvm tools/seed.scm
       - name: Test-suite ratchet
         run: tests/guile-suite/check.sh /tmp/gsuite
       - name: Results
@@ -68,3 +89,51 @@ jobs:
         with:
           name: guile-suite
           path: /tmp/gsuite
+      - name: Save rvm's code cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/rvm
+          key: rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
+  bootstrap:
+    # Stage 0 from stock Guile, stages 1-3 by rvm itself; stage 2
+    # and stage 3 must be byte-identical. Stage 2 is the bootstrap image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile 3.0
+        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Stages 0 to 3
+        run: tools/bootstrap.sh /tmp/boot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/boot/stage2.rvi
+  no-guile:
+    # A machine without Guile: build rvm, install the bootstrap image,
+    # pass the differential tests against Guile's recorded outputs.
+    needs: bootstrap
+    runs-on: ubuntu-24.04
+    container: rust:1-bookworm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+      - name: No Guile here
+        run: "! command -v guile && ! test -d /usr/share/guile"
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Install the image
+        run: rvm/target/release/rvm --image install /tmp/image/stage2.rvi
+      - name: Differential tests against recorded outputs
+        run: DIFF_RECORDED=1 RVM_IMAGE=/tmp/image/stage2.rvi tests/run-diff.sh

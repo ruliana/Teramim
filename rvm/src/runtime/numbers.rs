@@ -494,7 +494,15 @@ pub fn num_eq(a: Value, b: Value) -> R<bool> {
     let x = num(a, "=", 1)?;
     let y = num(b, "=", 2)?;
     if let (Num::C(..), _) | (_, Num::C(..)) = (&x, &y) {
-        return Ok(x.complex() == y.complex());
+        // Like Guile: a complex equals an exact number only when its
+        // imaginary part is zero and its real part equals it exactly.
+        let part = |n: &Num, imag: bool| match n {
+            Num::C(r, i) => Num::F(if imag { *i } else { *r }),
+            _ if imag => Num::I(0),
+            n => n.clone(),
+        };
+        return Ok(cmp_num(&part(&x, false), &part(&y, false)) == Some(Ordering::Equal)
+            && cmp_num(&part(&x, true), &part(&y, true)) == Some(Ordering::Equal));
     }
     Ok(cmp_num(&x, &y) == Some(Ordering::Equal))
 }
@@ -727,6 +735,23 @@ fn csqrt(re: f64, im: f64) -> (f64, f64) {
     (r, if im < 0.0 { -i } else { i })
 }
 
+/// Square root of a non-negative exact integer as a flonum, also when
+/// the integer itself is beyond the flonum range (like Guile, which
+/// scales by an even power of two first).
+fn big_sqrt_f64(b: &IBig) -> f64 {
+    let bits = b.bit_len();
+    if bits <= 1000 {
+        return b.to_f64().value().sqrt();
+    }
+    let sh = (bits - 106) & !1;
+    let m = (b >> sh).to_f64().value();
+    let half = (sh / 2) as i32;
+    if half > 1100 {
+        return f64::INFINITY;
+    }
+    m.sqrt() * 2f64.powi(half)
+}
+
 pub fn sqrt(v: Value) -> R<Value> {
     Ok(match num(v, "sqrt", 1)? {
         n @ (Num::I(_) | Num::B(_)) => {
@@ -737,10 +762,10 @@ pub fn sqrt(v: Value) -> R<Value> {
                     // Guile has no exact complex numbers.
                     return Ok(val(Num::C(0.0, s.to_f64().value())));
                 }
-                return Ok(val(Num::C(0.0, (-n.f64()).sqrt())));
+                return Ok(val(Num::C(0.0, big_sqrt_f64(&-b))));
             }
             let (s, r) = isqrt(&b);
-            if r.is_zero() { val(norm_int(s)) } else { flonum(n.f64().sqrt()) }
+            if r.is_zero() { val(norm_int(s)) } else { flonum(big_sqrt_f64(&b)) }
         }
         Num::Q(q) => {
             if q.is_positive() {
@@ -749,9 +774,19 @@ pub fn sqrt(v: Value) -> R<Value> {
                 if rn.is_zero() && rd.is_zero() {
                     return Ok(val(norm_rat(RBig::from_parts_signed(sn, sd))));
                 }
-                flonum(q.to_f64().value().sqrt())
+                let f = q.to_f64().value();
+                flonum(if f.is_finite() && f != 0.0 {
+                    f.sqrt()
+                } else {
+                    big_sqrt_f64(q.numerator()) / big_sqrt_f64(&IBig::from(q.denominator().clone()))
+                })
             } else {
-                val(Num::C(0.0, (-q.to_f64().value()).sqrt()))
+                let f = -q.to_f64().value();
+                val(Num::C(0.0, if f.is_finite() && f != 0.0 {
+                    f.sqrt()
+                } else {
+                    big_sqrt_f64(&-q.numerator()) / big_sqrt_f64(&IBig::from(q.denominator().clone()))
+                }))
             }
         }
         Num::F(f) if f < 0.0 => val(Num::C(0.0, (-f).sqrt())),
@@ -900,21 +935,47 @@ fn expt(a: Value, b: Value) -> R<Value> {
                 }));
             }
             if x.is_zero() {
-                return Err(Error::overflow("expt"));
+                return Ok(flonum(f64::NAN));
             }
             let p = arith_num(Op::Div, Num::I(1), x.clone())?;
             let p = val(p);
             return expt(p, Value::fix(-e));
         }
         (_, Num::I(e)) if !matches!(x, Num::C(..)) => {
-            return Ok(flonum(x.f64().powi((*e).clamp(i32::MIN as i64, i32::MAX as i64) as i32)));
+            // Guile's integer-expt: exact 1 for a zero exponent; for a
+            // negative one, the reciprocal raised by squaring (so
+            // (expt 2.0 -1074) is 5e-324, not 1/inf).
+            let mut k = *e;
+            if k == 0 {
+                return Ok(Value::fix(1));
+            }
+            let mut n = x.f64();
+            if k < 0 {
+                if n == 0.0 {
+                    return Ok(flonum(f64::NAN));
+                }
+                n = 1.0 / n;
+                k = k.wrapping_neg();
+            }
+            let mut acc = 1.0f64;
+            loop {
+                if k & 1 == 1 {
+                    acc *= n;
+                }
+                k >>= 1;
+                if k == 0 {
+                    break;
+                }
+                n *= n;
+            }
+            return Ok(flonum(acc));
         }
         (_, Num::B(_)) if x.exact() && matches!(x, Num::I(-1 | 0 | 1)) => {
             let e = y.ibig();
             return Ok(match x {
                 Num::I(1) => Value::fix(1),
                 Num::I(0) if e.is_positive() => Value::fix(0),
-                Num::I(0) => return Err(Error::overflow("expt")),
+                Num::I(0) => flonum(f64::NAN),
                 _ => Value::fix(if e.bit(0) { -1 } else { 1 }),
             });
         }

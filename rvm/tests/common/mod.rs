@@ -352,9 +352,20 @@ pub struct Outcome {
 
 impl Outcome {
     /// rvm could not export the program because Guile's own compiler
-    /// failed on it (docs/guile-bugs.md G5): not an rvm result.
-    pub fn guile_compiler_crashed(&self) -> bool {
-        self.status == 2 && self.stderr.contains("guile export of") && self.stderr.contains("language/cps/")
+    /// fails on it (docs/guile-bugs.md G5): not an rvm result. rvm's
+    /// exporter runs Guile's compiler, so the check is that stock Guile
+    /// fails to compile the same program at -O3.
+    pub fn guile_compiler_crashed(&self, src: &str) -> bool {
+        if self.status != 2 || !self.stderr.contains(" export of ") {
+            return false;
+        }
+        let f = write_temp(src);
+        let code = format!(
+            "(use-modules (system base compile)) (compile (call-with-input-file {:?} (lambda (p) (let loop ((acc '())) (let ((x (read p))) (if (eof-object? x) (cons 'begin (reverse acc)) (loop (cons x acc))))))) #:to 'bytecode #:opts '(#:optimization-level 3))",
+            f.0.to_str().unwrap()
+        );
+        let o = run(Command::new("guile").env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile").arg("-c").arg(code));
+        o.status != 0 && o.stderr.contains("language/cps/")
     }
 }
 

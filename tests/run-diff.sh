@@ -1,6 +1,9 @@
 #!/bin/sh
 # Differential test: run each program on stock Guile and on rvm, compare
 # stdout and exit status.  Usage: tests/run-diff.sh [files...]
+# RECORD=1: only record Guile's output and exit status in
+# tests/diff/recorded (for machines without Guile).  DIFF_RECORDED=1:
+# compare against those recordings instead of running Guile.
 cd "$(dirname "$0")/.." || exit 2
 RVM=${RVM:-rvm/target/release/rvm}
 [ $# -eq 0 ] && set -- tests/diff/*.scm
@@ -8,14 +11,23 @@ tmp=$(mktemp -d)
 # A fresh cache: each program runs twice, compiled (cold) and from the
 # compiled-code cache (warm); both must match Guile.
 export RVM_CACHE="$tmp/cache"
+# RVM_IMAGE: start from a bootstrap image (machines without Guile).
+if [ -n "$RVM_IMAGE" ]; then
+  "$RVM" --image install "$RVM_IMAGE" || exit 2
+fi
 pass=0; fail=0
 for f in "$@"; do
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
   # and the compiler disagree in places (docs/guile-bugs.md).
   # (guild is in guile-3.0-dev; compile through guile itself.)
+  rec="tests/diff/recorded/$(basename "$f").out"
   if [ -f "$f.expected" ]; then
     # rvm-only behavior: the expected output is recorded.
     cp "$f.expected" "$tmp/expected"; e1=0
+  elif [ -n "$DIFF_RECORDED" ]; then
+    # No Guile on this machine: Guile's output recorded by --record.
+    [ -f "$rec" ] || { echo "no recorded output for $f"; fail=$((fail+1)); continue; }
+    tail -n +2 "$rec" >"$tmp/expected"; e1=$(head -1 "$rec")
   else
     guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
     # Guile's futures can deadlock (docs/guile-bugs.md): limit and retry.
@@ -23,6 +35,10 @@ for f in "$@"; do
       timeout 120 guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
       [ $e1 -ne 124 ] && break
     done
+  fi
+  if [ -n "$RECORD" ]; then
+    [ -f "$f.expected" ] || { mkdir -p tests/diff/recorded; { echo $e1; cat "$tmp/expected"; } >"$rec"; }
+    continue
   fi
   # Cold runs may export Guile's compiler (compile.scm): allow time.
   timeout 600 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?

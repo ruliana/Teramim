@@ -1,0 +1,327 @@
+//! Bootstrap images (M7, docs/final-push.md): rvm without stock Guile.
+//!
+//! An image holds the exported CPS of every file rvm's compiler is made
+//! of (the boot files and the modules `export/export.scm` loads), and
+//! the Scheme sources of Guile's modules (`module/` of the pinned
+//! release), gzip-compressed. Installing it fills the code cache, so the
+//! compiler loads without exporting anything, and puts the sources where
+//! the load path finds them when no Guile is installed.
+//!
+//! Stages: stage 0 is built from a cache that stock Guile exported
+//! (`RVM_EXPORTER=guile`); `restage` re-exports every file of an image
+//! with rvm itself, running the compiler the image holds. Stage 1 =
+//! restage(stage 0), stage 2 = restage(stage 1); a sound self-hosted
+//! compiler gives byte-identical stages 1 and 2 (tools/bootstrap.sh).
+//!
+//! Format, before compression: the line `rvm-image 1`, then entries,
+//! each a header line `KIND\tENV\tPATH\tLENGTH` and LENGTH bytes. KIND is
+//! `src` (a Guile module source; PATH relative to the Guile data
+//! directory), `home` (a source of this repository; PATH relative to it),
+//! `cps` (exported CPS of PATH, `guile:` or `home:` prefixed, started in
+//! module ENV; boot files first, in manifest order), `prog` (likewise,
+//! a file of the exporter's manifest) or `exp` (`export/export.scm`, the
+//! exporter's program).
+
+use super::load::{self, HOME};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// Sources unpacked from an image get this mtime (the release date of
+/// Guile 3.0.9), so their cache stamps do not depend on the install.
+const SRC_MTIME: u64 = 1_674_604_800;
+
+struct Entry {
+    kind: String,
+    env: String,
+    path: String,
+    data: Vec<u8>,
+}
+
+fn read_image(path: &Path) -> Result<Vec<Entry>, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(f).read_to_end(&mut bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let mut rest = bytes
+        .strip_prefix(b"rvm-image 1\n".as_slice())
+        .ok_or_else(|| format!("{}: not an rvm image", path.display()))?;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let nl = rest.iter().position(|&b| b == b'\n').ok_or("truncated image")?;
+        let head = std::str::from_utf8(&rest[..nl]).map_err(|e| e.to_string())?;
+        let f: Vec<&str> = head.split('\t').collect();
+        if f.len() != 4 {
+            return Err(format!("bad image entry: {}", head));
+        }
+        let len: usize = f[3].parse().map_err(|_| "bad length")?;
+        let data = rest.get(nl + 1..nl + 1 + len).ok_or("truncated image")?.to_vec();
+        out.push(Entry { kind: f[0].into(), env: f[1].into(), path: f[2].into(), data });
+        rest = &rest[nl + 1 + len..];
+    }
+    Ok(out)
+}
+
+fn write_image(path: &Path, entries: &[Entry]) -> Result<(), String> {
+    let mut raw = b"rvm-image 1\n".to_vec();
+    for e in entries {
+        raw.extend_from_slice(format!("{}\t{}\t{}\t{}\n", e.kind, e.env, e.path, e.data.len()).as_bytes());
+        raw.extend_from_slice(&e.data);
+    }
+    let tmp = path.with_extension("tmp");
+    let f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {}", tmp.display(), e))?;
+    // mtime 0 and no file name in the header: equal inputs give equal bytes.
+    let mut gz = flate2::GzBuilder::new().mtime(0).write(f, flate2::Compression::best());
+    gz.write_all(&raw).map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// `guile:REL` or `home:REL` for a source file, if it is in one of them.
+fn tag(file: &Path) -> Option<String> {
+    let data = PathBuf::from(load::guile_data());
+    let data = std::fs::canonicalize(&data).unwrap_or(data);
+    let home = std::fs::canonicalize(HOME).unwrap_or_else(|_| PathBuf::from(HOME));
+    if let Ok(r) = file.strip_prefix(&data) {
+        return Some(format!("guile:{}", r.display()));
+    }
+    if let Ok(r) = file.strip_prefix(&home) {
+        return Some(format!("home:{}", r.display()));
+    }
+    None
+}
+
+fn untag(t: &str) -> PathBuf {
+    if let Some(r) = t.strip_prefix("guile:") {
+        PathBuf::from(load::guile_data()).join(r)
+    } else if let Some(r) = t.strip_prefix("home:") {
+        PathBuf::from(HOME).join(r)
+    } else {
+        PathBuf::from(t)
+    }
+}
+
+fn scm_files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            scm_files(&p, base, out);
+        } else if p.extension().is_some_and(|x| x == "scm") {
+            if let Ok(r) = p.strip_prefix(base) {
+                out.push((r.display().to_string(), p.clone()));
+            }
+        }
+    }
+}
+
+/// The compiler's files: (manifest kind, env, file), boot first.
+fn compiler_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
+    let (boot, prog) = load::compiler_manifests();
+    if boot.is_empty() || prog.is_empty() {
+        return Err("the cache has no compiler manifests: run export/export.scm on rvm once \
+                    (tools/bootstrap.sh does)"
+            .into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut v = Vec::new();
+    for (kind, list) in [("cps", boot), ("prog", prog)] {
+        for (f, env) in list {
+            if seen.insert((f.clone(), env.clone())) {
+                v.push((kind, env, f));
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// Sources an image carries: all of Guile's modules, and the files of
+/// this repository whose CPS it holds.
+fn source_entries(cps: &[Entry]) -> Result<Vec<Entry>, String> {
+    let data = PathBuf::from(load::guile_data());
+    let mut files = Vec::new();
+    scm_files(&data.join("3.0"), &data, &mut files);
+    if files.is_empty() {
+        return Err(format!("no Guile sources under {}", data.display()));
+    }
+    files.sort();
+    let mut out = Vec::new();
+    for (rel, p) in files {
+        out.push(Entry { kind: "src".into(), env: "-".into(), path: rel, data: std::fs::read(&p).map_err(|e| e.to_string())? });
+    }
+    let homes: std::collections::BTreeSet<&str> = cps.iter().filter_map(|e| e.path.strip_prefix("home:")).collect();
+    for rel in homes {
+        out.push(Entry {
+            kind: "home".into(),
+            env: "-".into(),
+            path: rel.into(),
+            data: std::fs::read(Path::new(HOME).join(rel)).map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(out)
+}
+
+/// `rvm --image build OUT`: an image from the current code cache.
+fn build(out: &Path) -> Result<(), String> {
+    let mut cps = Vec::new();
+    for (kind, env, f) in compiler_files()? {
+        let body = load::cached_cps_body(&f, &env)
+            .ok_or_else(|| format!("{} is not in the code cache (env {})", f.display(), env))?;
+        let path = tag(&f).ok_or_else(|| format!("{}: neither a Guile nor an rvm file", f.display()))?;
+        cps.push(Entry { kind: kind.into(), env, path, data: body.into_bytes() });
+    }
+    // The exporter's own program: an exporter process compiles it first.
+    let exp = std::fs::canonicalize(Path::new(HOME).join("export/export.scm")).map_err(|e| e.to_string())?;
+    let body = load::cached_cps_body(&exp, "guile-user")
+        .ok_or("export/export.scm is not in the code cache (run it on rvm once)")?;
+    cps.push(Entry { kind: "exp".into(), env: "guile-user".into(), path: tag(&exp).unwrap(), data: body.into_bytes() });
+    let mut all = source_entries(&cps)?;
+    let n = cps.len();
+    all.extend(cps);
+    write_image(out, &all)?;
+    eprintln!("{}: {} compiled files, {} sources", out.display(), n, all.len() - n);
+    Ok(())
+}
+
+/// Install an image into the current code cache (and its sources into
+/// the data directory when no Guile is installed).
+fn install(image: &Path) -> Result<(), String> {
+    let entries = read_image(image)?;
+    let srcs: BTreeMap<&str, &[u8]> =
+        entries.iter().filter(|e| e.kind == "src").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
+    let homes: BTreeMap<&str, &[u8]> =
+        entries.iter().filter(|e| e.kind == "home").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
+    let system = load::system_guile_data();
+    let data = match &system {
+        Some(d) => PathBuf::from(d),
+        None => {
+            // No Guile: unpack its modules where guile_data() looks.
+            let d = PathBuf::from(load::image_data_dir());
+            for (rel, bytes) in &srcs {
+                let p = d.join(rel);
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&p, bytes).map_err(|e| format!("{}: {}", p.display(), e))?;
+                let f = std::fs::File::options().append(true).open(&p).map_err(|e| e.to_string())?;
+                f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SRC_MTIME))
+                    .map_err(|e| e.to_string())?;
+            }
+            d
+        }
+    };
+    let (mut boot, mut prog, mut skipped) = (Vec::new(), Vec::new(), 0);
+    for e in entries.iter().filter(|e| matches!(e.kind.as_str(), "cps" | "prog" | "exp")) {
+        let file = untag(&e.path);
+        // The image's CPS is valid only for the source it was made from.
+        let want = if let Some(r) = e.path.strip_prefix("guile:") { srcs.get(r) } else { homes.get(&e.path[5..]) };
+        let have = std::fs::read(&file).ok();
+        if want.is_none() || have.as_deref() != want.copied() {
+            skipped += 1;
+            continue;
+        }
+        let body = std::str::from_utf8(&e.data).map_err(|e| e.to_string())?;
+        load::install_cps(&file, &e.env, body)?;
+        let canon = std::fs::canonicalize(&file).unwrap_or(file);
+        match e.kind.as_str() {
+            "cps" => boot.push((canon, e.env.clone())),
+            "prog" => prog.push((canon, e.env.clone())),
+            _ => {}
+        }
+    }
+    load::write_compiler_manifests(&boot, &prog)?;
+    eprintln!(
+        "installed {} compiled files into {}{}; Guile modules from {}",
+        boot.len() + prog.len(),
+        load::cache_dir().display(),
+        if skipped > 0 { format!(" ({} skipped: sources differ)", skipped) } else { String::new() },
+        data.display()
+    );
+    Ok(())
+}
+
+/// `rvm --image restage IN OUT`: re-export every compiled file of IN
+/// with rvm, running the compiler IN holds.
+fn restage(input: &Path, out: &Path) -> Result<(), String> {
+    let tmp = std::env::temp_dir().join(format!("rvm-restage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    // SAFETY: `rvm --image` runs before any other thread starts.
+    unsafe { std::env::set_var("RVM_CACHE", &tmp) };
+    install(input)?;
+    let entries = read_image(input)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Each entry is re-exported by its own child process; run them on
+    // all cores. Order in the output follows the input.
+    let jobs = std::env::var("RVM_IMAGE_JOBS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    let n = entries.len();
+    let slots: Vec<std::sync::Mutex<Option<Result<Entry, String>>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let entries = std::sync::Mutex::new(entries.into_iter().map(Some).collect::<Vec<_>>());
+    std::thread::scope(|sc| {
+        for _ in 0..jobs.max(1) {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let e = entries.lock().unwrap()[i].take().unwrap();
+                *slots[i].lock().unwrap() = Some(restage_entry(&exe, &tmp, e));
+            });
+        }
+    });
+    let mut outv = Vec::with_capacity(n);
+    for s in slots {
+        outv.push(s.into_inner().unwrap().unwrap()?);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    write_image(out, &outv)?;
+    eprintln!("{}: restaged", out.display());
+    Ok(())
+}
+
+fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
+    if !matches!(e.kind.as_str(), "cps" | "prog" | "exp") {
+        return Ok(e);
+    }
+    let file = untag(&e.path);
+    let o = std::process::Command::new(exe)
+        .env("RVM_CACHE", tmp)
+        .env("RVM_EXPORTER", "rvm")
+        .env("RVM_EXPORT_CHILD", "1")
+        .env("RVM_EXPORT_CHAIN", std::fs::canonicalize(&file).unwrap_or(file.clone()))
+        .arg(format!("{}/export/export.scm", HOME))
+        .arg("--env")
+        .arg(&e.env)
+        .arg(&file)
+        .output()
+        .map_err(|x| x.to_string())?;
+    if !o.status.success() {
+        return Err(format!("export of {} failed:\n{}", file.display(), String::from_utf8_lossy(&o.stderr)));
+    }
+    let text = String::from_utf8(o.stdout).map_err(|x| x.to_string())?;
+    let body = match text.strip_prefix("; rvm-deps") {
+        Some(r) => r.split_once('\n').map(|x| x.1).unwrap_or("").to_string(),
+        None => text,
+    };
+    Ok(Entry { kind: e.kind, env: e.env, path: e.path, data: body.into_bytes() })
+}
+
+/// `rvm --image build|install|restage ...`.
+pub fn command(args: &[String]) -> i32 {
+    let r = match args {
+        [c, out] if c == "build" => build(Path::new(out)),
+        [c, img] if c == "install" => install(Path::new(img)),
+        [c, i, o] if c == "restage" => restage(Path::new(i), Path::new(o)),
+        _ => Err("usage: rvm --image build OUT | install IMAGE | restage IN OUT".into()),
+    };
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("rvm --image: {}", e);
+            1
+        }
+    }
+}

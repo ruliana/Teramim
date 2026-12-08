@@ -1,0 +1,8 @@
+0
+(6 16 3 0)
+(<integer> <real> <fraction> <string> <symbol> <char> <null> <pair> <vector> <point> <file-output-port> <foreign>)
+63
+(700 13495500)
+#<point 3>(#<point 3>)
+(#t (<point3> <point> <object> <top>))
+(5 2.5 16 4 #t "abc" (3 2.5))

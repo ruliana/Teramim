@@ -100,6 +100,9 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("--cache") {
         exit(interp::load::cache_command(&args[1..]));
     }
+    if args.first().map(|s| s.as_str()) == Some("--image") {
+        exit(interp::image::command(&args[1..]));
+    }
     let (mode, file, rest) = match args.as_slice() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), r.to_vec()),
@@ -107,7 +110,7 @@ fn main() {
         // No program: Guile's REPL, compiled by Guile's compiler on rvm.
         [] => ("run", format!("{}/runtime/repl.scm", HOME), vec![]),
         _ => {
-            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]] | rvm --cache [show|clear|trim]");
+            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]] | rvm --cache [show|clear|trim] | rvm --image build|install|restage ...");
             exit(2);
         }
     };
