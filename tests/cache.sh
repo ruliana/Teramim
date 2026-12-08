@@ -1,0 +1,41 @@
+#!/bin/sh
+# Code-cache tests (M7): a changed macro recompiles the files expanded
+# against it; the cache stays under RVM_CACHE_LIMIT; `rvm --cache`.
+# Usage: tests/cache.sh   (uses RVM_CACHE if set, else a fresh one)
+cd "$(dirname "$0")/.." || exit 2
+RVM=${RVM:-$PWD/rvm/target/release/rvm}
+export RVM_CACHE=${RVM_CACHE:-$(mktemp -d /tmp/rvm-cache-test-XXXXXX)}
+d=$(mktemp -d /tmp/rvm-cache-src-XXXXXX)
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
+mkdir -p "$d/lib"
+cat >"$d/lib/m.scm" <<'X'
+(define-module (lib m) #:export (twice))
+(define-syntax twice (syntax-rules () ((_ x) (* 2 x))))
+X
+cat >"$d/prog.scm" <<X
+(add-to-load-path "$d")
+(use-modules (lib m))
+(display (twice 21))
+(newline)
+X
+check "first run" "$("$RVM" "$d/prog.scm")" 42
+check "cached run" "$("$RVM" "$d/prog.scm")" 42
+# Same size, so only the mtime tells the versions apart.
+sleep 1
+sed -i 's/(\* 2 x)/(* 3 x)/' "$d/lib/m.scm"
+check "macro edited: user recompiled" "$("$RVM" "$d/prog.scm")" 63
+sed -i 's/(\* 3 x)/(* 2 x)/' "$d/lib/m.scm"
+check "macro restored" "$("$RVM" "$d/prog.scm")" 42
+# Size limit: with a 1 MB limit the next write trims.
+before=$(du -sk "$RVM_CACHE" | cut -f1)
+echo '(display "x")' >"$d/other.scm"
+RVM_CACHE_LIMIT=1 "$RVM" "$d/other.scm" >/dev/null
+after=$(du -sk "$RVM_CACHE" | cut -f1)
+[ "$after" -le 1100 ] && echo "ok   limit enforced (${before} KB -> ${after} KB)" || { echo "FAIL limit: ${after} KB"; fail=1; }
+"$RVM" --cache show | grep -q "^size:" && echo "ok   --cache show" || { echo "FAIL --cache show"; fail=1; }
+"$RVM" --cache clear >/dev/null
+n=$(ls "$RVM_CACHE" | wc -l)
+check "--cache clear" "$n" 0
+rm -rf "$d"
+exit $fail

@@ -97,6 +97,9 @@ fn main() {
         unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|s| s.as_str()) == Some("--cache") {
+        exit(interp::load::cache_command(&args[1..]));
+    }
     let (mode, file, rest) = match args.as_slice() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), r.to_vec()),
@@ -104,7 +107,7 @@ fn main() {
         // No program: Guile's REPL, compiled by Guile's compiler on rvm.
         [] => ("run", format!("{}/runtime/repl.scm", HOME), vec![]),
         _ => {
-            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]]");
+            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]] | rvm --cache [show|clear|trim]");
             exit(2);
         }
     };

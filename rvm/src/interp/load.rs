@@ -154,6 +154,11 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
             file.display()
         ));
     }
+    // While the compiler is not cached, one exporter at a time: each
+    // would otherwise export the compiler's files for itself (the
+    // prefetch threads run up to four).
+    static COLD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _cold = (self_hosted && !compiler_ready()).then(|| COLD.lock().unwrap_or_else(|e| e.into_inner()));
     let mut cmd = if self_hosted {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         c.env("RVM_EXPORT_CHILD", "1");
@@ -226,15 +231,74 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     let cached = dir.join(format!("{}-{:016x}.cps", st.name, st.key));
     if std::env::var("RVM_NO_CACHE").is_err() {
         if let Ok(text) = std::fs::read_to_string(&cached) {
-            if text.starts_with(&st.stamp) {
+            if text.starts_with(&st.stamp) && deps_valid(&text[st.stamp.len()..]) {
+                touch(&cached);
                 return Ok(text);
             }
         }
     }
     let body = export(&file, env)?;
-    let text = format!("{}{}", st.stamp, body);
+    // The exporter's first line names the files the expansion loaded;
+    // the cache records their version next to the stamp.
+    let (deps, body) = match body.strip_prefix("; rvm-deps") {
+        Some(rest) => {
+            let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
+            (deps_line(line.split('\t').filter(|f| !f.is_empty())), body.to_string())
+        }
+        None => (deps_line(std::iter::empty()), body),
+    };
+    let text = format!("{}{}{}", st.stamp, deps, body);
     write_atomic(&cached, text.as_bytes());
     Ok(text)
+}
+
+/// `; rvm-deps` line of a cache entry: each file with its mtime and size.
+fn deps_line<'a>(files: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::from("; rvm-deps");
+    for f in files {
+        let (mtime, len) = file_version(Path::new(f));
+        out.push_str(&format!("\t{}\t{}\t{}", f, mtime, len));
+    }
+    out.push('\n');
+    out
+}
+
+fn file_version(f: &Path) -> (u128, u64) {
+    match std::fs::metadata(f) {
+        Ok(m) => (
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            m.len(),
+        ),
+        Err(_) => (0, u64::MAX),
+    }
+}
+
+/// Whether the dependency line at the start of `rest` (after the stamp)
+/// still describes the files on disk.  No line: valid (older entries).
+fn deps_valid(rest: &str) -> bool {
+    let Some(line) = rest.strip_prefix("; rvm-deps") else { return true };
+    let line = line.split('\n').next().unwrap_or("");
+    let fields: Vec<&str> = line.split('\t').skip(1).collect();
+    fields.chunks(3).all(|c| {
+        c.len() == 3 && {
+            let (m, l) = file_version(Path::new(c[0]));
+            c[1].parse::<u128>().ok() == Some(m) && c[2].parse::<u64>().ok() == Some(l)
+        }
+    })
+}
+
+/// The dependency line of `file`'s exported-CPS cache entry, if any.
+fn cached_deps(file: &Path, env: &str) -> Option<String> {
+    let (_, st) = stamp(file, env).ok()?;
+    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
+    let text = std::fs::read_to_string(&cached).ok()?;
+    let rest = text.strip_prefix(st.stamp.as_str())?;
+    let line = rest.lines().next()?;
+    line.starts_with("; rvm-deps").then(|| format!("{}\n", line))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) {
@@ -244,6 +308,129 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
     let tmp = dir.join(format!(".{}.{}.tmp", base, std::process::id()));
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
+    }
+    maybe_trim();
+}
+
+// ------------------------------------------------------------ cache size
+
+/// The cache's size limit in bytes: `RVM_CACHE_LIMIT` megabytes,
+/// default 512.
+fn cache_limit() -> u64 {
+    std::env::var("RVM_CACHE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(512)
+        .saturating_mul(1 << 20)
+}
+
+/// Mark a cache entry as used (least-recently-used eviction goes by
+/// mtime); skipped when it was marked in the last minute.
+fn touch(path: &Path) {
+    let now = std::time::SystemTime::now();
+    let old = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if old.map_or(true, |t| now.duration_since(t).map_or(false, |d| d.as_secs() >= 60)) {
+        if let Ok(f) = std::fs::File::options().append(true).open(path) {
+            let _ = f.set_modified(now);
+        }
+    }
+}
+
+/// After every 32nd write of this process (and its first), evict the
+/// least recently used entries while the cache is over its limit.
+fn maybe_trim() {
+    static WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 32 == 0 {
+        trim_cache(cache_limit());
+    }
+}
+
+/// Entries of the cache: (path, size, mtime).
+fn cache_entries() -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut v = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(cache_dir()) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with('.') {
+                continue;
+            }
+            if let Ok(m) = e.metadata() {
+                if m.is_file() {
+                    v.push((e.path(), m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Evict least recently used entries until the cache holds at most 80%
+/// of `limit` (hysteresis: not every write trims). Returns bytes freed.
+pub fn trim_cache(limit: u64) -> u64 {
+    let mut es = cache_entries();
+    let total: u64 = es.iter().map(|e| e.1).sum();
+    if total <= limit {
+        return 0;
+    }
+    es.sort_by_key(|e| e.2);
+    let target = limit / 5 * 4;
+    let mut size = total;
+    for (p, len, _) in es {
+        if size <= target {
+            break;
+        }
+        // Manifests are small and say what to prefetch: keep them.
+        let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if n == "boot-manifest" || n.starts_with("prog-") {
+            continue;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            size -= len;
+        }
+    }
+    total - size
+}
+
+/// `rvm --cache show|clear|trim`.
+pub fn cache_command(args: &[String]) -> i32 {
+    // Output to a closed pipe (`| head`) is not an error here.
+    macro_rules! out {
+        ($($a:tt)*) => {{
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), $($a)*);
+        }};
+    }
+    let dir = cache_dir();
+    match args.first().map(|s| s.as_str()) {
+        None | Some("show") => {
+            let es = cache_entries();
+            let size: u64 = es.iter().map(|e| e.1).sum();
+            let count = |ext: &str| es.iter().filter(|e| e.0.extension().is_some_and(|x| x == ext)).count();
+            out!("cache:    {}", dir.display());
+            out!("size:     {:.1} MB of {:.0} MB (RVM_CACHE_LIMIT)", size as f64 / 1e6 / 1.048576, cache_limit() as f64 / 1048576.0);
+            out!("entries:  {} exported (.cps), {} compiled (.rvc), {} other", count("cps"), count("rvc"), es.len() - count("cps") - count("rvc"));
+            out!("compiler: {}", if compiler_ready() { "cached (self-hosted exports)" } else { "not cached (stage 0 needs Guile or an image)" });
+            0
+        }
+        Some("clear") => {
+            let mut n = 0;
+            for (p, _, _) in cache_entries() {
+                if std::fs::remove_file(&p).is_ok() {
+                    n += 1;
+                }
+            }
+            out!("removed {} entries from {}", n, dir.display());
+            0
+        }
+        Some("trim") => {
+            let freed = trim_cache(cache_limit());
+            out!("freed {:.1} MB", freed as f64 / 1048576.0);
+            0
+        }
+        Some(other) => {
+            eprintln!("rvm --cache: unknown command {} (show, clear, trim)", other);
+            2
+        }
     }
 }
 
@@ -302,9 +489,21 @@ fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::ca
     let (_, st) = stamp(file, env).ok()?;
     let (path, header) = code_cache_path(&st, kernel);
     let bytes = std::fs::read(&path).ok()?;
-    let body = bytes.strip_prefix(header.as_slice())?;
+    let mut body = bytes.strip_prefix(header.as_slice())?;
+    // The files the expansion depended on (copied from the CPS entry).
+    if let Some(rest) = body.strip_prefix(b"; rvm-deps") {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let line = std::str::from_utf8(&body[..10 + end + 1]).ok()?;
+        if !deps_valid(line) {
+            return None;
+        }
+        body = &rest[end + 1..];
+    }
     match crate::code::cache::decode(body) {
-        Ok(u) => Some(u),
+        Ok(u) => {
+            touch(&path);
+            Some(u)
+        }
         Err(e) => {
             if std::env::var_os("RVM_TIME").is_some() {
                 eprintln!("[cache] {}: {}", path.display(), e);
@@ -323,6 +522,9 @@ fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Write
     }
     let Ok((_, st)) = stamp(file, env) else { return };
     let (path, mut bytes) = code_cache_path(&st, kernel);
+    if let Some(d) = cached_deps(file, env) {
+        bytes.extend_from_slice(d.as_bytes());
+    }
     bytes.extend_from_slice(&w.finish());
     write_atomic(&path, &bytes);
     // Remove this file's entries for other versions (older sources or

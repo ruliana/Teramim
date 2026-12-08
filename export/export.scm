@@ -52,7 +52,38 @@
                                                     (reflective-file? file))
                                                '(#:seal-private-bindings? #f)
                                                '()))))))
+    ;; What the expansion loaded (modules of macros and imports): the
+    ;; code cache recompiles FILE when one of them changes.
+    (display "; rvm-deps" %cps-out)
+    (for-each (lambda (f)
+                (unless (equal? f (canonicalize-path file))
+                  (display "\t" %cps-out)
+                  (display f %cps-out)))
+              (filter (lambda (f) (not (or (string-prefix? %guile-system-dir f)
+                                           (string-prefix? %rvm-modules-dir f))))
+                      (lset-difference* (loaded-module-files) %loaded-before)))
+    (newline %cps-out)
     (emit-program (lower cps (opts-for-level level)) %cps-out)))
+
+;; Absolute file names of the modules loaded so far.
+(define (loaded-module-files)
+  (let walk ((m (resolve-module '() #f)) (acc '()))
+    (hash-fold (lambda (name sub acc) (walk sub acc))
+               (let ((f (module-filename m)))
+                 (if (string? f)
+                     (let ((abs (if (absolute-file-name? f) f (%search-load-path f))))
+                       (if abs (cons (canonicalize-path abs) acc) acc))
+                     acc))
+               (module-submodules m))))
+
+;; Guile's own modules (pinned with the release) and ours (part of the
+;; exporter's stamp) are not recorded.
+(define %guile-system-dir
+  (string-append (dirname (dirname (%search-load-path "ice-9/boot-9.scm"))) "/"))
+(define %rvm-modules-dir (string-append (canonicalize-path %rvm-modules) "/"))
+
+(define (lset-difference* a b)
+  (filter (lambda (x) (not (member x b))) a))
 
 ;; The output is UTF-8 whatever the locale (symbols cannot be escaped).
 ;; Whatever the compiled code prints while it is expanded (the LALR
@@ -69,6 +100,8 @@
               (when (file-exists? path)
                 (save-module-excursion (lambda () (primitive-load path))))))
           '("ice-9/futures.scm"))
+
+(define %loaded-before (loaded-module-files))
 
 (match (command-line)
   ((_ "--env" env file)

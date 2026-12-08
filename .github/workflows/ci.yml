@@ -22,6 +22,8 @@ jobs:
         run: cargo test --release --features check --manifest-path rvm/Cargo.toml --test props p13
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: Code cache (dependencies, size limit, rvm --cache)
+        run: tests/cache.sh
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
