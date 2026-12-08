@@ -28,6 +28,8 @@ NORMALIZE = [
     (re.compile(r'#<procedure [^()]*? \([^()]*\)>'), '#<procedure>'),
     (re.compile(r'#<procedure [^()<>]*>'), '#<procedure>'),
     (re.compile(r'#<program [^<>]*>'), '#<procedure>'),
+    # Where the Guile source was unpacked (differs per checkout).
+    (re.compile(r'"/[^"]*/guile-3\.0\.9/test-suite/'), '"SRC/test-suite/'),
     # Temporary directories of the harness and mkstemp names.
     (re.compile(r'/tmp/gt-[A-Za-z0-9]+'), 'TMP'),
     # File descriptor numbers in port printing.

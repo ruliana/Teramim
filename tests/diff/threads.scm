@@ -17,7 +17,9 @@
 (with-mutex m (set! ready #t) (broadcast-condition-variable cv))
 (write (join-thread t)) (newline)
 (write (par-map (lambda (x) (* x x)) (iota 10))) (newline)
-(write (thread-exited? t)) (newline)
+;; join-thread can return before the thread has exited (docs/guile-bugs.md
+;; G13), so wait for the exit before asking.
+(write (let lp ((n 0)) (cond ((thread-exited? t) #t) ((= n 100000) #f) (else (yield) (lp (+ n 1)))))) (newline)
 (write (call-with-values (lambda () (join-thread (call-with-new-thread (lambda () (values 1 2))))) list)) (newline)
 (write (join-thread (call-with-new-thread (lambda () (sleep 5))) (+ (current-time) 1) 'timed-out)) (newline)
 (define b (make-atomic-box 0))

@@ -1,4 +1,5 @@
 ;; data: vectors (fill, map, sort, binary search)
+(use-modules ((rnrs base) #:select (vector-map)))
 (define n 1000000)
 (define v (make-vector n 0))
 (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (modulo (* i 7919) 1000003)))

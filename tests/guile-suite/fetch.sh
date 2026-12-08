@@ -5,9 +5,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 dest=${GUILE_SRC_PARENT:-$here/src}
 [ -d "$dest/guile-3.0.9/test-suite" ] && exit 0
 mkdir -p "$dest"
-url=https://ftp.gnu.org/gnu/guile/guile-3.0.9.tar.xz
 sum=1a2625ac72b2366e95792f3fe758fd2df775b4044a90a4a9787326e66c0d750d
-curl -sSL --retry 4 -o "$dest/guile.tar.xz" "$url"
-echo "$sum  $dest/guile.tar.xz" | sha256sum -c -
+# ftp.gnu.org is sometimes unreachable from CI: try mirrors in turn.
+ok=
+for base in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org https://mirrors.kernel.org/gnu https://mirror.csclub.uwaterloo.ca/gnu; do
+  if curl -sSL --retry 2 --connect-timeout 20 -o "$dest/guile.tar.xz" "$base/guile/guile-3.0.9.tar.xz" &&
+     echo "$sum  $dest/guile.tar.xz" | sha256sum -c - >/dev/null; then
+    ok=1; break
+  fi
+done
+[ -n "$ok" ] || { echo "fetch.sh: could not download guile-3.0.9.tar.xz" >&2; exit 1; }
 tar -C "$dest" -xJf "$dest/guile.tar.xz" guile-3.0.9/test-suite
 rm "$dest/guile.tar.xz"

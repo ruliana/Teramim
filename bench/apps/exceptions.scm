@@ -1,4 +1,5 @@
 ;; dispatch: raising and catching exceptions
+(use-modules (srfi srfi-34))
 (define (risky i)
   (cond ((= 0 (modulo i 3)) (raise-exception (make-exception-with-message "three")))
         ((= 0 (modulo i 5)) (throw 'five i))
