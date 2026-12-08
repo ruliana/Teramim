@@ -42,10 +42,10 @@ structs/records, modules, fluids, syntax objects. Every one we use must be
 rewritten in Rust or Scheme. That runtime is most of the work. The compiler
 and VM are maybe a fifth of it.
 
-Until M6 there is no `eval`, no REPL, no run-time macro expansion and no
-loading of source at run time (decided 2026-12-06). Every file is exported
-ahead of time by stock Guile, and `primitive-load-path` resolves to
-pre-exported CPS. Programs that need any of those fail loudly.
+Until M6 there was no `eval`, no REPL, no run-time macro expansion and no
+loading of source at run time (decided 2026-12-06). Every file was exported
+ahead of time by stock Guile, and `primitive-load-path` resolved to
+pre-exported CPS. M6 added all four (see "M6 status").
 
 ## 1. CPS export (runs on stock Guile)
 
@@ -913,9 +913,10 @@ forwarded, and two spare).
 - **Top-level bindings:** a call through a global is only analyzable if
   the binding never changes. The exporter compiles units as
   non-declarative, so this is our own whole-program pass: a top-level
-  variable defined once and never assigned is immutable. Valid until M6;
-  from then a redefinition invalidates the facts of every dependent
-  function and recompiles them.
+  variable defined once and never assigned is immutable. Since M6 a
+  redefinition or assignment through `eval` invalidates the effect
+  summaries that depend on it (compiled code holds none, so nothing is
+  recompiled).
 - **Arithmetic** counts as pure only where operand types are proven
   numeric, because GOOPS can extend `+` to user code.
 - **Use:** `vector-map` and array kernels over a pure function, and the
@@ -1297,6 +1298,68 @@ way stock Guile does them: psyntax plus `eval.scm` plus a port of the
 memoizer. Then Guile's compiler on our VM: `compile` and a compiling REPL.
 Redefinition must invalidate top-level immutability and purity facts and
 recompile dependents (10.6).
+
+**M6 status, 2026-12-08: done** (PRs 33 to 36). Measured on the same
+4-vCPU cloud VM; timing noise about 10%.
+- **`eval`, run-time `load` and macros,** as stock Guile does them:
+  psyntax expands, `rvm/memoize.scm` (a Scheme port of `memoize.c` and
+  of `convert-assignment` from `expand.c`) memoizes, Guile's own
+  `ice-9/eval.scm` runs the result. Both load on the first `eval`.
+  `primitive-load` of a script compiles it (non-declarative, in the
+  current module) when it runs at top level, and evaluates it form by
+  form otherwise.
+- **Compiler and REPL:** Guile's `compile` runs on rvm. `(rvm compile)`
+  replaces the tree-il language's compiler chooser: tree-il to CPS with
+  Guile's passes, rvm's lowering (`(rvm lower)`, the same module the
+  exporter uses), then rvm's backend (`%compile-cps-text`). `rvm` with no
+  arguments starts Guile's REPL (`top-repl`), compiling each form the
+  same way; `eval-string #:compile? #t` too. Start-up after two
+  optimization passes: `(compile ...)` in a fresh process 0.08 s
+  (Guile 0.07), REPL to first result 0.10 s (Guile 0.06). The passes:
+  the effect and type tables the lowering adds are compiled ahead
+  (`rvm/lower-effects.scm`, `rvm/lower-types.scm`) instead of being
+  expanded with `eval` at every start (100 ms); the CPS pipeline loads at
+  the first compilation; the modules a program loaded last time are
+  read in parallel at start (`prog-*` manifests in the code cache).
+- **Self-hosting:** rvm runs `export/export.scm` itself
+  (`RVM_EXPORTER=rvm`). The CPS it writes is Guile's, byte for byte,
+  except psyntax session ids, gensym counters and the file name in
+  source vectors. 58 of 76 files of a fixpoint check were identical;
+  the other 18 differ only in the order of case dispatch, which follows
+  symbol hashes.
+- **Redefinition (10.6):** memoizing a `define` or `set!` of a top-level
+  variable records it in the facts of the whole-program pass; a binding
+  that stops being immutable drops every memoized effect summary that
+  depends on a top-level variable, so `%pure?` (auto-parallelism)
+  recomputes them. Compiled code holds no purity facts, so nothing is
+  recompiled.
+- **Guile test-suite:** TESTSUITE_RESULT
+- **r7rs-benchmarks:** all 56 print their result. Against Guile's JIT,
+  one noisy run of all: faster on 34, 1.36x geometric mean (M5: 35,
+  1.40x). Alternating runs against the M5 build on six call-heavy
+  programs (tak, fib, takl, ack, lattice, nboyer) differ by less than
+  the noise.
+
+Deviations, all deliberate:
+- **Default exporter is still stock Guile.** A cold cache needs Guile:
+  rvm's compiler is itself loaded from the code cache, and the first
+  export of the compiler's own modules runs on Guile. `RVM_EXPORTER=rvm`
+  makes every later export self-hosted.
+- **Programs compile at -O3, declaratively,** like `compile-file`, not
+  like `guile FILE`. A program that names a reflective operation
+  (`eval`, `module-ref`, `defined?`, `@@` and others) is compiled without
+  sealing its private bindings, so they stay visible by name.
+- **Frames are a stub.** `make-stack` returns one frame with no
+  procedure, arguments or source; `,bt` prints that frame. Signal
+  handlers are recorded and never delivered. Guile's bytecode, ELF and
+  `load-thunk-from-memory` are absent (rtl, dwarf, `cross-compilation`
+  tests).
+- **Stack overflow:** `call-with-stack-overflow-handler` ignores its
+  limit; the handler runs when the VM stack overflows, after unwinding.
+  While an overflow is handled the limit moves into the reserved
+  margin, half of what is left each time.
+- **`#nil`** now differs from `#f` in one bit, so a truth test is one OR
+  and one compare; `null?` accepts it.
 
 **Outside this plan ("extend Guile" project):** the array API, the
 expression graph engine of 8.4, the kernel compiler, SIMD and GPU backends,

@@ -1463,11 +1463,14 @@
 (define (frame-previous f) (%check-frame "frame-previous" f) #f)
 (%register-extension!
  "scm_init_frames_builtins"
- (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 0))
+ ;; One local, the procedure, which rvm does not record: shown as `_'.
+ (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 1))
        (cons 'frame-local-ref
              (lambda (f i r)
-               (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
-                          (list 2 i) (list i))))
+               (if (eqv? i 0)
+                   '_
+                   (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
+                              (list 2 i) (list i)))))
        (cons 'frame-local-set!
              (lambda (f i v r)
                (scm-error 'out-of-range "frame-local-set!" "Argument ~A out of range: ~S"
