@@ -150,8 +150,8 @@ Steps:
    fixpoint check is byte-identical on all 76 files.
 5. **Bootstrap image:** a build produces the pre-compiled boot and
    compiler modules as one artifact (stage 0 by stock Guile, once, kept
-   as a release asset; stage 1 and 2 by rvm). A machine without Guile
-   builds and runs rvm from it.
+   as a release asset; stages 1, 2 and 3 by rvm). A machine without
+   Guile builds and runs rvm from it.
 6. **Code cache:** the key covers the macros and modules a file was
    expanded against (today a changed macro leaves stale code); a size
    limit with eviction of least recently used units; `rvm --cache`
@@ -167,7 +167,9 @@ Exit criteria:
 - A CI job in a container with no Guile installed builds rvm from the
   bootstrap image and passes the differential tests against recorded
   outputs.
-- Stage 1 and stage 2 are byte-identical.
+- Stage 2 and stage 3 are byte-identical. (Stage 1 cannot equal stage
+  2: macros in it were expanded by modules Guile compiled, so their
+  psyntax labels carry Guile's session id. Amended in M7.)
 - Editing a macro in one file recompiles its users (test).
 - The cache stays under its limit across the full test-suite run.
 - Baselines for sets A and B are committed; rerunning them differs by

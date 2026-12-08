@@ -1491,6 +1491,13 @@ pub fn parse(s: &str, radix: u32) -> Option<Num> {
         }
         t = &t[2..];
     }
+    // #e with decimal syntax is exact as written (#e0.76 is 19/25), not
+    // the flonum's exact value.
+    if exactness == Some(true) && radix == 10 {
+        if let Some(n) = exact_decimal(t) {
+            return Some(n);
+        }
+    }
     let n = parse_complex(t, radix)?;
     Some(match exactness {
         Some(true) => match n {
@@ -1503,6 +1510,62 @@ pub fn parse(s: &str, radix: u32) -> Option<Num> {
             n => Num::F(n.f64()),
         },
         None => n,
+    })
+}
+
+/// `[sign]digits[.digits][e[sign]digits]` as an exact rational.
+fn exact_decimal(t: &str) -> Option<Num> {
+    let b = t.as_bytes();
+    let mut i = 0;
+    let neg = match b.first() {
+        Some(b'-') => {
+            i = 1;
+            true
+        }
+        Some(b'+') => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+    let (mut digits, mut frac, mut any) = (String::new(), 0i64, false);
+    while i < b.len() && b[i].is_ascii_digit() {
+        digits.push(b[i] as char);
+        i += 1;
+        any = true;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            digits.push(b[i] as char);
+            frac += 1;
+            i += 1;
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let mut exp = 0i64;
+    if i < b.len() && matches!(b[i], b'e' | b'E') {
+        let e: i64 = t[i + 1..].parse().ok()?;
+        if e.abs() > 100_000 {
+            return None;
+        }
+        exp = e;
+        i = b.len();
+    }
+    if i != b.len() {
+        return None;
+    }
+    let m: IBig = digits.parse().ok()?;
+    let m = if neg { -m } else { m };
+    let p = exp - frac;
+    let ten = IBig::from(10u8);
+    Some(if p >= 0 {
+        norm_int(m * ten.pow(p as usize))
+    } else {
+        norm_rat(RBig::from_parts_signed(m, ten.pow((-p) as usize)))
     })
 }
 
