@@ -22,6 +22,10 @@ export GUILE_LOAD_PATH="$here/lib:$src/test-suite"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export GUILE_AUTO_COMPILE=0
 RVM=${RVM:-$root/rvm/target/release/rvm}
+# Each file runs with HOME set to its own temporary directory: resolve
+# rvm's code cache here, from the caller's environment, or every file
+# would recompile rvm's compiler into an empty cache.
+export RVM_CACHE=${RVM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rvm}
 timeout_s=${GT_TIMEOUT:-300}
 one() {
   name=$1
