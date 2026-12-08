@@ -2,29 +2,24 @@
 //! exact, so after `(gc)` a weak table holds exactly the entries whose
 //! weak side is still reachable; stock Guile's conservative collector
 //! may keep more, so these are checked against computed expectations,
-//! not against Guile. Every case runs under each MMTk plan, with and
-//! without GC stress.
+//! not against Guile. Every case runs with and without GC stress.
 
 mod common;
 
-const PLANS: &[&str] = &["Immix", "GenImmix", "StickyImmix"];
-
 fn run_all(src: &str, expect: &str) {
-    for plan in PLANS {
-        for stress in [None, Some("37")] {
-            let mut env = vec![("MMTK_PLAN", *plan)];
-            if let Some(n) = stress {
-                env.push(("RVM_GC_STRESS", n));
-            }
-            let r = common::rvm(src, &env);
-            assert!(
-                r.status == 0 && r.stdout == expect,
-                "plan {plan} stress {stress:?}\nprogram:\n{src}\nexpected:\n{expect}\ngot (exit {}):\n{}\n{}",
-                r.status,
-                r.stdout,
-                r.stderr
-            );
+    for stress in [None, Some("37")] {
+        let mut env = vec![];
+        if let Some(n) = stress {
+            env.push(("RVM_GC_STRESS", n));
         }
+        let r = common::rvm(src, &env);
+        assert!(
+            r.status == 0 && r.stdout == expect,
+            "stress {stress:?}\nprogram:\n{src}\nexpected:\n{expect}\ngot (exit {}):\n{}\n{}",
+            r.status,
+            r.stdout,
+            r.stderr
+        );
     }
 }
 

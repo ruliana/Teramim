@@ -115,7 +115,10 @@ From the standing order:
 - an architecture-fidelity check at the end: deviations fixed or
   recorded in architecture.md under an "Mx status" section;
 - every Guile bug found goes into guile-bugs.md with a verified repro;
-- merge as you go: CI green plus auto-merge.
+- merge as you go: CI green plus auto-merge;
+- [principles.md](principles.md) (Ronie, 2026-12-08): keep the codebase
+  lean (remove what is unused and not planned groundwork), and make the
+  special case the normal case instead of adding a branch for it.
 
 Added by this plan:
 - **Ratchets.** From M7 on, CI fails when a test-suite line that matched
@@ -394,7 +397,7 @@ Exit criteria:
 | R10 | Self-hosting fixpoint: a miscompile of the compiler propagates | A bad bootstrap image | Stage 0 from stock Guile is kept; stage 1 equals stage 2 byte for byte in CI |
 | R11 | Staying on 3.0.9 while Guile moves | Compatible with an old release | Version bump is a separate project after M12; the harness makes it a diff of two reference outputs |
 | R12 | Ecosystem libraries need C extensions | Some popular packages cannot run | Out of scope; listed in the manual |
-| R13 | Memory target: non-moving collector fragments on large heaps | 1.25x not reachable without compaction | Measure in M9 step 8 first; opportunistic evacuation is the fallback and is a collector change (fragile-parts rules apply) |
+| R13 | Memory target: non-moving collector fragments on large heaps | 1.25x not reachable without compaction | Measure in M9 step 8 first; opportunistic evacuation is the fallback and is a collector change (fragile-parts rules apply). Moving support (`eq?` across forwarding, rehash of address-keyed tables, rereading arguments after a blocking region) was removed on 2026-12-08 as unused; evacuation re-adds what it needs from git history |
 
 ## Not in this plan
 

@@ -37,12 +37,10 @@ pub const F_GC_LOG: u64 = 1 << 18;
 /// changes (docs/architecture.md, 10.4). Reserved; set from M3.2 (G1).
 #[allow(dead_code)]
 pub const F_DEEP: u64 = 1 << 19;
-/// Bits 20-23 are reserved for the parallel collector (pinned, forwarded,
-/// two spare; section 10.3). New flags go in bits 24-31.
+/// Bits 20-23 are reserved for the collector (bit 20: pinned, see
+/// `heap::tree::F_PINNED`; three spare). New flags go in bits 24-31.
 #[allow(dead_code)]
 pub const F_GC_RESERVED: u64 = 0xf << 20;
-/// Collector bit: the object was moved; payload word 0 holds the new address.
-pub const F_FORWARDED: u64 = 1 << 21;
 
 /// Types whose objects are deeply immutable by construction (10.4, G1):
 /// numbers, symbols and keywords.
@@ -55,22 +53,11 @@ pub fn make_header(ty: u16, flags: u64, len: u32) -> u64 {
     ty as u64 | flags | deep | ((len as u64) << 32)
 }
 
-/// `eq?` (G1). With per-task heaps (feature `forwarding`) an object
-/// published by copy leaves a forwarding pointer, so two different words
-/// may name the same object; MMTk never forwards while mutators run.
+/// `eq?` (G1): one word compare. Objects never move, so one object has one
+/// address.
 #[inline(always)]
 pub fn eq(a: Value, b: Value) -> bool {
-    a == b || (cfg!(feature = "forwarding") && eq_slow(a, b))
-}
-
-#[cold]
-pub fn eq_slow(a: Value, b: Value) -> bool {
-    a.is_heap() && b.is_heap() && resolve(a) == resolve(b)
-}
-
-/// Follow a forwarding pointer (header bit 21, new address in word 1).
-pub fn resolve(v: Value) -> Value {
-    if v.is_heap() && header(v) & F_FORWARDED != 0 { Value(get_raw(v, 0)) } else { v }
+    a == b
 }
 
 /// G1: `v` is an immediate or a deeply immutable object.
@@ -148,18 +135,8 @@ pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
 /// plain load, and a race cannot tear it (R6, item 2).
 #[inline(always)]
 pub fn get(v: Value, i: usize) -> Value {
-    #[cfg(feature = "read-barrier")]
-    if header(v) & (1 << 22) != 0 {
-        read_barrier_slow(v);
-    }
     Value(slot(v, i).load(Relaxed))
 }
-
-/// M5.1 spike (10.3, candidate 2): see `jit::codegen::load_field`.
-#[cfg(feature = "read-barrier")]
-#[cold]
-#[inline(never)]
-fn read_barrier_slow(_v: Value) {}
 
 /// Store a value into payload word `i`, through the write barrier.
 #[inline(always)]

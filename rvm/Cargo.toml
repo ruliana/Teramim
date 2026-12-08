@@ -5,25 +5,12 @@ edition = "2024"
 license = "LGPL-3.0-or-later"
 
 [features]
-default = ["heap-tree"]
-# Never collect (bump allocation only). Debugging and comparison.
-gc-leak = []
 # Extra run-time checks for tests (max stack depth tracking).
 check = []
 # Count allocations by object type; report on stderr at exit.
 alloc-stats = []
-# G1: `eq?` resolves forwarded objects (per-task heaps, M5). Off on MMTk,
-# where nothing is ever forwarded while mutators run.
-forwarding = []
-# The heap tree (section 10): per-task heaps with our own collector in
-# place of MMTk.
-heap-tree = []
-# M5.1 spike: MPL's read barrier on loads from heap objects (measured,
-# rejected: section 10.3).
-read-barrier = []
 
 [dependencies]
-mmtk = { version = "0.33.0", features = ["immix_non_moving"] }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-jit = "0.138"

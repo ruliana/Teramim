@@ -4,7 +4,9 @@
 
 An alternate Guile backend: stock Guile compiles Scheme to CPS, and a Rust VM
 runs it. See [docs/architecture.md](docs/architecture.md) and
-[docs/milestone-1.md](docs/milestone-1.md).
+[docs/milestone-1.md](docs/milestone-1.md). Every change follows
+[docs/principles.md](docs/principles.md): keep the codebase lean, and
+make the special case the normal case.
 
     cd rvm && cargo build --release
     rvm/target/release/rvm tests/diff/fib.scm

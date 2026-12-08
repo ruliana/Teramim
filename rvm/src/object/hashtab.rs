@@ -8,25 +8,21 @@
 //! ```text
 //!   payload 0  buckets (vector)
 //!   payload 1  entry count (fixnum)
-//!   payload 2  flags (fixnum): kind, weakness, "has address-hashed keys"
-//!   payload 3  heap epoch of the last rehash (fixnum)
+//!   payload 2  flags (fixnum): kind, weakness
+//!   payload 3  unused
 //!   payload 4  lock word (fixnum 0 or 1)
 //! ```
 //!
 //! Thread safety: once a second VM thread exists, every operation holds
 //! the table's spin lock (payload 4). Guile's weak tables lock internally,
 //! and object properties (`thread-join-data`) are weak tables shared by
-//! all threads; here even a lookup can write (the rehash after a
-//! collection), so every table locks. Operations run no Scheme code and
+//! all threads, so every table locks. Operations run no Scheme code and
 //! reach no safepoint poll, so a holder never waits for a collection.
 //!
 //! No address as identity (section 4): keys that are symbols or keywords
 //! hash by their stored name hash, immediates by their bits. Other heap
-//! keys hash by address; a table holding one records the collection count
-//! and rehashes itself on its next use after a collection, since a moving
-//! collector may have changed the address. Under a non-moving plan
-//! (`heap::moving()` false, the default Immix) addresses are stable and
-//! the rehash is skipped.
+//! keys hash by address, which is stable: the collector never moves an
+//! object.
 //!
 //! Weak tables chain `weak-entry` objects `[key, value, next]` from a
 //! `weak-buckets` vector, neither scanned by the collector (see
@@ -45,7 +41,6 @@ pub enum Kind {
 
 pub const WEAK_KEY: i64 = 1 << 4;
 pub const WEAK_VALUE: i64 = 1 << 5;
-const ADDR_KEYS: i64 = 1 << 8;
 const KIND_MASK: i64 = 3;
 
 static T_HASHTABLE: OnceLock<u16> = OnceLock::new();
@@ -103,7 +98,6 @@ pub fn make(kind: Kind, weak: i64, size: usize) -> Value {
     let t = alloc_object(type_id(), 5, Value::fix(0));
     init(t, 0, if weak != 0 { super::weak::make_buckets(n) } else { make_vector(n, NIL) });
     init(t, 2, Value::fix(kind as i64 | weak));
-    init(t, 3, Value::fix(crate::heap::collections() as i64));
     if weak != 0 {
         super::weak::register(t);
     }
@@ -187,27 +181,28 @@ fn mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Hash for `eq?`. The flag tells whether the hash depends on the address.
+/// Hash for `eq?`. Heap objects other than symbols and keywords hash by
+/// address: the collector never moves an object.
 #[inline]
-pub fn hash_eq(v: Value) -> (u64, bool) {
+pub fn hash_eq(v: Value) -> u64 {
     if !v.is_heap() {
-        return (mix(v.0), false);
+        return mix(v.0);
     }
     match type_of(v) {
-        T_SYMBOL => (symbol_hash(v), false),
-        T_KEYWORD => (mix(symbol_hash(get(v, 0))), false),
-        _ => (mix(v.0), true),
+        T_SYMBOL => symbol_hash(v),
+        T_KEYWORD => mix(symbol_hash(get(v, 0))),
+        _ => mix(v.0),
     }
 }
 
 /// Hash for `eqv?`: numbers by value, else as `eq?`.
-pub fn hash_eqv(v: Value) -> (u64, bool) {
+pub fn hash_eqv(v: Value) -> u64 {
     if v.is_heap() && type_of(v) == T_FLONUM {
-        return (mix(flonum_val(v).to_bits()), false);
+        return mix(flonum_val(v).to_bits());
     }
     if v.is_heap() {
         if let Some(h) = number_hash(v) {
-            return (h, false);
+            return h;
         }
     }
     hash_eq(v)
@@ -224,8 +219,8 @@ pub static NUMBER_HASH: OnceLock<fn(Value) -> Option<u64>> = OnceLock::new();
 
 /// Hash for `equal?`: structure for pairs, vectors and strings (bounded
 /// depth), else as `eqv?`.
-pub fn hash_equal(v: Value) -> (u64, bool) {
-    fn go(v: Value, depth: u32, addr: &mut bool) -> u64 {
+pub fn hash_equal(v: Value) -> u64 {
+    fn go(v: Value, depth: u32) -> u64 {
         if depth == 0 || !v.is_heap() {
             if v.is_heap() {
                 return 0;
@@ -233,12 +228,12 @@ pub fn hash_equal(v: Value) -> (u64, bool) {
             return mix(v.0);
         }
         match type_of(v) {
-            T_PAIR => mix(go(get(v, 0), depth - 1, addr) ^ go(get(v, 1), depth - 1, addr).rotate_left(17)),
+            T_PAIR => mix(go(get(v, 0), depth - 1) ^ go(get(v, 1), depth - 1).rotate_left(17)),
             T_VECTOR => {
                 let n = len_of(v);
                 let mut h = mix(n as u64);
                 for i in 0..n.min(8) {
-                    h = mix(h ^ go(get(v, i), depth - 1, addr));
+                    h = mix(h ^ go(get(v, i), depth - 1));
                 }
                 h
             }
@@ -255,14 +250,13 @@ pub fn hash_equal(v: Value) -> (u64, bool) {
             // content: structs by vtable and fields, syntax objects by
             // expression, wrap and module.
             T_STRUCT => {
-                let (vt, a) = hash_eq(get(v, 0));
-                *addr |= a;
+                let vt = hash_eq(get(v, 0));
                 let n = len_of(v);
                 let mut h = mix(vt ^ n as u64);
                 for i in 1..n.min(5) {
                     let x = get(v, i);
                     if x != v {
-                        h = mix(h ^ go(x, depth - 1, addr));
+                        h = mix(h ^ go(x, depth - 1));
                     }
                 }
                 h
@@ -270,24 +264,18 @@ pub fn hash_equal(v: Value) -> (u64, bool) {
             t if crate::runtime::system::is_syntax(v) => {
                 let mut h = mix(t as u64);
                 for i in 0..3 {
-                    h = mix(h ^ go(get(v, i), depth - 1, addr));
+                    h = mix(h ^ go(get(v, i), depth - 1));
                 }
                 h
             }
             t if crate::object::desc(t).is_some_and(|d| d.equal.is_some()) => mix(t as u64),
-            _ => {
-                let (h, a) = hash_eqv(v);
-                *addr |= a;
-                h
-            }
+            _ => hash_eqv(v),
         }
     }
-    let mut addr = false;
-    let h = go(v, 4, &mut addr);
-    (h, addr)
+    go(v, 4)
 }
 
-pub fn hash_for(kind: Kind, v: Value) -> (u64, bool) {
+pub fn hash_for(kind: Kind, v: Value) -> u64 {
     match kind {
         Kind::Eq => hash_eq(v),
         Kind::Eqv => hash_eqv(v),
@@ -305,34 +293,17 @@ fn same(kind: Kind, a: Value, b: Value) -> bool {
 
 // ---------------------------------------------------------------- access
 
-/// Rehash if a collection has happened since the table last hashed
-/// addresses.
-fn maybe_rehash(t: Value) {
-    let f = flags(t);
-    if f & ADDR_KEYS == 0 || !crate::heap::moving() {
-        return;
-    }
-    let now = crate::heap::collections() as i64;
-    if get(t, 3).fix_val() == now {
-        return;
-    }
-    let n = len_of(get(t, 0));
-    rehash(t, n);
-}
-
 fn rehash(t: Value, n: usize) {
     let kind = kind(t);
     let old = get(t, 0);
     let w = is_weak(t);
     let b = if w { super::weak::make_buckets(n) } else { make_vector(n, NIL) };
-    let mut addr = false;
     for i in 0..len_of(old) {
         let mut l = get(old, i);
         while l != NIL {
             let next = link_next(w, l);
             let h = link_handle(w, l);
-            let (hv, a) = hash_for(kind, get(h, 0));
-            addr |= a;
+            let hv = hash_for(kind, get(h, 0));
             let j = (hv % n as u64) as usize;
             // Reuse the spine link: relink it into the new bucket.
             set_next(w, l, get(b, j));
@@ -341,23 +312,19 @@ fn rehash(t: Value, n: usize) {
         }
     }
     set(t, 0, b);
-    let f = flags(t) & !ADDR_KEYS;
-    set(t, 2, Value::fix(if addr { f | ADDR_KEYS } else { f }));
-    set(t, 3, Value::fix(crate::heap::collections() as i64));
 }
 
-fn bucket_of(t: Value, key: Value) -> (Value, usize, bool) {
-    maybe_rehash(t);
+fn bucket_of(t: Value, key: Value) -> (Value, usize) {
     let b = get(t, 0);
-    let (h, a) = hash_for(kind(t), key);
-    (b, (h % len_of(b) as u64) as usize, a)
+    let h = hash_for(kind(t), key);
+    (b, (h % len_of(b) as u64) as usize)
 }
 
 /// `get_handle` without the lock (the caller holds it).
 fn get_handle_u(t: Value, key: Value) -> Option<Value> {
     let kind = kind(t);
     let w = is_weak(t);
-    let (b, j, _) = bucket_of(t, key);
+    let (b, j) = bucket_of(t, key);
     let mut l = get(b, j);
     while l != NIL {
         let h = link_handle(w, l);
@@ -390,7 +357,7 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
     if let Some(h) = get_handle_u(t, key) {
         return h;
     }
-    let (b, j, a) = bucket_of(t, key);
+    let (b, j) = bucket_of(t, key);
     let h = if is_weak(t) {
         let e = super::weak::make_entry(key, init_val, get(b, j));
         super::weak::put(b, j, e);
@@ -402,13 +369,6 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
     };
     let n = count(t) + 1;
     set(t, 1, Value::fix(n as i64));
-    if a {
-        let f = flags(t);
-        if f & ADDR_KEYS == 0 {
-            set(t, 2, Value::fix(f | ADDR_KEYS));
-            set(t, 3, Value::fix(crate::heap::collections() as i64));
-        }
-    }
     let nb = len_of(b);
     if n > 2 * nb {
         rehash(t, nb * 2 + 1);
@@ -427,7 +387,7 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
     let _g = lock(t);
     let kind = kind(t);
     let w = is_weak(t);
-    let (b, j, _) = bucket_of(t, key);
+    let (b, j) = bucket_of(t, key);
     let mut prev = FALSE;
     let mut l = get(b, j);
     while l != NIL {

@@ -426,7 +426,7 @@ fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
     let _g = scopeguard(move || {
         WAIT_US.fetch_add(t0.elapsed().as_micros() as usize, Relaxed);
     });
-    vt::blocking(true, || {
+    vt::blocking(|| {
         let mut g = EVENTS.lock().unwrap();
         counter.fetch_add(1, SeqCst);
         if !recheck() {
@@ -630,7 +630,7 @@ pub fn register(b: &mut Builder) {
         // its task may collect it, and until the store only this thread's
         // stack refers to the result. The store needs no barrier (the
         // merge puts both in one heap) unless the future is published.
-        if cfg!(feature = "heap-tree") && !heap::is_published(a[0]) {
+        if !heap::is_published(a[0]) {
             o::set_raw(a[0], F_VALUE, a[1].0);
         } else {
             o::set(a[0], F_VALUE, a[1]);
@@ -648,7 +648,7 @@ pub fn register(b: &mut Builder) {
     });
     // Wait for fork `f` to finish or for a fork to steal.
     prim!(b, "%task-wait", 1, 1, BLOCKS, |c, a| {
-        let f = vt::reread(a, 0);
+        let f = a[0];
         if state(f) != DONE {
             let done = o::slot(f, F_STATE);
             wait_event(&WAITERS, 1, || done.load(SeqCst) == DONE.0 || AVAILABLE.load(SeqCst) > 0);

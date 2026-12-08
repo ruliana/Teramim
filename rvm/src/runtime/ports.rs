@@ -441,7 +441,7 @@ fn refill_fd(c: &mut Ctx, p: Value) -> R<usize> {
         // Reads straight into the buffer, so only as a native region when
         // the collector does not move it.
         let dst = unsafe { bv::data(b).add(rend) } as usize;
-        let n = crate::interp::thread::blocking(false, || unsafe { libc::read(fd, dst as *mut _, room) });
+        let n = crate::interp::thread::blocking(|| unsafe { libc::read(fd, dst as *mut _, room) });
         if n < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;

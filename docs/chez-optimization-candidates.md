@@ -80,9 +80,9 @@ slots after it for every `cons`, closure, box and boxed flonum. deriv,
 nqueens and points allocate 3 to 10 million objects each (section 4 of
 architecture.md). Expect the most on those; nothing on fib, tak, sieve.
 
-**Cost and risk.** Low. The pattern is standard. Risks: the MMTk offset is
-plan-specific (Immix vs GenImmix vs our own heap), and GC stress mode must
-still be able to force the slow path.
+**Cost and risk.** Low. The pattern is standard. Risks: the inlined offset
+must follow the heap tree's mutator layout, and GC stress mode must still
+be able to force the slow path.
 
 ## 2. Lazy saves instead of write-through (P1)
 

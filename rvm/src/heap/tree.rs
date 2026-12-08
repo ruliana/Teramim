@@ -1,5 +1,4 @@
-//! The heap tree (docs/architecture.md section 10; `--features heap-tree`):
-//! our own collector, one heap per task, after MPL.
+//! The heap tree (docs/architecture.md section 10): the collector, one heap per task, after MPL.
 //!
 //! Memory. One reserved address range, cut into 4 MiB chunks of 32 KiB
 //! blocks of 256-byte lines (Immix's layout). The first three blocks of a
@@ -27,7 +26,7 @@
 //! or from a pinned object pins everything reachable from it (pin on
 //! publish, 10.3). Pinned objects are roots of local collections.
 //!
-//! Safepoints are `spec/Safepoint.tla` as for MMTk; the tree itself is
+//! Safepoints are `spec/Safepoint.tla`; the tree itself is
 //! `spec/HeapTree.tla`.
 
 use super::Mutator as VmMutator;
@@ -1266,7 +1265,7 @@ fn global_collect() {
         }
         !merged
     });
-    // Next limit (as the MMTk trigger, M4.9): live x (factor - 1), more
+    // Next limit (M4.9 trigger): live x (factor - 1), more
     // when the pause was long against the mutator time before it.
     let end = now_ns();
     let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
