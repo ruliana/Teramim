@@ -150,8 +150,8 @@ Steps:
    fixpoint check is byte-identical on all 76 files.
 5. **Bootstrap image:** a build produces the pre-compiled boot and
    compiler modules as one artifact (stage 0 by stock Guile, once, kept
-   as a release asset; stage 1 and 2 by rvm). A machine without Guile
-   builds and runs rvm from it.
+   as a release asset; stages 1, 2 and 3 by rvm). A machine without
+   Guile builds and runs rvm from it.
 6. **Code cache:** the key covers the macros and modules a file was
    expanded against (today a changed macro leaves stale code); a size
    limit with eviction of least recently used units; `rvm --cache`
@@ -167,7 +167,9 @@ Exit criteria:
 - A CI job in a container with no Guile installed builds rvm from the
   bootstrap image and passes the differential tests against recorded
   outputs.
-- Stage 1 and stage 2 are byte-identical.
+- Stage 2 and stage 3 are byte-identical. (Stage 1 cannot equal stage
+  2: macros in it were expanded by modules Guile compiled, so their
+  psyntax labels carry Guile's session id. Amended in M7.)
 - Editing a macro in one file recompiles its users (test).
 - The cache stays under its limit across the full test-suite run.
 - Baselines for sets A and B are committed; rerunning them differs by
@@ -198,7 +200,10 @@ Steps:
    (trampolines generated with Cranelift, no libffi dependency).
 7. **Stack overflow:** `call-with-stack-overflow-handler` honors its
    limit.
-8. **`guile`-compatible command line:** every option of `guile` and the
+8. **`guile`-compatible command line, installed as `tera`:** (Ronie,
+   2026-12-08: the implementation is Teramim and its command is `tera`,
+   never `guile`, so it and stock Guile can be installed side by side;
+   not `rvm`, which is Ruby Version Manager.) Every option of `guile` and the
    `guild` subcommands that make sense (`compile`, `disassemble` of rvm
    code, `help`, `list`), `GUILE_LOAD_PATH`, `GUILE_AUTO_COMPILE`,
    `--no-auto-compile` (runs the evaluator, like Guile), `-e`, `-s`,
@@ -344,8 +349,9 @@ Exit criteria:
 Steps:
 1. **Install:** `make install` with a prefix, the directory layout
    Guile uses (`share/guile/3.0`, site directories, `%load-path`,
-   `%load-compiled-path` mapped to the code cache), `guile` and `guild`
-   names as optional links, `pkg-config`-free.
+   `%load-compiled-path` mapped to the code cache), the `tera` command
+   (no `guile` or `guild` names installed, so stock Guile can stay),
+   `pkg-config`-free.
 2. **Platforms:** Linux x86-64 and AArch64, macOS arm64, each in CI
    with the full test-suite. Release binaries with the bootstrap image
    inside.

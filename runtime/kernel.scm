@@ -682,8 +682,6 @@
   *unspecified*)
 (define array-slice-for-each-in-order array-slice-for-each)
 
-(define (file-encoding port) #f)
-
 ;;; ------------------------------------------------------------------
 ;;; Run-time options (options.c).  SPECS: (name kind value) with kind
 ;;; boolean or value; the list form is libguile's.

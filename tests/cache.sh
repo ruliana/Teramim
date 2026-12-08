@@ -27,12 +27,15 @@ sed -i 's/(\* 2 x)/(* 3 x)/' "$d/lib/m.scm"
 check "macro edited: user recompiled" "$("$RVM" "$d/prog.scm")" 63
 sed -i 's/(\* 3 x)/(* 2 x)/' "$d/lib/m.scm"
 check "macro restored" "$("$RVM" "$d/prog.scm")" 42
-# Size limit: with a 1 MB limit the next write trims.
+# Size limit: with a 1 MB limit the next write trims everything but
+# rvm's compiler (never evicted), so the program's own entries go.
 before=$(du -sk "$RVM_CACHE" | cut -f1)
 echo '(display "x")' >"$d/other.scm"
 RVM_CACHE_LIMIT=1 "$RVM" "$d/other.scm" >/dev/null
 after=$(du -sk "$RVM_CACHE" | cut -f1)
-[ "$after" -le 1100 ] && echo "ok   limit enforced (${before} KB -> ${after} KB)" || { echo "FAIL limit: ${after} KB"; fail=1; }
+left=$(ls "$RVM_CACHE" | grep -c '^\(m\|prog\)\.scm-')
+[ "$after" -lt "$before" ] && [ "$left" -eq 0 ] && echo "ok   limit enforced (${before} KB -> ${after} KB, compiler kept)" || { echo "FAIL limit: ${after} KB, $left program entries left"; fail=1; }
+"$RVM" --cache show | grep -q "^compiler: cached" && echo "ok   compiler kept" || { echo "FAIL compiler evicted"; fail=1; }
 "$RVM" --cache show | grep -q "^size:" && echo "ok   --cache show" || { echo "FAIL --cache show"; fail=1; }
 "$RVM" --cache clear >/dev/null
 n=$(ls "$RVM_CACHE" | wc -l)

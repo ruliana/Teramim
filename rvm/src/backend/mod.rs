@@ -1495,7 +1495,11 @@ impl<'a> FnC<'a> {
                 a: arg(0)?,
                 b: arg(1)?,
             }),
-            "add/immediate" | "sub/immediate" | "mul/immediate" if param.int().is_none() => {
+            // An immediate beyond the fixnum range (a folded bignum) is an
+            // ordinary constant operand.
+            "add/immediate" | "sub/immediate" | "mul/immediate"
+                if !param.int().is_some_and(crate::object::Value::fits_fix) =>
+            {
                 let t = self.scratch;
                 let v = param.to_literal();
                 self.konst(t, v);

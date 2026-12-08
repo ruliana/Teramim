@@ -48,6 +48,23 @@ pub fn image_data_dir() -> String {
     format!("{}/rvm/guile", base)
 }
 
+/// Where an image installs Guile's library files (guile-procedures.txt)
+/// when no Guile is installed.
+pub fn image_lib_dir() -> String {
+    format!("{}-lib", image_data_dir())
+}
+
+/// The installed Guile's library directory (it holds
+/// guile-procedures.txt, which (ice-9 documentation) reads), else the
+/// one a bootstrap image installed.
+pub fn guile_pkglibdir() -> Option<String> {
+    ["/usr/lib/x86_64-linux-gnu/guile", "/usr/lib64/guile", "/usr/lib/guile", "/usr/local/lib/guile"]
+        .iter()
+        .map(|d| d.to_string())
+        .chain(std::iter::once(image_lib_dir()))
+        .find(|d| std::path::Path::new(&format!("{}/3.0/guile-procedures.txt", d)).is_file())
+}
+
 /// Guile's data directory (its modules are under `3.0/`):
 /// `RVM_GUILE_DATA`, else the installed Guile's, else a bootstrap
 /// image's.
@@ -239,6 +256,17 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     // prefetch threads run up to four).
     static COLD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _cold = (self_hosted && !compiler_ready()).then(|| COLD.lock().unwrap_or_else(|e| e.into_inner()));
+    // Across processes too (parallel test runs on a cold cache): the
+    // first exporter fills the cache with the compiler, the others wait
+    // and then find it there. Released when the file closes.
+    let _cold_file = _cold.as_ref().and_then(|_| {
+        let _ = std::fs::create_dir_all(cache_dir());
+        let f = std::fs::File::options().create(true).append(true).open(cache_dir().join(".cold.lock")).ok()?;
+        use std::os::fd::AsRawFd;
+        // SAFETY: flock on a file descriptor this function owns.
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+        Some(f)
+    });
     let mut cmd = if self_hosted {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         // The compiler runs with default settings: debugging and test
@@ -313,7 +341,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
-        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch"].iter().fold(h, |h, f| {
+        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold"].iter().fold(h, |h, f| {
             fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", HOME, f)).unwrap_or_default(), h)
         })
     });
@@ -479,13 +507,28 @@ pub fn trim_cache(limit: u64) -> u64 {
     es.sort_by_key(|e| e.2);
     let target = limit / 5 * 4;
     let mut size = total;
+    // Never evict rvm's compiler (boot files and the exporter's): without
+    // it every export falls back to stock Guile, one file at a time. A
+    // run may load the compiler from .rvc only, so its .cps ages.
+    let (boot, prog) = compiler_manifests();
+    let mut keep = std::collections::HashSet::new();
+    for (f, env) in boot.iter().chain(prog.iter()) {
+        if let Ok((_, st)) = stamp(f, env) {
+            keep.insert(format!("{}-{:016x}.cps", st.name, st.key));
+            keep.insert(format!("{}-{}-", st.name, file_key(&st, false)));
+            keep.insert(format!("{}-{}-", st.name, file_key(&st, true)));
+        }
+    }
+    let exp_manifest = program_manifest_path(&exporter().to_string_lossy());
     for (p, len, _) in es {
         if size <= target {
             break;
         }
-        // Manifests are small and say what to prefetch: keep them.
         let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if n == "boot-manifest" || n.starts_with("prog-") {
+        if n == "boot-manifest" || p == exp_manifest || keep.contains(&n) {
+            continue;
+        }
+        if n.ends_with(".rvc") && n.rsplitn(2, '-').nth(1).is_some_and(|pre| keep.contains(&format!("{}-", pre))) {
             continue;
         }
         if std::fs::remove_file(&p).is_ok() {
@@ -996,6 +1039,20 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
+    // The exporter's own files are loaded: stop adding to its program
+    // manifest (the compiler's file list), so the modules the exported
+    // file imports are not taken for parts of the compiler. Returns
+    // whether the manifest was still being written (a cold cache).
+    prim!(b, "%rvm-end-program-manifest", 0, 0, 0, |_c, _a| {
+        let mut g = PROGRAM_LOADS.lock().unwrap();
+        Ok(match g.as_mut() {
+            Some(p) if !p.frozen => {
+                p.frozen = true;
+                o::TRUE
+            }
+            _ => FALSE,
+        })
+    });
     // (%compile-file path env) => thunk. ENV is the starting module's
     // name as a string ("guile" or "guile-user").
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {
@@ -1061,11 +1118,7 @@ pub fn register(b: &mut Builder) {
     let datadir = std::path::Path::new(&data).parent().map(|p| p.display().to_string()).unwrap_or_default();
     // The installed Guile's library directory (it holds
     // guile-procedures.txt, which (ice-9 documentation) reads).
-    let pkglibdir = ["/usr/lib/x86_64-linux-gnu/guile", "/usr/lib64/guile", "/usr/lib/guile", "/usr/local/lib/guile"]
-        .iter()
-        .find(|d| std::path::Path::new(&format!("{}/3.0/guile-procedures.txt", d)).is_file())
-        .map(|d| d.to_string())
-        .unwrap_or_else(|| "/usr/lib/guile".into());
+    let pkglibdir = guile_pkglibdir().unwrap_or_else(|| "/usr/lib/guile".into());
     let libdir = std::path::Path::new(&pkglibdir).parent().map(|p| p.display().to_string()).unwrap_or_default();
     let info: Vec<(&str, String)> = vec![
         ("guileversion", "3.0.9".into()),
