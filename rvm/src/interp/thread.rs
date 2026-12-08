@@ -171,8 +171,8 @@ pub fn deactivate() {
 
 impl Drop for Thread {
     fn drop(&mut self) {
-        let layout = std::alloc::Layout::array::<u64>(self.stack_words).unwrap();
-        unsafe { std::alloc::dealloc(self.stack as *mut u8, layout) };
+        // SAFETY: the stack was mapped by `unbound` with this size.
+        unsafe { libc::munmap(self.stack as *mut libc::c_void, self.stack_words * 8) };
     }
 }
 
@@ -281,9 +281,23 @@ impl Thread {
 
     fn unbound() -> Box<Thread> {
         let words = stack_words();
-        let layout = std::alloc::Layout::array::<u64>(words).unwrap();
-        let stack = unsafe { std::alloc::alloc_zeroed(layout) } as *mut u64;
-        assert!(!stack.is_null(), "cannot allocate the VM stack");
+        // Mapped, not allocated: the allocator (mimalloc) zeroes a reused
+        // block by writing it, which touched the whole 256 MiB stack of
+        // every new thread (threads.test peaked at 3 GB). Fresh anonymous
+        // pages are zero and cost nothing until used.
+        // SAFETY: an anonymous private mapping, unmapped in `drop`.
+        let stack = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                words * 8,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        assert!(stack != libc::MAP_FAILED, "cannot map the VM stack");
+        let stack = stack as *mut u64;
         let mut t = Box::new(Thread {
             poll: AtomicU32::new(0),
             in_native: AtomicU32::new(0),
