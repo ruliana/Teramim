@@ -190,8 +190,35 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         });
         return;
     }
-    match o::type_of(v) {
-        T_PAIR => print_list(v, write, out),
+    let t = o::type_of(v);
+    if t == T_PAIR || t == T_VECTOR {
+        // Guile's ENTER_NESTED_DATA: an object already being printed is
+        // a cycle, printed as #N# (print.c, print_circref).
+        if REFS.with(|r| r.borrow().contains(&v)) {
+            print_circref(v, out);
+            return;
+        }
+        let top = REFS.with(|r| {
+            let mut r = r.borrow_mut();
+            r.push(v);
+            r.len() - 1
+        });
+        if t == T_PAIR {
+            print_list(v, write, out);
+        } else {
+            out.push_str("#(");
+            for i in 0..o::len_of(v) {
+                if i > 0 {
+                    out.push(' ');
+                }
+                print(o::get(v, i), write, out);
+            }
+            out.push(')');
+        }
+        REFS.with(|r| r.borrow_mut().truncate(top));
+        return;
+    }
+    match t {
         T_FLONUM => out.push_str(&format_flonum(o::flonum_val(v))),
         T_SYMBOL => {
             let n = o::symbol_name(v).unwrap_or("");
@@ -288,27 +315,89 @@ pub fn print(v: Value, write: bool, out: &mut String) {
     }
 }
 
+thread_local! {
+    /// Pairs and vectors being printed (Guile's print state ref stack).
+    static REFS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `#N#` for a reference to `r`, an object on the ref stack (print.c).
+fn print_circref(r: Value, out: &mut String) {
+    REFS.with(|refs| {
+        let refs = refs.borrow();
+        let top = refs.len() as isize;
+        let at = |i: isize| refs[i as usize];
+        let mut i = top - 1;
+        let mut me = top - 1;
+        if o::is_pair(at(i)) {
+            while i > 0 {
+                if !o::is_pair(at(i - 1)) || o::get(at(i - 1), 1) != o::get(at(i), 1) {
+                    break;
+                }
+                i -= 1;
+            }
+            me = i;
+        }
+        let mut i = top - 1;
+        while i > 0 && at(i) != r {
+            i -= 1;
+        }
+        out.push('#');
+        out.push_str(&(i - me).to_string());
+        out.push('#');
+    })
+}
+
+/// Guile's scm_iprlist: the list `v` is on the ref stack already.
 fn print_list(v: Value, write: bool, out: &mut String) {
     out.push('(');
-    let mut v = v;
-    let mut first = true;
-    loop {
-        if o::is_pair(v) {
-            if !first {
-                out.push(' ');
+    let floor = REFS.with(|r| r.borrow().len()) as isize - 2;
+    // A cycle through the cdrs: then every tail is checked against the
+    // whole stack, else only against the enclosing objects.
+    let cyclic = {
+        let mut hare = o::get(v, 1);
+        let mut tortoise = v;
+        let mut c = false;
+        while o::is_pair(hare) {
+            if hare == tortoise {
+                c = true;
+                break;
             }
-            first = false;
-            print(o::get(v, 0), write, out);
-            v = o::get(v, 1);
-        } else {
-            if v != NIL {
-                out.push_str(" . ");
-                print(v, write, out);
+            hare = o::get(hare, 1);
+            if !o::is_pair(hare) {
+                break;
             }
+            hare = o::get(hare, 1);
+            tortoise = o::get(tortoise, 1);
+        }
+        c
+    };
+    print(o::get(v, 0), write, out);
+    let mut v = o::get(v, 1);
+    let mut circ = false;
+    while o::is_pair(v) {
+        let seen = REFS.with(|r| {
+            let r = r.borrow();
+            let upto = if cyclic { r.len() as isize } else { floor + 1 };
+            r[..upto.max(0) as usize].contains(&v)
+        });
+        if seen {
+            circ = true;
             break;
         }
+        REFS.with(|r| r.borrow_mut().push(v));
+        out.push(' ');
+        print(o::get(v, 0), write, out);
+        v = o::get(v, 1);
+    }
+    if circ {
+        out.push_str(" . ");
+        print_circref(v, out);
+    } else if v != NIL && v != ELISP_NIL {
+        out.push_str(" . ");
+        print(v, write, out);
     }
     out.push(')');
+    REFS.with(|r| r.borrow_mut().truncate((floor + 2).max(0) as usize));
 }
 
 pub fn to_string(v: Value, write: bool) -> String {

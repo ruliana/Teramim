@@ -1,0 +1,6 @@
+;; numbers: exact rational arithmetic (harmonic and Bernoulli-like sums)
+(define (harmonic n) (let lp ((i 1) (s 0)) (if (> i n) s (lp (+ i 1) (+ s (/ 1 i))))))
+(define h (harmonic 3000))
+(display (string-length (number->string (numerator h)))) (newline)
+(define (sum-sq n) (let lp ((i 1) (s 0)) (if (> i n) s (lp (+ i 1) (+ s (/ i (+ (* i i) 1)))))))
+(display (exact->inexact (sum-sq 2000))) (newline)

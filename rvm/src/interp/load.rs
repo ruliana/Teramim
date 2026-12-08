@@ -353,7 +353,13 @@ fn program_manifest_path(program: &str) -> PathBuf {
 /// Files the program has loaded after boot, and its manifest's path.
 struct ProgramLoads {
     path: PathBuf,
-    known: std::collections::HashSet<Key>,
+    /// Last run's list.
+    old: Vec<Key>,
+    /// This run's loads after boot, in order.
+    now: Vec<Key>,
+    /// Whether the file holds `now` (rewritten once `now` stops being a
+    /// prefix of `old`).
+    diverged: bool,
 }
 static PROGRAM_LOADS: std::sync::Mutex<Option<ProgramLoads>> = std::sync::Mutex::new(None);
 
@@ -374,7 +380,8 @@ pub fn start_prefetch(program: Option<&str>) {
     if let Some(prog) = program {
         let path = program_manifest_path(prog);
         let more = read_manifest(&path);
-        *PROGRAM_LOADS.lock().unwrap() = Some(ProgramLoads { path, known: more.iter().cloned().collect() });
+        *PROGRAM_LOADS.lock().unwrap() =
+            Some(ProgramLoads { path, old: more.clone(), now: Vec::new(), diverged: false });
         let seen: std::collections::HashSet<Key> = keys.iter().cloned().collect();
         keys.extend(more.into_iter().filter(|k| !seen.contains(k)));
     }
@@ -396,8 +403,12 @@ pub fn start_prefetch(program: Option<&str>) {
     let mut order: Vec<(usize, u64, Key)> =
         keys.into_iter().enumerate().map(|(i, k)| ((i >= nboot) as usize, size(&k), k)).collect();
     order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    let order: Vec<(u64, Key)> = order.into_iter().map(|(_, s, k)| (s, k)).collect();
-    let queue = std::sync::Arc::new(std::sync::Mutex::new(order.into_iter().map(|x| x.1).collect::<Vec<_>>()));
+    // The program's files are only read from the compiled-code cache:
+    // exporting one here could outlive the run (an orphaned exporter)
+    // and do work for a file this run never loads.
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+        order.into_iter().map(|(prog, _, k)| (prog == 1, k)).collect::<Vec<_>>(),
+    ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     for _ in 0..n {
         let q = queue.clone();
@@ -409,11 +420,24 @@ pub fn start_prefetch(program: Option<&str>) {
                 }
                 q.remove(0)
             };
+            let (prog, k) = k;
             let kernel = is_kernel_file(&k.0);
-            let r = fetch(&k.0, &k.1, kernel);
+            let r = if prog {
+                load_code(&k.0, &k.1, kernel).map(|u| Ok(Ready::Code(u)))
+            } else {
+                Some(fetch(&k.0, &k.1, kernel))
+            };
             let mut g = PREFETCH.lock().unwrap();
             if let Some(p) = g.as_mut() {
-                p.ready.insert(k, Some(r));
+                match r {
+                    Some(r) => {
+                        p.ready.insert(k, Some(r));
+                    }
+                    // Not cached: the loader fetches it if it needs it.
+                    None => {
+                        p.ready.remove(&k);
+                    }
+                }
             }
             PREFETCH_CV.notify_all();
         });
@@ -428,12 +452,24 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
     if RECORDING.load(std::sync::atomic::Ordering::Relaxed) {
         LOADED.lock().unwrap().push(key.clone());
     } else if let Some(p) = PROGRAM_LOADS.lock().unwrap().as_mut() {
-        // A file the program's manifest lacks: add it (first runs only).
-        if p.known.insert(key.clone()) {
+        // The manifest holds the last run's loads: rewritten when this
+        // run departs from it, appended to after that.
+        if !p.now.contains(&key) {
+            p.now.push(key.clone());
+            let n = p.now.len();
             use std::io::Write;
-            let _ = std::fs::create_dir_all(cache_dir());
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p.path) {
-                let _ = writeln!(f, "{}\t{}", key.1, key.0.display());
+            if p.diverged {
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p.path) {
+                    let _ = writeln!(f, "{}\t{}", key.1, key.0.display());
+                }
+            } else if p.old.get(n - 1) != Some(&key) {
+                p.diverged = true;
+                let text: String = p.now.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
+                let _ = std::fs::create_dir_all(cache_dir());
+                let tmp = cache_dir().join(format!(".prog.{}.tmp", std::process::id()));
+                if std::fs::write(&tmp, &text).is_ok() {
+                    let _ = std::fs::rename(&tmp, &p.path);
+                }
             }
         }
     }

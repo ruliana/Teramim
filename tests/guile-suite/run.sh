@@ -1,0 +1,48 @@
+#!/bin/bash
+# Run Guile's test-suite on rvm (or on Guile, for the reference).
+# Usage: tests/guile-suite/run.sh OUTDIR [guile|rvm] [NAME.test...]
+# Env: GUILE_SRC (Guile 3.0.9 source tree; fetch.sh unpacks one),
+#      JOBS (parallel files, default nproc), GT_TIMEOUT (seconds per file,
+#      default 300), RVM (binary).
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+out=${1:?usage: run.sh OUTDIR [guile|rvm] [NAME.test...]}
+impl=${2:-rvm}
+shift; [ $# -gt 0 ] && shift
+src=${GUILE_SRC:-$root/tests/guile-suite/src/guile-3.0.9}
+tests=$src/test-suite/tests
+[ -d "$tests" ] || { echo "no Guile source at $src (run fetch.sh)" >&2; exit 2; }
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+if [ $# -eq 0 ]; then
+  set -- $(cd "$tests" && ls *.test)
+fi
+export GUILE_LOAD_PATH="$here/lib:$src/test-suite"
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+export GUILE_AUTO_COMPILE=0
+RVM=${RVM:-$root/rvm/target/release/rvm}
+timeout_s=${GT_TIMEOUT:-300}
+one() {
+  name=$1
+  tmp=$(mktemp -d /tmp/gt-XXXXXX)
+  start=$(date +%s.%N)
+  if [ "$impl" = guile ]; then
+    cmd=(guile --no-auto-compile "$here/driver.scm" "$tests" "$name")
+  else
+    cmd=("$RVM" "$here/driver.scm" "$tests" "$name")
+  fi
+  # Each file runs in its own temporary directory, as data-file-name
+  # expects, with stdin closed.
+  ( cd "$tmp" && GT_TMP="$tmp" GT_SUITE="$tests" TEST_SUITE_DIR="$src/test-suite" HOME="$tmp" \
+      timeout -k 10 "$timeout_s" "${cmd[@]}" </dev/null >"$out/$name.out" 2>"$out/$name.err" )
+  status=$?
+  end=$(date +%s.%N)
+  printf '%s %s %.1f\n' "$name" "$status" "$(echo "$end - $start" | bc)" >"$out/$name.status"
+  rm -rf "$tmp"
+}
+export -f one
+export here src tests out impl RVM timeout_s
+printf '%s\n' "$@" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'one "$@"' _ {}
+cat "$out"/*.status | sort >"$out/status.txt"
+awk '$2 == 124 || $2 == 137 { print "TIMEOUT " $1 }' "$out/status.txt"
