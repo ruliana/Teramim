@@ -5,7 +5,7 @@
 # tests/diff/recorded (for machines without Guile).  DIFF_RECORDED=1:
 # compare against those recordings instead of running Guile.
 cd "$(dirname "$0")/.." || exit 2
-RVM=${RVM:-rvm/target/release/rvm}
+RVM=${RVM:-rvm/target/release/tera}
 # One locale on every machine: it decides the encoding of the output.
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 [ $# -eq 0 ] && set -- tests/diff/*.scm

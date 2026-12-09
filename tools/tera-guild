@@ -1,0 +1,4 @@
+#!/bin/sh
+# guild for tera: see runtime/modules/rvm/guild.scm.  TERA names the
+# binary when it is not on PATH.
+exec "${TERA:-tera}" -c '((@ (rvm guild) main) (command-line))' "$@"

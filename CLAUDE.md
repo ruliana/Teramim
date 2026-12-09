@@ -26,7 +26,7 @@ first test file with a regression).
 ## Pitfalls
 
 - After a change under `rvm/src/runtime`, `rvm/src/object` or
-  `printer.rs` the code cache is stale: `rvm/target/release/rvm tools/seed.scm`.
+  `printer.rs` the code cache is stale: `rvm/target/release/tera tools/seed.scm`.
   After editing `runtime/kernel.scm` or `export/export.scm`:
   `touch rvm/src/main.rs`, rebuild, seed.
 - Do not rebuild, seed or edit runtime `.scm` files while a suite run or

@@ -218,8 +218,9 @@ Steps:
    `guild` subcommands that make sense (`compile`, `disassemble` of rvm
    code, `help`, `list`), `GUILE_LOAD_PATH`, `GUILE_AUTO_COMPILE`,
    `--no-auto-compile` (runs the evaluator, like Guile), `-e`, `-s`,
-   `-x`, `--r7rs`, shebang scripts, `(ice-9 readline)` on a Rust line
-   editor.
+   `-x`, `--r7rs`, shebang scripts. (`(ice-9 readline)` on a Rust line
+   editor moved to M10, 2026-12-09: Guile's module is GPL, so it is a
+   module of our own, next to the REPL and debugger work.)
 9. **Guile bugs:** G4 (one form of `error`'s throw arguments, the
    evaluator's), G5 and G10 (patched copies of the two compiler passes),
    G8 (already absent; test added to CI).

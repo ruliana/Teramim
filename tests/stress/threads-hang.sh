@@ -3,7 +3,7 @@
 # each with a 30 s limit, under RVM_LOCAL_GC_STRESS when set. Prints the
 # number of runs that hung or failed.
 cd "$(dirname "$0")/../.." || exit 2
-RVM=${RVM:-rvm/target/release/rvm}
+RVM=${RVM:-rvm/target/release/tera}
 n=${1:-2000}
 # A cache of its own, never trimmed during the runs: a run that has to
 # re-export a module (the shared cache evicting it) can take longer than

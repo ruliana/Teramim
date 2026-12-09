@@ -38,7 +38,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-RVM = os.environ.get('RVM', os.path.join(ROOT, 'rvm/target/release/rvm'))
+RVM = os.environ.get('RVM', os.path.join(ROOT, 'rvm/target/release/tera'))
 R7RS = os.environ.get('R7RS', os.path.join(HERE, 'src/r7rs-benchmarks'))
 WORK = os.environ.get('BENCH_WORK', os.path.join(tempfile.gettempdir(), 'rvm-bench'))
 TIMEOUT = int(os.environ.get('BENCH_TIMEOUT', '600'))

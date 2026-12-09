@@ -4,7 +4,7 @@
 # exported CPS), so Guile's compile time is excluded. Both include their
 # boot time; rvm-boot is rvm's time for an empty program.
 cd "$(dirname "$0")" || exit 2
-RVM=../rvm/target/release/rvm
+RVM=../rvm/target/release/tera
 t() { s=$(date +%s.%N); "$@" >/dev/null 2>&1; e=$(date +%s.%N); echo "$e - $s" | bc; }
 echo '#t' > /tmp/rvm-empty.scm; $RVM /tmp/rvm-empty.scm
 echo "rvm-boot $(t $RVM /tmp/rvm-empty.scm)"

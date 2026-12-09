@@ -22,8 +22,7 @@ if [ $# -eq 0 ]; then
 fi
 export GUILE_LOAD_PATH="$here/lib:$src/test-suite"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
-export GUILE_AUTO_COMPILE=0
-RVM=${RVM:-$root/rvm/target/release/rvm}
+RVM=${RVM:-$root/rvm/target/release/tera}
 # Each file runs with HOME set to its own temporary directory: resolve
 # rvm's code cache here, from the caller's environment, or every file
 # would recompile rvm's compiler into an empty cache.
@@ -36,6 +35,7 @@ one() {
   tmp=$(mktemp -d /tmp/gt-XXXXXX)
   start=$(date +%s.%N)
   if [ "$impl" = guile ]; then
+    export GUILE_AUTO_COMPILE=0
     cmd=(guile --no-auto-compile "$here/driver.scm" "$tests" "$name")
   else
     cmd=("$RVM" "$here/driver.scm" "$tests" "$name")

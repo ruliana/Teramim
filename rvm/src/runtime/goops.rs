@@ -132,7 +132,7 @@ fn class(i: usize) -> Value {
     CLASSES.lock().unwrap().get(i).map(|r| r.get()).unwrap_or(FALSE)
 }
 
-fn is_instance(x: Value) -> bool {
+pub fn is_instance(x: Value) -> bool {
     o::is_struct(x) && {
         let vt = st::vtable_of(x);
         o::is_struct(vt) && st::vtable_flags(vt) & F_GOOPS_CLASS != 0

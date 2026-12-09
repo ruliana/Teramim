@@ -290,6 +290,8 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
                 c.env_remove(k.as_ref());
             }
         }
+        // The exporter itself always runs compiled.
+        c.env_remove("GUILE_AUTO_COMPILE");
         c.env("RVM_EXPORT_CHILD", "1");
         c.env("RVM_EXPORT_CHAIN", format!("{}{}{}", chain, if chain.is_empty() { "" } else { "\n" }, canon.display()));
         c
@@ -1155,9 +1157,10 @@ pub fn register(b: &mut Builder) {
         ("guileversion", "3.0.9".into()),
         ("libguileinterface", "7:0:6".into()),
         ("buildstamp", "rvm".into()),
-        ("packager", "rvm".into()),
+        // `tera --version` and `--help` name the packager (ice-9 command-line).
+        ("packager", "Teramim".into()),
         ("packager-version", env!("CARGO_PKG_VERSION").into()),
-        ("packager-bug-reports", "".into()),
+        ("packager-bug-address", "https://github.com/ruliana/Teramim/issues".into()),
         ("CFLAGS", "".into()),
         ("LIBS", "".into()),
         ("extensiondir", format!("{}/3.0/extensions", pkglibdir)),

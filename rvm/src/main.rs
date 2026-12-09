@@ -1,4 +1,4 @@
-//! rvm: run Scheme on a Rust VM, using stock Guile as the front end.
+//! tera (the rvm crate): run Scheme on a Rust VM, using stock Guile as the front end.
 //!
 //!   rvm FILE.scm        export FILE.scm through Guile, then run it
 //!   rvm --cps FILE.cps  run already exported CPS
@@ -107,16 +107,17 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("--image") {
         exit(interp::image::command(&args[1..]));
     }
-    let (mode, file, rest) = match args.as_slice() {
-        [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), r.to_vec()),
-        [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), r.to_vec()),
-        [f, r @ ..] if !f.starts_with("--") => ("run", f.clone(), r.to_vec()),
-        // No program: Guile's REPL, compiled by Guile's compiler on rvm.
-        [] => ("run", format!("{}/runtime/repl.scm", HOME), vec![]),
-        _ => {
-            eprintln!("usage: rvm [[--cps|--dump] FILE [ARG...]] | rvm --cache [show|clear|trim] | rvm --image build|install|restage ...");
-            exit(2);
-        }
+    // `tera FILE ARG...` exports FILE while the VM boots. Everything
+    // else is guile's command line, which runtime/shell.scm reads; so is
+    // FILE when it is not to be compiled (`load` then evaluates it).
+    let auto_compile = std::env::var("GUILE_AUTO_COMPILE").map_or(true, |v| v != "0");
+    let shell = || format!("{}/runtime/shell.scm", HOME);
+    let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
+    let (mode, file, argv) = match args.as_slice() {
+        [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), [&[f.clone()], r].concat()),
+        [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), [&[f.clone()], r].concat()),
+        [f, ..] if auto_compile && !f.starts_with('-') && f != "\\" => ("run", f.clone(), args.clone()),
+        _ => ("run", shell(), [&[arg0], &args[..]].concat()),
     };
     // Signals go to the threads that run Scheme code: every other thread
     // inherits this mask.
@@ -135,13 +136,11 @@ fn main() {
             _ => interp::load::program_units(Path::new(&file), "guile-user"),
         }
     });
-    let mut argv = vec![file.clone()];
-    argv.extend(rest);
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
         .stack_size(1 << 30)
-        .spawn(move || vm_main(mode, text, argv))
+        .spawn(move || vm_main(mode, text, file, argv))
         .unwrap();
     let code = h.join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
@@ -166,9 +165,9 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
     Ok(())
 }
 
-fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, argv: Vec<String>) -> i32 {
+fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
-    interp::load::start_prefetch(argv.first().map(|s| s.as_str()));
+    interp::load::start_prefetch(Some(&file));
     jit::warm();
     // Leaked: other threads (workers, the collector) may look at this
     // thread's stack until the process exits.
@@ -241,7 +240,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         // Store once the last unit is compiled (the program may exit).
         if i + 1 == n {
             if let Some(w) = writer.take() {
-                interp::load::store_program(Path::new(&argv[0]), "guile-user", w);
+                interp::load::store_program(Path::new(&file), "guile-user", w);
             }
         }
         if mode == "dump" {

@@ -26,7 +26,7 @@ jobs:
             rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
             rvm-cache-
       - name: Warm the code cache (rvm's compiler, once)
-        run: time rvm/target/release/rvm tools/seed.scm
+        run: time rvm/target/release/tera tools/seed.scm
       - name: Unit and property tests
         run: cargo test --release --manifest-path rvm/Cargo.toml
       - name: Purity property P13 (instrumented build)
@@ -80,10 +80,19 @@ jobs:
             rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
             rvm-cache-
       - name: Warm the code cache (rvm's compiler, once)
-        run: time rvm/target/release/rvm tools/seed.scm
+        run: time rvm/target/release/tera tools/seed.scm
       - name: Test-suite ratchet
         # Stop at the first test file with a regression.
         run: FAIL_FAST=1 tests/guile-suite/check.sh /tmp/gsuite
+      - name: check-guile's own driver (one process, the evaluator)
+        # Guile's guile-test on tera, as check-guile runs it; must reach
+        # the totals with at least check-guile-passes.txt passes.
+        run: |
+          mkdir -p /tmp/check-guile && cd /tmp/check-guile
+          timeout 1200 "$GITHUB_WORKSPACE/tests/guile-suite/check-guile.sh" </dev/null >out.txt 2>&1 || true
+          tail -12 out.txt
+          passes=$(awk '/^passes:/ { print $2 }' out.txt)
+          [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
       - name: Results
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,6 +146,6 @@ jobs:
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
       - name: Install the image
-        run: rvm/target/release/rvm --image install /tmp/image/stage2.rvi
+        run: rvm/target/release/tera --image install /tmp/image/stage2.rvi
       - name: Differential tests against recorded outputs
         run: DIFF_RECORDED=1 RVM_IMAGE=/tmp/image/stage2.rvi tests/run-diff.sh

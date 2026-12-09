@@ -1,0 +1,103 @@
+//! The command line: `tera` takes guile's options (runtime/shell.scm
+//! hands them to Guile's own (ice-9 command-line)). Expected outputs are
+//! what `guile` prints for the same arguments, with `tera` as the name.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        let d = std::env::temp_dir().join(format!("tera-cli-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("mods/cli")).unwrap();
+        std::fs::write(
+            d.join("script.scm"),
+            "(define (main args) (write (list 'main args)) (newline))\n(write (list 'loaded (command-line))) (newline)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("mods/cli/answer.scm"),
+            "(define-module (cli answer) #:export (answer))\n(define answer 42)\n",
+        )
+        .unwrap();
+        // A script whose second line holds its switches (the meta switch).
+        std::fs::write(
+            d.join("meta"),
+            "#!/usr/bin/env tera \\\n-e main -s\n!#\n(define (main args) (write (list 'meta (cdr args))) (newline))\n",
+        )
+        .unwrap();
+        Dir(d)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// stdout and the exit status of `tera ARGS`, run in `dir`.
+fn tera(dir: &Dir, args: &[&str], env: &[(&str, &str)], input: &str) -> (String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tera"));
+    c.args(args).current_dir(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1))
+}
+
+#[test]
+fn guile_command_line() {
+    let d = Dir::new();
+    let run = |args: &[&str]| tera(&d, args, &[], "");
+    let loaded = |rest: &str| format!("(loaded (\"script.scm\"{rest}))\n");
+
+    // A script and its arguments, with and without -s.
+    assert_eq!(run(&["script.scm", "a", "b"]), (loaded(" \"a\" \"b\""), 0));
+    assert_eq!(run(&["-s", "script.scm", "a"]), (loaded(" \"a\""), 0));
+    // -e applies the entry point to the command line after the load.
+    assert_eq!(
+        run(&["-e", "main", "-s", "script.scm", "x"]),
+        (format!("{}(main (\"script.scm\" \"x\"))\n", loaded(" \"x\"")), 0)
+    );
+    // The evaluator runs the script when auto-compilation is off.
+    assert_eq!(run(&["--no-auto-compile", "script.scm", "q"]), (loaded(" \"q\""), 0));
+    assert_eq!(tera(&d, &["script.scm", "q"], &[("GUILE_AUTO_COMPILE", "0")], ""), (loaded(" \"q\""), 0));
+    // The meta switch: switches from the script's second line.
+    assert_eq!(run(&["\\", "meta", "one", "two"]), ("(meta (\"one\" \"two\"))\n".into(), 0));
+
+    // -c, -l, and exit statuses.
+    assert_eq!(run(&["-c", "(display (+ 1 2))"]), ("3".into(), 0));
+    assert_eq!(run(&["-c", "(exit 3)"]).1, 3);
+    assert_eq!(run(&["-c", "(error \"boom\")"]).1, 1);
+    let (out, status) = run(&["-l", "script.scm", "-c", "(display \"after\")", "z"]);
+    assert!(out.starts_with("(loaded (") && out.ends_with(" \"z\"))\nafter"), "{out}");
+    assert_eq!(status, 0);
+
+    // Load path, load extensions, SRFIs, R7RS.
+    assert_eq!(
+        run(&["-L", "mods", "-c", "(use-modules (cli answer)) (display answer)"]),
+        ("42".into(), 0)
+    );
+    assert_eq!(run(&["-x", ".foo", "-c", "(display (car %load-extensions))"]), (".foo".into(), 0));
+    assert_eq!(run(&["--use-srfi=1,9", "-c", "(display (first (list 1 2)))"]), ("1".into(), 0));
+    assert_eq!(run(&["--r7rs", "-c", "(import (scheme base)) (display (exact 2.0))"]), ("2".into(), 0));
+
+    // Version, help, an unknown switch.
+    let (out, status) = run(&["--version"]);
+    assert!(out.starts_with("guile (GNU Guile) 3.0.9\nPackaged by Teramim ("), "{out}");
+    assert_eq!(status, 0);
+    let (out, status) = run(&["--help"]);
+    assert!(out.starts_with("Usage: tera [OPTION]... [FILE]...\n"), "{out}");
+    assert_eq!(status, 0);
+    assert_eq!(run(&["--no-such-switch"]).1, 1);
+
+    // No program: the REPL, here on a pipe.
+    let (out, status) = tera(&d, &[], &[], "(+ 40 2)\n");
+    assert!(out.contains("$1 = 42"), "{out}");
+    assert_eq!(status, 0);
+}

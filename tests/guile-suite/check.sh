@@ -10,7 +10,7 @@ out=${1:-$(mktemp -d /tmp/gsuite-XXXXXX)}
 [ $# -gt 0 ] && shift
 "$here/fetch.sh" || exit 2
 # Fill the code cache with rvm's compiler once, before the parallel run.
-"${RVM:-$here/../../rvm/target/release/rvm}" "$here/../../tools/seed.scm" >/dev/null || exit 2
+"${RVM:-$here/../../rvm/target/release/tera}" "$here/../../tools/seed.scm" >/dev/null || exit 2
 GT_TIMEOUT=${GT_TIMEOUT:-300} "$here/run.sh" "$out" rvm "$@"
 if [ -e "$out/STOP" ]; then
   echo "stopped at the first regression (FAIL_FAST); files not listed here did not run"
