@@ -135,6 +135,13 @@
   (define shared (make-hash-table))
   (define next 0)
   (define (visit x)
+    ;; A syntax object's parts (wraps, marks, file names) are shared
+    ;; among the syntax objects of a macro.
+    (when (syntax? x)
+      (visit (syntax-expression x))
+      (visit (syntax-wrap x))
+      (visit (syntax-module x))
+      (visit (syntax-sourcev x)))
     (when (or (pair? x) (vector? x) (string? x))
       (cond
        ((hashq-ref seen x)
