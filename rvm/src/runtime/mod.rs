@@ -237,7 +237,9 @@ pub enum Error {
         key: &'static str,
         subr: Option<String>,
         msg: String,
-        args: Vec<Value>,
+        /// The message's arguments; None is `#f` where libguile passes
+        /// that instead of an empty list.
+        args: Option<Vec<Value>>,
         rest: Option<Vec<Value>>,
     },
     /// `(throw key . args)` with Scheme values (a CPS `throw` term).
@@ -258,7 +260,7 @@ impl Error {
             key,
             subr: subr.map(|s| s.to_string()),
             msg: msg.to_string(),
-            args,
+            args: Some(args),
             rest,
         }
     }
@@ -303,7 +305,13 @@ impl Error {
         Error::throw("wrong-type-arg", None, "Wrong type to apply: ~S", vec![v], Some(vec![v]))
     }
     pub fn overflow(subr: &str) -> Error {
-        Error::throw("numerical-overflow", Some(subr), "Numerical overflow", vec![], None)
+        Error::Throw {
+            key: "numerical-overflow",
+            subr: Some(subr.to_string()),
+            msg: "Numerical overflow".to_string(),
+            args: None,
+            rest: None,
+        }
     }
     pub fn unsupported(what: &str) -> Error {
         Error::misc(None, &format!("{} is not supported yet", what), vec![])
@@ -330,7 +338,11 @@ impl Error {
                     Some(r) => object::list(r),
                     None => FALSE,
                 };
-                let a = object::list(&[subr, object::string(msg), object::list(args), rest]);
+                let args = match args {
+                    Some(a) => object::list(a),
+                    None => FALSE,
+                };
+                let a = object::list(&[subr, object::string(msg), args, rest]);
                 (object::intern(key), a)
             }
             Error::KeyArgs(k, a) => (*k, *a),
@@ -345,7 +357,7 @@ impl Error {
             Error::Throw {
                 subr, msg, args, ..
             } => {
-                let body = format_message(msg, args);
+                let body = format_message(msg, args.as_deref().unwrap_or(&[]));
                 match subr {
                     Some(s) => format!("In procedure {}: {}", s, body),
                     None => body,

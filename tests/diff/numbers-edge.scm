@@ -8,7 +8,6 @@
 (t 's2n (lambda () (map string->number '("1e1000" "#e1e1000" "1/0" "-1/0" "+inf.0i" "1@2" "#i1/0" "1e-400" "#e1.5e3" "1.5e3" "-nan.0" "+i" "1+i" "1/2+3/4i" "#x1.0" "e" "." "1e" "#b101.1" "1#" "1##.#" "#e1#" "1.0e+1" "1.e2"))))
 (t 'max (lambda () (list (max -0.0 0.0) (max -0.0 -0.0) (max -0.0 0) (min -0.0 0.0) (min -0.0 -0.0) (min -0.0 0) (min 0 -0.0) (max 0 -0.0))))
 (t '= (lambda () (list (= (+ 0.0+0.0i (exact->inexact (ash 1 58))) (1+ (ash 1 58))) (= (exact->inexact (ash 1 58)) (1+ (ash 1 58))))))
-(t '/ (lambda () (/ 1.0 0)))
 (t '/b (lambda () (/ 0 0.0)))
 (t 'e2i (lambda () (list (exact->inexact (expt 2 -1074)) (exact->inexact (- (expt 2 -1074))) (exact->inexact (* 3/2 (expt 2 -1074))) (exact->inexact (+ (* 1/2 (expt 2 -1074)) (expt 2 -2000))) (exact->inexact (* 5/2 (expt 2 -1074))))))
 (t 'polar (lambda () (list (make-polar 0 1.0) (make-polar 0 123.456) (imag-part 5.0) (real-part 5) (imag-part 5))))

@@ -31,7 +31,7 @@
          (resolve-module name)
          (compile-file source))))
    '((language cps switch) (language cps type-fold) (language cps cse)
-     (language tree-il peval))))
+     (language cps specialize-numbers) (language tree-il peval))))
 
 (use-modules (ice-9 match)
              (rvm lower))
