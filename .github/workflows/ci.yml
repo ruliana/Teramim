@@ -132,6 +132,8 @@ jobs:
           path: /tmp/image
       - name: No Guile here
         run: "! command -v guile && ! test -d /usr/share/guile"
+      - name: Locales of the recorded outputs
+        run: tests/guile-suite/setup-locales.sh
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
       - name: Install the image

@@ -1,0 +1,6 @@
+0
+(#t #f #t 2)
+(#w(1 2 3) #w(a a) #w() #t #f #f #f)
+(out-of-range "weak-vector-ref" "Value out of range: ~S" (3) (3))(wrong-type-arg "weak-vector-ref" "Wrong type argument in position ~A (expecting ~A): ~S" (1 "weak vector" #(1)) (#(1)))(out-of-range #f "Value out of range ~S to< ~S: ~S" (0 18446744073709551615 -1) (-1))#w(x 2 3)(wrong-type-arg "weak-vector" "Wrong type argument in position ~A: ~S" (1 5) (5))
+(" 33/61>" equal equal)("0 3/31>" equal #f)
+(#t #t)

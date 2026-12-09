@@ -1,0 +1,9 @@
+(misc-error #f "~A ~S" ("bad" 1) #f)
+(misc-error #f "~A ~S" ("bad ~a" 1) #f)
+(misc-error #f "~A ~S ~S" (sym "bad" 1) #f)
+(misc-error #f "~A" ("bad") #f)
+-256.0
+wrong-number-of-args
+0
+timed-out
+out-of-range

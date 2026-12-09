@@ -117,9 +117,23 @@ fn string_case(a: &[Value], who: &str, to: Case) -> R<Value> {
     Ok(o::string_from_chars(&in_locale(l, || unicode::locale_case(to, &s))))
 }
 
+/// `s` in the codeset of the current locale, for a libc function that
+/// reads text (scm_to_locale_string); a character the codeset lacks
+/// becomes `?`.
+pub fn locale_bytes(s: &str) -> Vec<u8> {
+    let codeset = unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    for c in s.chars() {
+        if !super::ports::enc::encode(&codeset, c, &mut out) {
+            out.push(b'?');
+        }
+    }
+    out
+}
+
 /// Text of the locale `l`, which is in its codeset; a byte sequence that
 /// is no character becomes `?` (libguile converts with that strategy).
-fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
+pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
     let codeset = unsafe {
         let p = match l {
             Some(l) => libc::nl_langinfo_l(libc::CODESET, l),

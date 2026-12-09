@@ -309,6 +309,23 @@ fn same(kind: Kind, a: Value, b: Value) -> bool {
 
 // ---------------------------------------------------------------- access
 
+/// libguile's resize rule (scm_i_rehash): a table grows one size past
+/// 9/10 full, and shrinks below 1/4 full to the largest size that is
+/// again at least 1/4 full, never below its initial size. None: stay.
+fn wanted_size(t: Value) -> Option<usize> {
+    let n = count(t);
+    let i = size_index(len_of(get(t, 0)));
+    if n > 9 * SIZES[i] / 10 {
+        return SIZES.get(i + 1).copied();
+    }
+    let min = min_index(t);
+    let mut j = i;
+    while j > min && n < SIZES[j] / 4 {
+        j -= 1;
+    }
+    (j != i).then(|| SIZES[j])
+}
+
 fn rehash(t: Value, n: usize) {
     let kind = kind(t);
     let old = get(t, 0);
@@ -385,10 +402,8 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
     };
     let n = count(t) + 1;
     set(t, 1, Value::fix(n as i64));
-    // libguile grows past 9/10 full.
-    let i = size_index(len_of(b));
-    if n > 9 * SIZES[i] / 10 && i + 1 < SIZES.len() {
-        rehash(t, SIZES[i + 1]);
+    if let Some(size) = wanted_size(t) {
+        rehash(t, size);
     }
     h
 }
@@ -418,16 +433,8 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
             }
             let n = count(t) - 1;
             set(t, 1, Value::fix(n as i64));
-            // libguile shrinks below 1/4 full, to the largest size that is
-            // again at least 1/4 full, and never below the initial size.
-            let min = min_index(t);
-            let mut i = size_index(len_of(b));
-            if i > min && n < SIZES[i] / 4 {
-                i -= 1;
-                while i > min && n < SIZES[i] / 4 {
-                    i -= 1;
-                }
-                rehash(t, SIZES[i]);
+            if let Some(size) = wanted_size(t) {
+                rehash(t, size);
             }
             return Some(if w { cons(get(h, 0), get(h, 1)) } else { h });
         }
@@ -478,9 +485,18 @@ pub fn set_kind(t: Value, k: Kind) {
 }
 
 /// Adjust the entry count (`hashx-*` links handles itself).
-pub fn add_count(t: Value, d: i64) {
+/// For `hashx-*`: the count changes by `d`; the size the table should
+/// have now, if not its own (the caller rehashes with its procedure).
+pub fn add_count(t: Value, d: i64) -> Option<usize> {
     let _g = lock(t);
     set(t, 1, Value::fix(count(t) as i64 + d));
+    wanted_size(t)
+}
+
+/// A bucket vector the caller filled, of a size from `add_count`.
+pub fn set_buckets(t: Value, b: Value) {
+    let _g = lock(t);
+    set(t, 0, b);
 }
 
 /// The bucket vector (for `hashx-*`, which hash with user procedures).

@@ -119,6 +119,15 @@ static FLUIDS: OnceLock<Fluids> = OnceLock::new();
 /// Every open port (weak keys): `port-for-each`, `flush-all-ports`,
 /// `fdes->ports` and the flush at exit.
 static PORTS: OnceLock<&'static o::Root> = OnceLock::new();
+/// The same ports, guarded: one that is collected open comes back
+/// through this guardian and the kernel closes it (`%close-dead-ports`),
+/// as libguile's port finalizer does.
+static DEAD_PORTS: OnceLock<&'static o::Root> = OnceLock::new();
+
+/// Whether collected ports wait to be closed.
+pub fn dead_ports_pending() -> bool {
+    DEAD_PORTS.get().is_some_and(|g| o::weak::guardian_counts(g.get()).1 > 0)
+}
 
 fn ty() -> u16 {
     *T_PORT.get().unwrap()
@@ -352,8 +361,9 @@ fn new_port(fl: i64, stream: Value, name: Value, encoding: Option<&str>, conv: i
         K_SCHEME => o::get(stream, 9) != FALSE,
         _ => false,
     };
-    if let (true, Some(r)) = (listed, PORTS.get()) {
+    if let (true, Some(r), Some(g)) = (listed, PORTS.get(), DEAD_PORTS.get()) {
         ht::insert(r.get(), p, TRUE);
+        o::weak::guard(g.get(), p);
     }
     p
 }
@@ -1600,6 +1610,7 @@ pub fn register(b: &mut Builder) {
         })
     });
     let _ = PORTS.set(o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 31)));
+    let _ = DEAD_PORTS.set(o::root(o::weak::make_guardian()));
     // libguile's scm_init_standard_ports: no file names; unbuffered on a
     // terminal. Standard error is never buffered here: the runtime also
     // writes to the descriptor itself (warnings, backtraces).
@@ -2344,6 +2355,29 @@ pub fn register(b: &mut Builder) {
     prim!(b, "port-line-buffered?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-line-buffered?", 1)?) & F_LINEBUF != 0)));
     prim!(b, "port-random-access?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-random-access?", 1)?) & F_RANDOM != 0)));
     b.end_extension();
+    // (%dead-port-pop!): the next port that was collected while open and
+    // is to be closed, or #f. A revealed file port stays open and
+    // guarded (finalize_port in ports.c).
+    prim!(b, "%dead-port-pop!", 0, 0, ALLOCATES, |_c, _a| {
+        let g = DEAD_PORTS.get().unwrap().get();
+        let mut revealed = Vec::new();
+        let mut next = FALSE;
+        while let Some(p) = o::weak::guardian_pop(g) {
+            if flags(p) & F_CLOSED != 0 {
+                continue;
+            }
+            if kind(p) == K_FILE && o::get(p, REVEALED).fix_val() > 0 {
+                revealed.push(p);
+                continue;
+            }
+            next = p;
+            break;
+        }
+        for p in revealed {
+            o::weak::guard(g, p);
+        }
+        Ok(next)
+    });
     super::define_extension_value("scm_init_ice_9_ports", "the-eof-object", EOF);
     super::define_extension_value("scm_init_ice_9_ports", "SEEK_SET", Value::fix(0));
     super::define_extension_value("scm_init_ice_9_ports", "SEEK_CUR", Value::fix(1));

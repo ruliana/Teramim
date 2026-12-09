@@ -20,6 +20,11 @@ fn cstr(v: Value, who: &str, pos: usize) -> R<CString> {
     CString::new(str_arg(v, who, pos)?).map_err(|_| Error::wrong_type(who, pos, "string", v))
 }
 
+/// Text for a libc function that reads it in the locale's encoding.
+fn locale_cstr(v: Value, who: &str, pos: usize) -> R<CString> {
+    CString::new(super::i18n::locale_bytes(&str_arg(v, who, pos)?)).map_err(|_| Error::wrong_type(who, pos, "string", v))
+}
+
 fn check(r: libc::c_int, who: &str, args: &[Value]) -> R<libc::c_int> {
     if r < 0 { Err(errno_err(who, args.to_vec())) } else { Ok(r) }
 }
@@ -56,7 +61,12 @@ fn with_zone<T>(zone: Option<String>, f: impl FnOnce() -> T) -> T {
         fn tzset();
     }
     match zone {
-        None => f(),
+        // The zone is TZ as it is now, as with libc's localtime, which
+        // libguile calls (localtime_r need not read TZ again).
+        None => {
+            unsafe { tzset() };
+            f()
+        }
         Some(z) => {
             let old = std::env::var_os("TZ");
             unsafe { std::env::set_var("TZ", z) };
@@ -596,7 +606,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
-        let fmt = cstr(a[0], "strftime", 1)?;
+        let fmt = locale_cstr(a[0], "strftime", 1)?;
         let tm = vector_tm(a[1], "strftime")?;
         let zone = o::get(a[1], 10);
         let zone = if o::is_string(zone) { Some(o::string_to_rust(zone)) } else { None };
@@ -607,14 +617,14 @@ pub fn register(b: &mut Builder) {
                 libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm)
             });
             if n > 0 || cap > 1 << 16 || fmt.as_bytes().is_empty() {
-                return Ok(o::string(&String::from_utf8_lossy(&buf[..n])));
+                return Ok(super::i18n::locale_text(&buf[..n], None));
             }
             cap *= 4;
         }
     });
     prim!(b, "strptime", 2, 2, ALLOCATES, |c, a| {
-        let fmt = cstr(a[0], "strptime", 1)?;
-        let s = cstr(a[1], "strptime", 2)?;
+        let fmt = locale_cstr(a[0], "strptime", 1)?;
+        let s = locale_cstr(a[1], "strptime", 2)?;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         tm.tm_isdst = -1;
         let end = unsafe { libc::strptime(s.as_ptr(), fmt.as_ptr(), &mut tm) };
@@ -622,7 +632,7 @@ pub fn register(b: &mut Builder) {
             return Err(Error::misc(Some("strptime"), "parse error", vec![]));
         }
         let used = unsafe { end.offset_from(s.as_ptr()) } as usize;
-        let chars = String::from_utf8_lossy(&s.as_bytes()[..used]).chars().count();
+        let chars = o::string_len(super::i18n::locale_text(&s.as_bytes()[..used], None));
         Ok(o::cons(tm_vector(&tm, FALSE), fix(chars as i64)))
     });
     // Files and directories.
