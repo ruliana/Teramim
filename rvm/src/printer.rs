@@ -109,29 +109,33 @@ fn cannot_put(c: char) -> bool {
     p != 0 && !crate::runtime::ports::can_put_char(Value(p), c)
 }
 
-fn write_string_char(c: char, out: &mut String) {
+/// print.c: a character is written as itself when it is a letter, mark,
+/// number, punctuation or symbol that the port's encoding has.
+fn graphic(c: char) -> bool {
+    matches!(crate::runtime::chars::general_category(c).as_bytes()[0], b'L' | b'M' | b'N' | b'P' | b'S')
+        && ((c as u32) <= 0x7f || !cannot_put(c))
+}
+
+/// print.c, write_character_escaped: `c` in the syntax of a string.
+pub fn string_escape(c: char, out: &mut String) {
+    use std::fmt::Write;
     let n = c as u32;
+    let _ = match n {
+        7..=13 if n != 10 => write!(out, "\\{}", b"abtnvfr"[(n - 7) as usize] as char),
+        _ if R6RS_ESCAPES.load(std::sync::atomic::Ordering::Relaxed) => write!(out, "\\x{:x};", n),
+        _ if n <= 0xff => write!(out, "\\x{:02x}", n),
+        _ if n <= 0xffff => write!(out, "\\u{:04x}", n),
+        _ => write!(out, "\\U{:06x}", n),
+    };
+}
+
+fn write_string_char(c: char, out: &mut String) {
     match c {
         '"' => out.push_str("\\\""),
         '\\' => out.push_str("\\\\"),
-        '\x07' => out.push_str("\\a"),
-        '\x08' => out.push_str("\\b"),
-        '\t' => out.push_str("\\t"),
         '\n' => out.push_str("\\n"),
-        '\x0b' => out.push_str("\\v"),
-        '\x0c' => out.push_str("\\f"),
-        '\r' => out.push_str("\\r"),
-        _ if n < 0x20 || (0x7f..0xa0).contains(&n) => out.push_str(&format!("\\x{:02x}", n)),
-        _ if n > 0x7f && cannot_put(c) => {
-            if n <= 0xff {
-                out.push_str(&format!("\\x{:02x}", n))
-            } else if n <= 0xffff {
-                out.push_str(&format!("\\u{:04x}", n))
-            } else {
-                out.push_str(&format!("\\U{:06x}", n))
-            }
-        }
-        c => out.push(c),
+        _ if c == ' ' || graphic(c) => out.push(c),
+        _ => string_escape(c, out),
     }
 }
 
@@ -146,11 +150,9 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             out.push_str("#\\");
             match char_name(c) {
                 Some(n) => out.push_str(n),
-                None if (c as u32) < 0x20 => out.push_str(&format!("x{:x}", c as u32)),
-                None if (0x7f..0xa0).contains(&(c as u32)) || ((c as u32) > 0x7f && cannot_put(c)) => {
-                    out.push_str(&format!("{:o}", c as u32))
-                }
-                None => out.push(c),
+                None if graphic(c) => out.push(c),
+                None if R6RS_ESCAPES.load(std::sync::atomic::Ordering::Relaxed) => out.push_str(&format!("x{:x}", c as u32)),
+                None => out.push_str(&format!("{:o}", c as u32)),
             }
         } else {
             out.push(c);
@@ -425,4 +427,6 @@ fn symbol_needs_braces(n: &str, r7: bool) -> bool {
 }
 
 /// The `r7rs-symbols` print option.
+/// The read option `r6rs-hex-escapes`, which the printer follows too.
+pub static R6RS_ESCAPES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static R7RS_SYMBOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

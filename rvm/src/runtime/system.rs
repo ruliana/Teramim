@@ -655,6 +655,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "read-syntax", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
     prim!(b, "frame-procedure-name", 1, 1, 0, |c, a| Ok(FALSE));
     prim!(b, "frame-source", 1, 1, 0, |c, a| Ok(FALSE));
+    prim!(b, "%set-print-r6rs-escapes!", 1, 1, 0, |c, a| {
+        crate::printer::R6RS_ESCAPES.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
+        Ok(o::UNSPECIFIED)
+    });
     prim!(b, "%set-print-r7rs-symbols!", 1, 1, 0, |c, a| {
         crate::printer::R7RS_SYMBOLS.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
         Ok(o::UNSPECIFIED)

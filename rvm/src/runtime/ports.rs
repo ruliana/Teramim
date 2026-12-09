@@ -345,7 +345,14 @@ fn new_port(fl: i64, stream: Value, name: Value, encoding: Option<&str>, conv: i
     // An encoding the caller got from the program was checked by it.
     let _ = set_encoding(p, encoding);
     init_buffers(p, sizes);
-    if let Some(r) = PORTS.get() {
+    // The ports libguile closes when they are collected are the ones
+    // `port-for-each' and `flush-all-ports' see (ports.c).
+    let listed = match fl & K_MASK {
+        K_FILE => true,
+        K_SCHEME => o::get(stream, 9) != FALSE,
+        _ => false,
+    };
+    if let (true, Some(r)) = (listed, PORTS.get()) {
         ht::insert(r.get(), p, TRUE);
     }
     p
@@ -386,7 +393,8 @@ fn file_sizes(fd: i32) -> (usize, usize) {
 fn mode_flags(mode: &str, who: &str) -> R<i64> {
     let ok = mode.chars().all(|c| "rwa+b0l".contains(c)) && mode.chars().next().is_some_and(|c| "rwa".contains(c));
     if !ok {
-        return Err(Error::throw("misc-error", Some(who), "invalid mode: ~s", vec![o::string(mode)], None));
+        let m = o::string(mode);
+        return Err(Error::throw("out-of-range", Some(who), "Value out of range: ~S", vec![m], Some(vec![m])));
     }
     let mut f = 0;
     if mode.contains('r') || mode.contains('+') {
@@ -698,8 +706,12 @@ fn expand_read_buffer(p: Value, size: usize, putback: bool) -> Value {
 fn prepare_fill(p: Value, min: usize, grow: bool) -> Value {
     let b = rbuf(p);
     let (cur, end) = (bcur(b), bend(b));
-    if min > bsize(b) {
-        return expand_read_buffer(p, if grow { min.max(2 * bsize(b)) } else { min }, false);
+    // A primitive that takes more than the buffer holds keeps what it
+    // has there while the kernel reads more; the stream is still asked
+    // for a buffer's worth, as when libguile has emptied the buffer.
+    let size = if grow { (end - cur + fx(p, READ_BUFFERING)).max(min) } else { min };
+    if size > bsize(b) {
+        return expand_read_buffer(p, size, false);
     }
     if cur > 0 {
         bv::bytes(bbv(b)).copy_within(cur..end, 0);
@@ -712,8 +724,14 @@ fn prepare_fill(p: Value, min: usize, grow: bool) -> Value {
 /// How many bytes the next read of the stream asks for, after
 /// `prepare_fill` (libguile's scm_fill_input).
 fn fill_count(p: Value, b: Value, min: usize, grow: bool) -> usize {
-    let buffering = if grow { bsize(b) } else { fx(p, READ_BUFFERING).max(min).min(bsize(b)) };
-    buffering - bend(b)
+    let buffering = fx(p, READ_BUFFERING);
+    if !grow {
+        return buffering.max(min).min(bsize(b)) - bend(b);
+    }
+    // scm_c_read_bytes: less than a buffer's worth is read through the
+    // buffer, more goes straight to the caller.
+    let left = min.saturating_sub(bend(b));
+    if left < buffering { buffering } else { left }
 }
 
 /// libguile's scm_fill_input after its byte-order-mark step: at least
@@ -1017,7 +1035,7 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
         }
         if kind(p) == K_SCHEME {
             // Nothing is taken before all of it is there.
-            let b = fill_raw(c, p, n)?;
+            let b = fill_raw(c, p, n).inspect_err(|_| c.slow_grow = true)?;
             if take(b, n, &mut out) < n {
                 set_beof(b, false);
             }
@@ -1087,8 +1105,25 @@ fn read_all(c: &mut Ctx, p: Value) -> R<Vec<u8>> {
 /// Bytes of the port's encoding as text (libguile's
 /// scm_from_port_stringn); bytes that are no character become `?`.
 fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
+    // strings.c, scm_from_stringn: bytes that are not text raise
+    // `decoding-error' or become question marks.
+    let bad = |subr: &str| -> R<()> {
+        if flags(p) & C_MASK != C_ERROR {
+            return Ok(());
+        }
+        Err(Error::KeyArgs(
+            sym("decoding-error"),
+            o::list(&[o::string(subr), o::string("input locale conversion error"), Value::fix(EILSEQ), bv::from_bytes(bytes, 0)]),
+        ))
+    };
     Ok(match flags(p) & E_MASK {
-        E_UTF8 => String::from_utf8_lossy(bytes).replace('\u{FFFD}', "?"),
+        E_UTF8 => match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_string(),
+            Err(_) => {
+                bad("scm_from_utf8_stringn")?;
+                String::from_utf8_lossy(bytes).replace('\u{FFFD}', "?")
+            }
+        },
         E_LATIN1 => bytes.iter().map(|&b| b as char).collect(),
         _ => {
             let name = precise(p)?;
@@ -1102,10 +1137,15 @@ fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
                     }
                     enc::Decoded::Incomplete | enc::Decoded::Nothing => n += 1,
                     enc::Decoded::Invalid => {
+                        bad("scm_from_stringn")?;
                         s.push('?');
                         (i, n) = (i + n, 1);
                     }
                 }
+            }
+            if i < bytes.len() {
+                bad("scm_from_stringn")?;
+                s.push('?');
             }
             s
         }
@@ -1256,13 +1296,9 @@ pub fn can_put_char(p: Value, ch: char) -> bool {
 
 /// libguile's encode_escape_sequence.
 fn escape_sequence(ch: char) -> String {
-    let n = ch as u32;
-    match n {
-        7..=13 if n != 10 => format!("\\{}", b"abtnvfr"[(n - 7) as usize] as char),
-        _ if n <= 0xff => format!("\\x{:02x}", n),
-        _ if n <= 0xffff => format!("\\u{:04x}", n),
-        _ => format!("\\U{:06x}", n),
-    }
+    let mut s = String::new();
+    printer::string_escape(ch, &mut s);
+    s
 }
 
 /// libguile's port_clear_stream_start_for_bom_write in text mode: the
@@ -1619,7 +1655,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-output-string", 1, 1, ALLOCATES, |c, a| {
         let p = port_arg(a[0], "get-output-string", 1)?;
-        if kind(p) != K_STRING || flags(p) & F_OUT == 0 {
+        if kind(p) != K_STRING || flags(p) & (F_OUT | F_CLOSED) != F_OUT {
             return Err(Error::wrong_type("get-output-string", 1, "string output port", p));
         }
         flush(c, p)?;
@@ -1750,7 +1786,7 @@ pub fn register(b: &mut Builder) {
     // --- Scheme ports (runtime/kernel.scm)
     // (%rvm-make-scheme-port mode procs encoding conversion): `procs` is
     // #(type-name read write seek close truncate input-waiting?
-    // random-access? (read-size . write-size)); `encoding` is a string,
+    // random-access? (read-size . write-size) close-on-gc?); `encoding` is a string,
     // #f for ISO-8859-1 or #t for the default.
     prim!(b, "%rvm-make-scheme-port", 4, 4, ALLOCATES, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
@@ -1857,23 +1893,7 @@ pub fn register(b: &mut Builder) {
     // Guile's scm_i_scan_for_encoding: "coding: NAME" in a comment in
     // the next 500 bytes of a file port, read without moving it.
     prim!(b, "file-encoding", 1, 1, BLOCKS, |_c, a| {
-        let p = port_arg(a[0], "file-encoding", 1)?;
-        if kind(p) != K_FILE {
-            return Ok(FALSE);
-        }
-        let fd = fd_of(p);
-        let buffered = bbytes(rbuf(p)).len() as i64;
-        let cur = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
-        if cur < 0 {
-            return Ok(FALSE);
-        }
-        let mut buf = [0u8; 500];
-        // SAFETY: reads into a local buffer of the given length.
-        let n = unsafe { libc::pread(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), cur - buffered) };
-        if n <= 0 {
-            return Ok(FALSE);
-        }
-        Ok(match scan_for_encoding(&buf[..n as usize]) {
+        Ok(match file_coding(port_arg(a[0], "file-encoding", 1)?) {
             Some(name) => o::string(&name),
             None => FALSE,
         })
@@ -1890,6 +1910,8 @@ pub fn register(b: &mut Builder) {
                 let p = open_port_arg(a[0], "set-port-encoding!", 1)?;
                 let name = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("set-port-encoding!", 2, "string", a[1]))?;
                 set_encoding(p, Some(&name))?;
+                // A byte-order mark is read and written anew (ports.c).
+                set_flags(p, flags(p) | F_BOM_READ | F_BOM_WRITE);
                 Ok(UNSPECIFIED)
             });
         }
@@ -1902,14 +1924,14 @@ pub fn register(b: &mut Builder) {
             let p = port_arg(a[0], "close-port", 1)?;
             close_port(c, p)
         });
+        prim!(b, "current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
+        prim!(b, "current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
         prim!(b, "current-error-port", 0, 0, PURE, |_c, a| Ok(current_error()));
         prim!(b, "current-warning-port", 0, 0, PURE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().warning)));
     }
 
     // --- (ice-9 ports): the rest of ports.c
     b.begin_extension("scm_init_ice_9_ports");
-    prim!(b, "current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
-    prim!(b, "current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
     prim!(b, "current-load-port", 0, 0, PURE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().load)));
     prim!(b, "port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "input-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && flags(a[0]) & F_IN != 0)));
@@ -2325,11 +2347,13 @@ pub fn register(b: &mut Builder) {
         prim!(b, "open-file", 2, VARIADIC, BLOCKS, |_c, a| {
             let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("open-file", 1, "string", a[0]))?;
             let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("open-file", 2, "string", a[1]))?;
-            let mut encoding = None;
+            let (mut encoding, mut guess) = (None, false);
             let mut i = 2;
             while i + 1 < a.len() {
-                if o::is_keyword(a[i]) && o::symbol_name(o::get(a[i], 0)) == Some("encoding") && o::is_string(a[i + 1]) {
-                    encoding = Some(o::string_to_rust(a[i + 1]));
+                match o::is_keyword(a[i]).then(|| o::symbol_name(o::get(a[i], 0))).flatten() {
+                    Some("encoding") if o::is_string(a[i + 1]) => encoding = Some(o::string_to_rust(a[i + 1])),
+                    Some("guess-encoding") => guess = a[i + 1] != FALSE,
+                    _ => {}
                 }
                 i += 2;
             }
@@ -2367,6 +2391,13 @@ pub fn register(b: &mut Builder) {
             let p = new_file_port(fl, fd, canonical_port_name(a[0]));
             if mode.contains('b') {
                 set_encoding(p, None)?;
+                return Ok(p);
+            }
+            if guess {
+                if fl & F_IN == 0 {
+                    return Err(Error::misc(Some("open-file"), "Unable to guess encoding for output port ~s", vec![p]));
+                }
+                encoding = file_coding(p).or(encoding);
             }
             if let Some(e) = encoding {
                 set_encoding(p, Some(&e))?;
@@ -2730,6 +2761,25 @@ fn canonical_port_name(name: Value) -> Value {
 
 /// The encoding a source file declares ("coding: NAME" or "coding=NAME"
 /// on a comment line), upper-cased, as Guile's scm_i_scan_for_encoding.
+fn file_coding(p: Value) -> Option<String> {
+    if kind(p) != K_FILE {
+        return None;
+    }
+    let fd = fd_of(p);
+    let buffered = bbytes(rbuf(p)).len() as i64;
+    // SAFETY: lseek and pread on the port's descriptor, into a local buffer.
+    let cur = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    if cur < 0 {
+        return None;
+    }
+    let mut buf = [0u8; 500];
+    let n = unsafe { libc::pread(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), cur - buffered) };
+    if n <= 0 {
+        return None;
+    }
+    scan_for_encoding(&buf[..n as usize])
+}
+
 fn scan_for_encoding(text: &[u8]) -> Option<String> {
     let mut from = 0;
     while let Some(at) = text[from..].windows(6).position(|w| w == b"coding").map(|i| i + from) {

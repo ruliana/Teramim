@@ -725,7 +725,10 @@
          (list 'case-insensitive 'boolean #f) (list 'keywords 'value #f)
          (list 'r6rs-hex-escapes 'boolean #f) (list 'square-brackets 'boolean #t)
          (list 'hungry-eol-escapes 'boolean #f) (list 'curly-infix 'boolean #f)
-         (list 'r7rs-symbols 'boolean #f))))
+         (list 'r7rs-symbols 'boolean #f))
+   ;; The printer writes escapes the way the reader takes them.
+   (lambda (specs)
+     (%set-print-r6rs-escapes! (caddr (assq 'r6rs-hex-escapes specs))))))
 (define print-options-interface
   (%make-options-interface
    (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
@@ -1689,7 +1692,7 @@
 ;;; to a procedure here, which does the I/O and runs the primitive again.
 ;;;
 ;;; A port's procedures: #(type-name read write seek close truncate
-;;; input-waiting? random-access? sizes).  `read' and `write' take
+;;; input-waiting? random-access? sizes close-on-gc?).  `read' and `write' take
 ;;; (port bytevector start count) and return a byte count, as the
 ;;; procedures `port-read' and `port-write' return for any port.
 (define %rvm-bv-length
@@ -1698,8 +1701,10 @@
   (cdr (assq 'bytevector-u8-ref (%extension-bindings "scm_init_bytevectors"))))
 (define %rvm-bv-u8-set!
   (cdr (assq 'bytevector-u8-set! (%extension-bindings "scm_init_bytevectors"))))
-(define %rvm-utf8->string
-  (cdr (assq 'utf8->string (%extension-bindings "scm_init_bytevectors"))))
+(define %rvm-input-port?
+  (cdr (assq 'input-port? (%extension-bindings "scm_init_ice_9_ports"))))
+(define %rvm-output-port?
+  (cdr (assq 'output-port? (%extension-bindings "scm_init_ice_9_ports"))))
 
 ;; ports.c, scm_flush.
 (define (%rvm-port-flush! port)
@@ -1832,7 +1837,8 @@
              #f
              (and waiting (lambda (port) (not (eqv? 0 (waiting)))))
              #f
-             '(1024 . 1))
+             '(1024 . 1)
+             #f)
      #t #f)))
 
 ;; r6rs-ports.c: custom binary ports and transcoded ports.
@@ -1878,7 +1884,7 @@
            (lambda (port) (if close (close)))
            #f #f
            (and set-position! #t)
-           #f)
+           #f #f)
    #f 'error))
 
 (%register-extension!
@@ -1930,8 +1936,8 @@
                           "Wrong type argument in position ~A: ~S"
                           (list 1 binary-port) (list binary-port)))
            (%rvm-make-scheme-port
-            (cond ((not (output-port? binary-port)) "r")
-                  ((input-port? binary-port) "r+")
+            (cond ((not (%rvm-output-port? binary-port)) "r")
+                  ((%rvm-input-port? binary-port) "r+")
                   (else "w"))
             (vector "r6rs-transcoded-port"
                     (lambda (port dst start count)
@@ -1942,7 +1948,7 @@
                       count)
                     #f
                     (lambda (port) (close-port binary-port))
-                    #f #f #f #f)
+                    #f #f #f #f #t)
             #t #f))))
   ext)))
 
