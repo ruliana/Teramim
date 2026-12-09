@@ -90,6 +90,8 @@ pub struct Thread {
     /// arguments on the stack, so the thread may enter native code.
     pub can_native: bool,
     pub native_nargs: usize,
+    /// C callbacks running on this thread (`run::call_from_native`).
+    pub callbacks: u32,
     /// Random scheduler state (`RVM_SCHED_SEED`).
     pub rng: u64,
     /// Tasks (section 10.5; `runtime::tasks`). Latent forks made by this
@@ -195,17 +197,29 @@ impl Drop for Thread {
 /// for it (spec/Safepoint.tla EnterNative/LeaveNative). Heap values held
 /// across `f` stay valid: the collector never moves an object.
 pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
+    let native = enter_native();
+    let r = f();
+    if native {
+        leave_native();
+    }
+    r
+}
+
+/// The two halves of `blocking`, for a foreign call that may call back
+/// into Scheme. False: the frame is not published, nothing was entered.
+pub fn enter_native() -> bool {
     let t = current();
     if t.is_null() || !unsafe { (*t).can_native } {
-        return f();
+        return false;
     }
-    let t = unsafe { &*t };
-    t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
+    unsafe { &*t }.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     heap::enter_native();
-    let r = f();
+    true
+}
+
+pub fn leave_native() {
     heap::leave_native();
-    t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
-    r
+    unsafe { &*current() }.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Run `f` with every other VM thread stopped where a collector could
@@ -335,6 +349,7 @@ impl Thread {
             fluids: Vec::new(),
             can_native: false,
             native_nargs: 0,
+            callbacks: 0,
             rng: 0,
             latent: Vec::new(),
             latent_base: 0,

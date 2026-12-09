@@ -49,8 +49,6 @@ RULES = [
      'load-extension of a libguile C extension'),
     ('C API and C extensions', 'EXCLUDED', r'foreign', r'equal\? modulo finalizer',
      'uses libguile\'s scm_is_pair as the finalizer (tests/diff covers the case with free)'),
-    ('C API and C extensions', 'EXCLUDED', r'foreign', r'procedure->pointer',
-     'procedure->pointer: C callbacks into Scheme (libffi closures)'),
 
     # ---- M8: runtime completeness
     ('sockets', 'M8', r'00-socket|net-db|web-server|web-client|00-repl-server', None,

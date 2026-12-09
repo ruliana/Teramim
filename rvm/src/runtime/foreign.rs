@@ -9,9 +9,10 @@
 //! libffi: integer and pointer arguments go in the integer registers,
 //! float and double ones in the vector registers, the rest on the stack
 //! in order, which is what the System V x86-64 and AAPCS64 ABIs do for
-//! scalars. Struct and complex arguments or returns are not supported
-//! (Guile needs libffi for those); `procedure->pointer` (callbacks) is not
-//! provided, which Guile also allows (it is defined only with closures).
+//! scalars. A struct by value is its eightbytes, classified by the
+//! System V x86-64 rules (`classify`); other machines refuse struct
+//! types. `procedure->pointer` makes a C function with Cranelift
+//! (`trampoline`) that calls back into the interpreter (`callback`).
 
 use super::numbers;
 use super::{bytevectors as bv, Builder, Error, R, ALLOCATES};
@@ -178,46 +179,145 @@ const NSTACK: usize = 16;
 type CFn = unsafe extern "C" fn(u64, ...) -> u64;
 type CFnF = unsafe extern "C" fn(u64, ...) -> f64;
 
+// A struct of two eightbytes comes back in two registers, chosen by the
+// class of each (System V x86-64).
+#[repr(C)]
+struct II(u64, u64);
+#[repr(C)]
+struct FF(f64, f64);
+#[repr(C)]
+struct IF(u64, f64);
+#[repr(C)]
+struct FI(f64, u64);
+
 fn is_struct_type(t: Value) -> bool {
     o::is_pair(t)
 }
 
+fn is_ptr_type(t: Value) -> bool {
+    o::symbol_name(t).as_deref() == Some("*")
+}
+
+/// The scalar fields of a type from offset `base`: (offset, size,
+/// float?) each. Returns the offset after the type.
+fn fields(t: Value, base: usize, out: &mut Vec<(usize, usize, bool)>) -> R<usize> {
+    let (size, align) = layout(t, "pointer->procedure")?;
+    let start = base.next_multiple_of(align.max(1));
+    if !is_struct_type(t) {
+        out.push((start, size, t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE | COMPLEX_FLOAT | COMPLEX_DOUBLE)));
+        return Ok(start + size);
+    }
+    let mut off = start;
+    let mut l = t;
+    while o::is_pair(l) {
+        off = fields(o::car(l).unwrap(), off, out)?;
+        l = o::cdr(l).unwrap();
+    }
+    Ok(start + size)
+}
+
+/// How a struct travels (System V x86-64): per eightbyte, true for the
+/// vector registers and false for the integer ones; None when it is
+/// larger than two eightbytes and goes through memory.
+fn classify(t: Value) -> R<Option<Vec<bool>>> {
+    if !cfg!(target_arch = "x86_64") {
+        return Err(Error::unsupported("struct arguments and returns in pointer->procedure on this machine"));
+    }
+    let (size, _) = layout(t, "pointer->procedure")?;
+    if size > 16 {
+        return Ok(None);
+    }
+    let mut fs = Vec::new();
+    fields(t, 0, &mut fs)?;
+    let mut sse = vec![true; size.div_ceil(8)];
+    for (off, size, float) in fs {
+        if !float && size > 0 {
+            for e in off / 8..=(off + size - 1) / 8 {
+                sse[e] = false;
+            }
+        }
+    }
+    Ok(Some(sse))
+}
+
+/// How a value of type `t` travels: per eightbyte, whether it is for a
+/// vector register; whether registers may carry it; its size.
+fn shape(t: Value) -> R<(Vec<bool>, bool, usize)> {
+    if !is_struct_type(t) {
+        return Ok((vec![t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE)], true, 8));
+    }
+    let size = layout(t, "pointer->procedure")?.0;
+    Ok(match classify(t)? {
+        Some(sse) => (sse, true, size),
+        None => (vec![false; size.div_ceil(8)], false, size),
+    })
+}
+
+/// The `size` bytes at `addr` as eightbytes, zero padded.
+fn struct_words(addr: u64, size: usize) -> Vec<u64> {
+    let mut words = vec![0u64; size.div_ceil(8)];
+    unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, words.as_mut_ptr() as *mut u8, size) };
+    words
+}
+
+/// A fresh pointer to a copy of `size` bytes of `words`.
+fn struct_value(words: &[u64], size: usize) -> Value {
+    let buf = bv::make(size, 0);
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, bv::data(buf), size) };
+    make(bv::data(buf) as u64, buf)
+}
+
+/// The bits of a scalar for C (`unpack` in foreign.c, with its errors).
 fn arg_bits(t: Value, v: Value, pos: usize) -> R<(bool, u64)> {
-    let who = "pointer->procedure";
-    if o::symbol_name(t).as_deref() == Some("*") {
-        return Ok((false, ptr_arg(v, who, pos)?));
+    let expecting = |what: &str| {
+        Error::throw("wrong-type-arg", None, "Wrong type (expecting ~A): ~S", vec![o::string(what), v], Some(vec![v]))
+    };
+    if is_ptr_type(t) {
+        if !is_pointer(v) {
+            return Err(Error::wrong_type("foreign-call", pos, "POINTER_P", v));
+        }
+        return Ok((false, address(v)));
     }
     let code = t.fix_val();
     if code == FLOAT || code == DOUBLE {
-        let f = numbers::to_f64(v, who)?;
+        let f = numbers::to_f64(v, "foreign-call").map_err(|_| expecting("real number"))?;
         return Ok((true, if code == FLOAT { (f as f32).to_bits() as u64 } else { f.to_bits() }));
     }
-    let x = numbers::to_i128(v).ok_or_else(|| Error::wrong_type_pos(who, pos, v))?;
-    let (lo, hi, bits): (i128, i128, u32) = match code {
-        UINT8 => (0, u8::MAX as i128, 8),
-        INT8 => (i8::MIN as i128, i8::MAX as i128, 8),
-        UINT16 => (0, u16::MAX as i128, 16),
-        INT16 => (i16::MIN as i128, i16::MAX as i128, 16),
-        UINT32 => (0, u32::MAX as i128, 32),
-        INT32 => (i32::MIN as i128, i32::MAX as i128, 32),
-        UINT64 => (0, u64::MAX as i128, 64),
-        INT64 => (i64::MIN as i128, i64::MAX as i128, 64),
-        _ => return Err(Error::wrong_type_pos(who, pos, t)),
+    let (lo, hi): (i128, i128) = match code {
+        UINT8 => (0, u8::MAX as i128),
+        INT8 => (i8::MIN as i128, i8::MAX as i128),
+        UINT16 => (0, u16::MAX as i128),
+        INT16 => (i16::MIN as i128, i16::MAX as i128),
+        UINT32 => (0, u32::MAX as i128),
+        INT32 => (i32::MIN as i128, i32::MAX as i128),
+        UINT64 => (0, u64::MAX as i128),
+        INT64 => (i64::MIN as i128, i64::MAX as i128),
+        _ => return Err(Error::wrong_type_pos("foreign-call", pos, t)),
     };
-    if x < lo || x > hi {
-        return Err(Error::out_of_range(who, pos, v));
+    if !numbers::is_exact_integer(v) {
+        return Err(expecting("exact integer"));
     }
-    let _ = bits;
-    // Signed values are sign-extended, unsigned zero-extended, to 64 bits.
-    Ok((false, x as i64 as u64))
+    match numbers::to_i128(v) {
+        // Signed values are sign-extended, unsigned zero-extended, to 64 bits.
+        Some(x) if x >= lo && x <= hi => Ok((false, x as i64 as u64)),
+        _ => Err(Error::throw(
+            "out-of-range",
+            None,
+            "Value out of range ~S to< ~S: ~S",
+            vec![numbers::from_i128(lo)?, numbers::from_i128(hi)?, v],
+            Some(vec![v]),
+        )),
+    }
 }
 
+/// The Scheme value of a scalar that C handed over in a 64-bit word.
 fn result(t: Value, r: u64) -> Value {
-    if o::symbol_name(t).as_deref() == Some("*") {
+    if is_ptr_type(t) {
         return make(r, FALSE);
     }
     match t.fix_val() {
-        VOID => UNSPECIFIED,
+        FLOAT => o::flonum(f32::from_bits(r as u32) as f64),
+        DOUBLE => o::flonum(f64::from_bits(r)),
         UINT8 => Value::fix(r as u8 as i64),
         INT8 => Value::fix(r as i8 as i64),
         UINT16 => Value::fix(r as u16 as i64),
@@ -231,7 +331,7 @@ fn result(t: Value, r: u64) -> Value {
 }
 
 fn valid_type(t: Value, ret: bool) -> bool {
-    if o::symbol_name(t).as_deref() == Some("*") {
+    if is_ptr_type(t) {
         return true;
     }
     t.is_fix() && (if ret { 0..=10 } else { 1..=10 }).contains(&t.fix_val())
@@ -240,41 +340,66 @@ fn valid_type(t: Value, ret: bool) -> bool {
 /// (%ffi-call fptr return-type arg-types return-errno? args): the
 /// result, or (result . errno).
 fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) -> R<Value> {
-    if is_struct_type(rt) || ats.iter().any(|&t| is_struct_type(t)) {
-        return Err(Error::unsupported("struct arguments and returns in pointer->procedure"));
-    }
     let mut ints = [0u64; NINT];
     let mut fps = [0f64; NFP];
     let mut stack = [0u64; NSTACK];
     let (mut ni, mut nf, mut ns) = (0, 0, 0);
+    // A struct returned through memory: the caller passes where.
+    let ret_class = if is_struct_type(rt) { Some(classify(rt)?) } else { None };
+    let ret_size = if is_struct_type(rt) { layout(rt, "pointer->procedure")?.0 } else { 0 };
+    let mut ret_words = vec![0u64; ret_size.div_ceil(8)];
+    if let Some(None) = ret_class {
+        ints[0] = ret_words.as_mut_ptr() as u64;
+        ni = 1;
+    }
     for (i, (&t, &v)) in ats.iter().zip(args).enumerate() {
-        let (fp, bits) = arg_bits(t, v, i + 1)?;
-        if fp && nf < NFP {
-            fps[nf] = f64::from_bits(bits);
-            nf += 1;
-        } else if !fp && ni < NINT {
-            ints[ni] = bits;
-            ni += 1;
-        } else if ns < NSTACK {
-            stack[ns] = bits;
-            ns += 1;
+        // The eightbytes of the argument, each for a vector register or
+        // not; `regs`: whether it may travel in registers.
+        let (sse, regs, size) = shape(t)?;
+        let words = if is_struct_type(t) {
+            struct_words(ptr_arg(v, "pointer->procedure", i + 1)?, size)
+        } else {
+            vec![arg_bits(t, v, i + 1)?.1]
+        };
+        let pieces: Vec<(bool, u64)> = sse.into_iter().zip(words).collect();
+        let nsse = pieces.iter().filter(|p| p.0).count();
+        // All of an argument is in registers, or all of it on the stack.
+        if regs && nf + nsse <= NFP && ni + pieces.len() - nsse <= NINT {
+            for (fp, bits) in pieces {
+                if fp {
+                    fps[nf] = f64::from_bits(bits);
+                    nf += 1;
+                } else {
+                    ints[ni] = bits;
+                    ni += 1;
+                }
+            }
+        } else if ns + pieces.len() <= NSTACK {
+            for (_, bits) in pieces {
+                stack[ns] = bits;
+                ns += 1;
+            }
         } else {
             return Err(Error::misc(Some("make-foreign-function"), "too many arguments: ~a", vec![Value::fix(args.len() as i64)]));
         }
     }
     let code = if rt.is_fix() { rt.fix_val() } else { -1 };
     let s = &stack;
-    let (raw, e) = unsafe {
+    // While C runs, collections do not wait for this thread; a callback
+    // (`callback`) leaves native code for as long as it runs Scheme.
+    let native = crate::interp::thread::enter_native();
+    let (raw, raw2, e) = unsafe {
         macro_rules! call {
-            ($f:expr) => {{
+            ($t:ty) => {{
+                let f: $t = std::mem::transmute(fptr as usize);
                 #[cfg(target_arch = "x86_64")]
-                let r = $f(
+                let r = f(
                     ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], fps[0], fps[1], fps[2], fps[3], fps[4],
                     fps[5], fps[6], fps[7], s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10],
                     s[11], s[12], s[13], s[14], s[15],
                 );
                 #[cfg(not(target_arch = "x86_64"))]
-                let r = $f(
+                let r = f(
                     ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7], fps[0], fps[1], fps[2],
                     fps[3], fps[4], fps[5], fps[6], fps[7], s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8],
                     s[9], s[10], s[11], s[12], s[13], s[14], s[15],
@@ -282,22 +407,310 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
                 r
             }};
         }
-        if code == FLOAT || code == DOUBLE {
-            let f: CFnF = std::mem::transmute(fptr as usize);
-            let r = call!(f);
-            (r.to_bits(), *libc::__errno_location())
-        } else {
-            let f: CFn = std::mem::transmute(fptr as usize);
-            let r = call!(f);
-            (r, *libc::__errno_location())
-        }
+        let (a, b) = match ret_class.as_ref().and_then(|c| c.as_deref()) {
+            Some([false, false]) => {
+                let r = call!(unsafe extern "C" fn(u64, ...) -> II);
+                (r.0, r.1)
+            }
+            Some([true, true]) => {
+                let r = call!(unsafe extern "C" fn(u64, ...) -> FF);
+                (r.0.to_bits(), r.1.to_bits())
+            }
+            Some([false, true]) => {
+                let r = call!(unsafe extern "C" fn(u64, ...) -> IF);
+                (r.0, r.1.to_bits())
+            }
+            Some([true, false]) => {
+                let r = call!(unsafe extern "C" fn(u64, ...) -> FI);
+                (r.0.to_bits(), r.1)
+            }
+            Some([true]) => (call!(CFnF).to_bits(), 0),
+            _ if code == FLOAT || code == DOUBLE => (call!(CFnF).to_bits(), 0),
+            _ => (call!(CFn), 0),
+        };
+        (a, b, *libc::__errno_location())
     };
-    let v = match code {
-        FLOAT => o::flonum(f32::from_bits(raw as u32) as f64),
-        DOUBLE => o::flonum(f64::from_bits(raw)),
-        _ => result(rt, raw),
+    if native {
+        crate::interp::thread::leave_native();
+    }
+    if let Some(thrown) = PENDING.with(|p| p.take()) {
+        // A callback threw while C was running: the throw continues here.
+        let v = thrown.get();
+        o::unroot(thrown);
+        return Err(Error::KeyArgs(o::car(v).unwrap(), o::cdr(v).unwrap()));
+    }
+    let v = match ret_class {
+        Some(None) => struct_value(&ret_words, ret_size),
+        Some(Some(_)) => {
+            let n = ret_words.len();
+            ret_words.copy_from_slice(&[raw, raw2][..n]);
+            struct_value(&ret_words, ret_size)
+        }
+        None => result(rt, raw),
     };
     Ok(if errno { o::cons(v, Value::fix(e as i64)) } else { v })
+}
+
+// -------------------------------------------------------------- callbacks
+
+/// A procedure that C can call (`procedure->pointer`): its machine code
+/// stores the arguments in an array and calls `callback` with the index
+/// in `CALLBACKS`. Entries and their code live as long as the process.
+struct Callback {
+    proc_: &'static o::Root,
+    ret: &'static o::Root,
+    args: &'static o::Root,
+}
+
+static CALLBACKS: std::sync::Mutex<Vec<Callback>> = std::sync::Mutex::new(Vec::new());
+
+thread_local! {
+    /// (key . args) of a throw that left a callback on this thread; the
+    /// foreign call that C returns to throws it.
+    static PENDING: std::cell::Cell<Option<&'static o::Root>> = const { std::cell::Cell::new(None) };
+}
+
+fn set_pending(key_args: Value) {
+    crate::heap::publish(key_args);
+    if let Some(old) = PENDING.with(|p| p.replace(Some(o::root(key_args)))) {
+        o::unroot(old);
+    }
+}
+
+extern "C" fn callback(index: u64, argv: *const u64, ret: *mut u64) {
+    unsafe { *ret = 0 };
+    let t = crate::interp::thread::current();
+    if t.is_null() {
+        eprintln!("rvm: a C callback ran on a thread that Scheme did not start");
+        std::process::abort();
+    }
+    let t = unsafe { &mut *t };
+    // After a throw, C runs on to its return; callbacks do nothing.
+    let pending = PENDING.with(|p| {
+        let v = p.take();
+        p.set(v);
+        v.is_some()
+    });
+    if pending {
+        return;
+    }
+    let native = t.in_native.load(std::sync::atomic::Ordering::Relaxed) == 1;
+    if native {
+        crate::interp::thread::leave_native();
+    }
+    let (proc_, rt, ats) = {
+        let cbs = CALLBACKS.lock().unwrap();
+        let cb = &cbs[index as usize];
+        (cb.proc_.get(), cb.ret.get(), cb.args.get())
+    };
+    let mut args = NIL;
+    for (i, t) in o::list_to_vec(ats).unwrap_or_default().into_iter().enumerate().rev() {
+        let word = unsafe { *argv.add(i) };
+        let v = if is_struct_type(t) {
+            // The word is the address of C's copy, which dies with the call.
+            let size = layout(t, "procedure->pointer").map_or(0, |l| l.0);
+            struct_value(&struct_words(word, size), size)
+        } else {
+            result(t, word)
+        };
+        args = o::cons(v, args);
+    }
+    let entry = crate::interp::globals::globals().lookup("%ffi-callback").expect("%ffi-callback");
+    // The entry answers #(value), or (key . args) of a throw it caught.
+    let r = crate::interp::run::call_from_native(t, entry, &[proc_, args]).and_then(|v| {
+        if o::is_pair(v) {
+            set_pending(v);
+            Ok(0)
+        } else if rt == Value::fix(VOID) {
+            Ok(0)
+        } else if is_struct_type(rt) {
+            let from = ptr_arg(o::get(v, 0), "procedure->pointer", 1)?;
+            let size = layout(rt, "procedure->pointer")?.0;
+            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, ret as *mut u8, size) };
+            Ok(unsafe { *ret })
+        } else {
+            // A value of the wrong type is an error of the callback.
+            arg_bits(rt, o::get(v, 0), 1).map(|(_, bits)| bits)
+        }
+    });
+    match r {
+        Ok(bits) => unsafe { *ret = bits },
+        Err(e) => {
+            let (key, rest) = e.to_key_args();
+            set_pending(o::cons(key, rest));
+        }
+    }
+    if native {
+        crate::interp::thread::enter_native();
+    }
+}
+
+/// Machine code for a C function of these types that calls `callback`
+/// with `index`.
+fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
+    use cranelift_codegen::ir::types::{F32, F64, I8, I16, I32, I64};
+    use cranelift_codegen::ir::{AbiParam, ArgumentPurpose, InstBuilder, Signature, StackSlotData, StackSlotKind};
+    use cranelift_codegen::settings::{self, Configurable};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_jit::{JITBuilder, JITModule};
+    use cranelift_module::{Linkage, Module, default_libcall_names};
+
+    struct Code(JITModule);
+    unsafe impl Send for Code {}
+    static CODE: std::sync::Mutex<Option<Code>> = std::sync::Mutex::new(None);
+
+    // (type, signed?) of a scalar in the C signature.
+    let abi = |t: Value| -> AbiParam {
+        if is_ptr_type(t) {
+            return AbiParam::new(I64);
+        }
+        match t.fix_val() {
+            FLOAT => AbiParam::new(F32),
+            DOUBLE => AbiParam::new(F64),
+            UINT8 => AbiParam::new(I8).uext(),
+            INT8 => AbiParam::new(I8).sext(),
+            UINT16 => AbiParam::new(I16).uext(),
+            INT16 => AbiParam::new(I16).sext(),
+            UINT32 => AbiParam::new(I32).uext(),
+            INT32 => AbiParam::new(I32).sext(),
+            _ => AbiParam::new(I64),
+        }
+    };
+    let mut guard = CODE.lock().unwrap();
+    let module = &mut guard
+        .get_or_insert_with(|| {
+            let mut fb = settings::builder();
+            fb.set("is_pic", "false").unwrap();
+            let isa = cranelift_native::builder()
+                .expect("host ISA not supported by Cranelift")
+                .finish(settings::Flags::new(fb))
+                .expect("Cranelift ISA");
+            Code(JITModule::new(JITBuilder::with_isa(isa, default_libcall_names())))
+        })
+        .0;
+    let cc = module.isa().default_call_conv();
+    let fcfg = module.isa().frontend_config();
+    // The signature. A struct is one parameter per eightbyte when the
+    // registers left can carry all of it, else a copy on the stack.
+    let mut sig = Signature::new(cc);
+    let ret_shape = if rt == Value::fix(VOID) { None } else { Some(shape(rt).map_err(|e| e.message())?) };
+    let ret_memory = matches!(ret_shape, Some((_, false, _)));
+    let (mut ni, mut nf) = (0, 0);
+    if ret_memory {
+        // Cranelift hands the address back as the convention asks.
+        sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructReturn));
+        ni = 1;
+    } else if let Some((sse, _, _)) = &ret_shape {
+        if is_struct_type(rt) {
+            sig.returns.extend(sse.iter().map(|&f| AbiParam::new(if f { F64 } else { I64 })));
+        } else {
+            sig.returns.push(abi(rt));
+        }
+    }
+    // Per argument: how many parameters it takes, or 0 for a stack copy.
+    let mut counts = Vec::new();
+    for &t in ats {
+        let (sse, regs, size) = shape(t).map_err(|e| e.message())?;
+        let nsse = sse.iter().filter(|&&f| f).count();
+        let fits = nf + nsse <= NFP && ni + sse.len() - nsse <= NINT;
+        if !is_struct_type(t) {
+            sig.params.push(abi(t));
+            counts.push(1);
+        } else if regs && fits {
+            sig.params.extend(sse.iter().map(|&f| AbiParam::new(if f { F64 } else { I64 })));
+            counts.push(sse.len());
+        } else {
+            sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructArgument(size.next_multiple_of(8) as u32)));
+            counts.push(0);
+            continue;
+        }
+        if fits {
+            nf += nsse;
+            ni += sse.len() - nsse;
+        }
+    }
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig.clone();
+    let mut fctx = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        let block = b.create_block();
+        b.append_block_params_for_function_params(block);
+        b.switch_to_block(block);
+        b.seal_block(block);
+        let slot = |b: &mut FunctionBuilder, words: usize| {
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8 * words.max(1) as u32, 3))
+        };
+        let argv = slot(&mut b, ats.len());
+        let mut params = b.block_params(block).to_vec().into_iter();
+        let sret = if ret_memory { params.next() } else { None };
+        for (i, (&t, &n)) in ats.iter().zip(&counts).enumerate() {
+            // `callback` reads a scalar's word by its type, and a
+            // struct's word as the address of its bytes.
+            let word = if !is_struct_type(t) || n == 0 {
+                params.next().unwrap()
+            } else {
+                let copy = slot(&mut b, n);
+                for j in 0..n {
+                    b.ins().stack_store(I64, params.next().unwrap(), copy, 8 * j as i32);
+                }
+                b.ins().stack_addr(I64, copy, 0)
+            };
+            b.ins().stack_store(I64, word, argv, 8 * i as i32);
+        }
+        let mut csig = Signature::new(cc);
+        for _ in 0..3 {
+            csig.params.push(AbiParam::new(I64));
+        }
+        let sr = b.import_signature(csig);
+        let f = b.ins().iconst(I64, callback as usize as i64);
+        let ix = b.ins().iconst(I64, index as i64);
+        let ap = b.ins().stack_addr(I64, argv, 0);
+        let ret = slot(&mut b, 2);
+        let rp = sret.unwrap_or_else(|| b.ins().stack_addr(I64, ret, 0));
+        b.ins().call_indirect(sr, f, &[ix, ap, rp]);
+        let vals: Vec<_> = sig
+            .returns
+            .iter()
+            .enumerate()
+            .map(|(j, r)| b.ins().stack_load(I64, r.value_type, ret, 8 * j as i32))
+            .collect();
+        b.ins().return_(&vals);
+        b.finalize(fcfg);
+    }
+    let id = module
+        .declare_function(&format!("rvm_callback_{}", index), Linkage::Local, &sig)
+        .map_err(|e| e.to_string())?;
+    module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
+    module.finalize_definitions().map_err(|e| e.to_string())?;
+    Ok(module.get_finalized_function(id) as u64)
+}
+
+/// (procedure->pointer return-type proc arg-types)
+fn procedure_to_pointer(rt: Value, proc_: Value, ats: Value) -> R<Value> {
+    let who = "procedure->pointer";
+    let types = super::proper_list(ats, who, 3)?;
+    if !o::is_procedure(proc_) {
+        return Err(Error::wrong_type(who, 2, "procedure", proc_));
+    }
+    let valid = |t: Value, ret: bool| is_struct_type(t) || valid_type(t, ret);
+    if !valid(rt, true) {
+        return Err(Error::wrong_type_pos(who, 1, rt));
+    }
+    if let Some(&t) = types.iter().find(|&&t| !valid(t, false)) {
+        return Err(Error::wrong_type_pos(who, 3, t));
+    }
+    // Any thread may run the callback.
+    for v in [rt, proc_, ats] {
+        crate::heap::publish(v);
+    }
+    let index = {
+        let mut cbs = CALLBACKS.lock().unwrap();
+        cbs.push(Callback { proc_: o::root(proc_), ret: o::root(rt), args: o::root(ats) });
+        cbs.len() - 1
+    };
+    let code = trampoline(index, rt, &types).map_err(|e| Error::misc(Some(who), "~A", vec![o::string(&e)]))?;
+    Ok(make(code, proc_))
 }
 
 pub fn register(b: &mut Builder) {
@@ -409,7 +822,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%ffi-valid-type?", 2, 2, 0, |c, a| {
         Ok(if is_struct_type(a[0]) || valid_type(a[0], a[1] != FALSE) { TRUE } else { FALSE })
     });
-    prim!(b, "%ffi-call", 5, 5, ALLOCATES, |c, a| {
+    prim!(b, "procedure->pointer", 3, 3, ALLOCATES, |c, a| procedure_to_pointer(a[0], a[1], a[2]));
+    prim!(b, "%ffi-call", 5, 5, ALLOCATES | super::BLOCKS, |c, a| {
         let f = ptr_arg(a[0], "pointer->procedure", 2)?;
         let ats = super::proper_list(a[2], "pointer->procedure", 3)?;
         let args = super::proper_list(a[4], "pointer->procedure", 1)?;
