@@ -67,6 +67,18 @@ fn init_main() {
     ALL.lock().unwrap().push(me.0);
 }
 
+/// In a forked child only the calling thread runs: the others have
+/// exited as far as the program can tell.
+pub fn after_fork() {
+    let me = current_thread();
+    ALL.lock().unwrap_or_else(|e| e.into_inner()).retain(|&x| {
+        if x != me.0 {
+            o::set_raw(Value(x), 0, TRUE.0);
+        }
+        x == me.0
+    });
+}
+
 struct Start {
     t: Box<Thread>,
     thunk: &'static o::Root,

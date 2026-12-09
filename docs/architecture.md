@@ -1482,6 +1482,33 @@ Deviations:
     threads.test run.
   - Program speed and memory are M9.
 
+**M8 status (runtime completeness, in progress).** Recorded as the work
+lands; the fidelity check comes when the milestone ends.
+- **Suite:** 42,192 of 42,948 reference pass lines (98.2%), 98 of 173
+  files fully. Known differences: 756 (excluded 205, M8 510, M10 41).
+- **Quoted data** follows Guile's evaluator (G14).
+- **Ports** follow libguile's model: every port has byte buffers that
+  Scheme code can read (`(ice-9 ports internal)`, suspendable ports),
+  encodings other than UTF-8 and Latin-1 go through iconv, and soft,
+  custom binary and transcoded ports are one kind of port whose stream
+  is a vector of Scheme procedures. A primitive never calls Scheme
+  (section 3): when a buffer must be filled or flushed by such a
+  procedure, the primitive redirects to a kernel procedure that does it
+  and calls the primitive again.
+- **Sockets and name lookups** (`socket.c`, `net_db.c`, `poll`) wrap
+  libc one call each.
+- **`primitive-fork`** forks while the other threads are stopped at a
+  safepoint, so the child's heap is consistent. In the child the other
+  threads no longer exist: the JIT compiler thread is restarted, and
+  parallel constructs run on the one thread.
+- **Top-level name caches** are per name and procedure, not per name
+  and file, which gives the evaluator's answer when a module gains an
+  import in the middle of a file (G15).
+- **Cold start:** stage 0 compiles rvm's copies of Guile's compiler
+  passes once with stock Guile instead of interpreting them at every
+  export, and a quoted constant is written once per file. A cold cache
+  fills in about one minute (5.5 minutes before the fix).
+
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
 [final-push.md](final-push.md).

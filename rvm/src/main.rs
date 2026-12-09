@@ -72,6 +72,7 @@ pub fn init_runtime() {
     runtime::random::register(&mut b);
     runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);
+    runtime::sockets::register(&mut b);
     runtime::regex::register(&mut b);
     b.finish();
 }

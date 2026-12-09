@@ -195,6 +195,18 @@ pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Run `f` with every other VM thread stopped where a collector could
+/// scan it. None when the calling primitive's frame is not published
+/// and there are other threads: it could not wait out their collection.
+pub fn exclusive<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let t = current();
+    let parked = !t.is_null() && unsafe { (*t).can_native };
+    if !parked {
+        return (heap::mutators() <= 1).then(|| heap::world_stopped(false, f));
+    }
+    Some(blocking(|| heap::world_stopped(true, f)))
+}
+
 pub const STACK_WORDS: usize = 1 << 25;
 
 /// Margin kept free above the deepest frame for raising stack overflow.

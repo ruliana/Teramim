@@ -18,6 +18,7 @@ pub mod lists;
 pub mod numbers;
 pub mod ports;
 pub mod posix;
+pub mod sockets;
 pub mod foreign;
 pub mod random;
 pub mod regex;

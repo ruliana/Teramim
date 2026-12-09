@@ -149,6 +149,14 @@ Status values:
 - **Expected:** one behaviour. R7RS leaves mutation of literals an error and sharing unspecified, so both are allowed.
 - **rvm:** the evaluator's: a quoted list, vector or string is the object the reader made, each occurrence its own, and lists are mutable (tests/diff/literal-identity.scm). Three compiler passes assumed the assembler's merging and are overridden: CSE keys heap constants by identity (runtime/modules/language/cps/cse.scm), peval folds `eq?`/`eqv?` of two constants with the primitive itself (runtime/modules/language/tree-il/peval.scm), and the exporter labels shared parts (runtime/modules/rvm/lower.scm). Two peval.test lines that expect the fold to `#t` are excluded.
 
+## G15. A late `use-modules` is seen differently by the evaluator and compiled code (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** tests/diff/imports-late.scm: two procedures refer to `read-char`; one is called, then `(use-modules (rnrs io simple))` (which exports its own `read-char`), then both are called.
+- **Result:** the evaluator resolves each reference when it first runs, so the procedure that ran keeps `(guile)`'s `read-char` and the other finds the new one. Compiled code keeps one looked-up variable per name and compilation unit, so both keep the old one. Guile's suspendable-ports.test (which includes r6rs-ports.test after ports.test in one module) passes only in the evaluator.
+- **Expected:** one behaviour.
+- **rvm:** close to the evaluator's: one looked-up variable per name and procedure (rvm/src/passes/toplevel.rs). References in the same procedure still share a lookup, as Guile's CSE merges them before rvm sees the code.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

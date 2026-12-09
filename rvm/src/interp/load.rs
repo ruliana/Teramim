@@ -1098,7 +1098,7 @@ pub fn register(b: &mut Builder) {
         "record", "defmacro", "debug-extensions", "values", "array-for-each", "array", "sort",
         "regex", "popen", "fork", "EIDs", "posix", "readlink-port", "chdir-port", "inexact",
         "complex", "random", "i/o-extensions", "i18n", "current-time", "delay", "threads",
-        "char-ready?", "system",
+        "char-ready?", "system", "socket", "net-db",
     ];
     define_value("*features*", o::list(&features.iter().map(|f| o::intern(f)).collect::<Vec<_>>()));
     define_value("most-positive-fixnum", Value::fix(o::FIX_MAX));

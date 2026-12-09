@@ -436,6 +436,9 @@ pub fn current_output() -> Value {
 pub fn current_error() -> Value {
     fluid_val(FLUIDS.get().unwrap().error)
 }
+pub fn current_warning() -> Value {
+    fluid_val(FLUIDS.get().unwrap().warning)
+}
 pub fn current_input() -> Value {
     fluid_val(FLUIDS.get().unwrap().input)
 }
@@ -450,6 +453,24 @@ pub fn port_fd(p: Value, out: bool) -> Option<i32> {
         return None;
     }
     Some(fd_of(p))
+}
+
+/// The descriptor of an open file port, whichever way it goes.
+pub fn open_file_fd(p: Value) -> Option<i32> {
+    (is_port(p) && kind(p) == K_FILE && flags(p) & F_CLOSED == 0).then(|| fd_of(p))
+}
+
+/// socket.c's scm_socket_fd_to_port: unbuffered, both ways, named `socket`.
+pub fn socket_port(fd: i32) -> Value {
+    new_file_port(F_IN | F_OUT | F_UNBUF, fd, sym("socket"))
+}
+
+/// What a port can do without its stream (poll.c): whether it is
+/// closed, the bytes it has read ahead, the room in its write buffer.
+pub fn poll_state(p: Value) -> (bool, usize, usize) {
+    let (r, w) = (rbuf(p), wbuf(p));
+    let room = if flags(p) & F_OUT != 0 { bsize(w) - bend(w) } else { 0 };
+    (flags(p) & F_CLOSED != 0, bend(r) - bcur(r), room)
 }
 
 // ---------------------------------------------------------------- arguments
@@ -1596,6 +1617,7 @@ pub fn register(b: &mut Builder) {
 
     // --- root module: print.c, strports.c, and ports.c's early bindings
     prim!(b, "%rvm-current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
+    prim!(b, "%rvm-current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
     prim!(b, "%rvm-current-error-port", 0, 0, PURE, |_c, a| Ok(current_error()));
     prim!(b, "%port-or-current", 1, 1, PURE, |_c, a| {
         if a[0] == TRUE {
@@ -1924,14 +1946,16 @@ pub fn register(b: &mut Builder) {
             let p = port_arg(a[0], "close-port", 1)?;
             close_port(c, p)
         });
-        prim!(b, "current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
-        prim!(b, "current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
         prim!(b, "current-error-port", 0, 0, PURE, |_c, a| Ok(current_error()));
-        prim!(b, "current-warning-port", 0, 0, PURE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().warning)));
+        prim!(b, "current-warning-port", 0, 0, PURE, |_c, a| Ok(current_warning()));
     }
 
     // --- (ice-9 ports): the rest of ports.c
     b.begin_extension("scm_init_ice_9_ports");
+    // (ice-9 ports) makes these two parameters; the root module must
+    // not have them, or it would hide the parameters.
+    prim!(b, "current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
+    prim!(b, "current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
     prim!(b, "current-load-port", 0, 0, PURE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().load)));
     prim!(b, "port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "input-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && flags(a[0]) & F_IN != 0)));

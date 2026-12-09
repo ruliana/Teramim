@@ -1,0 +1,80 @@
+;; Sockets, name lookups and primitive-fork.
+(use-modules (ice-9 rdelim))
+
+(define (show . xs) (for-each (lambda (x) (write x) (display " ")) xs) (newline))
+
+;; A socket pair in one process.
+(let* ((pair (socketpair AF_UNIX SOCK_STREAM 0))
+       (a (car pair)) (b (cdr pair)))
+  (display "ping\n" a)
+  (force-output a)
+  (show (read-line b))
+  (show (send b (string->utf8 "pong")))
+  (let ((buf (make-bytevector 8 0)))
+    (show (recv! a buf) buf))
+  (shutdown a 2)
+  (close-port a) (close-port b))
+
+;; Addresses.
+(let ((sa (make-socket-address AF_INET INADDR_LOOPBACK 8080)))
+  (show (sockaddr:fam sa) (sockaddr:addr sa) (sockaddr:port sa)
+        (= (sockaddr:fam sa) AF_INET)))
+(show (inet-pton AF_INET "127.0.0.1") (inet-ntop AF_INET 2130706433))
+(show (inet-ntop AF_INET6 (inet-pton AF_INET6 "::1")))
+(show (catch 'getaddrinfo-error
+        (lambda () (getaddrinfo "no-such-host.invalid" #f AI_NUMERICHOST))
+        (lambda (key code) (list key (= code EAI_NONAME)))))
+(show (servent:port (getservbyname "http" "tcp")) (protoent:proto (getprotobyname "tcp")))
+
+;; A child process: server on a Unix socket, client in the parent.
+(let* ((dir (mkdtemp "/tmp/rvm-socket-XXXXXX"))
+       (path (string-append dir "/s"))
+       (server (socket AF_UNIX SOCK_STREAM 0)))
+  (bind server AF_UNIX path)
+  (listen server 1)
+  (let ((pid (primitive-fork)))
+    (if (zero? pid)
+        (let* ((conn (car (accept server)))
+               (line (read-line conn)))
+          (display (string-upcase line) conn)
+          (newline conn)
+          (close-port conn)
+          (primitive-_exit 3))
+        (let ((client (socket AF_UNIX SOCK_STREAM 0)))
+          (connect client AF_UNIX path)
+          (display "hello child\n" client)
+          (force-output client)
+          (show (read-line client))
+          (close-port client)
+          (show (status:exit-val (cdr (waitpid pid))))
+          (close-port server)
+          (delete-file path)
+          (rmdir dir)))))
+
+;; A pipe to a child.
+(let* ((p (pipe))
+       (pid (primitive-fork)))
+  (if (zero? pid)
+      (begin (close-port (car p))
+             (display "from the child\n" (cdr p))
+             (force-output (cdr p))
+             (primitive-_exit 0))
+      (begin (close-port (cdr p))
+             (show (read-line (car p)) (eof-object? (read-line (car p))))
+             (show (cdr (waitpid pid))))))
+
+;; Descriptors, and system*.
+(let ((p (pipe O_CLOEXEC)))
+  (show (fcntl (car p) F_GETFD) (= FD_CLOEXEC (fcntl (cdr p) F_GETFD))))
+(show (status:exit-val (system* "something-that-does-not-exist")))
+(let ((name (tmpnam)))
+  (call-with-output-file name
+    (lambda (port)
+      (with-output-to-port port
+        (lambda () (system* "sh" "-c" "echo to the port")))))
+  (show (call-with-input-file name read-line))
+  (let ((dir (open (dirname name) O_RDONLY)))
+    (show (stat:type (statat dir (basename name))))
+    (delete-file-at dir (basename name))
+    (show (file-exists? name))
+    (close-port dir)))

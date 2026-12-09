@@ -2,8 +2,8 @@
 //! gettext.c): processes, users, files and directories, time.
 //!
 //! Each wraps one libc call, raising `system-error` with errno as Guile
-//! does. `primitive-fork` is not offered: forking a process that runs GC
-//! worker threads leaves the child with a heap it cannot collect.
+//! does. `primitive-fork` forks with the other threads stopped where the
+//! collector can scan them; in the child they stay there.
 
 use super::system::{str_arg, sys_error};
 use super::{Builder, Ctx, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC, int_arg};
@@ -163,20 +163,34 @@ fn wait_status(st: i32) -> Value {
     fix(st as i64)
 }
 
-fn spawn_wait(c: &mut Ctx, argv: &[CString], who: &str, args: &[Value]) -> R<Value> {
-    c.flush();
-    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
-    ptrs.push(std::ptr::null());
-    let mut pid: libc::pid_t = 0;
-    unsafe extern "C" {
-        static environ: *const *const libc::c_char;
-    }
-    let r = unsafe {
-        libc::posix_spawnp(&mut pid, ptrs[0], std::ptr::null(), std::ptr::null(), ptrs.as_ptr() as *const *mut _, environ as *const *mut _)
+/// Run `argv` and wait for it. `ports` takes the child's standard
+/// descriptors from the current ports, /dev/null standing in for a port
+/// with no descriptor (posix.c `scm_system_star`); a program that cannot
+/// be started counts as exit status 127, as the shell reports it.
+fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Value]) -> R<Value> {
+    c.flush_all();
+    let mut opened = vec![];
+    let mut fd = |p: Value, out: bool, std: i32| {
+        if !ports {
+            return std;
+        }
+        super::ports::port_fd(p, out).unwrap_or_else(|| {
+            // SAFETY: open(2) on a constant path.
+            let fd = unsafe { libc::open(c"/dev/null".as_ptr(), if out { libc::O_WRONLY } else { libc::O_RDONLY } | libc::O_CLOEXEC) };
+            opened.push(fd);
+            fd
+        })
     };
-    if r != 0 {
-        return Err(sys_error(who, std::io::Error::from_raw_os_error(r), args.to_vec()));
+    let fds = [
+        fd(super::ports::current_input(), false, 0),
+        fd(super::ports::current_output(), true, 1),
+        fd(super::ports::current_error(), true, 2),
+    ];
+    let spawned = do_spawn(&argv[0], argv, None, fds, true);
+    for fd in opened {
+        unsafe { libc::close(fd) };
     }
+    let Ok(pid) = spawned else { return Ok(wait_status(127 << 8)) };
     let mut st = 0;
     loop {
         let w = crate::interp::thread::blocking(|| unsafe { libc::waitpid(pid, &mut st, 0) });
@@ -248,11 +262,22 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
     }
 }
 
-fn fd_of(v: Value, out: bool, who: &str, pos: usize) -> R<i32> {
+fn fd_of(v: Value, who: &str, pos: usize) -> R<i32> {
     if v.is_fix() {
         return Ok(v.fix_val() as i32);
     }
-    super::ports::port_fd(v, out).ok_or_else(|| Error::wrong_type(who, pos, "file port", v))
+    super::ports::open_file_fd(v).ok_or_else(|| Error::wrong_type(who, pos, "open file port", v))
+}
+
+/// A file named by a path, or by an open port or descriptor (filesys.c
+/// accepts either for chdir, chmod, chown, readlink).
+enum Target {
+    Path(CString),
+    Fd(i32),
+}
+
+fn target(v: Value, who: &str, pos: usize) -> R<Target> {
+    if o::is_string(v) { Ok(Target::Path(cstr(v, who, pos)?)) } else { Ok(Target::Fd(fd_of(v, who, pos)?)) }
 }
 
 pub fn register(b: &mut Builder) {
@@ -372,6 +397,31 @@ pub fn register(b: &mut Builder) {
         )?;
         Ok(UNSPECIFIED)
     });
+    prim!(b, "primitive-fork", 0, 0, BLOCKS, |c, a| {
+        let who = "primitive-fork";
+        if crate::heap::mutators() > 1 {
+            // posix.c: the child has this thread only.
+            let _ = super::ports::put_str(
+                c,
+                super::ports::current_warning(),
+                "warning: call to primitive-fork while multiple threads are running;\n         further behavior unspecified.  See \"Processes\" in the\n         manual, for more information.\n",
+            );
+        }
+        let jit = crate::jit::pause();
+        // SAFETY: fork(2); the child continues on this thread alone.
+        let pid = crate::interp::thread::exclusive(|| unsafe { libc::fork() });
+        drop(jit);
+        match pid {
+            None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
+            Some(-1) => Err(errno_err(who, vec![])),
+            Some(0) => {
+                crate::jit::after_fork();
+                super::threads::after_fork();
+                Ok(fix(0))
+            }
+            Some(pid) => Ok(fix(pid as i64)),
+        }
+    });
     prim!(b, "waitpid", 1, 2, BLOCKS, |c, a| {
         let pid = int_arg(a[0], "waitpid", 1)? as i32;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
@@ -397,7 +447,7 @@ pub fn register(b: &mut Builder) {
             None | Some(&o::UNDEFINED) => Ok(TRUE),
             Some(&cmd) => {
                 let argv = [CString::new("/bin/sh").unwrap(), CString::new("-c").unwrap(), cstr(cmd, "system", 1)?];
-                spawn_wait(c, &argv, "system", a)
+                spawn_wait(c, &argv, false, "system", a)
             }
         }
     });
@@ -425,9 +475,9 @@ pub fn register(b: &mut Builder) {
         }
         c.flush_all();
         let fds = [
-            fd_of(fin.unwrap_or_else(super::ports::current_input), false, "spawn", 3)?,
-            fd_of(fout.unwrap_or_else(super::ports::current_output), true, "spawn", 3)?,
-            fd_of(ferr.unwrap_or_else(super::ports::current_error), true, "spawn", 3)?,
+            fd_of(fin.unwrap_or_else(super::ports::current_input), "spawn", 3)?,
+            fd_of(fout.unwrap_or_else(super::ports::current_output), "spawn", 3)?,
+            fd_of(ferr.unwrap_or_else(super::ports::current_error), "spawn", 3)?,
         ];
         match do_spawn(&file, &argv, env.as_deref(), fds, path) {
             Ok(pid) => Ok(fix(pid as i64)),
@@ -439,7 +489,7 @@ pub fn register(b: &mut Builder) {
         if argv.is_empty() {
             return Err(Error::wrong_num_args(o::intern("system*")));
         }
-        spawn_wait(c, &argv, "system*", a)
+        spawn_wait(c, &argv, true, "system*", a)
     });
     prim!(b, "environ", 0, 1, ALLOCATES, |c, a| {
         if let Some(&env) = a.first() {
@@ -631,34 +681,45 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "readlink", 1, 1, ALLOCATES, |c, a| {
-        let p = str_arg(a[0], "readlink", 1)?;
-        match std::fs::read_link(&p) {
-            Ok(t) => Ok(o::string(&t.to_string_lossy())),
-            Err(e) => Err(sys_error("readlink", e, vec![a[0]])),
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: the buffer is PATH_MAX bytes; an empty path names the descriptor itself.
+        let n = match target(a[0], "readlink", 1)? {
+            Target::Path(p) => unsafe { libc::readlink(p.as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
+            Target::Fd(fd) => unsafe { libc::readlinkat(fd, c"".as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
+        };
+        if n < 0 {
+            return Err(errno_err("readlink", vec![a[0]]));
         }
+        Ok(o::string(&String::from_utf8_lossy(&buf[..n as usize])))
+    });
+    prim!(b, "chdir", 1, 1, 0, |c, a| {
+        let r = match target(a[0], "chdir", 1)? {
+            Target::Path(p) => unsafe { libc::chdir(p.as_ptr()) },
+            Target::Fd(fd) => unsafe { libc::fchdir(fd) },
+        };
+        check(r, "chdir", a)?;
+        Ok(UNSPECIFIED)
     });
     prim!(b, "chmod", 2, 2, 0, |c, a| {
         let mode = int_arg(a[1], "chmod", 2)? as libc::mode_t;
-        let r = if a[0].is_fix() {
-            unsafe { libc::fchmod(a[0].fix_val() as i32, mode) }
-        } else {
-            unsafe { libc::chmod(cstr(a[0], "chmod", 1)?.as_ptr(), mode) }
+        let r = match target(a[0], "chmod", 1)? {
+            Target::Path(p) => unsafe { libc::chmod(p.as_ptr(), mode) },
+            Target::Fd(fd) => unsafe { libc::fchmod(fd, mode) },
         };
         check(r, "chmod", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "chown", 3, 3, 0, |c, a| {
         let (u, g) = (int_arg(a[1], "chown", 2)? as u32, int_arg(a[2], "chown", 3)? as u32);
-        let r = if a[0].is_fix() {
-            unsafe { libc::fchown(a[0].fix_val() as i32, u, g) }
-        } else {
-            unsafe { libc::chown(cstr(a[0], "chown", 1)?.as_ptr(), u, g) }
+        let r = match target(a[0], "chown", 1)? {
+            Target::Path(p) => unsafe { libc::chown(p.as_ptr(), u, g) },
+            Target::Fd(fd) => unsafe { libc::fchown(fd, u, g) },
         };
         check(r, "chown", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "utime", 1, 6, 0, |c, a| {
-        let p = cstr(a[0], "utime", 1)?;
+        let file = target(a[0], "utime", 1)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
         let at = opt_int(a, 1, "utime", now)?;
         let mt = opt_int(a, 2, "utime", now)?;
@@ -669,7 +730,11 @@ pub fn register(b: &mut Builder) {
             libc::timespec { tv_sec: at as libc::time_t, tv_nsec: atn as libc::c_long },
             libc::timespec { tv_sec: mt as libc::time_t, tv_nsec: mtn as libc::c_long },
         ];
-        check(unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), ts.as_ptr(), flags) }, "utime", a)?;
+        let r = match file {
+            Target::Path(p) => unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), ts.as_ptr(), flags) },
+            Target::Fd(fd) => unsafe { libc::futimens(fd, ts.as_ptr()) },
+        };
+        check(r, "utime", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "sync", 0, 0, 0, |c, a| {
@@ -690,6 +755,214 @@ pub fn register(b: &mut Builder) {
         let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
         Ok(fix(check(unsafe { libc::open(p.as_ptr(), flags, mode) }, "open-fdes", a)? as i64))
     });
+    // The *at family (filesys.c): the first argument is a port or
+    // descriptor open on a directory.
+    prim!(b, "open-fdes-at", 3, 4, 0, |c, a| {
+        let who = "open-fdes-at";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        let mode = opt_int(a, 3, who, 0o666)? as libc::c_uint;
+        Ok(fix(check(unsafe { libc::openat(d, p.as_ptr(), int_arg(a[2], who, 3)? as i32, mode) }, who, a)? as i64))
+    });
+    prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
+        let who = "statat";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        let nofollow = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
+        let fl = libc::O_PATH | libc::O_CLOEXEC | if nofollow != 0 { libc::O_NOFOLLOW } else { 0 };
+        let fd = check(unsafe { libc::openat(d, p.as_ptr(), fl) }, who, a)?;
+        let m = super::system::fd_metadata(fd);
+        unsafe { libc::close(fd) };
+        m.map(|m| super::system::stat_vector(&m)).map_err(|e| sys_error(who, e, a.to_vec()))
+    });
+    prim!(b, "mkdirat", 2, 3, 0, |c, a| {
+        let who = "mkdirat";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        check(unsafe { libc::mkdirat(d, p.as_ptr(), opt_int(a, 2, who, 0o777)? as libc::mode_t) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "delete-file-at", 2, 3, 0, |c, a| {
+        let who = "delete-file-at";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        check(unsafe { libc::unlinkat(d, p.as_ptr(), opt_int(a, 2, who, 0)? as i32) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "rename-file-at", 4, 4, 0, |c, a| {
+        let who = "rename-file-at";
+        // #f for a directory means the current one.
+        let dir = |v: Value, pos| if v == FALSE { Ok(libc::AT_FDCWD) } else { fd_of(v, who, pos) };
+        let (d1, p1, d2, p2) = (dir(a[0], 1)?, cstr(a[1], who, 2)?, dir(a[2], 3)?, cstr(a[3], who, 4)?);
+        check(unsafe { libc::renameat(d1, p1.as_ptr(), d2, p2.as_ptr()) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "symlinkat", 3, 3, 0, |c, a| {
+        let who = "symlinkat";
+        let (d, old, new) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?, cstr(a[2], who, 3)?);
+        check(unsafe { libc::symlinkat(old.as_ptr(), d, new.as_ptr()) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "chmodat", 3, 4, 0, |c, a| {
+        let who = "chmodat";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        check(unsafe { libc::fchmodat(d, p.as_ptr(), int_arg(a[2], who, 3)? as libc::mode_t, opt_int(a, 3, who, 0)? as i32) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "chown-at", 4, 5, 0, |c, a| {
+        let who = "chown-at";
+        let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
+        let (u, g) = (int_arg(a[2], who, 3)? as u32, int_arg(a[3], who, 4)? as u32);
+        check(unsafe { libc::fchownat(d, p.as_ptr(), u, g, opt_int(a, 4, who, 0)? as i32) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "chroot", 1, 1, 0, |c, a| {
+        check(unsafe { libc::chroot(cstr(a[0], "chroot", 1)?.as_ptr()) }, "chroot", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "mknod", 4, 4, 0, |c, a| {
+        let who = "mknod";
+        let ty = match o::string_or_symbol(a[1]).as_deref() {
+            Some("directory") => libc::S_IFDIR,
+            Some("regular") => libc::S_IFREG,
+            Some("symlink") => libc::S_IFLNK,
+            Some("block-special") => libc::S_IFBLK,
+            Some("char-special") => libc::S_IFCHR,
+            Some("fifo") => libc::S_IFIFO,
+            Some("socket") => libc::S_IFSOCK,
+            _ => return Err(Error::out_of_range(who, 2, a[1])),
+        };
+        let mode = ty | int_arg(a[2], who, 3)? as libc::mode_t;
+        check(unsafe { libc::mknod(cstr(a[0], who, 1)?.as_ptr(), mode, int_arg(a[3], who, 4)? as libc::dev_t) }, who, a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "copy-file", 2, 2, BLOCKS, |c, a| {
+        let (from, to) = (str_arg(a[0], "copy-file", 1)?, str_arg(a[1], "copy-file", 2)?);
+        std::fs::copy(&from, &to).map_err(|e| sys_error("copy-file", e, a.to_vec()))?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "fcntl", 2, 3, 0, |c, a| {
+        let who = "fcntl";
+        let fd = fd_of(a[0], who, 1)?;
+        let r = unsafe { libc::fcntl(fd, int_arg(a[1], who, 2)? as i32, opt_int(a, 2, who, 0)? as libc::c_int) };
+        Ok(fix(check(r, who, a)? as i64))
+    });
+    prim!(b, "flock", 2, 2, BLOCKS, |c, a| {
+        let fd = fd_of(a[0], "flock", 1)?;
+        check(unsafe { libc::flock(fd, int_arg(a[1], "flock", 2)? as i32) }, "flock", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| {
+        let who = "sendfile";
+        let (out, inp) = (fd_of(a[0], who, 1)?, fd_of(a[1], who, 2)?);
+        let count = int_arg(a[2], who, 3)? as usize;
+        let mut off = opt_int(a, 3, who, -1)? as libc::off_t;
+        let offp = if off < 0 { std::ptr::null_mut() } else { &mut off as *mut libc::off_t };
+        // filesys.c: keep going until COUNT bytes went out or the input ends.
+        let mut total = 0usize;
+        while total < count {
+            let r = unsafe { libc::sendfile(out, inp, offp, count - total) };
+            if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if r < 0 {
+                return Err(errno_err(who, a.to_vec()));
+            }
+            if r == 0 {
+                break;
+            }
+            total += r as usize;
+        }
+        Ok(fix(total as i64))
+    });
+    prim!(b, "tcgetpgrp", 1, 1, 0, |c, a| {
+        let fd = fd_of(a[0], "tcgetpgrp", 1)?;
+        Ok(fix(check(unsafe { libc::tcgetpgrp(fd) }, "tcgetpgrp", a)? as i64))
+    });
+    prim!(b, "tcsetpgrp", 2, 2, 0, |c, a| {
+        let fd = fd_of(a[0], "tcsetpgrp", 1)?;
+        check(unsafe { libc::tcsetpgrp(fd, int_arg(a[1], "tcsetpgrp", 2)? as i32) }, "tcsetpgrp", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "setgroups", 1, 1, 0, |c, a| {
+        if !o::is_vector(a[0]) {
+            return Err(Error::wrong_type("setgroups", 1, "vector", a[0]));
+        }
+        let g: Vec<libc::gid_t> = (0..o::len_of(a[0])).map(|i| int_arg(o::get(a[0], i), "setgroups", 1).map(|x| x as libc::gid_t)).collect::<R<_>>()?;
+        check(unsafe { libc::setgroups(g.len(), g.as_ptr()) }, "setgroups", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "getaffinity", 1, 1, ALLOCATES, |c, a| {
+        // SAFETY: the set is plain bits, filled by the call.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::sched_getaffinity(int_arg(a[0], "getaffinity", 1)? as i32, std::mem::size_of::<libc::cpu_set_t>(), &mut set) }, "getaffinity", a)?;
+        let n = libc::CPU_SETSIZE as usize;
+        let bv = super::bitvectors::make(n);
+        for i in 0..n {
+            super::bitvectors::put(bv, i, unsafe { libc::CPU_ISSET(i, &set) });
+        }
+        Ok(bv)
+    });
+    prim!(b, "setaffinity", 2, 2, 0, |c, a| {
+        if !super::bitvectors::is_bitvector(a[1]) {
+            return Err(Error::wrong_type("setaffinity", 2, "bitvector", a[1]));
+        }
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        for i in 0..super::bitvectors::len(a[1]).min(libc::CPU_SETSIZE as usize) {
+            if super::bitvectors::get(a[1], i) {
+                unsafe { libc::CPU_SET(i, &mut set) };
+            }
+        }
+        check(unsafe { libc::sched_setaffinity(int_arg(a[0], "setaffinity", 1)? as i32, std::mem::size_of::<libc::cpu_set_t>(), &set) }, "setaffinity", a)?;
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "crypt", 2, 2, ALLOCATES, |c, a| {
+        #[link(name = "crypt")]
+        unsafe extern "C" {
+            fn crypt(key: *const libc::c_char, salt: *const libc::c_char) -> *mut libc::c_char;
+        }
+        // crypt(3) returns static storage: one caller at a time.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let (key, salt) = (cstr(a[0], "crypt", 1)?, cstr(a[1], "crypt", 2)?);
+        let _g = LOCK.lock().unwrap();
+        let r = unsafe { crypt(key.as_ptr(), salt.as_ptr()) };
+        if r.is_null() {
+            return Err(errno_err("crypt", vec![]));
+        }
+        Ok(from_c(r))
+    });
+    prim!(b, "getpass", 1, 1, BLOCKS, |c, a| {
+        unsafe extern "C" {
+            fn getpass(prompt: *const libc::c_char) -> *mut libc::c_char;
+        }
+        let prompt = cstr(a[0], "getpass", 1)?;
+        let r = unsafe { getpass(prompt.as_ptr()) };
+        if r.is_null() {
+            return Err(errno_err("getpass", vec![]));
+        }
+        let out = from_c(r);
+        // posix.c: clear the static buffer.
+        unsafe { libc::memset(r as *mut _, 0, libc::strlen(r)) };
+        Ok(out)
+    });
+    // (%exec path? env args): execv, execvp or execve; returns only on failure.
+    prim!(b, "%exec", 4, 4, BLOCKS, |c, a| {
+        let who = o::string_or_symbol(a[0]).unwrap_or_default();
+        let file = cstr(a[1], &who, 1)?;
+        let argv = strings(a[3], &who)?;
+        let mut av: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+        av.push(std::ptr::null());
+        let env = if a[2] == TRUE || a[2] == FALSE { vec![] } else { strings(a[2], &who)? };
+        let mut ev: Vec<*const libc::c_char> = env.iter().map(|s| s.as_ptr()).collect();
+        ev.push(std::ptr::null());
+        // SAFETY: NUL-terminated arrays of NUL-terminated strings that outlive the call.
+        unsafe {
+            if a[2] == TRUE {
+                libc::execvp(file.as_ptr(), av.as_ptr());
+            } else if a[2] == FALSE {
+                libc::execv(file.as_ptr(), av.as_ptr());
+            } else {
+                libc::execve(file.as_ptr(), av.as_ptr(), ev.as_ptr());
+            }
+        }
+        Err(errno_err(&who, vec![a[1]]))
+    });
     prim!(b, "%mkstemp", 1, 1, ALLOCATES, |c, a| {
         let t = cstr(a[0], "mkstemp", 1)?;
         let mut buf = t.into_bytes_with_nul();
@@ -697,9 +970,9 @@ pub fn register(b: &mut Builder) {
         buf.pop();
         Ok(o::cons(fix(fd as i64), o::string(&String::from_utf8_lossy(&buf))))
     });
-    prim!(b, "%pipe", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "%pipe", 1, 1, ALLOCATES, |c, a| {
         let mut fds = [0i32; 2];
-        check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, "pipe", a)?;
+        check(unsafe { libc::pipe2(fds.as_mut_ptr(), int_arg(a[0], "pipe", 1)? as i32) }, "pipe", a)?;
         Ok(o::cons(fix(fds[0] as i64), fix(fds[1] as i64)))
     });
     prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
@@ -777,7 +1050,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&e))
     });
     prim!(b, "ttyname", 1, 1, ALLOCATES, |c, a| {
-        let fd = int_arg(a[0], "ttyname", 1)? as i32;
+        let fd = fd_of(a[0], "ttyname", 1)?;
         let p = unsafe { libc::ttyname(fd) };
         if p.is_null() {
             return Err(errno_err("ttyname", a.to_vec()));

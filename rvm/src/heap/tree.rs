@@ -1201,6 +1201,33 @@ pub fn safepoint(tls: *mut u8) {
     hs().park_at_poll();
 }
 
+/// How many mutator threads are registered.
+pub fn mutators() -> usize {
+    THREADS.lock().unwrap().len()
+}
+
+/// Run `f` while every other mutator is stopped at a poll or in native
+/// code, as during a collection (`primitive-fork`: the child keeps
+/// their stacks and heaps exactly as a collector may scan them, and
+/// they stay parked there for good). `parked`: the caller is in a
+/// blocking region, so a collection under way can finish first.
+pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
+    let guard = COLLECTOR.lock().unwrap_or_else(|e| e.into_inner());
+    let me = usize::from(!parked);
+    hs().stop_all(
+        || THREADS.lock().unwrap().len() - me,
+        || {
+            for &tp in THREADS.lock().unwrap().iter() {
+                poll_flag(tp).store(1, SeqCst);
+            }
+        },
+    );
+    let r = f();
+    hs().resume();
+    drop(guard);
+    r
+}
+
 /// A global collection by the calling mutator, which is at a poll: stop
 /// the others, mark from every root, sweep every heap.
 fn global_collect() {

@@ -167,6 +167,13 @@ pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
 }
 
 /// Guile's stat vector.
+/// fstat(2) on a descriptor that stays open.
+pub(crate) fn fd_metadata(fd: i32) -> std::io::Result<std::fs::Metadata> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the File is never dropped, so the descriptor is not closed.
+    std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) }).metadata()
+}
+
 pub(crate) fn stat_vector(m: &std::fs::Metadata) -> Value {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let ft = m.file_type();
@@ -509,7 +516,8 @@ pub fn register(b: &mut Builder) {
         c.flush();
         std::process::exit(exit_code(a.first().copied()))
     });
-    prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| std::process::exit(exit_code(a.first().copied())));
+    // SAFETY: _exit(2): no exit handlers, no flushing.
+    prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| unsafe { libc::_exit(exit_code(a.first().copied())) });
     prim!(b, "effective-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0")));
     prim!(b, "version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0.9")));
     prim!(b, "major-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3")));
@@ -554,11 +562,6 @@ pub fn register(b: &mut Builder) {
         let d = std::env::current_dir().map_err(|e| sys_error("getcwd", e, vec![]))?;
         Ok(o::string(&d.to_string_lossy()))
     });
-    prim!(b, "chdir", 1, 1, 0, |c, a| {
-        let p = str_arg(a[0], "chdir", 1)?;
-        std::env::set_current_dir(&p).map_err(|e| sys_error("chdir", e, vec![a[0]]))?;
-        Ok(UNSPECIFIED)
-    });
     prim!(b, "canonicalize-path", 1, 1, ALLOCATES, |c, a| {
         let p = str_arg(a[0], "canonicalize-path", 1)?;
         let r = std::fs::canonicalize(&p).map_err(|e| sys_error("canonicalize-path", e, vec![a[0]]))?;
@@ -569,8 +572,9 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(std::path::Path::new(&p).exists()))
     });
     prim!(b, "access?", 2, 2, 0, |c, a| {
-        let p = str_arg(a[0], "access?", 1)?;
-        Ok(Value::bool(std::path::Path::new(&p).exists()))
+        let p = std::ffi::CString::new(str_arg(a[0], "access?", 1)?).map_err(|_| Error::wrong_type("access?", 1, "string", a[0]))?;
+        // SAFETY: access(2) on a NUL-terminated path.
+        Ok(Value::bool(unsafe { libc::access(p.as_ptr(), super::int_arg(a[1], "access?", 2)? as i32) } == 0))
     });
     prim!(b, "delete-file", 1, 1, 0, |c, a| {
         let p = str_arg(a[0], "delete-file", 1)?;
@@ -598,17 +602,17 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&base))
     });
     prim!(b, "stat", 1, 2, ALLOCATES, |c, a| {
-        let p = str_arg(a[0], "stat", 1)?;
-        let m = match std::fs::metadata(&p) {
-            Ok(m) => m,
-            Err(e) => {
-                if a.get(1) == Some(&FALSE) {
-                    return Ok(FALSE);
-                }
-                return Err(sys_error("stat", e, vec![a[0]]));
-            }
+        let m = if o::is_string(a[0]) {
+            std::fs::metadata(str_arg(a[0], "stat", 1)?)
+        } else {
+            let fd = if a[0].is_fix() { Some(a[0].fix_val() as i32) } else { super::ports::port_fd(a[0], false) };
+            fd_metadata(fd.ok_or_else(|| Error::wrong_type("stat", 1, "string, port or file descriptor", a[0]))?)
         };
-        Ok(stat_vector(&m))
+        match m {
+            Ok(m) => Ok(stat_vector(&m)),
+            Err(_) if a.get(1) == Some(&FALSE) => Ok(FALSE),
+            Err(e) => Err(sys_error("stat", e, vec![a[0]])),
+        }
     });
     prim!(b, "current-time", 0, 0, PURE, |c, a| {
         let t = std::time::SystemTime::now()
