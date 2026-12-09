@@ -7,6 +7,7 @@
 //! before the first thread starts; the table is read-only afterwards.
 
 pub mod chars;
+pub mod charset_data;
 pub mod charsets;
 pub mod arrays;
 pub mod bitvectors;
@@ -29,6 +30,7 @@ pub mod symbols;
 pub mod tasks;
 pub mod system;
 pub mod threads;
+pub mod unicode;
 pub mod vectors;
 
 use crate::object::{self, FALSE, Value};

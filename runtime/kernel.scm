@@ -179,10 +179,13 @@
 ;; loaded file in the current module, so a file loaded from any other
 ;; module, unless it starts by naming its own module, is read and
 ;; evaluated form by form, as Guile's primitive-load does (M6).
+;; So is a file that an exporter up the process chain is compiling
+;; (modules that import each other): its compiled form does not exist yet.
 (define (%rvm-load-env path default)
   (let ((m (current-module)))
     (cond
      ((or (not m) (not (%module-system-booted?))) default)
+     ((%rvm-export-cycle? path) #f)
      ((eq? m (%root-module)) "guile")
      ((equal? (module-name m) '(guile-user)) "guile-user")
      ((%rvm-module-file? path) default)
@@ -912,6 +915,18 @@
                          (list pred) (list pred)))))
 (define (%opt-end s rest) (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) (string-length s)))
 (define (%opt-start rest) (if (pair? rest) (car rest) 0))
+
+;; The primitive splits at a char or a char-set (strings.c, scm_string_split).
+(define string-split
+  (let ((split string-split))
+    (lambda (s pred)
+      (if (procedure? pred)
+          (let lp ((end (string-length s)) (i (string-length s)) (parts '()))
+            (cond ((zero? i) (cons (substring s 0 end) parts))
+                  ((pred (string-ref s (- i 1)))
+                   (lp (- i 1) (- i 1) (cons (substring s i end) parts)))
+                  (else (lp end (- i 1) parts))))
+          (split s pred)))))
 
 (define (string-index s pred . r)
   (let ((p (%char-pred pred)) (end (%opt-end s r)))

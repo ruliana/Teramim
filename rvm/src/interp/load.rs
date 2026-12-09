@@ -1055,6 +1055,16 @@ pub fn register(b: &mut Builder) {
     });
     // (%compile-file path env) => thunk. ENV is the starting module's
     // name as a string ("guile" or "guile-user").
+    // An exporter up the process chain is compiling this file, and
+    // rvm's compiler is cached: the file is evaluated from source, as
+    // Guile loads a file it is in the middle of compiling (modules
+    // that import each other). `export` covers the cold compiler.
+    prim!(b, "%rvm-export-cycle?", 1, 1, 0, |_c, a| {
+        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-export-cycle?", 1, "string", a[0]))?;
+        let Ok(chain) = std::env::var("RVM_EXPORT_CHAIN") else { return Ok(o::FALSE) };
+        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+        Ok(Value::bool(chain.split('\n').any(|f| Path::new(f) == canon) && self_hosted()))
+    });
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());

@@ -27,7 +27,7 @@
 //! module (`load-extension ... "scm_init_ice_9_ports"`); a few that
 //! boot-9.scm needs early are also bound in the root module.
 
-mod enc;
+pub mod enc;
 
 use super::bytevectors as bv;
 use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, VARIADIC, int_arg};

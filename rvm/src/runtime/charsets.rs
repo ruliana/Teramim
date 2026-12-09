@@ -10,7 +10,7 @@
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 static T_CHARSET: OnceLock<u16> = OnceLock::new();
 const MAX: u32 = 0x10ffff;
@@ -135,7 +135,7 @@ fn difference(a: &Ranges, b: &Ranges) -> Ranges {
     out
 }
 
-fn contains(r: &Ranges, c: u32) -> bool {
+pub fn contains(r: &[(u32, u32)], c: u32) -> bool {
     match r.binary_search_by(|&(lo, hi)| {
         if hi < c {
             std::cmp::Ordering::Less
@@ -176,9 +176,6 @@ fn set_ranges(v: Value, r: &Ranges) {
     o::set(v, 0, to_vector(r));
 }
 
-/// Computed standard sets, by kind.
-static STANDARD: Mutex<Vec<Option<std::sync::Arc<Ranges>>>> = Mutex::new(Vec::new());
-
 pub fn ranges(v: Value) -> Ranges {
     let rv = o::get(v, 0);
     if rv != FALSE {
@@ -188,28 +185,9 @@ pub fn ranges(v: Value) -> Ranges {
             .collect();
     }
     let kind = o::get(v, 1).fix_val() as usize;
-    let r = standard(kind);
+    let r = standard(kind).to_vec();
     set_ranges(v, &r);
     r
-}
-
-fn scan(pred: impl Fn(char) -> bool) -> Ranges {
-    let mut out: Ranges = Vec::new();
-    for cp in 0..=MAX {
-        if let Some(c) = char::from_u32(cp) {
-            if pred(c) {
-                match out.last_mut() {
-                    Some(last) if last.1 + 1 == cp => last.1 = cp,
-                    _ => out.push((cp, cp)),
-                }
-            }
-        }
-    }
-    out
-}
-
-fn cat(c: char) -> &'static str {
-    super::chars::general_category(c)
 }
 
 const STD_NAMES: [&str; 18] = [
@@ -233,56 +211,45 @@ const STD_NAMES: [&str; 18] = [
     "char-set:full",
 ];
 
-fn standard(kind: usize) -> Ranges {
-    {
-        let t = STANDARD.lock().unwrap();
-        if let Some(Some(r)) = t.get(kind) {
-            return (**r).clone();
-        }
+/// The standard sets are Guile's own tables (see charset_data.rs).
+fn standard(kind: usize) -> &'static [(u32, u32)] {
+    use super::charset_data as d;
+    match kind {
+        1 => &d::LOWER_CASE,
+        2 => &d::UPPER_CASE,
+        3 => &d::TITLE_CASE,
+        4 => &d::LETTER,
+        5 => &d::DIGIT,
+        6 => &d::LETTER_DIGIT,
+        7 => &d::GRAPHIC,
+        8 => &d::PRINTING,
+        9 => &d::WHITESPACE,
+        10 => &d::ISO_CONTROL,
+        11 => &d::PUNCTUATION,
+        12 => &d::SYMBOL,
+        13 => &d::HEX_DIGIT,
+        14 => &d::BLANK,
+        15 => &d::ASCII,
+        16 => &[],
+        _ => &[(0, 0xd7ff), (0xe000, MAX)],
     }
-    let r = match kind {
-        1 => scan(|c| c.is_lowercase()),
-        2 => scan(|c| c.is_uppercase()),
-        3 => vec![
-            (0x1c5, 0x1c5),
-            (0x1c8, 0x1c8),
-            (0x1cb, 0x1cb),
-            (0x1f2, 0x1f2),
-            (0x1f88, 0x1f8f),
-            (0x1f98, 0x1f9f),
-            (0x1fa8, 0x1faf),
-            (0x1fbc, 0x1fbc),
-            (0x1fcc, 0x1fcc),
-            (0x1ffc, 0x1ffc),
-        ],
-        4 => scan(|c| c.is_alphabetic() && cat(c).starts_with('L')),
-        5 => scan(|c| cat(c) == "Nd"),
-        6 => scan(|c| cat(c).starts_with('L') || cat(c) == "Nd"),
-        7 => scan(|c| {
-            let k = cat(c);
-            k.starts_with('L') || k.starts_with('N') || k.starts_with('P') || k.starts_with('S') || k.starts_with('M')
-        }),
-        8 => scan(|c| {
-            let k = cat(c);
-            k.starts_with('L') || k.starts_with('N') || k.starts_with('P') || k.starts_with('S') || k.starts_with('M') || c.is_whitespace()
-        }),
-        9 => scan(|c| c.is_whitespace()),
-        10 => vec![(0, 0x1f), (0x7f, 0x9f)],
-        11 => scan(|c| cat(c).starts_with('P')),
-        12 => scan(|c| cat(c).starts_with('S')),
-        13 => vec![(0x30, 0x39), (0x41, 0x46), (0x61, 0x66)],
-        14 => scan(|c| c == '\t' || cat(c) == "Zs"),
-        15 => vec![(0, 0x7f)],
-        16 => vec![],
-        17 => vec![(0, 0xd7ff), (0xe000, MAX)],
-        _ => vec![],
-    };
-    let mut t = STANDARD.lock().unwrap();
-    while t.len() <= kind {
-        t.push(None);
-    }
-    t[kind] = Some(std::sync::Arc::new(r.clone()));
-    r
+}
+
+/// Guile's character predicates are membership of these sets (chars.c).
+pub fn is_lower(c: char) -> bool {
+    contains(standard(1), c as u32)
+}
+pub fn is_upper(c: char) -> bool {
+    contains(standard(2), c as u32)
+}
+pub fn is_alphabetic(c: char) -> bool {
+    contains(standard(4), c as u32)
+}
+pub fn is_numeric(c: char) -> bool {
+    contains(standard(5), c as u32)
+}
+pub fn is_whitespace(c: char) -> bool {
+    contains(standard(9), c as u32)
 }
 
 fn cs_arg(v: Value, who: &str, pos: usize) -> R<Ranges> {
@@ -347,9 +314,7 @@ pub fn register(b: &mut Builder) {
         o::init(v, 1, Value::fix(kind as i64));
         super::define_value(name, v);
     }
-    // char-set:designated: every assigned character (approximated as every
-    // scalar value).
-    super::define_value("char-set:designated", make(vec![(0, 0xd7ff), (0xe000, MAX)]));
+    super::define_value("char-set:designated", make(super::charset_data::DESIGNATED.to_vec()));
 
     prim!(b, "char-set?", 1, 1, PURE, |c, a| Ok(Value::bool(is_charset(a[0]))));
     prim!(b, "char-set", 0, VARIADIC, ALLOCATES, |c, a| {
@@ -534,11 +499,13 @@ pub fn register(b: &mut Builder) {
     }
     prim!(b, "char-set-cursor", 1, 1, PURE, |c, a| Ok(Value::fix(next_cp(&cs_arg(a[0], "char-set-cursor", 1)?, 0))));
     prim!(b, "char-set-ref", 2, 2, PURE, |c, a| {
+        let set = cs_arg(a[0], "char-set-ref", 1)?;
         let i = super::int_arg(a[1], "char-set-ref", 2)?;
+        // A cursor is the code point of a member (srfi-14.c).
         char::from_u32(i as u32)
-            .filter(|_| i >= 0)
+            .filter(|&ch| i >= 0 && contains(&set, ch as u32))
             .map(Value::chr)
-            .ok_or_else(|| Error::out_of_range("char-set-ref", 2, a[1]))
+            .ok_or_else(|| Error::wrong_type_pos("char-set-ref", 2, a[1]))
     });
     prim!(b, "char-set-cursor-next", 2, 2, PURE, |c, a| {
         let r = cs_arg(a[0], "char-set-cursor-next", 1)?;

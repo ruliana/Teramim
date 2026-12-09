@@ -303,7 +303,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         let lst = arg(t, nargs - 1);
         let items = match o::list_to_vec(lst) {
             Some(v) if nargs > 1 => v,
-            None if nargs > 1 => return Ctl::Err(Error::wrong_type("apply", nargs, "list", lst)),
+            None if nargs > 1 => return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst]))),
             _ => vec![],
         };
         let f = arg(t, 0);

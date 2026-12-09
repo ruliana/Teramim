@@ -258,7 +258,7 @@ pub fn register_kernel_types() {
     register_kernel_type(T_PRIM, k("primitive", Scan::None));
     register_kernel_type(T_STRUCT, k("struct", Scan::From(0)));
     register_kernel_type(T_FLUID, k("fluid", Scan::From(0)));
-    register_kernel_type(T_STRING, k("string", Scan::None));
+    register_kernel_type(T_STRING, k("string", Scan::Custom(scan_string)));
     // T_CONT is registered by `interp`, which owns the stack layout.
 }
 
@@ -671,6 +671,19 @@ pub fn string_from_chars(cs: &[char]) -> Value {
     }
     v
 }
+/// A string that string-set! refuses (substring/read-only, symbol->string).
+pub fn read_only_string(cs: &[char]) -> Value {
+    let n = cs.len();
+    let v = new_obj(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
+    set_raw(v, 0, n as u64);
+    unsafe {
+        std::ptr::copy_nonoverlapping(cs.as_ptr() as *const u32, string_ptr(v), n);
+        if n % 2 == 1 {
+            string_ptr(v).add(n).write(0);
+        }
+    }
+    v
+}
 fn immortal_string(s: &str) -> Value {
     let cs: Vec<char> = s.chars().collect();
     let n = cs.len();
@@ -688,8 +701,32 @@ fn immortal_string(s: &str) -> Value {
 pub fn is_string(v: Value) -> bool {
     is(v, T_STRING)
 }
+/// A string made by `substring/shared`: its characters are a range of
+/// another string's, so writes through either show in both.
+pub const F_SHARED: u64 = 1 << 24;
+
+/// Payload of a shared substring: length, the string that owns the
+/// characters (never itself shared), start.
+pub fn shared_substring(s: Value, start: usize, end: usize) -> Value {
+    let (owner, base) = if header(s) & F_SHARED != 0 { (get(s, 1), get_raw(s, 2) as usize) } else { (s, 0) };
+    let v = new_obj(T_STRING, F_SHARED | header(s) & (F_RO | F_DEEP), 3);
+    set_raw(v, 0, (end - start) as u64);
+    init(v, 1, owner);
+    set_raw(v, 2, (base + start) as u64);
+    v
+}
+fn scan_string(v: Value, f: &mut dyn FnMut(*mut u64)) {
+    if header(v) & F_SHARED != 0 {
+        f(unsafe { ptr(v).add(2) });
+    }
+}
 #[inline(always)]
 fn string_ptr(v: Value) -> *mut u32 {
+    // The one place that tells the two layouts apart: every other
+    // string operation goes through this pointer and `string_len`.
+    if header(v) & F_SHARED != 0 {
+        return unsafe { (ptr(get(v, 1)).add(2) as *mut u32).add(get_raw(v, 2) as usize) };
+    }
     unsafe { ptr(v).add(2) as *mut u32 }
 }
 #[inline(always)]

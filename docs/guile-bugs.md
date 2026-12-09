@@ -172,6 +172,14 @@ Status values:
 - **Result:** nothing in Guile: `eq?` between a flonum and a constant is never true there (flonums are heap objects), and the `eqv?` code that follows compares the values. With immediate flonums the branch decides: rvm answered `#t` for `(eqv? -0.0 0.0)` and `#f` for `(eqv? -0.0 -0.0)`.
 - **rvm:** the range [0, 0] of a flonum names no constant (runtime/modules/language/cps/type-fold.scm, `materialize-constant`).
 
+## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(string->symbol (substring/shared (string-copy "hello world") 6 11))`
+- **Result:** `hello`. The symbol is made from the start of the string that owns the characters, with the substring's length; the substring's offset is ignored. `(string->symbol (substring "hello world" 6 11))` is right.
+- **Expected:** `world`.
+- **rvm:** `world` (tests/diff/strings-shared.scm).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

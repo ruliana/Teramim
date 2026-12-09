@@ -366,12 +366,10 @@ pub fn register(b: &mut Builder) {
         Ok(o::vector(&[from_c(g.gr_name), from_c(g.gr_passwd), fix(g.gr_gid as i64), o::list(&mem)]))
     });
     prim!(b, "kill", 2, 2, 0, |c, a| {
-        c.flush();
         check(unsafe { libc::kill(int_arg(a[0], "kill", 1)? as i32, int_arg(a[1], "kill", 2)? as i32) }, "kill", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "raise", 1, 1, 0, |c, a| {
-        c.flush();
         check(unsafe { libc::raise(int_arg(a[0], "raise", 1)? as i32) }, "raise", a)?;
         Ok(UNSPECIFIED)
     });

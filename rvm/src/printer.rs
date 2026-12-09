@@ -112,7 +112,7 @@ fn cannot_put(c: char) -> bool {
 /// print.c: a character is written as itself when it is a letter, mark,
 /// number, punctuation or symbol that the port's encoding has.
 fn graphic(c: char) -> bool {
-    matches!(crate::runtime::chars::general_category(c).as_bytes()[0], b'L' | b'M' | b'N' | b'P' | b'S')
+    matches!(crate::runtime::unicode::general_category(c).as_bytes()[0], b'L' | b'M' | b'N' | b'P' | b'S')
         && ((c as u32) <= 0x7f || !cannot_put(c))
 }
 
@@ -150,7 +150,13 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             out.push_str("#\\");
             match char_name(c) {
                 Some(n) => out.push_str(n),
-                None if graphic(c) => out.push(c),
+                None if graphic(c) => {
+                    // print.c: a combining character is shown on a dotted circle.
+                    if crate::runtime::unicode::is_combining(c) && !cannot_put('\u{25cc}') {
+                        out.push('\u{25cc}');
+                    }
+                    out.push(c)
+                }
                 None if R6RS_ESCAPES.load(std::sync::atomic::Ordering::Relaxed) => out.push_str(&format!("x{:x}", c as u32)),
                 None => out.push_str(&format!("{:o}", c as u32)),
             }
@@ -222,7 +228,7 @@ pub fn print(v: Value, write: bool, out: &mut String) {
                         '\\' => out.push_str("\\x5c;"),
                         _ if c == ' '
                             || matches!(
-                                crate::runtime::chars::general_category(c).as_bytes()[0],
+                                crate::runtime::unicode::general_category(c).as_bytes()[0],
                                 b'L' | b'M' | b'N' | b'P' | b'S'
                             ) =>
                         {
@@ -392,13 +398,13 @@ pub fn to_string(v: Value, write: bool) -> String {
 
 fn initial_ok(c: char) -> bool {
     matches!(
-        crate::runtime::chars::general_category(c),
+        crate::runtime::unicode::general_category(c),
         "Lu" | "Ll" | "Lt" | "Lm" | "Lo" | "Mn" | "Nl" | "No" | "Pd" | "Pc" | "Po" | "Sc" | "Sm" | "Sk" | "So" | "Co"
     )
 }
 
 fn subsequent_ok(c: char) -> bool {
-    initial_ok(c) || matches!(crate::runtime::chars::general_category(c), "Nd" | "Mc" | "Me")
+    initial_ok(c) || matches!(crate::runtime::unicode::general_category(c), "Nd" | "Mc" | "Me")
 }
 
 /// Guile's `symbol_has_extended_read_syntax` (print.c), with the default

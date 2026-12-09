@@ -237,7 +237,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             if !o::is_string(x) {
                 return Err(Error::wrong_type("string-ref", 1, "string", x));
             }
-            Value::chr(o::string_ref(x, index_arg(y, o::string_len(x), "string-ref", 2)?)).0
+            Value::chr(o::string_ref(x, crate::runtime::strings::str_index(y, o::string_len(x), "string-ref", 2)?)).0
         }
         O2::MakeVector => {
             let n = int_arg(x, "make-vector", 1)?;
@@ -409,10 +409,8 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             o::set(x, i, z);
         }
         O3Set::StringSet => {
-            if !o::is_mut(x, o::T_STRING) {
-                return Err(Error::wrong_type("string-set!", 1, "mutable string", x));
-            }
-            let i = index_arg(y, o::string_len(x), "string-set!", 2)?;
+            crate::runtime::strings::mut_str_arg(x, "string-set!", 1)?;
+            let i = crate::runtime::strings::str_index(y, o::string_len(x), "string-set!", 2)?;
             if !z.is_char() {
                 return Err(Error::wrong_type("string-set!", 3, "character", z));
             }
