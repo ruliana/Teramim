@@ -204,6 +204,14 @@ Status values:
 - **Expected:** the evaluator's answer: a loop that polls a variable sees the assignment.
 - **rvm:** the same hang, since it runs Guile's optimizer. Not fixed in M8: the fix (no hoisting of reads of mutable memory out of loops) costs single-thread speed that M9 measures, and the rules for shared state belong to M11. Until then a flag shared between threads wants an atomic box (tests/diff/ffi-callbacks.scm).
 
+## G22. Pending asyncs are dropped when one leaves non-locally (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `tests/diff/asyncs-order.scm`, second part: three thunks marked with `system-async-mark` while asyncs are blocked; the one that runs first throws to a `catch` outside.
+- **Result:** the other two never run. `scm_async_tick` (async.c) takes the whole list of pending asyncs and walks it with C calls, so a non-local exit loses the rest of the list. A signal handler that throws loses the handlers of other signals that arrived with it the same way.
+- **Expected:** every marked async runs.
+- **rvm:** the runner takes one async at a time, and when one leaves non-locally it announces the rest for the next poll (`runtime/kernel.scm`, `%rvm-run-asyncs`; `spec/Asyncs.tla`). Found by the model, then checked on Guile.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

@@ -404,6 +404,7 @@ is checked exhaustively by TLC within stated bounds (for example 3 threads,
 | `CodeTable.tla` | Append-only function table with concurrent readers and redefinition | A reader never sees a partly installed function; ids are never reused | | M3.2 |
 | `Continuation.tla` | A captured slice handed between threads (Fibers) | At most one thread runs a one-shot slice at a time; a multi-shot slice is never mutated in place | | M3.2 |
 | `Residency.tla` | Buffer host/device/version transitions with concurrent readers and writers | No read returns data older than the last completed write | A pending sync completes | M3.3 |
+| `Asyncs.tla` | Marks from other threads (work, notice, poll flag and wake as separate steps); polls; the runner; async bodies that poll, sleep, block asyncs or leave non-locally | A thread never sleeps on work it may run; work it may run is always announced for the next poll | Pending work is taken unless the thread blocks asyncs | M8 |
 
 `HeapTree.tla` and `Heartbeat.tla` for the parallel runtime are listed in
 section 10.9, with properties P11 to P15.
@@ -1585,6 +1586,10 @@ lands; the fidelity check comes when the milestone ends.
   file descriptors) stop waiting when an async arrives, run it through
   a redirect, and are called again. Delivery at a poll is
   edge-triggered, so the runner's own polls do not start a second one.
+  `spec/Asyncs.tla` models this. It found that asyncs still queued
+  when one left non-locally were not announced again (they ran at the
+  next mark or sleep); the runner now announces them on the way out.
+  Guile drops them (G22). Queued thunks run newest first, as in Guile.
 - **Numbers** follow `numbers.c` where it is observable: the reader of
   number syntax is a port of libguile's, function for function (`#`
   digits, exponent markers, polar forms, the out-of-range exponent

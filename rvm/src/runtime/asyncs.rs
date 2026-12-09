@@ -38,7 +38,8 @@ pub struct Interrupt {
     /// Set with the poll flag, taken by the poll that answers it: the
     /// poll on entry to `%rvm-run-asyncs` must not start a second one.
     notice: AtomicBool,
-    /// Thunks queued by `system-async-mark`, oldest first.
+    /// Thunks queued by `system-async-mark`; the newest runs first, as
+    /// libguile conses onto its list of pending asyncs.
     queue: Mutex<Vec<&'static o::Root>>,
     links: Mutex<Links>,
     /// `sleep`, `usleep` and `pause` wait here.
@@ -323,7 +324,7 @@ pub fn register(b: &mut Builder) {
             intr.flags.fetch_and(!QUEUED, SeqCst);
             return Ok(FALSE);
         }
-        let r = q.remove(0);
+        let r = q.pop().unwrap();
         if q.is_empty() {
             intr.flags.fetch_and(!QUEUED, SeqCst);
         }
