@@ -167,6 +167,13 @@ pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
 }
 
 /// Guile's stat vector.
+/// fstat(2) on a descriptor that stays open.
+pub(crate) fn fd_metadata(fd: i32) -> std::io::Result<std::fs::Metadata> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the File is never dropped, so the descriptor is not closed.
+    std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) }).metadata()
+}
+
 pub(crate) fn stat_vector(m: &std::fs::Metadata) -> Value {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let ft = m.file_type();
@@ -509,7 +516,8 @@ pub fn register(b: &mut Builder) {
         c.flush();
         std::process::exit(exit_code(a.first().copied()))
     });
-    prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| std::process::exit(exit_code(a.first().copied())));
+    // SAFETY: _exit(2): no exit handlers, no flushing.
+    prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| unsafe { libc::_exit(exit_code(a.first().copied())) });
     prim!(b, "effective-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0")));
     prim!(b, "version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0.9")));
     prim!(b, "major-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3")));
@@ -519,15 +527,47 @@ pub fn register(b: &mut Builder) {
     prim!(b, "issue-deprecation-warning", 0, VARIADIC, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "%warn-auto-compilation-enabled", 0, 0, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "gc-stats", 0, 0, ALLOCATES, |c, a| {
+        // gc.c: times in internal time units (nanoseconds here), sizes in
+        // bytes. The heap has no free list to report.
+        let [time, in_use, total, since] = crate::heap::counters();
         Ok(o::list(&[
-            o::cons(sym("gc-time-taken"), Value::fix(0)),
-            o::cons(sym("heap-size"), Value::fix(0)),
+            o::cons(sym("gc-time-taken"), Value::fix(time as i64)),
+            o::cons(sym("heap-size"), Value::fix(in_use as i64)),
             o::cons(sym("heap-free-size"), Value::fix(0)),
-            o::cons(sym("heap-total-allocated"), Value::fix(0)),
-            o::cons(sym("heap-allocated-since-gc"), Value::fix(0)),
-            o::cons(sym("protected-objects"), Value::fix(0)),
+            o::cons(sym("heap-total-allocated"), Value::fix(total as i64)),
+            o::cons(sym("heap-allocated-since-gc"), Value::fix(since as i64)),
+            o::cons(sym("protected-objects"), Value::fix(o::root_count() as i64)),
             o::cons(sym("gc-times"), Value::fix(crate::heap::collections() as i64)),
         ]))
+    });
+    // (%rvm-limit-stack! words): leave the calling frame WORDS more stack
+    // words, if that is less than it has; returns the limit replaced.
+    // (%rvm-restore-stack-limit! limit): put one back.
+    prim!(b, "%rvm-limit-stack!", 1, 1, BLOCKS, |c, a| {
+        let words = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)?;
+        // SAFETY: the calling thread's own VM thread; a blocking
+        // primitive's frame pointer is published.
+        let t = unsafe { &mut *crate::interp::thread::current() };
+        let old = if t.overflow_limit != 0 { t.overflow_limit } else { t.limit };
+        let new = old.min(t.fp.saturating_add(words.max(1) as usize));
+        if t.overflow_limit != 0 {
+            t.overflow_limit = new;
+        } else {
+            t.limit = new;
+            t.limit_ptr = t.stack as usize + new * 8;
+        }
+        Ok(Value::fix(old as i64))
+    });
+    prim!(b, "%rvm-restore-stack-limit!", 1, 1, 0, |c, a| {
+        let limit = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)? as usize;
+        let t = unsafe { &mut *crate::interp::thread::current() };
+        if t.overflow_limit != 0 {
+            t.overflow_limit = limit;
+        } else {
+            t.limit = limit;
+            t.limit_ptr = t.stack as usize + limit * 8;
+        }
+        Ok(UNSPECIFIED)
     });
     prim!(b, "%procedure-minimum-arity", 1, 1, ALLOCATES, |c, a| Ok(match minimum_arity(a[0]) {
         Some((req, opt, rest)) => o::list(&[Value::fix(req as i64), Value::fix(opt as i64), Value::bool(rest)]),
@@ -554,11 +594,6 @@ pub fn register(b: &mut Builder) {
         let d = std::env::current_dir().map_err(|e| sys_error("getcwd", e, vec![]))?;
         Ok(o::string(&d.to_string_lossy()))
     });
-    prim!(b, "chdir", 1, 1, 0, |c, a| {
-        let p = str_arg(a[0], "chdir", 1)?;
-        std::env::set_current_dir(&p).map_err(|e| sys_error("chdir", e, vec![a[0]]))?;
-        Ok(UNSPECIFIED)
-    });
     prim!(b, "canonicalize-path", 1, 1, ALLOCATES, |c, a| {
         let p = str_arg(a[0], "canonicalize-path", 1)?;
         let r = std::fs::canonicalize(&p).map_err(|e| sys_error("canonicalize-path", e, vec![a[0]]))?;
@@ -569,8 +604,9 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(std::path::Path::new(&p).exists()))
     });
     prim!(b, "access?", 2, 2, 0, |c, a| {
-        let p = str_arg(a[0], "access?", 1)?;
-        Ok(Value::bool(std::path::Path::new(&p).exists()))
+        let p = std::ffi::CString::new(str_arg(a[0], "access?", 1)?).map_err(|_| Error::wrong_type("access?", 1, "string", a[0]))?;
+        // SAFETY: access(2) on a NUL-terminated path.
+        Ok(Value::bool(unsafe { libc::access(p.as_ptr(), super::int_arg(a[1], "access?", 2)? as i32) } == 0))
     });
     prim!(b, "delete-file", 1, 1, 0, |c, a| {
         let p = str_arg(a[0], "delete-file", 1)?;
@@ -598,17 +634,17 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&base))
     });
     prim!(b, "stat", 1, 2, ALLOCATES, |c, a| {
-        let p = str_arg(a[0], "stat", 1)?;
-        let m = match std::fs::metadata(&p) {
-            Ok(m) => m,
-            Err(e) => {
-                if a.get(1) == Some(&FALSE) {
-                    return Ok(FALSE);
-                }
-                return Err(sys_error("stat", e, vec![a[0]]));
-            }
+        let m = if o::is_string(a[0]) {
+            std::fs::metadata(str_arg(a[0], "stat", 1)?)
+        } else {
+            let fd = if a[0].is_fix() { Some(a[0].fix_val() as i32) } else { super::ports::port_fd(a[0], false) };
+            fd_metadata(fd.ok_or_else(|| Error::wrong_type("stat", 1, "string, port or file descriptor", a[0]))?)
         };
-        Ok(stat_vector(&m))
+        match m {
+            Ok(m) => Ok(stat_vector(&m)),
+            Err(_) if a.get(1) == Some(&FALSE) => Ok(FALSE),
+            Err(e) => Err(sys_error("stat", e, vec![a[0]])),
+        }
     });
     prim!(b, "current-time", 0, 0, PURE, |c, a| {
         let t = std::time::SystemTime::now()
@@ -655,6 +691,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "read-syntax", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
     prim!(b, "frame-procedure-name", 1, 1, 0, |c, a| Ok(FALSE));
     prim!(b, "frame-source", 1, 1, 0, |c, a| Ok(FALSE));
+    prim!(b, "%set-print-r6rs-escapes!", 1, 1, 0, |c, a| {
+        crate::printer::R6RS_ESCAPES.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
+        Ok(o::UNSPECIFIED)
+    });
     prim!(b, "%set-print-r7rs-symbols!", 1, 1, 0, |c, a| {
         crate::printer::R7RS_SYMBOLS.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
         Ok(o::UNSPECIFIED)

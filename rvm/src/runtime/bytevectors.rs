@@ -560,10 +560,18 @@ pub fn register(b: &mut Builder) {
         if st > en || en > len(v) {
             return Err(Error::out_of_range("utf8->string", 2, a[1]));
         }
-        Ok(o::string(&String::from_utf8_lossy(&bytes(v)[st..en])))
+        match std::str::from_utf8(&bytes(v)[st..en]) {
+            Ok(s) => Ok(o::string(s)),
+            // strings.c, scm_from_utf8_stringn.
+            Err(_) => Err(Error::KeyArgs(
+                o::intern("decoding-error"),
+                o::list(&[o::string("scm_from_utf8_stringn"), o::string("input locale conversion error"), Value::fix(libc::EILSEQ as i64), v]),
+            )),
+        }
     });
     fn utf16_32(a: &[Value], who: &str, width: usize, decode: bool) -> R<Value> {
-        let end = endianness(a.get(1), who, 2)?;
+        // Big-endian unless the caller says (bytevectors.c).
+        let end = endianness(Some(a.get(1).unwrap_or(&o::intern("big"))), who, 2)?;
         if decode {
             let v = bv_arg(a[0], who, 1)?;
             let b = bytes(v);

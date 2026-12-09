@@ -168,6 +168,15 @@ pub fn leave_native() {
     backend::leave_native();
 }
 
+pub fn mutators() -> usize {
+    backend::mutators()
+}
+
+/// Run `f` with the other mutators stopped (see `tree::world_stopped`).
+pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
+    backend::world_stopped(parked, f)
+}
+
 /// Force a full collection at the next safepoint (`(gc)`).
 pub fn request_collection() {
     backend::request_collection();
@@ -185,6 +194,10 @@ pub fn safepoint(tls: *mut u8) {
 
 pub fn collections() -> u64 {
     backend::collections()
+}
+
+pub fn counters() -> [u64; 4] {
+    backend::counters()
 }
 
 pub fn gc_stats() -> String {

@@ -816,7 +816,9 @@ pub fn par_program(c: &mut Choices, dynamic: bool) -> String {
                         "(vector->list ((@ (scheme base) vector-map) (lambda ({}) {}) (list->vector (iota {} {}))))",
                         j,
                         self.body(&vs, depth - 1, pick == 17 || pure),
-                        2 + k * 5,
+                        // Wide only innermost: nested wide maps ran P15's
+                        // stress run past its time limit in CI.
+                        2 + k * if depth == 1 { 5 } else { 1 },
                         v
                     )
                 }

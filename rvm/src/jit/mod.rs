@@ -105,8 +105,8 @@ pub fn compile(id: u32) {
         }
         return compile_now(id);
     }
-    static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<u32>>> = OnceLock::new();
-    let q = QUEUE.get_or_init(|| {
+    let mut q = QUEUE.lock().unwrap();
+    let tx = q.get_or_insert_with(|| {
         let (tx, rx) = std::sync::mpsc::channel::<u32>();
         std::thread::Builder::new()
             .name("jit".into())
@@ -120,9 +120,25 @@ pub fn compile(id: u32) {
                 }
             })
             .expect("jit thread");
-        Mutex::new(tx)
+        tx
     });
-    let _ = q.lock().unwrap().send(id);
+    let _ = tx.send(id);
+}
+
+/// The requests the compiler thread takes; the thread starts with the
+/// first one.
+static QUEUE: Mutex<Option<std::sync::mpsc::Sender<u32>>> = Mutex::new(None);
+
+/// Hold the compiler still (across `fork`: the child gets it between
+/// two functions).
+pub fn pause() -> Option<std::sync::MutexGuard<'static, codegen::Jit>> {
+    JIT.get().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// In a forked child the compiler thread is gone: the next request
+/// starts one.
+pub fn after_fork() {
+    *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 const WARM: u32 = u32::MAX;

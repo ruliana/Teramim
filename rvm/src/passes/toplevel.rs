@@ -5,9 +5,15 @@
 //! Resolving a name goes through the module system, which is Scheme code
 //! (boot-9.scm) and may call module binders, so it cannot be a Rust
 //! primitive (section 3: natives never call back into Scheme). Each
-//! resolution happens once per site: the result is kept in a cache cell
-//! (`cache-ref` / `cache-set!`, which the backend implements as cells
-//! private to the compilation unit, as in Guile).
+//! resolution happens once per name and function: the result is kept in
+//! a cache cell (`cache-ref` / `cache-set!`, which the backend implements
+//! as cells private to the compilation unit). Guile's compiler shares
+//! one cell per name in the unit; its evaluator resolves each reference
+//! when it first runs. A cell per function keeps what both agree on (a
+//! reference that ran keeps its variable) and gives the evaluator's
+//! answer where they differ: a procedure first entered after the module
+//! gained an import (`use-modules` in the middle of a file) sees the new
+//! binding (tests/diff/imports-late.scm).
 //!
 //!   (cached-toplevel-box (scope name bound?))
 //!     => cache hit: the cached variable
@@ -70,12 +76,13 @@ pub fn key_text(s: &Sexp) -> String {
     out
 }
 
-/// Cache key of a `cached-toplevel-box` / `cached-module-box` primcall.
-fn box_key(name: &str, param: &Sexp) -> Option<String> {
+/// Cache key of a `cached-toplevel-box` / `cached-module-box` primcall
+/// in function `fun`.
+pub fn box_key(name: &str, param: &Sexp, fun: Label) -> Option<String> {
     let p = param.items()?;
     match name {
-        "cached-toplevel-box" if p.len() >= 2 => Some(format!("T:{}:{}", key_text(&p[0]), key_text(&p[1]))),
-        "cached-module-box" => Some(format!("B:{}", key_text(param))),
+        "cached-toplevel-box" if p.len() >= 2 => Some(format!("T:{}:{}@{}", key_text(&p[0]), key_text(&p[1]), fun)),
+        "cached-module-box" => Some(format!("B:{}@{}", key_text(param), fun)),
         _ => None,
     }
 }
@@ -88,9 +95,10 @@ fn find_top_procs(prog: &mut Program) {
         Some(Cont::Kargs { vars, .. }) if vars.len() == 1 => Some(vars[0]),
         _ => None,
     };
-    for c in &prog.conts {
+    let owners = prog.owners();
+    for (l, c) in prog.conts.iter().enumerate() {
         if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, param, .. } }, .. } = c {
-            if let (Some(key), Some(v)) = (box_key(name, param), first_var(prog, *k)) {
+            if let (Some(key), Some(v)) = (box_key(name, param, owners[l]), first_var(prog, *k)) {
                 boxes.insert(v, key);
             }
         }
@@ -127,8 +135,10 @@ pub fn run(prog: &mut Program) {
         }
     }
     let n = prog.conts.len();
-    let mut b = Lower { conts: Vec::new(), base: n as Label, next_var: max_var + 1 };
+    let owners = prog.owners();
+    let mut b = Lower { conts: Vec::new(), base: n as Label, next_var: max_var + 1, fun: 0 };
     for l in 0..n {
+        b.fun = owners[l];
         let rewrite = match &prog.conts[l] {
             Cont::Kargs {
                 term:
@@ -159,6 +169,8 @@ struct Lower {
     conts: Vec<Cont>,
     base: Label,
     next_var: Var,
+    /// The function of the continuation being lowered.
+    fun: Label,
 }
 
 enum Arg {
@@ -297,7 +309,7 @@ impl Lower {
                 let p = items(param);
                 let (scope, sym, bound) = (p[0].clone(), p[1].clone(), p[2].clone());
                 let scope_key = format!("M:{}", key_text(&scope));
-                let key = box_key(name, param).unwrap();
+                let key = box_key(name, param, self.fun).unwrap();
                 self.cached(&key, k, move |me, finish| {
                     // Module of the scope, then the call.
                     let m = me.var();
@@ -320,7 +332,7 @@ impl Lower {
             "cached-module-box" => {
                 let p = items(param);
                 let (module, sym, public, bound) = (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone());
-                let key = box_key(name, param).unwrap();
+                let key = box_key(name, param, self.fun).unwrap();
                 self.cached(&key, k, move |me, finish| {
                     me.call(
                         "%rvm-module-box",

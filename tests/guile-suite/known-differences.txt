@@ -4,9 +4,9 @@
 # The list only shrinks: remove lines as they start to match.
 #
 # EXCLUDED    205 lines
-# M8         1752 lines
-# M10          41 lines
-# total      1998 lines
+# M8          471 lines
+# M10          40 lines
+# total       716 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -232,1311 +232,6 @@ PASS: unicode.test: (char->formal-name a)
 PASS: unicode.test: (formal-name->char LATIN SMALL LETTER A)
 PASS: unicode.test: (formal-name->char not a known formal name)
 
-## port internals (M8)
-# (ice-9 suspendable-ports) needs port buffer internals (port-read-buffer, ...)
-# port buffering, encodings, BOMs, custom ports, coding cookies
-# 621 lines
-PASS: coding.test: block comments: first line
-PASS: coding.test: block comments: first line no whitespace
-PASS: coding.test: block comments: second line
-PASS: coding.test: block comments: second line no whitespace
-PASS: coding.test: block comments: third line
-PASS: coding.test: block comments: third line no whitespace
-PASS: coding.test: line comment: http://bugs.gnu.org/16463
-PASS: iconv.test: narrow non-ascii string: misparse latin1 as utf8
-PASS: ports.test: %default-port-conversion-strategy: (set-port-conversion-strategy! #f sym)
-PASS: ports.test: %default-port-conversion-strategy: file port
-PASS: ports.test: call-with-output-string: proc closes port
-PASS: ports.test: close-port & revealed port
-PASS: ports.test: fdes->port: fdes->ports finds port
-PASS: ports.test: file: open-input-file with guess-encoding honors coding declaration
-PASS: ports.test: invalid wide mode string
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: call-with-input-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: open-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: open-input-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: with-input-from-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: call-with-input-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: open-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: open-input-file
-PASS: ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: with-input-from-file
-PASS: ports.test: non-revealed port is closed
-PASS: ports.test: pipe, fdopen, and line buffering
-PASS: ports.test: port-column: input: \a
-PASS: ports.test: port-column: input: x\a
-PASS: ports.test: port-column: output: \a
-PASS: ports.test: port-column: output: x\a
-PASS: ports.test: port-encoding: %default-port-encoding, wrong encoding
-PASS: ports.test: port-for-each: passing freed cell
-PASS: ports.test: revealed port fdes not closed
-PASS: ports.test: setvbuf: closed port
-PASS: ports.test: setvbuf: string port
-PASS: ports.test: string ports: %default-port-conversion-strategy is honored
-PASS: ports.test: string ports: input tell back to 0
-PASS: ports.test: string ports: input ungetted char
-PASS: ports.test: string ports: suitable encoding [latin-3]
-PASS: ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" substitute
-PASS: ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" substitute + peek-char
-PASS: ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" error
-PASS: ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" error + peek-char
-PASS: ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" escape
-PASS: ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" escape + peek-char
-PASS: ports.test: string ports: truncating input string fails
-PASS: ports.test: string ports: truncating output string before position
-PASS: ports.test: string ports: wrong encoding, error
-PASS: ports.test: string ports: wrong encoding, escape
-PASS: ports.test: string ports: wrong encoding, substitute
-PASS: ports.test: truncate-file: file descriptor: shorten
-PASS: ports.test: truncate-file: file descriptor: shorten to current pos
-PASS: ports.test: truncate-file: file port: shorten to current pos
-PASS: ports.test: truncate-file: filename: shorten to current pos
-PASS: ports.test: unicode byte-order marks (BOMs): BOM (BE) written to UTF-16 stream after set-port-encoding!
-PASS: ports.test: unicode byte-order marks (BOMs): BOM (BE) written to start of UTF-16 stream
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (BE)
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (BE) after seek to 0
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (LE)
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (LE) after seek to 0
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (BE)
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (BE) after seek to 0
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (LE)
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (LE) after seek to 0
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-8 stream
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-8 stream after seek to 0
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-16 stream (BE) after set-port-encoding!
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-16 stream (LE,BE) after set-port-encoding!
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-32 stream (BE) after set-port-encoding!
-PASS: ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-32 stream (LE,BE) after set-port-encoding!
-PASS: ports.test: unicode byte-order marks (BOMs): BOM not discarded from Latin-2 stream
-PASS: ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-16 stream (BE)
-PASS: ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-16 stream (LE)
-PASS: ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-32 stream (BE)
-PASS: ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-32 stream (LE)
-PASS: ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-8 stream
-PASS: r6rs-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode block
-PASS: r6rs-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode line
-PASS: r6rs-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode none
-PASS: r6rs-ports.test: 8.2.11 Binary Output: put-bytevector with UTF-16 string port
-PASS: r6rs-ports.test: 8.2.11 Binary Output: put-bytevector with wrong-encoding string port
-PASS: r6rs-ports.test: 8.2.12 Textual Output: encoding error: put-char
-PASS: r6rs-ports.test: 8.2.12 Textual Output: encoding error: put-string
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered & 'port-position'
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered & 'read!' calls
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: custom binary input/output port, buffered then unbuffered
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: custom binary input/output port, unbuffered then buffered
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode block
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode line
-PASS: r6rs-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode none
-PASS: r6rs-ports.test: 8.2.6  Input and output ports: transcoded-port [error handling mode = raise]
-PASS: r6rs-ports.test: 8.2.6  Input and output ports: transcoded-port, output [error handling mode = raise]
-PASS: r6rs-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered & 'port-position'
-PASS: r6rs-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered & 'read!' calls
-PASS: r6rs-ports.test: 8.2.7 Input Ports: custom binary input port, buffered then unbuffered
-PASS: r6rs-ports.test: 8.2.7 Input Ports: custom binary input port, unbuffered then buffered
-PASS: r6rs-ports.test: 8.2.8 Binary Input: get-bytevector-n with closed port
-PASS: r6rs-ports.test: narrow non-ascii string: misparse latin1 as utf8
-PASS: rdelim.test: read-line: decoding error
-PASS: srfi-6.test: open-output-string: ?
-PASS: suspendable-ports.test: %default-port-conversion-strategy: (set-port-conversion-strategy! #f sym)
-PASS: suspendable-ports.test: %default-port-conversion-strategy: file port
-PASS: suspendable-ports.test: %default-port-conversion-strategy: initial value
-PASS: suspendable-ports.test: %file-port-name-canonicalization: absolute file name & empty %load-path entry
-PASS: suspendable-ports.test: %file-port-name-canonicalization: relative canonicalization from ice-9
-PASS: suspendable-ports.test: %file-port-name-canonicalization: relative canonicalization with /
-PASS: suspendable-ports.test: %file-port-name-canonicalization: relative canonicalization with /dev/..
-PASS: suspendable-ports.test: %file-port-name-canonicalization: relative canonicalization with common prefixes
-PASS: suspendable-ports.test: 8.2.10 Output ports: bytevector output port supports `port-position'
-PASS: suspendable-ports.test: 8.2.10 Output ports: bytevector-output-port is binary
-PASS: suspendable-ports.test: 8.2.10 Output ports: bytevector-output-port uses ISO-8859-1 (Guile extension)
-PASS: suspendable-ports.test: 8.2.10 Output ports: calling string output port truncates port
-PASS: suspendable-ports.test: 8.2.10 Output ports: custom-binary-output-port uses ISO-8859-1 (Guile extension)
-PASS: suspendable-ports.test: 8.2.10 Output ports: make-custom-binary-output-port
-PASS: suspendable-ports.test: 8.2.10 Output ports: make-custom-binary-output-port [full writes]
-PASS: suspendable-ports.test: 8.2.10 Output ports: make-custom-binary-output-port [partial writes]
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-bytevector-output-port
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-bytevector-output-port [display]
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-bytevector-output-port [extract after close]
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-bytevector-output-port [put-u8]
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode block
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode line
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: buffer-mode none
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: exception: already-exists
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: exception: does-not-exist
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: no-fail
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: no-fail no-truncate
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-file-output-port: opens binary output port
-PASS: suspendable-ports.test: 8.2.10 Output ports: open-string-output-port
-PASS: suspendable-ports.test: 8.2.10 Output ports: standard-error-port is binary
-PASS: suspendable-ports.test: 8.2.10 Output ports: standard-output-port is binary
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector [2 args]
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector [3 args]
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector [4 args]
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector with UTF-16 string port
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector with closed port
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-bytevector with wrong-encoding string port
-PASS: suspendable-ports.test: 8.2.11 Binary Output: put-u8
-PASS: suspendable-ports.test: 8.2.12 Textual Output: encoding error: put-char
-PASS: suspendable-ports.test: 8.2.12 Textual Output: encoding error: put-string
-PASS: suspendable-ports.test: 8.2.12 Textual Output: write error: put-char
-PASS: suspendable-ports.test: 8.2.12 Textual Output: write error: put-datum
-PASS: suspendable-ports.test: 8.2.12 Textual Output: write error: put-string
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port 'read!' returns too much
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port `close-proc' is called
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port buffered partial reads
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port does not support `port-position'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port supports `port-position'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port supports `port-position', not `set-port-position!'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered & 'get-string-all'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered & 'port-position'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered & 'read!' calls
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port unbuffered UTF-8 & 'get-string-all'
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port, buffered then unbuffered
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom binary input/output port, unbuffered then buffered
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: custom-binary-output-port uses ISO-8859-1 (Guile extension) [output]
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: make-custom-binary-input/output-port
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: make-custom-binary-input/output-port [full writes]
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: make-custom-binary-input/output-port [partial writes]
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: make-custom-binary-input/output-port uses ISO-8859-1 (Guile extension) [input]
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [input]: opens binary input port with correct contents
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode block
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode line
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: buffer-mode none
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: exception: already-exists
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: exception: does-not-exist
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: no-fail
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: no-fail no-truncate
-PASS: suspendable-ports.test: 8.2.13 Input/output ports: open-file-input/output-port [output]: opens binary output port
-PASS: suspendable-ports.test: 8.2.5 End-of-File Object: eof-object
-PASS: suspendable-ports.test: 8.2.5 End-of-File Object: port-eof?
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: port-transcoder [transcoded port]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port [error handling mode = raise]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port [error handling mode = replace]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port [input line]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port [input]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port [output]
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port preserves input mode
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port preserves input/output mode
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port preserves output mode
-PASS: suspendable-ports.test: 8.2.6  Input and output ports: transcoded-port, output [error handling mode = raise]
-PASS: suspendable-ports.test: 8.2.7 Input Ports: bytevector input port can seek to very end
-PASS: suspendable-ports.test: 8.2.7 Input Ports: bytevector input port supports seeking
-PASS: suspendable-ports.test: 8.2.7 Input Ports: bytevector-input-port is binary
-PASS: suspendable-ports.test: 8.2.7 Input Ports: bytevector-input-port is read-only
-PASS: suspendable-ports.test: 8.2.7 Input Ports: bytevector-input-port uses ISO-8859-1 (Guile extension)
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port 'read!' returns too much
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port `close-proc' is called
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port buffered partial reads
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port does not support `port-position'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port position, long offset
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port supports `port-position'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port supports `port-position', not `set-port-position!'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered & 'get-string-all'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered & 'port-position'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered & 'read!' calls
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port unbuffered UTF-8 & 'get-string-all'
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port, buffered then unbuffered
-PASS: suspendable-ports.test: 8.2.7 Input Ports: custom binary input port, unbuffered then buffered
-PASS: suspendable-ports.test: 8.2.7 Input Ports: make-custom-binary-input-port
-PASS: suspendable-ports.test: 8.2.7 Input Ports: make-custom-binary-input-port [wrong-num-args]
-PASS: suspendable-ports.test: 8.2.7 Input Ports: make-custom-binary-input-port uses ISO-8859-1 (Guile extension)
-PASS: suspendable-ports.test: 8.2.7 Input Ports: open-bytevector-input-port [1 arg]
-PASS: suspendable-ports.test: 8.2.7 Input Ports: open-file-input-port: opens binary input port with correct contents
-PASS: suspendable-ports.test: 8.2.7 Input Ports: standard-input-port is binary
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-all
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-n [long]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-n [short]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-n with closed port
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-n! [long]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-n! [short]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-some [simple]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-some! [long]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-bytevector-some! [short]
-PASS: suspendable-ports.test: 8.2.8 Binary Input: get-u8
-PASS: suspendable-ports.test: 8.2.8 Binary Input: http://bugs.gnu.org/17466
-PASS: suspendable-ports.test: 8.2.8 Binary Input: lookahead-u8
-PASS: suspendable-ports.test: 8.2.8 Binary Input: lookahead-u8 non-ASCII
-PASS: suspendable-ports.test: 8.2.8 Binary Input: lookahead-u8: result is unsigned
-PASS: suspendable-ports.test: 8.2.9  Textual input: get-string-n [eof]
-PASS: suspendable-ports.test: 8.2.9  Textual input: get-string-n [long]
-PASS: suspendable-ports.test: 8.2.9  Textual input: get-string-n [short]
-PASS: suspendable-ports.test: 8.2.9  Textual input: get-string-n! [short]
-PASS: suspendable-ports.test: 8.2.9  Textual input: read error: get-char
-PASS: suspendable-ports.test: 8.2.9  Textual input: read error: get-datum
-PASS: suspendable-ports.test: 8.2.9  Textual input: read error: get-line
-PASS: suspendable-ports.test: 8.2.9  Textual input: read error: get-string-all
-PASS: suspendable-ports.test: 8.2.9  Textual input: read error: lookahead-char
-PASS: suspendable-ports.test: 8.3 Simple I/O: call-with-input-file [exception: not-found]
-PASS: suspendable-ports.test: 8.3 Simple I/O: call-with-input-file [port is textual]
-PASS: suspendable-ports.test: 8.3 Simple I/O: call-with-output-file [exception: already-exists]
-PASS: suspendable-ports.test: 8.3 Simple I/O: read error: peek-char
-PASS: suspendable-ports.test: 8.3 Simple I/O: read error: read
-PASS: suspendable-ports.test: 8.3 Simple I/O: read error: read-char
-PASS: suspendable-ports.test: 8.3 Simple I/O: write error: display
-PASS: suspendable-ports.test: 8.3 Simple I/O: write error: newline
-PASS: suspendable-ports.test: 8.3 Simple I/O: write error: write
-PASS: suspendable-ports.test: 8.3 Simple I/O: write error: write-char
-PASS: suspendable-ports.test: ascii string: from ascii bytevector
-PASS: suspendable-ports.test: ascii string: from latin1 bytevector
-PASS: suspendable-ports.test: ascii string: from utf-8 bytevector
-PASS: suspendable-ports.test: ascii string: to UTF-8 bytevector (testing encoding case sensitivity)
-PASS: suspendable-ports.test: ascii string: to ascii bytevector
-PASS: suspendable-ports.test: ascii string: to ascii bytevector (length check)
-PASS: suspendable-ports.test: ascii string: to latin1 bytevector
-PASS: suspendable-ports.test: ascii string: to utf-8 bytevector
-PASS: suspendable-ports.test: call-with-output-string: proc closes port
-PASS: suspendable-ports.test: char-ready? returns true on string port
-PASS: suspendable-ports.test: char-ready? returns true on string port as default port
-PASS: suspendable-ports.test: close-port & revealed port
-PASS: suspendable-ports.test: closing current-input-port: read
-PASS: suspendable-ports.test: closing current-input-port: read-char
-PASS: suspendable-ports.test: closing current-input-port: read-line
-PASS: suspendable-ports.test: fdes->port: fdes->ports finds port
-PASS: suspendable-ports.test: file name separators: no backslash separators in Windows file names
-PASS: suspendable-ports.test: file: EOF
-PASS: suspendable-ports.test: file: binary mode ignores file coding declaration
-PASS: suspendable-ports.test: file: binary mode ignores port encoding
-PASS: suspendable-ports.test: file: in last char
-PASS: suspendable-ports.test: file: in tell 0
-PASS: suspendable-ports.test: file: in tell 0 after unread
-PASS: suspendable-ports.test: file: in tell 1
-PASS: suspendable-ports.test: file: line buffering
-PASS: suspendable-ports.test: file: open-file ignores coding declaration by default
-PASS: suspendable-ports.test: file: open-input-file with guess-encoding honors coding declaration
-PASS: suspendable-ports.test: file: out tell
-PASS: suspendable-ports.test: file: r/w 1
-PASS: suspendable-ports.test: file: r/w 2
-PASS: suspendable-ports.test: file: r/w 3
-PASS: suspendable-ports.test: file: r/w 4
-PASS: suspendable-ports.test: file: read back 128
-PASS: suspendable-ports.test: file: read back 255
-PASS: suspendable-ports.test: file: read back NUL 1
-PASS: suspendable-ports.test: file: read back NUL 2
-PASS: suspendable-ports.test: file: read-line honors port encoding
-PASS: suspendable-ports.test: file: ub r/w 1
-PASS: suspendable-ports.test: file: ub r/w 2
-PASS: suspendable-ports.test: file: ub r/w 3
-PASS: suspendable-ports.test: file: ub r/w 4
-PASS: suspendable-ports.test: file: unread char still there
-PASS: suspendable-ports.test: file: write and read back characters
-PASS: suspendable-ports.test: file: write and read back list of strings
-PASS: suspendable-ports.test: initial revealed count
-PASS: suspendable-ports.test: invalid wide mode string
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: call-with-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: open-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: open-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding with coding declaration: with-input-from-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: call-with-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: open-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: open-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: #:guess-encoding without coding declaration: with-input-from-file
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:binary: call-with-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:binary: open-input-file
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:binary: with-input-from-file
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:encoding: call-with-input-file #:encoding
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:encoding: open-file read #:encoding
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:encoding: open-input-file #:encoding
-PASS: suspendable-ports.test: keyword arguments for file openers: read #:encoding: with-input-from-file #:encoding
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:binary: call-with-output-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:binary: open-output-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:binary: with-error-to-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:binary: with-output-to-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:encoding: call-with-output-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:encoding: open-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:encoding: open-output-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:encoding: with-error-to-file
-PASS: suspendable-ports.test: keyword arguments for file openers: write #:encoding: with-output-to-file
-PASS: suspendable-ports.test: narrow non-ascii string: encode latin1 as ascii
-PASS: suspendable-ports.test: narrow non-ascii string: from latin1 bytevector
-PASS: suspendable-ports.test: narrow non-ascii string: from utf-8 bytevector
-PASS: suspendable-ports.test: narrow non-ascii string: misparse latin1 as ascii
-PASS: suspendable-ports.test: narrow non-ascii string: misparse latin1 as utf8
-PASS: suspendable-ports.test: narrow non-ascii string: misparse latin1 as utf8 with substitutions
-PASS: suspendable-ports.test: narrow non-ascii string: to latin1 bytevector
-PASS: suspendable-ports.test: narrow non-ascii string: to latin1 bytevector (length check)
-PASS: suspendable-ports.test: narrow non-ascii string: to utf-8 bytevector
-PASS: suspendable-ports.test: newline: line counter: file: after reading first newline char
-PASS: suspendable-ports.test: newline: line counter: file: after reading one character
-PASS: suspendable-ports.test: newline: line counter: file: at beginning of input
-PASS: suspendable-ports.test: newline: line counter: file: column is correct at EOF
-PASS: suspendable-ports.test: newline: line counter: file: line count is 5 at EOF
-PASS: suspendable-ports.test: newline: line counter: file: read first character
-PASS: suspendable-ports.test: newline: line counter: file: read first newline
-PASS: suspendable-ports.test: newline: line counter: file: read-line increments line number
-PASS: suspendable-ports.test: newline: line counter: file: read-line returns EOF
-PASS: suspendable-ports.test: newline: line counter: file: second line read correctly
-PASS: suspendable-ports.test: newline: line counter: pipe: after reading first newline char
-PASS: suspendable-ports.test: newline: line counter: pipe: after reading one character
-PASS: suspendable-ports.test: newline: line counter: pipe: at beginning of input
-PASS: suspendable-ports.test: newline: line counter: pipe: column is correct at EOF
-PASS: suspendable-ports.test: newline: line counter: pipe: line count is 5 at EOF
-PASS: suspendable-ports.test: newline: line counter: pipe: read first character
-PASS: suspendable-ports.test: newline: line counter: pipe: read first newline
-PASS: suspendable-ports.test: newline: line counter: pipe: read-line increments line number
-PASS: suspendable-ports.test: newline: line counter: pipe: read-line returns EOF
-PASS: suspendable-ports.test: newline: line counter: pipe: second line read correctly
-PASS: suspendable-ports.test: newline: line counter: string: after reading first newline char
-PASS: suspendable-ports.test: newline: line counter: string: after reading one character
-PASS: suspendable-ports.test: newline: line counter: string: at beginning of input
-PASS: suspendable-ports.test: newline: line counter: string: column is correct at EOF
-PASS: suspendable-ports.test: newline: line counter: string: line count is 5 at EOF
-PASS: suspendable-ports.test: newline: line counter: string: read first character
-PASS: suspendable-ports.test: newline: line counter: string: read first newline
-PASS: suspendable-ports.test: newline: line counter: string: read-line increments line number
-PASS: suspendable-ports.test: newline: line counter: string: read-line returns EOF
-PASS: suspendable-ports.test: newline: line counter: string: second line read correctly
-PASS: suspendable-ports.test: no newline: line counter: file: after reading first newline char
-PASS: suspendable-ports.test: no newline: line counter: file: after reading one character
-PASS: suspendable-ports.test: no newline: line counter: file: at beginning of input
-PASS: suspendable-ports.test: no newline: line counter: file: column is correct at EOF
-PASS: suspendable-ports.test: no newline: line counter: file: line count is 5 at EOF
-PASS: suspendable-ports.test: no newline: line counter: file: read first character
-PASS: suspendable-ports.test: no newline: line counter: file: read first newline
-PASS: suspendable-ports.test: no newline: line counter: file: read-line increments line number
-PASS: suspendable-ports.test: no newline: line counter: file: read-line returns EOF
-PASS: suspendable-ports.test: no newline: line counter: file: second line read correctly
-PASS: suspendable-ports.test: no newline: line counter: pipe: after reading first newline char
-PASS: suspendable-ports.test: no newline: line counter: pipe: after reading one character
-PASS: suspendable-ports.test: no newline: line counter: pipe: at beginning of input
-PASS: suspendable-ports.test: no newline: line counter: pipe: column is correct at EOF
-PASS: suspendable-ports.test: no newline: line counter: pipe: line count is 5 at EOF
-PASS: suspendable-ports.test: no newline: line counter: pipe: read first character
-PASS: suspendable-ports.test: no newline: line counter: pipe: read first newline
-PASS: suspendable-ports.test: no newline: line counter: pipe: read-line increments line number
-PASS: suspendable-ports.test: no newline: line counter: pipe: read-line returns EOF
-PASS: suspendable-ports.test: no newline: line counter: pipe: second line read correctly
-PASS: suspendable-ports.test: no newline: line counter: string: after reading first newline char
-PASS: suspendable-ports.test: no newline: line counter: string: after reading one character
-PASS: suspendable-ports.test: no newline: line counter: string: at beginning of input
-PASS: suspendable-ports.test: no newline: line counter: string: column is correct at EOF
-PASS: suspendable-ports.test: no newline: line counter: string: line count is 5 at EOF
-PASS: suspendable-ports.test: no newline: line counter: string: read first character
-PASS: suspendable-ports.test: no newline: line counter: string: read first newline
-PASS: suspendable-ports.test: no newline: line counter: string: read-line increments line number
-PASS: suspendable-ports.test: no newline: line counter: string: read-line returns EOF
-PASS: suspendable-ports.test: no newline: line counter: string: second line read correctly
-PASS: suspendable-ports.test: non-revealed port is closed
-PASS: suspendable-ports.test: pending EOF behavior: peek-char does not swallow EOF (soft port)
-PASS: suspendable-ports.test: pending EOF behavior: seek clears pending EOF (file port)
-PASS: suspendable-ports.test: pending EOF behavior: seek clears pending EOF (string port)
-PASS: suspendable-ports.test: pending EOF behavior: unread clears pending EOF (file port)
-PASS: suspendable-ports.test: pending EOF behavior: unread clears pending EOF (soft port)
-PASS: suspendable-ports.test: pending EOF behavior: unread clears pending EOF (string port)
-PASS: suspendable-ports.test: pipe, fdopen, and line buffering
-PASS: suspendable-ports.test: pipe: read
-PASS: suspendable-ports.test: pipe: write
-PASS: suspendable-ports.test: port-column: input: \a
-PASS: suspendable-ports.test: port-column: input: \n
-PASS: suspendable-ports.test: port-column: input: \r
-PASS: suspendable-ports.test: port-column: input: \t
-PASS: suspendable-ports.test: port-column: input: \x08 backspace
-PASS: suspendable-ports.test: port-column: input: x
-PASS: suspendable-ports.test: port-column: input: x\a
-PASS: suspendable-ports.test: port-column: input: x\n
-PASS: suspendable-ports.test: port-column: input: x\r
-PASS: suspendable-ports.test: port-column: input: x\t
-PASS: suspendable-ports.test: port-column: input: x\x08 backspace
-PASS: suspendable-ports.test: port-column: output: \a
-PASS: suspendable-ports.test: port-column: output: \n
-PASS: suspendable-ports.test: port-column: output: \r
-PASS: suspendable-ports.test: port-column: output: \t
-PASS: suspendable-ports.test: port-column: output: \x08 backspace
-PASS: suspendable-ports.test: port-column: output: x
-PASS: suspendable-ports.test: port-column: output: x\a
-PASS: suspendable-ports.test: port-column: output: x\n
-PASS: suspendable-ports.test: port-column: output: x\r
-PASS: suspendable-ports.test: port-column: output: x\t
-PASS: suspendable-ports.test: port-column: output: x\x08 backspace
-PASS: suspendable-ports.test: port-encoding: %default-port-encoding, wrong encoding
-PASS: suspendable-ports.test: port-encoding: set-port-encoding!, wrong encoding
-PASS: suspendable-ports.test: port-for-each: passing freed cell
-PASS: suspendable-ports.test: port-line and port-column for output ports: after writing first newline char
-PASS: suspendable-ports.test: port-line and port-column for output ports: after writing one character
-PASS: suspendable-ports.test: port-line and port-column for output ports: at beginning of input
-PASS: suspendable-ports.test: port-line and port-column for output ports: column is correct at end
-PASS: suspendable-ports.test: port-line and port-column for output ports: line count is 5 at end
-PASS: suspendable-ports.test: port-line: set most-positive-fixnum/2
-PASS: suspendable-ports.test: read-delimited!: delimiter hit
-PASS: suspendable-ports.test: read-delimited!: delimiter hit, concat
-PASS: suspendable-ports.test: read-delimited!: delimiter hit, peek
-PASS: suspendable-ports.test: read-delimited!: delimiter hit, split
-PASS: suspendable-ports.test: read-delimited!: delimiter hit, start+end
-PASS: suspendable-ports.test: read-delimited!: eof
-PASS: suspendable-ports.test: read-delimited!: eof, split
-PASS: suspendable-ports.test: read-delimited!: read-delimited! reads a first line
-PASS: suspendable-ports.test: read-delimited!: read-delimited! reads a first line
-PASS: suspendable-ports.test: read-delimited!: string too small
-PASS: suspendable-ports.test: read-delimited!: string too small, split
-PASS: suspendable-ports.test: read-delimited!: string too small, start+end
-PASS: suspendable-ports.test: read-delimited: delimiter hit
-PASS: suspendable-ports.test: read-delimited: delimiter hit, concat
-PASS: suspendable-ports.test: read-delimited: delimiter hit, peek
-PASS: suspendable-ports.test: read-delimited: delimiter hit, split
-PASS: suspendable-ports.test: read-delimited: eof
-PASS: suspendable-ports.test: read-line: decoding error
-PASS: suspendable-ports.test: read-line: decoding error, substitute
-PASS: suspendable-ports.test: read-line: one line
-PASS: suspendable-ports.test: read-line: two Greek lines, trim
-PASS: suspendable-ports.test: read-line: two lines, concat
-PASS: suspendable-ports.test: read-line: two lines, peek
-PASS: suspendable-ports.test: read-line: two lines, split
-PASS: suspendable-ports.test: read-line: two lines, trim
-PASS: suspendable-ports.test: read-string!: buf bigger
-PASS: suspendable-ports.test: read-string!: buf right size
-PASS: suspendable-ports.test: read-string!: buf smaller
-PASS: suspendable-ports.test: read-string: 100 chars
-PASS: suspendable-ports.test: read-string: longer than 100 chars
-PASS: suspendable-ports.test: read-string: longer than 100 chars, with limit
-PASS: suspendable-ports.test: read-string: short string
-PASS: suspendable-ports.test: revealed port fdes not closed
-PASS: suspendable-ports.test: seek: file port: SEEK_CUR
-PASS: suspendable-ports.test: seek: file port: SEEK_END
-PASS: suspendable-ports.test: seek: file port: SEEK_SET
-PASS: suspendable-ports.test: setvbuf: closed port
-PASS: suspendable-ports.test: setvbuf: line/column number preserved
-PASS: suspendable-ports.test: setvbuf: string port
-PASS: suspendable-ports.test: string ports: %default-port-conversion-strategy is honored
-PASS: suspendable-ports.test: string ports: %default-port-encoding is ignored
-PASS: suspendable-ports.test: string ports: display text
-PASS: suspendable-ports.test: string ports: input reread first char
-PASS: suspendable-ports.test: string ports: input seek to beginning
-PASS: suspendable-ports.test: string ports: input seek to end
-PASS: suspendable-ports.test: string ports: input tell 0
-PASS: suspendable-ports.test: string ports: input tell 1
-PASS: suspendable-ports.test: string ports: input tell back to 0
-PASS: suspendable-ports.test: string ports: input ungetted char
-PASS: suspendable-ports.test: string ports: output check
-PASS: suspendable-ports.test: string ports: output seek to beginning
-PASS: suspendable-ports.test: string ports: output seek to last char
-PASS: suspendable-ports.test: string ports: output tell 0
-PASS: suspendable-ports.test: string ports: output tell end
-PASS: suspendable-ports.test: string ports: peek-char
-PASS: suspendable-ports.test: string ports: suitable encoding [latin-1]
-PASS: suspendable-ports.test: string ports: suitable encoding [latin-3]
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (192 128 65) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (194 65 66) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (206 187 206) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (224 160 65 66) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 128 128 65) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (240 136 136 136) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 206 187 206 188) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" error
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" error + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" escape
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" escape + peek-char
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" substitute
-PASS: suspendable-ports.test: string ports: test-decoding-error: (255 65 66 67) "UTF-8" substitute + peek-char
-PASS: suspendable-ports.test: string ports: truncating input string fails
-PASS: suspendable-ports.test: string ports: truncating output string
-PASS: suspendable-ports.test: string ports: truncating output string after seek
-PASS: suspendable-ports.test: string ports: truncating output string after seek to end
-PASS: suspendable-ports.test: string ports: truncating output string at position
-PASS: suspendable-ports.test: string ports: truncating output string before position
-PASS: suspendable-ports.test: string ports: write/read sexpr
-PASS: suspendable-ports.test: string ports: wrong encoding, error
-PASS: suspendable-ports.test: string ports: wrong encoding, escape
-PASS: suspendable-ports.test: string ports: wrong encoding, substitute
-PASS: suspendable-ports.test: truncate-file: file descriptor: shorten
-PASS: suspendable-ports.test: truncate-file: file descriptor: shorten to current pos
-PASS: suspendable-ports.test: truncate-file: file port: shorten
-PASS: suspendable-ports.test: truncate-file: file port: shorten to current pos
-PASS: suspendable-ports.test: truncate-file: filename: flonum length
-PASS: suspendable-ports.test: truncate-file: filename: shorten
-PASS: suspendable-ports.test: truncate-file: filename: shorten to current pos
-PASS: suspendable-ports.test: truncate-file: flonum file
-PASS: suspendable-ports.test: truncate-file: frac file
-PASS: suspendable-ports.test: unget-bytevector
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM (BE) written to UTF-16 stream after set-port-encoding!
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM (BE) written to start of UTF-16 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (BE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (BE) after seek to 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (LE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-16 stream (LE) after seek to 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (BE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (BE) after seek to 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (LE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-32 stream (LE) after seek to 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-8 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded from start of UTF-8 stream after seek to 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-16 stream (BE) after set-port-encoding!
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-16 stream (LE,BE) after set-port-encoding!
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-32 stream (BE) after set-port-encoding!
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM discarded within UTF-32 stream (LE,BE) after set-port-encoding!
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from Latin-1 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from Latin-2 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-16 stream (BE) after seek to > 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-16BE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-16LE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-32 stream (BE) after seek to > 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-32BE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-32LE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded from UTF-8 stream after seek to > 0
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded unless at start of UTF-16 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded unless at start of UTF-32 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not discarded unless at start of UTF-8 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not written to UTF-16BE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not written to UTF-16LE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not written to UTF-32BE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not written to UTF-32LE stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): BOM not written to UTF-8 stream
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Don't read from the port unless user asks to
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-16 stream (BE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-16 stream (LE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-32 stream (BE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-32 stream (LE)
-PASS: suspendable-ports.test: unicode byte-order marks (BOMs): Only one BOM discarded from start of UTF-8 stream
-PASS: suspendable-ports.test: unread residue
-PASS: suspendable-ports.test: unread-char
-PASS: suspendable-ports.test: unread-string
-PASS: suspendable-ports.test: valid wide mode string
-PASS: suspendable-ports.test: wide non-ascii string: encode as ascii
-PASS: suspendable-ports.test: wide non-ascii string: encode as ascii with substitutions
-PASS: suspendable-ports.test: wide non-ascii string: encode as latin1
-PASS: suspendable-ports.test: wide non-ascii string: from utf-8 bytevector
-PASS: suspendable-ports.test: wide non-ascii string: to utf-8 bytevector
-PASS: web-http.test: chunked encoding: b
-PASS: web-http.test: chunked encoding: reads across chunk boundaries
-PASS: web-http.test: chunked encoding: reads chunks without buffering
-
-## strings, SRFI-13/14 and Unicode (M8)
-# string-split/join argument forms, normalization tables, titlecase, shared substrings, error cases
-# 470 lines
-PASS: chars.test: basic char handling: case: char-titlecase
-PASS: chars.test: basic char handling: categories: char-general-category
-PASS: chars.test: basic char handling: categories: char-is-both? works
-PASS: chars.test: basic char handling: charnames: combining X is pretty-printed
-PASS: chars.test: basic char handling: charnames: combining accent is pretty-printed
-PASS: i18n.test: character mapping: char-locale-downcase Turkish
-PASS: i18n.test: character mapping: char-locale-titlecase D?
-PASS: i18n.test: character mapping: char-locale-upcase Turkish
-PASS: i18n.test: format ~h: French: 12345.678
-PASS: i18n.test: locale objects: make-locale with unknown locale
-PASS: i18n.test: monetary-amount->locale-string: French: fraction
-PASS: i18n.test: monetary-amount->locale-string: French: integer
-PASS: i18n.test: number->locale-string: French: fraction
-PASS: i18n.test: number->locale-string: French: fraction, 1 digit
-PASS: i18n.test: number->locale-string: French: integer
-PASS: i18n.test: number->locale-string: French: negative integer
-PASS: i18n.test: string mapping: string-locale-downcase Turkish
-PASS: i18n.test: string mapping: string-locale-upcase Turkish
-PASS: i18n.test: text collation (German): string-locale-ci=?
-PASS: r6rs-unicode.test: char-foldcase: basic case folding
-PASS: r6rs-unicode.test: string-foldcase: basic case folding
-PASS: regexp.test: regexp-exec: nul in input
-PASS: regexp.test: regexp-quote: regexp/basic: (char 160 #\240 "\xa0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 161 #\\xa1 "\xa1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 162 #\\xa2 "\xa2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 163 #\\xa3 "\xa3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 164 #\\xa4 "\xa4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 165 #\\xa5 "\xa5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 166 #\\xa6 "\xa6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 167 #\\xa7 "\xa7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 168 #\\xa8 "\xa8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 169 #\\xa9 "\xa9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 170 #\\xaa "\xaa")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 171 #\\xab "\xab")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 172 #\\xac "\xac")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 173 #\255 "\xad")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 174 #\\xae "\xae")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 175 #\\xaf "\xaf")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 176 #\\xb0 "\xb0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 177 #\\xb1 "\xb1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 178 #\\xb2 "\xb2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 179 #\\xb3 "\xb3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 180 #\\xb4 "\xb4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 181 #\\xb5 "\xb5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 182 #\\xb6 "\xb6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 183 #\\xb7 "\xb7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 184 #\\xb8 "\xb8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 185 #\\xb9 "\xb9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 186 #\\xba "\xba")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 187 #\\xbb "\xbb")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 188 #\\xbc "\xbc")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 189 #\\xbd "\xbd")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 190 #\\xbe "\xbe")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 191 #\\xbf "\xbf")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 192 #\\xc0 "\xc0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 193 #\\xc1 "\xc1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 194 #\\xc2 "\xc2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 195 #\\xc3 "\xc3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 196 #\\xc4 "\xc4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 197 #\\xc5 "\xc5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 198 #\\xc6 "\xc6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 199 #\\xc7 "\xc7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 200 #\\xc8 "\xc8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 201 #\\xc9 "\xc9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 202 #\\xca "\xca")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 203 #\\xcb "\xcb")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 204 #\\xcc "\xcc")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 205 #\\xcd "\xcd")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 206 #\\xce "\xce")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 207 #\\xcf "\xcf")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 208 #\\xd0 "\xd0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 209 #\\xd1 "\xd1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 210 #\\xd2 "\xd2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 211 #\\xd3 "\xd3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 212 #\\xd4 "\xd4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 213 #\\xd5 "\xd5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 214 #\\xd6 "\xd6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 215 #\\xd7 "\xd7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 216 #\\xd8 "\xd8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 217 #\\xd9 "\xd9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 218 #\\xda "\xda")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 219 #\\xdb "\xdb")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 220 #\\xdc "\xdc")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 221 #\\xdd "\xdd")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 222 #\\xde "\xde")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 223 #\\xdf "\xdf")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 224 #\\xe0 "\xe0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 225 #\\xe1 "\xe1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 226 #\\xe2 "\xe2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 227 #\\xe3 "\xe3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 228 #\\xe4 "\xe4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 229 #\\xe5 "\xe5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 230 #\\xe6 "\xe6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 231 #\\xe7 "\xe7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 232 #\\xe8 "\xe8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 233 #\\xe9 "\xe9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 234 #\\xea "\xea")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 235 #\\xeb "\xeb")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 236 #\\xec "\xec")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 237 #\\xed "\xed")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 238 #\\xee "\xee")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 239 #\\xef "\xef")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 240 #\\xf0 "\xf0")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 241 #\\xf1 "\xf1")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 242 #\\xf2 "\xf2")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 243 #\\xf3 "\xf3")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 244 #\\xf4 "\xf4")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 245 #\\xf5 "\xf5")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 246 #\\xf6 "\xf6")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 247 #\\xf7 "\xf7")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 248 #\\xf8 "\xf8")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 249 #\\xf9 "\xf9")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 250 #\\xfa "\xfa")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 251 #\\xfb "\xfb")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 252 #\\xfc "\xfc")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 253 #\\xfd "\xfd")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 254 #\\xfe "\xfe")
-PASS: regexp.test: regexp-quote: regexp/basic: (char 255 #\\xff "\xff")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 160 #\240 "a\xa0" "a\xa0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 161 #\\xa1 "a\xa1" "a\xa1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 162 #\\xa2 "a\xa2" "a\xa2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 163 #\\xa3 "a\xa3" "a\xa3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 164 #\\xa4 "a\xa4" "a\xa4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 165 #\\xa5 "a\xa5" "a\xa5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 166 #\\xa6 "a\xa6" "a\xa6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 167 #\\xa7 "a\xa7" "a\xa7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 168 #\\xa8 "a\xa8" "a\xa8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 169 #\\xa9 "a\xa9" "a\xa9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 170 #\\xaa "a\xaa" "a\xaa")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 171 #\\xab "a\xab" "a\xab")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 172 #\\xac "a\xac" "a\xac")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 173 #\255 "a\xad" "a\xad")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 174 #\\xae "a\xae" "a\xae")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 175 #\\xaf "a\xaf" "a\xaf")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 176 #\\xb0 "a\xb0" "a\xb0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 177 #\\xb1 "a\xb1" "a\xb1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 178 #\\xb2 "a\xb2" "a\xb2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 179 #\\xb3 "a\xb3" "a\xb3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 180 #\\xb4 "a\xb4" "a\xb4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 181 #\\xb5 "a\xb5" "a\xb5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 182 #\\xb6 "a\xb6" "a\xb6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 183 #\\xb7 "a\xb7" "a\xb7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 184 #\\xb8 "a\xb8" "a\xb8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 185 #\\xb9 "a\xb9" "a\xb9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 186 #\\xba "a\xba" "a\xba")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 187 #\\xbb "a\xbb" "a\xbb")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 188 #\\xbc "a\xbc" "a\xbc")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 189 #\\xbd "a\xbd" "a\xbd")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 190 #\\xbe "a\xbe" "a\xbe")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 191 #\\xbf "a\xbf" "a\xbf")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 192 #\\xc0 "a\xc0" "a\xc0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 193 #\\xc1 "a\xc1" "a\xc1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 194 #\\xc2 "a\xc2" "a\xc2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 195 #\\xc3 "a\xc3" "a\xc3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 196 #\\xc4 "a\xc4" "a\xc4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 197 #\\xc5 "a\xc5" "a\xc5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 198 #\\xc6 "a\xc6" "a\xc6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 199 #\\xc7 "a\xc7" "a\xc7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 200 #\\xc8 "a\xc8" "a\xc8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 201 #\\xc9 "a\xc9" "a\xc9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 202 #\\xca "a\xca" "a\xca")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 203 #\\xcb "a\xcb" "a\xcb")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 204 #\\xcc "a\xcc" "a\xcc")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 205 #\\xcd "a\xcd" "a\xcd")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 206 #\\xce "a\xce" "a\xce")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 207 #\\xcf "a\xcf" "a\xcf")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 208 #\\xd0 "a\xd0" "a\xd0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 209 #\\xd1 "a\xd1" "a\xd1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 210 #\\xd2 "a\xd2" "a\xd2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 211 #\\xd3 "a\xd3" "a\xd3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 212 #\\xd4 "a\xd4" "a\xd4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 213 #\\xd5 "a\xd5" "a\xd5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 214 #\\xd6 "a\xd6" "a\xd6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 215 #\\xd7 "a\xd7" "a\xd7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 216 #\\xd8 "a\xd8" "a\xd8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 217 #\\xd9 "a\xd9" "a\xd9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 218 #\\xda "a\xda" "a\xda")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 219 #\\xdb "a\xdb" "a\xdb")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 220 #\\xdc "a\xdc" "a\xdc")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 221 #\\xdd "a\xdd" "a\xdd")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 222 #\\xde "a\xde" "a\xde")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 223 #\\xdf "a\xdf" "a\xdf")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 224 #\\xe0 "a\xe0" "a\xe0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 225 #\\xe1 "a\xe1" "a\xe1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 226 #\\xe2 "a\xe2" "a\xe2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 227 #\\xe3 "a\xe3" "a\xe3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 228 #\\xe4 "a\xe4" "a\xe4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 229 #\\xe5 "a\xe5" "a\xe5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 230 #\\xe6 "a\xe6" "a\xe6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 231 #\\xe7 "a\xe7" "a\xe7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 232 #\\xe8 "a\xe8" "a\xe8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 233 #\\xe9 "a\xe9" "a\xe9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 234 #\\xea "a\xea" "a\xea")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 235 #\\xeb "a\xeb" "a\xeb")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 236 #\\xec "a\xec" "a\xec")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 237 #\\xed "a\xed" "a\xed")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 238 #\\xee "a\xee" "a\xee")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 239 #\\xef "a\xef" "a\xef")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 240 #\\xf0 "a\xf0" "a\xf0")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 241 #\\xf1 "a\xf1" "a\xf1")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 242 #\\xf2 "a\xf2" "a\xf2")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 243 #\\xf3 "a\xf3" "a\xf3")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 244 #\\xf4 "a\xf4" "a\xf4")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 245 #\\xf5 "a\xf5" "a\xf5")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 246 #\\xf6 "a\xf6" "a\xf6")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 247 #\\xf7 "a\xf7" "a\xf7")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 248 #\\xf8 "a\xf8" "a\xf8")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 249 #\\xf9 "a\xf9" "a\xf9")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 250 #\\xfa "a\xfa" "a\xfa")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 251 #\\xfb "a\xfb" "a\xfb")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 252 #\\xfc "a\xfc" "a\xfc")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 253 #\\xfd "a\xfd" "a\xfd")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 254 #\\xfe "a\xfe" "a\xfe")
-PASS: regexp.test: regexp-quote: regexp/basic: (string "aX" 255 #\\xff "a\xff" "a\xff")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 160 #\240 "\xa0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 161 #\\xa1 "\xa1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 162 #\\xa2 "\xa2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 163 #\\xa3 "\xa3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 164 #\\xa4 "\xa4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 165 #\\xa5 "\xa5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 166 #\\xa6 "\xa6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 167 #\\xa7 "\xa7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 168 #\\xa8 "\xa8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 169 #\\xa9 "\xa9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 170 #\\xaa "\xaa")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 171 #\\xab "\xab")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 172 #\\xac "\xac")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 173 #\255 "\xad")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 174 #\\xae "\xae")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 175 #\\xaf "\xaf")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 176 #\\xb0 "\xb0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 177 #\\xb1 "\xb1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 178 #\\xb2 "\xb2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 179 #\\xb3 "\xb3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 180 #\\xb4 "\xb4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 181 #\\xb5 "\xb5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 182 #\\xb6 "\xb6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 183 #\\xb7 "\xb7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 184 #\\xb8 "\xb8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 185 #\\xb9 "\xb9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 186 #\\xba "\xba")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 187 #\\xbb "\xbb")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 188 #\\xbc "\xbc")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 189 #\\xbd "\xbd")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 190 #\\xbe "\xbe")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 191 #\\xbf "\xbf")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 192 #\\xc0 "\xc0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 193 #\\xc1 "\xc1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 194 #\\xc2 "\xc2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 195 #\\xc3 "\xc3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 196 #\\xc4 "\xc4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 197 #\\xc5 "\xc5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 198 #\\xc6 "\xc6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 199 #\\xc7 "\xc7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 200 #\\xc8 "\xc8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 201 #\\xc9 "\xc9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 202 #\\xca "\xca")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 203 #\\xcb "\xcb")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 204 #\\xcc "\xcc")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 205 #\\xcd "\xcd")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 206 #\\xce "\xce")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 207 #\\xcf "\xcf")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 208 #\\xd0 "\xd0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 209 #\\xd1 "\xd1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 210 #\\xd2 "\xd2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 211 #\\xd3 "\xd3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 212 #\\xd4 "\xd4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 213 #\\xd5 "\xd5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 214 #\\xd6 "\xd6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 215 #\\xd7 "\xd7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 216 #\\xd8 "\xd8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 217 #\\xd9 "\xd9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 218 #\\xda "\xda")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 219 #\\xdb "\xdb")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 220 #\\xdc "\xdc")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 221 #\\xdd "\xdd")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 222 #\\xde "\xde")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 223 #\\xdf "\xdf")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 224 #\\xe0 "\xe0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 225 #\\xe1 "\xe1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 226 #\\xe2 "\xe2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 227 #\\xe3 "\xe3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 228 #\\xe4 "\xe4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 229 #\\xe5 "\xe5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 230 #\\xe6 "\xe6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 231 #\\xe7 "\xe7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 232 #\\xe8 "\xe8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 233 #\\xe9 "\xe9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 234 #\\xea "\xea")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 235 #\\xeb "\xeb")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 236 #\\xec "\xec")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 237 #\\xed "\xed")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 238 #\\xee "\xee")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 239 #\\xef "\xef")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 240 #\\xf0 "\xf0")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 241 #\\xf1 "\xf1")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 242 #\\xf2 "\xf2")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 243 #\\xf3 "\xf3")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 244 #\\xf4 "\xf4")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 245 #\\xf5 "\xf5")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 246 #\\xf6 "\xf6")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 247 #\\xf7 "\xf7")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 248 #\\xf8 "\xf8")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 249 #\\xf9 "\xf9")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 250 #\\xfa "\xfa")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 251 #\\xfb "\xfb")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 252 #\\xfc "\xfc")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 253 #\\xfd "\xfd")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 254 #\\xfe "\xfe")
-PASS: regexp.test: regexp-quote: regexp/extended: (char 255 #\\xff "\xff")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 160 #\240 "a\xa0" "a\xa0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 161 #\\xa1 "a\xa1" "a\xa1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 162 #\\xa2 "a\xa2" "a\xa2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 163 #\\xa3 "a\xa3" "a\xa3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 164 #\\xa4 "a\xa4" "a\xa4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 165 #\\xa5 "a\xa5" "a\xa5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 166 #\\xa6 "a\xa6" "a\xa6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 167 #\\xa7 "a\xa7" "a\xa7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 168 #\\xa8 "a\xa8" "a\xa8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 169 #\\xa9 "a\xa9" "a\xa9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 170 #\\xaa "a\xaa" "a\xaa")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 171 #\\xab "a\xab" "a\xab")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 172 #\\xac "a\xac" "a\xac")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 173 #\255 "a\xad" "a\xad")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 174 #\\xae "a\xae" "a\xae")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 175 #\\xaf "a\xaf" "a\xaf")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 176 #\\xb0 "a\xb0" "a\xb0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 177 #\\xb1 "a\xb1" "a\xb1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 178 #\\xb2 "a\xb2" "a\xb2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 179 #\\xb3 "a\xb3" "a\xb3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 180 #\\xb4 "a\xb4" "a\xb4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 181 #\\xb5 "a\xb5" "a\xb5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 182 #\\xb6 "a\xb6" "a\xb6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 183 #\\xb7 "a\xb7" "a\xb7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 184 #\\xb8 "a\xb8" "a\xb8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 185 #\\xb9 "a\xb9" "a\xb9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 186 #\\xba "a\xba" "a\xba")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 187 #\\xbb "a\xbb" "a\xbb")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 188 #\\xbc "a\xbc" "a\xbc")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 189 #\\xbd "a\xbd" "a\xbd")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 190 #\\xbe "a\xbe" "a\xbe")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 191 #\\xbf "a\xbf" "a\xbf")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 192 #\\xc0 "a\xc0" "a\xc0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 193 #\\xc1 "a\xc1" "a\xc1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 194 #\\xc2 "a\xc2" "a\xc2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 195 #\\xc3 "a\xc3" "a\xc3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 196 #\\xc4 "a\xc4" "a\xc4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 197 #\\xc5 "a\xc5" "a\xc5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 198 #\\xc6 "a\xc6" "a\xc6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 199 #\\xc7 "a\xc7" "a\xc7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 200 #\\xc8 "a\xc8" "a\xc8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 201 #\\xc9 "a\xc9" "a\xc9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 202 #\\xca "a\xca" "a\xca")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 203 #\\xcb "a\xcb" "a\xcb")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 204 #\\xcc "a\xcc" "a\xcc")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 205 #\\xcd "a\xcd" "a\xcd")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 206 #\\xce "a\xce" "a\xce")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 207 #\\xcf "a\xcf" "a\xcf")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 208 #\\xd0 "a\xd0" "a\xd0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 209 #\\xd1 "a\xd1" "a\xd1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 210 #\\xd2 "a\xd2" "a\xd2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 211 #\\xd3 "a\xd3" "a\xd3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 212 #\\xd4 "a\xd4" "a\xd4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 213 #\\xd5 "a\xd5" "a\xd5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 214 #\\xd6 "a\xd6" "a\xd6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 215 #\\xd7 "a\xd7" "a\xd7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 216 #\\xd8 "a\xd8" "a\xd8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 217 #\\xd9 "a\xd9" "a\xd9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 218 #\\xda "a\xda" "a\xda")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 219 #\\xdb "a\xdb" "a\xdb")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 220 #\\xdc "a\xdc" "a\xdc")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 221 #\\xdd "a\xdd" "a\xdd")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 222 #\\xde "a\xde" "a\xde")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 223 #\\xdf "a\xdf" "a\xdf")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 224 #\\xe0 "a\xe0" "a\xe0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 225 #\\xe1 "a\xe1" "a\xe1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 226 #\\xe2 "a\xe2" "a\xe2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 227 #\\xe3 "a\xe3" "a\xe3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 228 #\\xe4 "a\xe4" "a\xe4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 229 #\\xe5 "a\xe5" "a\xe5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 230 #\\xe6 "a\xe6" "a\xe6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 231 #\\xe7 "a\xe7" "a\xe7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 232 #\\xe8 "a\xe8" "a\xe8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 233 #\\xe9 "a\xe9" "a\xe9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 234 #\\xea "a\xea" "a\xea")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 235 #\\xeb "a\xeb" "a\xeb")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 236 #\\xec "a\xec" "a\xec")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 237 #\\xed "a\xed" "a\xed")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 238 #\\xee "a\xee" "a\xee")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 239 #\\xef "a\xef" "a\xef")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 240 #\\xf0 "a\xf0" "a\xf0")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 241 #\\xf1 "a\xf1" "a\xf1")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 242 #\\xf2 "a\xf2" "a\xf2")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 243 #\\xf3 "a\xf3" "a\xf3")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 244 #\\xf4 "a\xf4" "a\xf4")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 245 #\\xf5 "a\xf5" "a\xf5")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 246 #\\xf6 "a\xf6" "a\xf6")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 247 #\\xf7 "a\xf7" "a\xf7")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 248 #\\xf8 "a\xf8" "a\xf8")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 249 #\\xf9 "a\xf9" "a\xf9")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 250 #\\xfa "a\xfa" "a\xfa")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 251 #\\xfb "a\xfb" "a\xfb")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 252 #\\xfc "a\xfc" "a\xfc")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 253 #\\xfd "a\xfd" "a\xfd")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 254 #\\xfe "a\xfe" "a\xfe")
-PASS: regexp.test: regexp-quote: regexp/extended: (string "aX" 255 #\\xff "a\xff" "a\xff")
-PASS: srfi-13.test: string->list: empty, start index
-PASS: srfi-13.test: string->list: nonempty, start index
-PASS: srfi-13.test: string->list: nonempty, start index, BMP
-PASS: srfi-13.test: string-append/shared: two args: (string=? abc?? (string-append/shared abc ??))
-PASS: srfi-13.test: string-fill!: empty string, start and end index
-PASS: srfi-13.test: string-fill!: empty string, start index
-PASS: srfi-13.test: string-fill!: start and end index
-PASS: srfi-13.test: string-fill!: start index
-PASS: srfi-13.test: string-join: empty list, explicit infix
-PASS: srfi-13.test: string-join: empty list, prefix
-PASS: srfi-13.test: string-join: empty list, strict infix
-PASS: srfi-13.test: string-join: empty list, suffix
-PASS: srfi-13.test: string-join: empty, explicit infix
-PASS: srfi-13.test: string-join: empty, prefix
-PASS: srfi-13.test: string-join: empty, strict infix
-PASS: srfi-13.test: string-join: empty, suffix
-PASS: srfi-13.test: string-join: non-empty, explicit infix
-PASS: srfi-13.test: string-join: non-empty, prefix
-PASS: srfi-13.test: string-join: non-empty, strict infix
-PASS: srfi-13.test: string-join: non-empty, suffix
-PASS: srfi-13.test: string-join: two strings, explicit infix
-PASS: srfi-13.test: string-join: two strings, explicit infix, BMP
-PASS: srfi-13.test: string-join: two strings, prefix
-PASS: srfi-13.test: string-join: two strings, strict infix
-PASS: srfi-13.test: string-join: two strings, suffix
-PASS: srfi-13.test: string-titlecase: titlecase-characters
-PASS: srfi-13.test: substring/shared: empty string
-PASS: srfi-13.test: substring/shared: shared copy of non-empty string is eq?
-PASS: srfi-14.test: char-set cursor: invalid character cursor
-PASS: strings.test: literals: literals are constant
-PASS: strings.test: string internals: ASCII base string still immutable after copy-on-write
-PASS: strings.test: string internals: ASCII shared substrings are shared
-PASS: strings.test: string internals: ASCII substrings mutable after shared mutation
-PASS: strings.test: string internals: BMP base string still immutable after copy-on-write
-PASS: strings.test: string internals: BMP shared substrings are shared
-PASS: strings.test: string internals: BMP substrings mutable after shared mutation
-PASS: strings.test: string internals: read-only strings are read-only
-PASS: strings.test: string-normalize-nfc: canonical composition is equal?
-PASS: strings.test: string-normalize-nfd: canonical decomposition is equal?
-PASS: strings.test: string-normalize-nfkc: compatibility composition is equal?
-PASS: strings.test: string-normalize-nfkd: compatibility decomposition is equal?
-PASS: strings.test: string-ref: negative index (compile -O0)
-PASS: strings.test: string-ref: negative index (compile -O2)
-PASS: strings.test: string-ref: negative index (eval)
-PASS: strings.test: string-set!: read-only string
-PASS: strings.test: string-split: empty string - charset
-PASS: strings.test: string-split: empty string - pred
-PASS: strings.test: string-split: non-empty - charset - delimiters
-PASS: strings.test: string-split: non-empty - charset - leading delimiters
-PASS: strings.test: string-split: non-empty - charset - no delimiters
-PASS: strings.test: string-split: non-empty - charset - trailing delimiters
-PASS: strings.test: string-split: non-empty - pred - delimiters
-PASS: strings.test: string-split: non-empty - pred - leading delimiters
-PASS: strings.test: string-split: non-empty - pred - no delimiters
-PASS: strings.test: string-split: non-empty - pred - trailing delimiters
-PASS: strings.test: string-utf8-length: (string-utf8-length ???)
-PASS: strings.test: string-utf8-length: (string-utf8-length hello?)
-PASS: strings.test: string: convert circular list to string
-PASS: strings.test: substring/shared: modify cow double indirectly
-PASS: strings.test: substring/shared: modify cow indirectly
-PASS: strings.test: substring/shared: modify double indirectly
-PASS: strings.test: substring/shared: modify indirectly
-PASS: symbols.test: gensym: does not accept a symbol prefix
-PASS: symbols.test: symbol->string: result is an immutable string
-
-## sockets (M8)
-# no socket API (socket, bind, accept, getaddrinfo, inet-pton); web client and server tests need it
-# IP address parsing uses inet-pton
-# 102 lines
-PASS: 00-repl-server.test: repl-server: HTTP inter-protocol attack
-PASS: 00-repl-server.test: repl-server: simple expression
-PASS: 00-socket.test: AF_UNIX/SOCK_DGRAM: bind
-PASS: 00-socket.test: AF_UNIX/SOCK_DGRAM: bind/sockaddr
-PASS: 00-socket.test: AF_UNIX/SOCK_DGRAM: sendto
-PASS: 00-socket.test: AF_UNIX/SOCK_DGRAM: sendto/sockaddr
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: accept
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: accept (bis)
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: accept abstract
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: bind
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: bind (bis)
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: bind abstract
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: bind/sockaddr
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: connect
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: connect abstract
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: connect/sockaddr
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: listen
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: listen (bis)
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: listen abstract
-PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: recv!
-PASS: 00-socket.test: inet-ntop: ipv4: 127.0.0.1
-PASS: 00-socket.test: inet-ntop: ipv6: -1
-PASS: 00-socket.test: inet-ntop: ipv6: 0
-PASS: 00-socket.test: inet-ntop: ipv6: 2^1024
-PASS: 00-socket.test: inet-ntop: ipv6: 2^128
-PASS: 00-socket.test: inet-ntop: ipv6: 2^128-1
-PASS: 00-socket.test: inet-ntop: ipv6: ::1
-PASS: 00-socket.test: inet-ntop: ipv6: FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF
-PASS: 00-socket.test: inet-pton: ipv6: 0000:0000:0000:0000:0000:0000:0000:00F0
-PASS: 00-socket.test: inet-pton: ipv6: 00:00:00:00:00:00:00:00
-PASS: 00-socket.test: inet-pton: ipv6: 0:0:0:0:0:0:0:1
-PASS: 00-socket.test: inet-pton: ipv6: 0F00:0000:0000:0000:0000:0000:0000:0000
-PASS: 00-socket.test: inet-pton: ipv6: ::1
-PASS: 00-socket.test: inet-pton: ipv6: F000:0000:0000:0000:0000:0000:0000:0000
-PASS: 00-socket.test: inet-pton: ipv6: FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF
-PASS: 00-socket.test: make-socket-address: AF_INET
-PASS: 00-socket.test: make-socket-address: AF_INET6
-PASS: 00-socket.test: make-socket-address: AF_UNIX
-PASS: 00-socket.test: make-socket-address: AF_UNIX abstract
-PASS: 00-socket.test: setsockopt AF_INET: IPPROTO_TCP TCP_NODELAY
-PASS: net-db.test: getaddrinfo: 127.0.0.1, any service
-PASS: net-db.test: getaddrinfo: 127.0.0.1:80
-PASS: net-db.test: getaddrinfo: no name
-PASS: net-db.test: getaddrinfo: port 80
-PASS: net-db.test: getaddrinfo: port 80 with family and socket type
-PASS: net-db.test: getaddrinfo: wrong service name
-PASS: web-client.test: DELETE http://www.apache.org/: request bodies equal
-PASS: web-client.test: DELETE http://www.apache.org/: requests equal
-PASS: web-client.test: DELETE http://www.apache.org/: response body equal
-PASS: web-client.test: DELETE http://www.apache.org/: response equal
-PASS: web-client.test: GET http://www.gnu.org/software/guile/: request bodies equal
-PASS: web-client.test: GET http://www.gnu.org/software/guile/: requests equal
-PASS: web-client.test: GET http://www.gnu.org/software/guile/: response body equal
-PASS: web-client.test: GET http://www.gnu.org/software/guile/: response equal
-PASS: web-client.test: HEAD http://www.gnu.org/software/guile/: request bodies equal
-PASS: web-client.test: HEAD http://www.gnu.org/software/guile/: requests equal
-PASS: web-client.test: HEAD http://www.gnu.org/software/guile/: response body equal
-PASS: web-client.test: HEAD http://www.gnu.org/software/guile/: response equal
-PASS: web-client.test: OPTIONS http://www.apache.org/: request bodies equal
-PASS: web-client.test: OPTIONS http://www.apache.org/: requests equal
-PASS: web-client.test: OPTIONS http://www.apache.org/: response body equal
-PASS: web-client.test: OPTIONS http://www.apache.org/: response equal
-PASS: web-client.test: POST http://www.apache.org/: request bodies equal
-PASS: web-client.test: POST http://www.apache.org/: requests equal
-PASS: web-client.test: POST http://www.apache.org/: response body equal
-PASS: web-client.test: POST http://www.apache.org/: response equal
-PASS: web-client.test: PUT http://www.apache.org/: request bodies equal
-PASS: web-client.test: PUT http://www.apache.org/: requests equal
-PASS: web-client.test: PUT http://www.apache.org/: response body equal
-PASS: web-client.test: PUT http://www.apache.org/: response equal
-PASS: web-client.test: TRACE http://www.apache.org/: request bodies equal
-PASS: web-client.test: TRACE http://www.apache.org/: requests equal
-PASS: web-client.test: TRACE http://www.apache.org/: response body equal
-PASS: web-client.test: TRACE http://www.apache.org/: response equal
-PASS: web-server.test: GET /
-PASS: web-server.test: GET /does-not-exist
-PASS: web-server.test: GET /latin1
-PASS: web-server.test: GET /user-agent
-PASS: web-server.test: GET with keep-alive
-PASS: web-server.test: POST /
-PASS: web-server.test: server is listening
-PASS: web-uri.test: build-uri: http://192.0.2.1
-PASS: web-uri.test: build-uri: http://[2001:db8::1]
-PASS: web-uri.test: build-uri: http://[::ffff:192.0.2.1]
-PASS: web-uri.test: string->uri-reference: //192.0.2.1
-PASS: web-uri.test: string->uri-reference: //[2001:db8::1]
-PASS: web-uri.test: string->uri-reference: //[2001:db8::1]:80
-PASS: web-uri.test: string->uri-reference: //[::ffff:192.0.2.1]
-PASS: web-uri.test: string->uri-reference: http://192.0.2.1
-PASS: web-uri.test: string->uri-reference: http://[2001:db8::1]
-PASS: web-uri.test: string->uri-reference: http://[2001:db8::1]:80
-PASS: web-uri.test: string->uri-reference: http://[::ffff:192.0.2.1]
-PASS: web-uri.test: string->uri: http://192.0.2.1
-PASS: web-uri.test: string->uri: http://[2001:db8::1]
-PASS: web-uri.test: string->uri: http://[2001:db8::1]:80
-PASS: web-uri.test: string->uri: http://[::ffff:192.0.2.1]
-PASS: web-uri.test: uri->string: //192.0.2.1
-PASS: web-uri.test: uri->string: //[2001:db8::1]
-PASS: web-uri.test: uri->string: //[::ffff:192.0.2.1]
-PASS: web-uri.test: uri->string: http://192.0.2.1
-PASS: web-uri.test: uri->string: http://[2001:db8::1]
-PASS: web-uri.test: uri->string: http://[::ffff:192.0.2.1]
-
-## signals and timers (M8)
-# sigaction handlers never run and setitimer is absent; sandbox and filesys hang on them
-# 94 lines
-PASS: filesys.test: basename: /
-PASS: filesys.test: basename: //
-PASS: filesys.test: basename: a/b/c
-PASS: filesys.test: chdir: closed port
-PASS: filesys.test: chdir: current directory
-PASS: filesys.test: chdir: non-file port
-PASS: filesys.test: chdir: not a port or file name
-PASS: filesys.test: chdir: test directory
-PASS: filesys.test: chdir: test directory, via port
-PASS: filesys.test: chmodat: closed port
-PASS: filesys.test: chmodat: not a file port
-PASS: filesys.test: chmodat: not a port
-PASS: filesys.test: chmodat: regular file
-PASS: filesys.test: chmodat: regular file, AT_SYMLINK_NOFOLLOW
-PASS: filesys.test: delete-file-at: closed port
-PASS: filesys.test: delete-file-at: directory, explicit flags
-PASS: filesys.test: delete-file-at: not a file port
-PASS: filesys.test: delete-file-at: not a port
-PASS: filesys.test: delete-file-at: regular file
-PASS: filesys.test: delete-file-at: regular file, explicit flags
-PASS: filesys.test: mkdirat: create
-PASS: filesys.test: mkdirat: create, implicit perms
-PASS: filesys.test: mkdirat: explicit perms
-PASS: filesys.test: mkdtemp: directory created
-PASS: filesys.test: mkdtemp: invalid template
-PASS: filesys.test: mkdtemp: number arg
-PASS: filesys.test: mkdtemp: template prefix is preserved
-PASS: filesys.test: openat: O_CREAT/O_WRONLY
-PASS: filesys.test: openat: O_CREAT/O_WRONLY, non-default mode
-PASS: filesys.test: openat: closed port
-PASS: filesys.test: openat: mode read-only
-PASS: filesys.test: openat: non-file port
-PASS: filesys.test: openat: not a port
-PASS: filesys.test: openat: port-revealed count
-PASS: filesys.test: readlink: closed port
-PASS: filesys.test: readlink: file name of symlink
-PASS: filesys.test: readlink: non-file port
-PASS: filesys.test: readlink: not a port or file name
-PASS: filesys.test: readlink: port representing a regular file
-PASS: filesys.test: readlink: port representing a symlink
-PASS: filesys.test: rename-file-at: closed port (1)
-PASS: filesys.test: rename-file-at: closed port (2)
-PASS: filesys.test: rename-file-at: current working directory
-PASS: filesys.test: rename-file-at: current working directory and port
-PASS: filesys.test: rename-file-at: not a file port (1)
-PASS: filesys.test: rename-file-at: not a file port (2)
-PASS: filesys.test: rename-file-at: not a string (1)
-PASS: filesys.test: rename-file-at: not a string (2)
-PASS: filesys.test: rename-file-at: port and current working directory
-PASS: filesys.test: rename-file-at: two ports
-PASS: filesys.test: sendfile: file
-PASS: filesys.test: sendfile: file with offset
-PASS: filesys.test: sendfile: file with offset near the end
-PASS: filesys.test: sendfile: file with offset past the end
-PASS: filesys.test: sendfile: pipe
-PASS: filesys.test: sendfile: pipe with offset
-PASS: filesys.test: stat: file descriptor: size
-PASS: filesys.test: stat: port: size
-PASS: filesys.test: statat: regular file
-PASS: filesys.test: statat: regular file, AT_SYMLINK_NOFOLLOW
-PASS: filesys.test: statat: symbolic links are dereferenced
-PASS: filesys.test: statat: symbolic links are not dereferenced
-PASS: filesys.test: symlinkat: closed port
-PASS: filesys.test: symlinkat: create
-PASS: filesys.test: symlinkat: not a file port
-PASS: filesys.test: symlinkat: not a port
-PASS: sandbox.test: allocation limit: 0 alloc loop
-PASS: sandbox.test: allocation limit: 0 recurse
-PASS: sandbox.test: allocation limit: 1e6 alloc loop
-PASS: sandbox.test: allocation limit: 1e6 recurse
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote (cons 1 2)))
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote (quote foo)))
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote vector-set!) #:bindings all-pure-and-impure-bindings)
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox 42)
-PASS: sandbox.test: eval-in-sandbox: @@ unavailable
-PASS: sandbox.test: eval-in-sandbox: call-with-output-file unavailable
-PASS: sandbox.test: eval-in-sandbox: current-input-port unavailable
-PASS: sandbox.test: eval-in-sandbox: foo unavailable
-PASS: sandbox.test: eval-in-sandbox: limit exceeded
-PASS: sandbox.test: eval-in-sandbox: open-file unavailable
-PASS: sandbox.test: eval-in-sandbox: set! unavailable
-PASS: sandbox.test: eval-in-sandbox: vector-set! unavailable
-PASS: sandbox.test: time limit: 0 busy loop
-PASS: sandbox.test: time limit: 0 sleep
-PASS: sandbox.test: time limit: 0.001 busy loop
-PASS: sandbox.test: time limit: 0.001 sleep
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_PROF
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_REAL
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_VIRTUAL
-PASS: signals.test: setitimer: setting values correctly: initial setting
-PASS: signals.test: setitimer: setting values correctly: reset to zero
-PASS: signals.test: setitimer: usecs > 1e6: initial setting
-PASS: signals.test: setitimer: usecs > 1e6: reset to zero
-PASS: signals.test: sigaction: handler arg is an invalid integer
-
 ## number printing and inexact corner cases (M8)
 # number->string radix/precision, inexact->exact, gcd/lcm/min on inexacts
 # 87 lines
@@ -1628,6 +323,92 @@ PASS: numbers.test: string->number: valid number strings
 PASS: numbers.test: tan: (eqv-loosely? 0.0+0.76i (tan 0.0+1.0i))
 PASS: r6rs-arithmetic-flonums.test: flnumerator: negative zero
 
+## strings, SRFI-13/14 and Unicode (M8)
+# string-split/join argument forms, normalization tables, titlecase, shared substrings, error cases
+# 82 lines
+PASS: chars.test: basic char handling: case: char-titlecase
+PASS: chars.test: basic char handling: categories: char-general-category
+PASS: chars.test: basic char handling: categories: char-is-both? works
+PASS: chars.test: basic char handling: charnames: combining X is pretty-printed
+PASS: chars.test: basic char handling: charnames: combining accent is pretty-printed
+PASS: i18n.test: character mapping: char-locale-downcase Turkish
+PASS: i18n.test: character mapping: char-locale-titlecase D?
+PASS: i18n.test: character mapping: char-locale-upcase Turkish
+PASS: i18n.test: format ~h: French: 12345.678
+PASS: i18n.test: locale objects: make-locale with unknown locale
+PASS: i18n.test: monetary-amount->locale-string: French: fraction
+PASS: i18n.test: monetary-amount->locale-string: French: integer
+PASS: i18n.test: number->locale-string: French: fraction
+PASS: i18n.test: number->locale-string: French: fraction, 1 digit
+PASS: i18n.test: number->locale-string: French: integer
+PASS: i18n.test: number->locale-string: French: negative integer
+PASS: i18n.test: string mapping: string-locale-downcase Turkish
+PASS: i18n.test: string mapping: string-locale-upcase Turkish
+PASS: i18n.test: text collation (German): string-locale-ci=?
+PASS: r6rs-unicode.test: char-foldcase: basic case folding
+PASS: r6rs-unicode.test: string-foldcase: basic case folding
+PASS: srfi-13.test: string->list: empty, start index
+PASS: srfi-13.test: string->list: nonempty, start index
+PASS: srfi-13.test: string->list: nonempty, start index, BMP
+PASS: srfi-13.test: string-fill!: empty string, start and end index
+PASS: srfi-13.test: string-fill!: empty string, start index
+PASS: srfi-13.test: string-fill!: start and end index
+PASS: srfi-13.test: string-fill!: start index
+PASS: srfi-13.test: string-join: empty list, explicit infix
+PASS: srfi-13.test: string-join: empty list, prefix
+PASS: srfi-13.test: string-join: empty list, strict infix
+PASS: srfi-13.test: string-join: empty list, suffix
+PASS: srfi-13.test: string-join: empty, explicit infix
+PASS: srfi-13.test: string-join: empty, prefix
+PASS: srfi-13.test: string-join: empty, strict infix
+PASS: srfi-13.test: string-join: empty, suffix
+PASS: srfi-13.test: string-join: non-empty, explicit infix
+PASS: srfi-13.test: string-join: non-empty, prefix
+PASS: srfi-13.test: string-join: non-empty, strict infix
+PASS: srfi-13.test: string-join: non-empty, suffix
+PASS: srfi-13.test: string-join: two strings, explicit infix
+PASS: srfi-13.test: string-join: two strings, explicit infix, BMP
+PASS: srfi-13.test: string-join: two strings, prefix
+PASS: srfi-13.test: string-join: two strings, strict infix
+PASS: srfi-13.test: string-join: two strings, suffix
+PASS: srfi-13.test: string-titlecase: titlecase-characters
+PASS: srfi-13.test: substring/shared: empty string
+PASS: srfi-13.test: substring/shared: shared copy of non-empty string is eq?
+PASS: srfi-14.test: char-set cursor: invalid character cursor
+PASS: strings.test: literals: literals are constant
+PASS: strings.test: string internals: ASCII base string still immutable after copy-on-write
+PASS: strings.test: string internals: ASCII shared substrings are shared
+PASS: strings.test: string internals: ASCII substrings mutable after shared mutation
+PASS: strings.test: string internals: BMP base string still immutable after copy-on-write
+PASS: strings.test: string internals: BMP shared substrings are shared
+PASS: strings.test: string internals: BMP substrings mutable after shared mutation
+PASS: strings.test: string internals: read-only strings are read-only
+PASS: strings.test: string-normalize-nfc: canonical composition is equal?
+PASS: strings.test: string-normalize-nfd: canonical decomposition is equal?
+PASS: strings.test: string-normalize-nfkc: compatibility composition is equal?
+PASS: strings.test: string-normalize-nfkd: compatibility decomposition is equal?
+PASS: strings.test: string-ref: negative index (compile -O0)
+PASS: strings.test: string-ref: negative index (compile -O2)
+PASS: strings.test: string-ref: negative index (eval)
+PASS: strings.test: string-set!: read-only string
+PASS: strings.test: string-split: empty string - charset
+PASS: strings.test: string-split: empty string - pred
+PASS: strings.test: string-split: non-empty - charset - delimiters
+PASS: strings.test: string-split: non-empty - charset - leading delimiters
+PASS: strings.test: string-split: non-empty - charset - no delimiters
+PASS: strings.test: string-split: non-empty - charset - trailing delimiters
+PASS: strings.test: string-split: non-empty - pred - delimiters
+PASS: strings.test: string-split: non-empty - pred - leading delimiters
+PASS: strings.test: string-split: non-empty - pred - no delimiters
+PASS: strings.test: string-split: non-empty - pred - trailing delimiters
+PASS: strings.test: string: convert circular list to string
+PASS: strings.test: substring/shared: modify cow double indirectly
+PASS: strings.test: substring/shared: modify cow indirectly
+PASS: strings.test: substring/shared: modify double indirectly
+PASS: strings.test: substring/shared: modify indirectly
+PASS: symbols.test: gensym: does not accept a symbol prefix
+PASS: symbols.test: symbol->string: result is an immutable string
+
 ## GOOPS class graph (M8)
 # class-precedence-list of built-in classes rvm does not create
 # 78 lines
@@ -1712,7 +493,7 @@ PASS: goops.test: basic classes: class-precedence-list: <void-port>
 
 ## bytevectors and uniform arrays (M8)
 # arbitrary-size integer accessors, UTF-16/32, bitvector arrays, array-contents and shared-array-root
-# 56 lines
+# 50 lines
 PASS: arrays.test: array-contents: 0-rank array (compile -O0)
 PASS: arrays.test: array-contents: 0-rank array (compile -O2)
 PASS: arrays.test: array-contents: 0-rank array (eval)
@@ -1748,12 +529,6 @@ PASS: bytevectors.test: 2.4 Operations on Integers of Arbitrary Size: bytevector
 PASS: bytevectors.test: 2.4 Operations on Integers of Arbitrary Size: bytevector->uint-list [word size doesn't divide length] (compile -O0)
 PASS: bytevectors.test: 2.4 Operations on Integers of Arbitrary Size: bytevector->uint-list [word size doesn't divide length] (compile -O2)
 PASS: bytevectors.test: 2.4 Operations on Integers of Arbitrary Size: bytevector->uint-list [word size doesn't divide length] (eval)
-PASS: bytevectors.test: 2.9 Operations on Strings: string->utf16
-PASS: bytevectors.test: 2.9 Operations on Strings: string->utf32
-PASS: bytevectors.test: 2.9 Operations on Strings: string->utf32 [Greek]
-PASS: bytevectors.test: 2.9 Operations on Strings: utf16->string
-PASS: bytevectors.test: 2.9 Operations on Strings: utf32->string
-PASS: bytevectors.test: 2.9 Operations on Strings: utf8->string [invalid encoding]
 PASS: bytevectors.test: bytevector-slice: immutable flag preserved
 PASS: bytevectors.test: bytevector-slice: size + offset overflows
 PASS: bytevectors.test: srfi-4 homogeneous numeric vectors as bytevectors: bytevector-copy on srfi-4 arrays
@@ -1772,9 +547,7 @@ PASS: random.test: random:normal-vector!: uniform (f64)
 
 ## syntax and expansion (M8)
 # internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path
-# 49 lines
-PASS: ecmascript.test: parser: 2?+2;
-PASS: ecmascript.test: parser: 2?+2;
+# 47 lines
 PASS: elisp.test: elisp: (if #f (quote a) (quote b))
 PASS: elisp.test: scheme: lists formed using nil value: last-pair
 PASS: elisp.test: scheme: lists formed using nil value: list->weak-vector
@@ -1823,55 +596,9 @@ PASS: syntax.test: letrec: bindings: initial bindings are undefined
 PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
 PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
 
-## threads and SRFI-18 (M8)
-# srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
-# 42 lines
-PASS: srfi-18.test: condition-variable-name: make-condition-variable with name binds name
-PASS: srfi-18.test: condition-variable-name: make-condition-variable without name does not bind name
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific is initially #f
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific-set! can set value
-PASS: srfi-18.test: condition-variable?: make-condition-variable creates condition variable
-PASS: srfi-18.test: condition-variable?: symbol not condition variable
-PASS: srfi-18.test: current-exception-handler: exception handler installation is thread-safe
-PASS: srfi-18.test: current-exception-handler: multiple levels of handler nesting
-PASS: srfi-18.test: make-thread: make-thread creates new thread
-PASS: srfi-18.test: mutex-lock!: can lock mutex for non-current thread
-PASS: srfi-18.test: mutex-lock!: locking abandoned mutex throws exception
-PASS: srfi-18.test: mutex-name: make-mutex with name binds name
-PASS: srfi-18.test: mutex-name: make-mutex without name does not bind name
-PASS: srfi-18.test: mutex-specific: mutex-specific is initially #f
-PASS: srfi-18.test: mutex-specific: mutex-specific-set! can set value
-PASS: srfi-18.test: mutex-state: mutex state of locked, owned mutex is owner thread
-PASS: srfi-18.test: mutex?: make-mutex creates mutex
-PASS: srfi-18.test: mutex?: symbol not mutex
-PASS: srfi-18.test: seconds->time: seconds->time is reversible
-PASS: srfi-18.test: thread-join!: join receives timeout val if timeout expires
-PASS: srfi-18.test: thread-join!: join throws exception on timeout without timeout val
-PASS: srfi-18.test: thread-join!: join waits on timeout
-PASS: srfi-18.test: thread-name: make-thread with name binds name
-PASS: srfi-18.test: thread-name: make-thread without name does not bind name
-PASS: srfi-18.test: thread-sleep!: thread does not sleep on past time
-PASS: srfi-18.test: thread-sleep!: thread sleep with time
-PASS: srfi-18.test: thread-sleep!: thread sleeps fractions of a second
-PASS: srfi-18.test: thread-specific: thread-specific is initially #f
-PASS: srfi-18.test: thread-specific: thread-specific-set! can set value
-PASS: srfi-18.test: thread-terminate!: termination destroys non-started thread
-PASS: srfi-18.test: thread-terminate!: termination destroys started thread
-PASS: srfi-18.test: thread?: current-thread is thread
-PASS: srfi-18.test: thread?: foo not thread
-PASS: srfi-18.test: time->seconds: time->seconds is reversible
-PASS: srfi-18.test: time->seconds: time->seconds makes time into rational
-PASS: srfi-18.test: time?: current-time is time
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures non-SRFI-18 throw
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures top level exception
-PASS: threads.test: cancel-thread: cancel result passed to join
-PASS: threads.test: cancel-thread: cancel succeeds
-PASS: threads.test: join-thread: join-thread returns timeoutval on timeout
-PASS: threads.test: join-thread: timed joining fails if timeout exceeded
-
 ## records, structs and hash tables (M8)
 # error cases and printing of structs, hash tables, alists; assorted library procedures
-# 34 lines
+# 32 lines
 PASS: common-list.test: delete-if!: documented?
 PASS: common-list.test: delete-if-not!: documented?
 PASS: common-list.test: intersection: documented?
@@ -1890,8 +617,6 @@ PASS: poe.test: pure-funcq: 1 arg: not called second y
 PASS: poe.test: pure-funcq: 1 arg: not called third x
 PASS: poe.test: pure-funcq: no args: called first
 PASS: poe.test: pure-funcq: no args: not called second
-PASS: records.test: records: printer: f??
-PASS: records.test: records: record type name: f??
 PASS: srfi-10.test: hash-comma read extension: basic feature
 PASS: srfi-171.test: transducers: tdelete-duplicates with predicate
 PASS: srfi-43.test: vector-fill!: 3 args
@@ -1907,67 +632,41 @@ PASS: structs.test: low-level struct procedures: struct-set!
 PASS: structs.test: low-level struct procedures: struct-set! out-of-range
 PASS: weaks.test: weak-hash: assoc can do anything
 
-## encodings of output ports (M8)
-# non-ASCII host names under a non-UTF-8 locale
-# non-UTF-8 port encodings, escapes and substitution on output
-# 27 lines
-PASS: encoding-escapes.test: display output errors: Rashomon
-PASS: encoding-escapes.test: display output errors: tekniko
-PASS: encoding-escapes.test: display output errors: ultima
-PASS: encoding-escapes.test: display output escapes: Rashomon
-PASS: encoding-escapes.test: display output escapes: fake escape
-PASS: encoding-escapes.test: display output escapes: ultima
-PASS: encoding-escapes.test: display output substitutions: Rashomon
-PASS: encoding-escapes.test: display output substitutions: ultima
-PASS: encoding-escapes.test: input escapes: ???
-PASS: encoding-escapes.test: input escapes: ?ltima
-PASS: encoding-iso88591.test: characters: display Cherokee a
-PASS: encoding-iso88591.test: characters: display alpha
-PASS: encoding-iso88591.test: characters: write A followed by combining accent
-PASS: encoding-iso88591.test: output errors: char 256
-PASS: print.test: truncated-print: (tprint (current-module) 20 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint The quick brown fox 20 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint exp 15 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint exp 18 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint testv 4 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint testv 5 ISO-8859-1)
-PASS: print.test: truncated-print: (tprint testv 8 ISO-8859-1)
-PASS: reader.test: read-options: r6rs-hex-escapes: display R6RS string escapes
-PASS: reader.test: read-options: r6rs-hex-escapes: write R6RS escapes
-PASS: reader.test: read-options: r6rs-hex-escapes: write R6RS string escapes
-PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
-PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
-PASS: web-uri.test: build-uri: http://ill?gal.com
-
-## port encodings beyond UTF and Latin-1 (M8)
-# rvm ports know UTF-8/16/32, Latin-1 and ASCII only; ISO-8859-7 source cannot be read
-# 26 lines
-PASS: encoding-iso88597.test: characters: display A
-PASS: encoding-iso88597.test: characters: display A acute
-PASS: encoding-iso88597.test: characters: display Cherokee A
-PASS: encoding-iso88597.test: characters: display alpha
-PASS: encoding-iso88597.test: characters: input A
-PASS: encoding-iso88597.test: characters: input alpha
-PASS: encoding-iso88597.test: characters: write A
-PASS: encoding-iso88597.test: characters: write alpha
-PASS: encoding-iso88597.test: chars: s1
-PASS: encoding-iso88597.test: chars: s2
-PASS: encoding-iso88597.test: chars: s3
-PASS: encoding-iso88597.test: chars: s4
-PASS: encoding-iso88597.test: internal encoding: s1
-PASS: encoding-iso88597.test: internal encoding: s2
-PASS: encoding-iso88597.test: internal encoding: s3
-PASS: encoding-iso88597.test: internal encoding: s4
-PASS: encoding-iso88597.test: non-ascii variable names: 1
-PASS: encoding-iso88597.test: output errors: char #x0400
-PASS: encoding-iso88597.test: string length: s1
-PASS: encoding-iso88597.test: string length: s2
-PASS: encoding-iso88597.test: string length: s3
-PASS: encoding-iso88597.test: string length: s4
-PASS: encoding-iso88597.test: symbols == strings: Περί
-PASS: encoding-iso88597.test: symbols == strings: και
-PASS: encoding-iso88597.test: symbols == strings: κριτικής
-PASS: encoding-iso88597.test: symbols == strings: της
+## threads and SRFI-18 (M8)
+# srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
+# 32 lines
+PASS: srfi-18.test: condition-variable-name: make-condition-variable with name binds name
+PASS: srfi-18.test: condition-variable-name: make-condition-variable without name does not bind name
+PASS: srfi-18.test: condition-variable-specific: condition-variable-specific is initially #f
+PASS: srfi-18.test: condition-variable-specific: condition-variable-specific-set! can set value
+PASS: srfi-18.test: condition-variable?: make-condition-variable creates condition variable
+PASS: srfi-18.test: condition-variable?: symbol not condition variable
+PASS: srfi-18.test: current-exception-handler: exception handler installation is thread-safe
+PASS: srfi-18.test: current-exception-handler: multiple levels of handler nesting
+PASS: srfi-18.test: mutex-lock!: locking abandoned mutex throws exception
+PASS: srfi-18.test: mutex-name: make-mutex with name binds name
+PASS: srfi-18.test: mutex-name: make-mutex without name does not bind name
+PASS: srfi-18.test: mutex-specific: mutex-specific is initially #f
+PASS: srfi-18.test: mutex-specific: mutex-specific-set! can set value
+PASS: srfi-18.test: mutex-state: mutex state of locked, owned mutex is owner thread
+PASS: srfi-18.test: mutex?: make-mutex creates mutex
+PASS: srfi-18.test: mutex?: symbol not mutex
+PASS: srfi-18.test: seconds->time: seconds->time is reversible
+PASS: srfi-18.test: thread-join!: join waits on timeout
+PASS: srfi-18.test: thread-name: make-thread with name binds name
+PASS: srfi-18.test: thread-name: make-thread without name does not bind name
+PASS: srfi-18.test: thread-sleep!: thread does not sleep on past time
+PASS: srfi-18.test: thread-sleep!: thread sleep with time
+PASS: srfi-18.test: thread-sleep!: thread sleeps fractions of a second
+PASS: srfi-18.test: thread-specific: thread-specific is initially #f
+PASS: srfi-18.test: thread-specific: thread-specific-set! can set value
+PASS: srfi-18.test: thread?: current-thread is thread
+PASS: srfi-18.test: thread?: foo not thread
+PASS: srfi-18.test: time->seconds: time->seconds is reversible
+PASS: srfi-18.test: time->seconds: time->seconds makes time into rational
+PASS: srfi-18.test: time?: current-time is time
+PASS: srfi-18.test: uncaught-exception-reason: initial handler captures non-SRFI-18 throw
+PASS: srfi-18.test: uncaught-exception-reason: initial handler captures top level exception
 
 ## fluids, parameters and dynamic states (M8)
 # dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers
@@ -1997,9 +696,7 @@ PASS: srfi-39.test: current-output-port: call/cc re-enter
 
 ## texinfo and SXML (M8)
 # fill-string and serialization differences in (texinfo) and (sxml)
-# 22 lines
-PASS: sxml.simple.test: parsed entities: (quote (*TOP* (foo ? qux)))
-PASS: sxml.simple.test: parsed entities: (xml->sxml <foo>&nbsp;</foo> #:entities (quote ((nbsp . ?))))
+# 20 lines
 PASS: texinfo.plain-text.test: stexi->plain-text: acronym
 PASS: texinfo.plain-text.test: stexi->plain-text: one paragraph, *line-width* set
 PASS: texinfo.plain-text.test: stexi->plain-text: one paragraph, default line width
@@ -2021,20 +718,19 @@ PASS: texinfo.string-utils.test: text wrapping: test-no-word-break: (equal? this
 PASS: texinfo.string-utils.test: text wrapping: two spaces after end of sentence: (fill-string This is a sentence. There should be two spaces before.)
 PASS: texinfo.string-utils.test: text wrapping: two spaces after end of sentence: (fill-string This is version 2.0...)
 
-## POSIX procedures (M8)
-# system* exit codes, pipe2 O_CLOEXEC, ttyname, affinity
-# 11 lines
-PASS: posix.test: affinity: getaffinity
-PASS: posix.test: affinity: setaffinity
-PASS: posix.test: crypt: basic usage
-PASS: posix.test: crypt: crypt invalid salt on glibc
-PASS: posix.test: pipe: O_CLOEXEC
-PASS: posix.test: system*: exit code for nonexistent file
-PASS: posix.test: system*: http://bugs.gnu.org/13166
-PASS: posix.test: system*: https://bugs.gnu.org/52835
-PASS: posix.test: system*: https://bugs.gnu.org/55596
-PASS: posix.test: ttyname: non-tty argument
-PASS: posix.test: utime: file port
+## port internals (M8)
+# (ice-9 suspendable-ports) needs port buffer internals (port-read-buffer, ...)
+# port buffering, encodings, BOMs, custom ports, coding cookies
+# 9 lines
+PASS: coding.test: block comments: first line
+PASS: coding.test: block comments: first line no whitespace
+PASS: coding.test: block comments: second line
+PASS: coding.test: block comments: second line no whitespace
+PASS: coding.test: block comments: third line
+PASS: coding.test: block comments: third line no whitespace
+PASS: coding.test: line comment: http://bugs.gnu.org/16463
+PASS: ports.test: non-revealed port is closed
+PASS: suspendable-ports.test: non-revealed port is closed
 
 ## SRFI-19 time zones (M8)
 # local DST when no time zone offset is given
@@ -2046,22 +742,28 @@ PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if n
 PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
 PASS: srfi-19.test: SRFI date/time library: string->date respects local DST if no time zone is read
 
-## guardians and GC hooks (M8)
-# guarding an object twice; after-gc-hook
-# 3 lines
-PASS: gc.test: gc: after-gc-hook gets called
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in one guardian
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in two guardians
-
 ## FFI pointers (M8)
 # pointer finalizers and equality
 # 2 lines
 PASS: foreign.test: make-pointer: equal? modulo finalizer
 PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer!)
 
+## encodings of output ports (M8)
+# non-ASCII host names under a non-UTF-8 locale
+# non-UTF-8 port encodings, escapes and substitution on output
+# 2 lines
+PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
+PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
+
+## guardians and GC hooks (M8)
+# guarding an object twice; after-gc-hook
+# 2 lines
+PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in one guardian
+PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in two guardians
+
 ## frames, stacks and procedure introspection (M10)
 # make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# 41 lines
+# 40 lines
 PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda
@@ -2102,4 +804,3 @@ PASS: srcprop.test: source-properties: read properties: bignums
 PASS: srcprop.test: source-properties: read properties: complex numbers
 PASS: srcprop.test: source-properties: read properties: floats
 PASS: srcprop.test: source-properties: read properties: fractions
-PASS: statprof.test: return values

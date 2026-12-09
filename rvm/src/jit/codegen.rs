@@ -428,7 +428,17 @@ impl<'a> Gen<'a> {
         let fu = self.iconst(I32, self.f.id as i64);
         let pcv = self.iconst(I32, pc as i64);
         let fi = self.fpi();
-        self.call(h::poll as usize, &[I64, I64, I32, I32], None, &[self.t, fi, fu, pcv]);
+        let r = self.call(h::poll as usize, &[I64, I64, I32, I32], Some(I32), &[self.t, fi, fu, pcv]).unwrap();
+        // Asyncs to run: leave through the error exit; the interpreter
+        // runs them and takes this poll again.
+        let leave = self.b.create_block();
+        self.b.set_cold_block(leave);
+        let stay = self.b.create_block();
+        self.b.set_cold_block(stay);
+        self.b.ins().brif(r, leave, &[], stay, &[]);
+        self.b.switch_to_block(leave);
+        self.raise_at_fp(self.f.id, pc as u64);
+        self.b.switch_to_block(stay);
         self.cold_reload();
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);

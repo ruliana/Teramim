@@ -112,6 +112,10 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("regexp-exec", 2, "string", a[1]));
         }
         let chars = o::string_chars(a[1]);
+        if chars.contains(&'\0') {
+            // The string goes to regexec as a C string (strings.c).
+            return Err(Error::misc(Some("regexp-exec"), "string contains #\\nul character: ~S", vec![a[1]]));
+        }
         let offset = match a.get(2) {
             Some(v) if *v != o::UNDEFINED => super::index_arg(*v, chars.len() + 1, "regexp-exec", 3)?,
             _ => 0,

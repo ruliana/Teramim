@@ -72,6 +72,8 @@ pub fn init_runtime() {
     runtime::random::register(&mut b);
     runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);
+    runtime::sockets::register(&mut b);
+    runtime::asyncs::register(&mut b);
     runtime::regex::register(&mut b);
     b.finish();
 }
@@ -115,6 +117,9 @@ fn main() {
             exit(2);
         }
     };
+    // Signals go to the threads that run Scheme code: every other thread
+    // inherits this mask.
+    runtime::asyncs::block_signals();
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::spawn({
         let (mode, file) = (mode, file.clone());
@@ -161,6 +166,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 }
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, argv: Vec<String>) -> i32 {
+    runtime::asyncs::unblock_signals();
     interp::load::start_prefetch(argv.first().map(|s| s.as_str()));
     jit::warm();
     // Leaked: other threads (workers, the collector) may look at this
@@ -248,7 +254,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    t.ctx.flush();
+    t.ctx.flush_all();
     #[cfg(feature = "check")]
     if std::env::var_os("RVM_P13").is_some() && !check_purity() {
         return 3;

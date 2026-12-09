@@ -1,0 +1,14 @@
+0
+(a still-blocked b) 
+handler-ran 1 
+#t 
+aborted 
+sleep-interrupted #t 
+(usr1 usr2) 
+((0 . 0) (0 . 0)) 
+#t 
+out-of-range 
+async-in-waiting-thread #t 
+cancelled 
+after-gc #t 
+#t 

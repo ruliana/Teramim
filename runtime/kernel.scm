@@ -725,7 +725,10 @@
          (list 'case-insensitive 'boolean #f) (list 'keywords 'value #f)
          (list 'r6rs-hex-escapes 'boolean #f) (list 'square-brackets 'boolean #t)
          (list 'hungry-eol-escapes 'boolean #f) (list 'curly-infix 'boolean #f)
-         (list 'r7rs-symbols 'boolean #f))))
+         (list 'r7rs-symbols 'boolean #f))
+   ;; The printer writes escapes the way the reader takes them.
+   (lambda (specs)
+     (%set-print-r6rs-escapes! (caddr (assq 'r6rs-hex-escapes specs))))))
 (define print-options-interface
   (%make-options-interface
    (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
@@ -809,6 +812,7 @@
 (define %default-port-conversion-strategy (make-fluid 'substitute))
 (define %default-port-encoding (make-fluid (%rvm-locale-encoding)))
 (%set-default-port-encoding-fluid! %default-port-encoding)
+(%set-default-port-conversion-strategy-fluid! %default-port-conversion-strategy)
 (define %file-port-name-canonicalization (make-fluid #f))
 ;; fports.c: file port names follow this fluid (ports.rs, open-file).
 (%set-port-name-canonicalization-fluid! %file-port-name-canonicalization)
@@ -1114,9 +1118,59 @@
 (define (with-fluid* fluid value thunk)
   (with-fluids ((fluid value)) (thunk)))
 (define (with-continuation-barrier thunk) (thunk))
-(define (call-with-blocked-asyncs thunk) (thunk))
-(define (call-with-unblocked-asyncs thunk) (thunk))
-(define (system-async-mark proc . _) (proc))
+;; Asyncs (async.c; rvm/src/runtime/asyncs.rs).  The interpreter calls
+;; `%rvm-run-asyncs' between two instructions of the interrupted
+;; procedure; whatever it returns is dropped.  One async is taken at a
+;; time, so that the others stay queued when one leaves non-locally.
+(define (%rvm-run-asyncs)
+  (let ((next (%rvm-next-async)))
+    (if next
+        (begin
+          (cond ((procedure? next) (next))
+                ((eq? next 'gc) (run-hook after-gc-hook))
+                (else
+                 (let ((handler (vector-ref %signal-handlers next)))
+                   (if (and (pair? handler) (procedure? (car handler)))
+                       ((car handler) next)))))
+          (%rvm-run-asyncs)))))
+;; An async for the calling thread runs before the mark returns: Guile
+;; runs it at the next tick, and its primitives tick where compiled code
+;; here has no poll (threads.test, "asyncs are still working").
+(define* (system-async-mark thunk #:optional (thread #nil))
+  (if (eq? thread #nil)
+      (begin (%system-async-mark thunk) (%rvm-run-asyncs))
+      (begin (%system-async-mark thunk thread)
+             (if (eq? thread (current-thread)) (%rvm-run-asyncs)))))
+;; An interruptible primitive that stopped waiting for an async: run it,
+;; then call the primitive again.
+(define (%rvm-interrupted prim . args)
+  (%rvm-run-asyncs)
+  (apply prim args))
+(define (call-with-blocked-asyncs thunk)
+  (dynamic-wind
+    (lambda () (%rvm-block-asyncs! 1))
+    thunk
+    (lambda () (%rvm-block-asyncs! -1))))
+(define (call-with-unblocked-asyncs thunk)
+  (if (zero? (%rvm-block-asyncs! 0))
+      (scm-error 'misc-error "call-with-unblocked-asyncs"
+                 "asyncs already unblocked" '() #f))
+  (dynamic-wind
+    (lambda () (%rvm-block-asyncs! -1))
+    thunk
+    (lambda () (%rvm-block-asyncs! 1))))
+;; unistd sleeps end early when an async is pending, and run it.
+(define (sleep n)
+  (let ((left (%sleep n)))
+    (%rvm-run-asyncs)
+    left))
+(define (usleep n)
+  (let ((left (%usleep n)))
+    (%rvm-run-asyncs)
+    left))
+(define (pause)
+  (%pause)
+  (%rvm-run-asyncs))
 (define (noop . args) (if (pair? args) (car args) #f))
 ;;; Random numbers (random.c): the optional state defaults to the
 ;;; current value of *random-state*.
@@ -1186,10 +1240,19 @@
           (else "r+"))))
 (define* (open path flags #:optional (mode #o666))
   (%rvm-fdopen (open-fdes path flags mode) (%flags->mode flags) path))
+(define* (openat dir path flags #:optional (mode #o666))
+  (%rvm-fdopen (open-fdes-at dir path flags mode) (%flags->mode flags) path))
+(define (tmpfile)
+  (let ((r (%mkstemp "/tmp/guile-XXXXXX")))
+    (delete-file (cdr r))
+    (%rvm-fdopen (car r) "w+" #f)))
+(define (execl path . args) (%exec 'execl path #f args))
+(define (execlp path . args) (%exec 'execlp path #t args))
+(define (execle path env . args) (%exec 'execle path env args))
 (define (close fd/port)
   (if (%rvm-port? fd/port) (close-port fd/port) (close-fdes fd/port)))
-(define (pipe)
-  (let ((fds (%pipe)))
+(define* (pipe #:optional (flags 0))
+  (let ((fds (%pipe flags)))
     (cons (%rvm-fdopen (car fds) "r" #f) (%rvm-fdopen (cdr fds) "w" #f))))
 (define* (mkstemp tmpl #:optional (mode "w+"))
   (let ((r (%mkstemp tmpl)))
@@ -1228,22 +1291,22 @@
 
 ;; (ice-9 rdelim) and (ice-9 rw) builtins.
 (define (%init-rdelim-builtins)
-  (define* (%read-delimited! delims str gobble #:optional (port (current-input-port))
+  (define* (%read-delimited! delims str gobble #:optional (port (%rvm-current-input-port))
                              (start 0) (end (string-length str)))
     (%rvm-read-delimited! delims str gobble port start end))
-  (define* (%read-line #:optional (port (current-input-port)))
+  (define* (%read-line #:optional (port (%rvm-current-input-port)))
     (%rvm-read-line port))
-  (define* (write-line obj #:optional (port (current-output-port)))
+  (define* (write-line obj #:optional (port (%rvm-current-output-port)))
     (display obj port)
     (newline port))
   (%define-in-current-module! '%read-delimited! %read-delimited!)
   (%define-in-current-module! '%read-line %read-line)
   (%define-in-current-module! 'write-line write-line))
 (define (%init-rw-builtins)
-  (define* (read-string!/partial str #:optional (port (current-input-port))
+  (define* (read-string!/partial str #:optional (port (%rvm-current-input-port))
                                  (start 0) (end (string-length str)))
     (%rvm-read-string!/partial str port start end))
-  (define* (write-string/partial str #:optional (port (current-output-port))
+  (define* (write-string/partial str #:optional (port (%rvm-current-output-port))
                                  (start 0) (end (string-length str)))
     (%rvm-put-substring port str start end)
     (- end start))
@@ -1317,8 +1380,10 @@
 (%register-extension!
  "scm_init_vm"
  (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
-       ;; No per-call limit: the handler runs once the VM stack itself
-       ;; overflows, after unwinding (Guile runs it at the overflow point).
+       ;; THUNK runs with LIMIT more words of stack; running out calls
+       ;; HANDLER where it happened, with the previous limit back in
+       ;; place.  A handler that returns must return a new limit (vm.c);
+       ;; the overflow is then raised as an error all the same.
        (cons 'call-with-stack-overflow-handler
              (lambda (limit thunk handler)
                (define (check who x)
@@ -1330,10 +1395,16 @@
                    (scm-error 'out-of-range who
                               "Value out of range: ~S" (list x) (list x))))
                (check "call-with-stack-overflow-handler" limit)
-               (catch 'stack-overflow thunk
-                 (lambda (k . args)
-                   (check "call-with-stack-overflow-handler" (handler))
-                   (apply throw k args)))))
+               (let ((old #f))
+                 (dynamic-wind
+                   (lambda () (set! old (%rvm-limit-stack! limit)))
+                   (lambda ()
+                     (with-throw-handler 'stack-overflow
+                       thunk
+                       (lambda args
+                         (%rvm-restore-stack-limit! old)
+                         (check "call-with-stack-overflow-handler" (handler)))))
+                   (lambda () (%rvm-restore-stack-limit! old))))))
        (cons 'vm-trace-level (lambda () %vm-trace-level))
        (cons 'set-vm-trace-level! (lambda (l) (set! %vm-trace-level l)))
        (cons 'vm-engine (lambda () %vm-engine))
@@ -1348,37 +1419,36 @@
        (cons 'vm-remove-next-hook! (lambda (f) #t))
        (cons 'vm-remove-abort-hook! (lambda (f) #t))))
 
-;; sigaction (scmsigs.c).  SIG_DFL and SIG_IGN set the process's
-;; disposition; a Scheme handler is recorded and returned by later calls
-;; but never run (rvm does not deliver signals to Scheme code), and the
-;; signal keeps its default action.
+;; sigaction (scmsigs.c).  A Scheme handler runs as an async of the
+;; thread that installed it (or of THREAD); the vector keeps
+;; (handler . flags) for each signal that has one.
 (define %signal-handlers (make-vector 65 #f))
-(define (sigaction signum . rest)
+(define* (sigaction signum #:optional (handler #nil) (flags 0)
+                    (thread (current-thread)))
   (if (not (and (exact-integer? signum) (< 0 signum 65)))
       (scm-error 'out-of-range "sigaction" "Argument ~A out of range: ~S"
                  (list 1 signum) (list signum)))
-  (let ((old (or (vector-ref %signal-handlers signum) (cons SIG_DFL 0))))
-    (if (pair? rest)
-        (let ((handler (car rest))
-              (flags (if (pair? (cdr rest)) (cadr rest) 0)))
-          (cond
-           ((not handler)
-            (%signal-disposition signum 0)
-            (vector-set! %signal-handlers signum #f))
-           ((procedure? handler)
-            (%signal-disposition signum 0)
-            (vector-set! %signal-handlers signum (cons handler flags)))
-           (else
-            (%signal-disposition signum handler)
-            (vector-set! %signal-handlers signum (cons handler flags))))))
-    old))
+  (if (not (or (eq? handler #nil) (not handler) (procedure? handler)
+               (and (exact-integer? handler)
+                    (or (= handler SIG_DFL) (= handler SIG_IGN)))))
+      (scm-error 'out-of-range "sigaction" "Argument ~A out of range: ~S"
+                 (list 2 handler) (list handler)))
+  (let* ((old (if (eq? handler #nil)
+                  (%sigaction signum)
+                  (%sigaction signum (if (procedure? handler) #t handler)
+                              flags thread)))
+         (old-handler (vector-ref %signal-handlers signum)))
+    (if (not (eq? handler #nil))
+        (vector-set! %signal-handlers signum
+                     (and (procedure? handler) (cons handler flags))))
+    (cons (if (eq? (car old) #t) (car old-handler) (car old))
+          (cdr old))))
 (define (restore-signals)
   (let lp ((i 1))
     (if (< i 65)
         (begin
           (if (vector-ref %signal-handlers i)
-              (begin (%signal-disposition i 0)
-                     (vector-set! %signal-handlers i #f)))
+              (sigaction i #f))
           (lp (+ i 1))))))
 
 ;; Weak vectors (weak-vector.c), over a weak-value table indexed by
@@ -1554,7 +1624,7 @@
    (define (%goops-loaded) *unspecified*)
    (define (trampoline subr g)
      (if (memq (procedure-name subr) '(write display))
-         (lambda* (prim obj #:optional (port (current-output-port))) (g obj port))
+         (lambda* (prim obj #:optional (port (%rvm-current-output-port))) (g obj port))
          (lambda (prim . args) (apply g args))))
    (define (set-primitive-generic! subr generic)
      (unless (struct? generic)
@@ -1683,80 +1753,230 @@
          (cons 'list->integer list->integer))))
 
 ;;; ------------------------------------------------------------------
-;;; Slow paths of custom and soft ports (runtime/ports.rs): primitives
-;;; cannot call Scheme, so they redirect here.
-
-;; A custom port procedure vector: #(id read! write! get-position
-;; set-position! close).  A soft port vector: Guile's #(put-char
-;; put-string flush get-char close [char-ready?]).
+;;; Ports whose stream is Scheme procedures (runtime/ports.rs, K_SCHEME).
+;;; Primitives cannot call Scheme: one that needs the stream redirects
+;;; to a procedure here, which does the I/O and runs the primitive again.
+;;;
+;;; A port's procedures: #(type-name read write seek close truncate
+;;; input-waiting? random-access? sizes close-on-gc?).  `read' and `write' take
+;;; (port bytevector start count) and return a byte count, as the
+;;; procedures `port-read' and `port-write' return for any port.
 (define %rvm-bv-length
   (cdr (assq 'bytevector-length (%extension-bindings "scm_init_bytevectors"))))
-(define %rvm-utf8->string
-  (cdr (assq 'utf8->string (%extension-bindings "scm_init_bytevectors"))))
-(define (%rvm-port-fill! port)
+(define %rvm-bv-u8-ref
+  (cdr (assq 'bytevector-u8-ref (%extension-bindings "scm_init_bytevectors"))))
+(define %rvm-bv-u8-set!
+  (cdr (assq 'bytevector-u8-set! (%extension-bindings "scm_init_bytevectors"))))
+(define %rvm-input-port?
+  (cdr (assq 'input-port? (%extension-bindings "scm_init_ice_9_ports"))))
+(define %rvm-output-port?
+  (cdr (assq 'output-port? (%extension-bindings "scm_init_ice_9_ports"))))
+
+;; ports.c, scm_flush.
+(define (%rvm-port-flush! port)
+  (let ((pending (%rvm-port-pending port)))
+    (if pending
+        (let ((write (vector-ref (%rvm-port-procs port) 2))
+              (bv (car pending)))
+          (let lp ((start (cadr pending)) (count (cddr pending)))
+            (if (> count 0)
+                (let ((n (write port bv start count)))
+                  (lp (+ start n) (- count n)))))))))
+;; ports.c, scm_fill_input.
+(define (%rvm-port-fill! port need grow?)
   (let ((procs (%rvm-port-procs port)))
-    (if (eq? (%rvm-port-kind port) 'custom)
-        (let* ((t (%rvm-port-fill-target port))
-               (bv (car t)) (start (cdr t))
-               (n ((vector-ref procs 1) bv start (- (%rvm-bv-length bv) start))))
-          (%rvm-port-filled! port n))
-        (%rvm-port-push-char! port ((vector-ref procs 3))))))
+    (if (vector-ref procs 7) (%rvm-port-flush! port))
+    (let ((read (vector-ref procs 1)))
+      (let lp ()
+        (let ((t (%rvm-port-fill-target port need grow?)))
+          (if t
+              (begin
+                (%rvm-port-filled! port (read port (car t) (cadr t) (cddr t)))
+                (lp))))))))
+;; ports.c, scm_end_input.
+(define (%rvm-port-end-input! port)
+  (let ((unread (car (%rvm-port-buffered port))))
+    (%rvm-port-drop-input! port)
+    (if (> unread 0)
+        ((vector-ref (%rvm-port-procs port) 3) port (- unread) 1))))
+
 (define (%rvm-port-fill-retry prim . args)
-  (%rvm-port-fill! (%rvm-slow-port))
+  (let ((s (%rvm-slow-port)))
+    (%rvm-port-fill! (car s) (cadr s) (cddr s))
+    (apply prim args)))
+(define (%rvm-port-flush-retry prim . args)
+  (%rvm-port-flush! (car (%rvm-slow-port)))
+  (apply prim args))
+(define (%rvm-port-end-input-retry prim . args)
+  (%rvm-port-end-input! (car (%rvm-slow-port)))
   (apply prim args))
 (define (%rvm-port-drain port result)
-  (let ((procs (%rvm-port-procs port))
-        (bv (%rvm-port-pending port)))
-    (if (eq? (%rvm-port-kind port) 'custom)
-        (let ((write! (vector-ref procs 2)))
-          (let lp ((start 0))
-            (if (< start (%rvm-bv-length bv))
-                (let ((n (write! bv start (- (%rvm-bv-length bv) start))))
-                  (lp (+ start (max n 1)))))))
-        (if (positive? (string-length bv))
-            ((vector-ref procs 1) bv)))
-    result))
+  (%rvm-port-flush! port)
+  result)
+(define (%rvm-flush-scheme-ports prim)
+  (for-each %rvm-port-flush! (%rvm-scheme-ports-pending)))
+(define (%rvm-port-for-each prim proc)
+  (for-each proc (%rvm-open-ports)))
+;; ports.c, close_port.
 (define (%rvm-port-close-slow prim port)
   (let ((procs (%rvm-port-procs port)))
-    (%rvm-port-drain port #f)
-    (if (eq? (%rvm-port-kind port) 'custom)
-        (let ((close (vector-ref procs 5)))
-          (if close (close)))
-        (let ((close (vector-ref procs 4)))
-          (if close (close))))
+    (if (vector-ref procs 2) (%rvm-port-flush! port))
     (%rvm-port-mark-closed! port)
+    (let ((close (vector-ref procs 4)))
+      (if close (close port)))
     #t))
-(define (%rvm-port-seek-slow prim port offset whence)
+;; ports.c, scm_seek; `ftell' asks with the port alone.
+(define* (%rvm-port-seek-slow prim port #:optional (offset 0) (whence 1))
   (let* ((procs (%rvm-port-procs port))
-         (get-pos (vector-ref procs 3))
-         (set-pos! (vector-ref procs 4)))
-    (%rvm-port-drain port #f)
+         (seek (vector-ref procs 3)))
     (cond
-     ((and (eqv? whence 1) (eqv? offset 0) get-pos)
-      (- (get-pos) (%rvm-port-buffered port)))
-     ((and (eqv? whence 0) set-pos!)
-      (set-pos! offset)
-      (%rvm-port-reset-buffers! port offset)
-      offset)
-     ((and (eqv? whence 1) get-pos set-pos!)
-      (let ((pos (+ (- (get-pos) (%rvm-port-buffered port)) offset)))
-        (set-pos! pos)
-        (%rvm-port-reset-buffers! port pos)
-        pos))
+     ((and seek (eqv? whence 1) (eqv? offset 0))
+      (let ((buffered (%rvm-port-buffered port)))
+        (+ (- (seek port 0 1) (car buffered)) (cdr buffered))))
+     ((and seek (vector-ref procs 7))
+      (%rvm-port-end-input! port)
+      (%rvm-port-flush! port)
+      (let ((rv (seek port offset whence)))
+        (%rvm-port-sought! port rv)
+        rv))
      (else
-      (scm-error 'wrong-type-arg 'seek "Wrong type argument in position ~A: ~S"
-                 (list 1 port) (list port))))))
+      (scm-error 'misc-error "seek" "port is not seekable" (list port) #f)))))
+;; filesys.c, scm_truncate_file.
+(define* (%rvm-port-truncate-slow prim port #:optional length)
+  (let ((truncate (vector-ref (%rvm-port-procs port) 5))
+        (length (or length (%rvm-port-seek-slow prim port))))
+    (if (not truncate)
+        (scm-error 'misc-error "truncate-file" "port is not truncatable" '() #f))
+    (%rvm-port-end-input! port)
+    (%rvm-port-flush! port)
+    (truncate port length)
+    (if #f #f)))
+(define (%rvm-port-input-waiting prim port)
+  (let ((waiting? (vector-ref (%rvm-port-procs port) 6)))
+    (or (not waiting?) (waiting? port))))
 
+;; vports.c.  The port reads one character at a time, in its encoding,
+;; and gives every write to the string procedure at once.
 (define (make-soft-port pv modes)
-  (let ((p (%rvm-make-soft-port pv modes)))
-    (set-port-encoding! p (or (fluid-ref %default-port-encoding) "ISO-8859-1"))
-    p))
+  (if (not (and (vector? pv) (memv (vector-length pv) '(5 6))))
+      (scm-error 'wrong-type-arg "make-soft-port"
+                 "Wrong type argument in position ~A: ~S" (list 1 pv) (list pv)))
+  (if (not (string? modes))
+      (scm-error 'wrong-type-arg "make-soft-port"
+                 "Wrong type argument in position ~A: ~S" (list 2 modes) (list modes)))
+  (let ((write-string (vector-ref pv 1))
+        (flush (vector-ref pv 2))
+        (read-char (vector-ref pv 3))
+        (close (vector-ref pv 4))
+        (waiting (and (= (vector-length pv) 6) (vector-ref pv 5)))
+        (bytes #f)
+        (cur 0))
+    (define (read port dst start count)
+      (if (or (not bytes) (= cur (%rvm-bv-length bytes)))
+          (let ((ans (read-char)))
+            (cond
+             ((or (not ans) (eof-object? ans)) (set! bytes #f))
+             ((char? ans)
+              (set! bytes (%rvm-port-encode port (string ans)))
+              (set! cur 0))
+             (else
+              (scm-error 'wrong-type-arg "soft_port_read"
+                         "Wrong type argument in position ~A: ~S"
+                         (list 1 ans) (list ans))))))
+      (if bytes
+          (let lp ((n 0))
+            (if (and (< n count) (< cur (%rvm-bv-length bytes)))
+                (begin
+                  (%rvm-bv-u8-set! dst (+ start n) (%rvm-bv-u8-ref bytes cur))
+                  (set! cur (+ cur 1))
+                  (lp (+ n 1)))
+                n))
+          0))
+    (define (write port src start count)
+      (write-string (%rvm-port-decode port src start count))
+      (if flush (flush))
+      count)
+    (%rvm-make-scheme-port
+     modes
+     (vector "soft" read write #f
+             (lambda (port) (if close (close)))
+             #f
+             (and waiting (lambda (port) (not (eqv? 0 (waiting)))))
+             #f
+             '(1024 . 1)
+             #f)
+     #t #f)))
+
+;; r6rs-ports.c: custom binary ports and transcoded ports.
+(define (%rvm-custom-binary-port mode type read! write! get-position set-position! close)
+  (define (expected what)
+    (lambda (port)
+      (scm-error 'wrong-type-arg "custom_binary_port_seek" "Wrong type (expecting ~A): ~S"
+                 (list what port) (list port))))
+  (define (seek port offset whence)
+    (define (set-to! offset)
+      (if set-position!
+          (set-position! offset)
+          ((expected "seekable R6RS custom binary port") port))
+      offset)
+    (case whence
+      ((1)
+       (let ((pos (if get-position
+                      (get-position)
+                      ((expected "R6RS custom binary port with `port-position' support") port))))
+         (if (eqv? offset 0) pos (set-to! (+ pos offset)))))
+      ((0) (set-to! offset))
+      (else ((expected "R6RS custom binary ports do not support `SEEK_END'") port))))
+  (%rvm-make-scheme-port
+   mode
+   (vector type
+           (and read!
+                (lambda (port dst start count)
+                  (let ((n (read! dst start count)))
+                    (if (> n count)
+                        (scm-error 'out-of-range "custom_binary_input_port_read"
+                                   "Value out of range: ~S" (list n) (list n)))
+                    n)))
+           (and write!
+                (lambda (port src start count)
+                  (let ((n (write! src start count)))
+                    (if (> n count)
+                        (scm-error 'wrong-type-arg "custom_binary_output_port_write"
+                                   "Wrong type (expecting ~A): ~S"
+                                   (list "R6RS custom binary output port `write!' returned a incorrect integer" n)
+                                   (list n)))
+                    n)))
+           seek
+           (lambda (port) (if close (close)))
+           #f #f
+           (and set-position! #t)
+           #f #f)
+   #f 'error))
 
 (%register-extension!
  "scm_init_r6rs_ports"
  (let* ((ext (%extension-bindings "scm_init_r6rs_ports"))
         (open-bv-out (cdr (assq '%open-bytevector-output-port ext)))
-        (extract! (cdr (assq '%bytevector-output-port-extract! ext))))
+        (extract! (cdr (assq '%bytevector-output-port-extract! ext)))
+        (get-bytevector-n! (cdr (assq 'get-bytevector-n! ext)))
+        (put-bytevector (cdr (assq 'put-bytevector ext)))
+;; `spread' orders the caller's procedures as read! write!
+        ;; get-position set-position! close; all but the last three
+        ;; are required.
+        (custom
+         (lambda (who mode type spread)
+           (lambda (id . procs)
+             (define (bad pos x)
+               (scm-error 'wrong-type-arg who "Wrong type argument in position ~A: ~S"
+                          (list pos x) (list x)))
+             (if (not (string? id)) (bad 1 id))
+             (let lp ((ps procs) (pos 2))
+               (if (pair? ps)
+                   (let ((optional? (<= (length ps) 3)))
+                     (if (not (or (procedure? (car ps)) (and optional? (not (car ps)))))
+                         (bad pos (car ps)))
+                     (lp (cdr ps) (+ pos 1)))))
+             (apply %rvm-custom-binary-port mode type (apply spread procs))))))
  (append
   (list
    (cons 'open-bytevector-output-port
@@ -1765,14 +1985,37 @@
              (values port
                      (lambda () (extract! port))))))
    (cons 'make-custom-binary-input-port
-         (lambda (id read! get-position set-position! close)
-           (%rvm-make-custom-port (vector id read! #f get-position set-position! close) #t #f)))
+         (custom "make-custom-binary-input-port" "r" "r6rs-custom-binary-input-port"
+                 (lambda (read! get-position set-position! close)
+                   (list read! #f get-position set-position! close))))
    (cons 'make-custom-binary-output-port
-         (lambda (id write! get-position set-position! close)
-           (%rvm-make-custom-port (vector id #f write! get-position set-position! close) #f #t)))
+         (custom "make-custom-binary-output-port" "w" "r6rs-custom-binary-output-port"
+                 (lambda (write! get-position set-position! close)
+                   (list #f write! get-position set-position! close))))
    (cons 'make-custom-binary-input/output-port
-         (lambda (id read! write! get-position set-position! close)
-           (%rvm-make-custom-port (vector id read! write! get-position set-position! close) #t #t))))
+         (custom "make-custom-binary-input/output-port" "r+"
+                 "r6rs-custom-binary-input/output-port" list))
+   (cons '%make-transcoded-port
+         (lambda (binary-port)
+           (if (not (%rvm-port? binary-port))
+               (scm-error 'wrong-type-arg "%make-transcoded-port"
+                          "Wrong type argument in position ~A: ~S"
+                          (list 1 binary-port) (list binary-port)))
+           (%rvm-make-scheme-port
+            (cond ((not (%rvm-output-port? binary-port)) "r")
+                  ((%rvm-input-port? binary-port) "r+")
+                  (else "w"))
+            (vector "r6rs-transcoded-port"
+                    (lambda (port dst start count)
+                      (let ((n (get-bytevector-n! binary-port dst start count)))
+                        (if (eof-object? n) 0 n)))
+                    (lambda (port src start count)
+                      (put-bytevector binary-port src start count)
+                      count)
+                    #f
+                    (lambda (port) (close-port binary-port))
+                    #f #f #f #f #t)
+            #t #f))))
   ext)))
 
 ;;; ------------------------------------------------------------------
@@ -2034,8 +2277,15 @@
 
 (define (%rvm-run-program thunk)
   ;; As `guile FILE' runs it: through `load', with relative port names.
-  (catch #t (lambda () (with-fluids ((%file-port-name-canonicalization 'relative)) (thunk)))
+  ;; Ports with Scheme procedures are flushed here; the rest when the
+  ;; process exits (ports.rs, flush_all).
+  (define (flush) (catch #t (lambda () (%rvm-flush-scheme-ports #f)) (lambda _ #f)))
+  (catch #t
+    (lambda ()
+      (with-fluids ((%file-port-name-canonicalization 'relative)) (thunk))
+      (flush))
     (lambda (key . args)
+      (flush)
       (primitive-exit (if (eq? key 'quit) (%rvm-quit-status args) 1)))
     (lambda (key . args)
       (if (not (eq? key 'quit))

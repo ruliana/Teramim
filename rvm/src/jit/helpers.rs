@@ -201,12 +201,18 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
     }
 }
 
-pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) {
+/// Nonzero: asyncs are pending; the native code leaves through its error
+/// exit and the interpreter runs them at this poll.
+pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) -> u32 {
     let t = th(t);
     t.fp = fp;
     t.func = func;
     t.pc = pc;
-    safepoint::poll_slow(t);
+    if safepoint::poll_slow(t) {
+        t.err = Some(crate::runtime::Error::Interrupt);
+        return 1;
+    }
+    0
 }
 
 /// Errors native code detects inline.

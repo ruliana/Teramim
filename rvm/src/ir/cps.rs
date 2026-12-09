@@ -319,3 +319,28 @@ impl Term {
         }
     }
 }
+
+impl Program {
+    /// For each continuation, the function (its `Kfun` label) it belongs to.
+    pub fn owners(&self) -> Vec<Label> {
+        let mut owner = vec![Label::MAX; self.conts.len()];
+        let mut succ = Vec::new();
+        for (l, c) in self.conts.iter().enumerate() {
+            if !matches!(c, Cont::Kfun { .. }) {
+                continue;
+            }
+            let me = l as Label;
+            let mut stack = vec![me];
+            while let Some(x) = stack.pop() {
+                if owner[x as usize] != Label::MAX {
+                    continue;
+                }
+                owner[x as usize] = me;
+                succ.clear();
+                self.conts[x as usize].succs(&mut succ);
+                stack.extend(succ.iter().copied().filter(|&y| !matches!(self.conts[y as usize], Cont::Kfun { .. })));
+            }
+        }
+        owner
+    }
+}

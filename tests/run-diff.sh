@@ -40,6 +40,12 @@ for f in "$@"; do
     [ -f "$f.expected" ] || { mkdir -p tests/diff/recorded; { echo $e1; cat "$tmp/expected"; } >"$rec"; }
     continue
   fi
+  # Every program needs a recording, or the machines without Guile fail.
+  # (Not compared here: Guile's output for locale and encoding programs
+  # differs between machines.)
+  if [ ! -f "$f.expected" ] && [ ! -f "$rec" ]; then
+    fail=$((fail+1)); echo "FAIL $f: no recording (RECORD=1 $0 $f)"; continue
+  fi
   # Cold runs may export Guile's compiler (compile.scm): allow time.
   timeout 600 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
   timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?

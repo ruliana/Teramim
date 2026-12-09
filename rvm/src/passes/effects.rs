@@ -100,13 +100,10 @@ fn is_read(name: &str) -> bool {
         || matches!(name, "car" | "cdr" | "fluid-ref" | "cache-ref" | "lookup" | "lookup-bound")
 }
 
-fn top_name(prim: &str, param: &Sexp) -> Option<(String, String)> {
-    let p = param.items()?;
-    match prim {
-        "cached-toplevel-box" => Some((format!("T:{}:{}", key_text(&p[0]), key_text(&p[1])), key_text(&p[1]))),
-        "cached-module-box" => Some((format!("B:{}", key_text(param)), key_text(&p[1]))),
-        _ => None,
-    }
+/// The cache cell and the name of a cached binding referenced in `fun`.
+fn top_name(prim: &str, param: &Sexp, fun: Label) -> Option<(String, String)> {
+    let key = super::toplevel::box_key(prim, param, fun)?;
+    Some((key, key_text(&param.items()?[1])))
 }
 
 /// Analyze every function of a program (before `passes::toplevel`) and
@@ -126,8 +123,8 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
     }
     let defn = |v: Var| def.get(&v).copied().flatten();
     let alloc = |v: Var| matches!(defn(v), Some(Exp::Primcall { name, .. }) if name.starts_with("allocate"));
-    let box_of = |v: Var| match defn(v) {
-        Some(Exp::Primcall { name, param, .. }) => top_name(name, param),
+    let box_of = |v: Var, fun: Label| match defn(v) {
+        Some(Exp::Primcall { name, param, .. }) => top_name(name, param, fun),
         _ => None,
     };
 
@@ -159,7 +156,7 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
                         Some(Exp::Prim(name)) => s.local |= prim_named(name).unwrap_or(WRITE | IO),
                         Some(Exp::ConstFun(f)) => s.callees.push(*f),
                         Some(Exp::Primcall { name, param, args }) if name == "scm-ref/immediate" && is_box_ref(param) => {
-                            match args.first().and_then(|&b| box_of(b)) {
+                            match args.first().and_then(|&b| box_of(b, me)) {
                                 Some(t) => s.tops.push(t),
                                 None => s.local |= UNKNOWN,
                             }
@@ -179,7 +176,7 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
                             // Initializing a fresh allocation is not an effect.
                             let fresh = args.first().is_some_and(|&o| alloc(o));
                             if n == "scm-set!/immediate" && is_box_ref(param) {
-                                if let Some((_, nm)) = args.first().and_then(|&b| box_of(b)) {
+                                if let Some((_, nm)) = args.first().and_then(|&b| box_of(b, me)) {
                                     assigned.push(nm);
                                 }
                             }
