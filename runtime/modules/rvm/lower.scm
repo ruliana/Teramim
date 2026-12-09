@@ -64,6 +64,12 @@
             (language tree-il eta-expand) (language tree-il inlinable-exports)
             (language tree-il debug)))
 
+;;; G4: Guile's compiler folds a literal message of `error' into the
+;;; format string, so the throw arguments differ from the evaluator's.
+;;; Without the expander, compiled code calls boot-9's `error'.
+(hashq-remove! (@@ (language tree-il primitives) *primitive-expand-table*)
+               'error)
+
 (define (cps-optimizations)
   (available-optimizations 'cps))
 

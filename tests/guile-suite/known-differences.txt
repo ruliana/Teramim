@@ -3,10 +3,9 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    209 lines
-# M8           27 lines
-# M10          32 lines
-# total       268 lines
+# EXCLUDED    212 lines
+# M10          41 lines
+# total       253 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -215,8 +214,9 @@ PASS: types.test: structs: simple struct
 ## C API and C extensions (EXCLUDED)
 # calls a libguile C function through the FFI
 # load-extension of a libguile C extension
+# uses libguile's scm_is_pair as the finalizer (tests/diff covers the case with free)
 # procedure->pointer: C callbacks into Scheme (libffi closures)
-# 21 lines
+# 23 lines
 PASS: fdes-finalizers.test: multiple: call-count
 PASS: fdes-finalizers.test: multiple: call-count
 PASS: fdes-finalizers.test: multiple: call-count
@@ -227,6 +227,8 @@ PASS: fdes-finalizers.test: simple: call-count
 PASS: fdes-finalizers.test: with removal: call-count
 PASS: fdes-finalizers.test: with removal: call-count
 PASS: fdes-finalizers.test: with removal: call-count
+PASS: foreign.test: make-pointer: equal? modulo finalizer
+PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer!)
 PASS: foreign.test: procedure->pointer: arity
 PASS: foreign.test: procedure->pointer: bijection
 PASS: foreign.test: procedure->pointer: procedure is retained
@@ -239,66 +241,16 @@ PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword
 
-## syntax and expansion (M8)
-# internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path
-# 13 lines
-PASS: elisp.test: scheme: lists formed using nil value: list->weak-vector
-PASS: modules.test: foundations: module-reverse-lookup [wrong-type-arg]
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> ())
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> 10 (3 4))
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ((a b) (d e) (g h)))
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ())
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> (1 2 3) (4 5 6))
-PASS: r4rs.test: (6 9): (#<procedure> #<promise 6>)
-PASS: r4rs.test: (6 9): (#<procedure> #<promise 6>)
-PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
-PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
-
-## SRFI-19 time zones (M8)
-# local DST when no time zone offset is given
-# 6 lines
-PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
-PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
-PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
-PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
-PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
-PASS: srfi-19.test: SRFI date/time library: string->date respects local DST if no time zone is read
-
-## FFI pointers (M8)
-# pointer finalizers and equality
-# 2 lines
-PASS: foreign.test: make-pointer: equal? modulo finalizer
-PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer!)
-
-## encodings of output ports (M8)
-# non-ASCII host names under a non-UTF-8 locale
-# non-UTF-8 port encodings, escapes and substitution on output
-# 2 lines
-PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
-PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
-
-## port internals (M8)
-# (ice-9 suspendable-ports) needs port buffer internals (port-read-buffer, ...)
-# port buffering, encodings, BOMs, custom ports, coding cookies
-# 2 lines
-PASS: ports.test: non-revealed port is closed
-PASS: suspendable-ports.test: non-revealed port is closed
-
-## records, structs and hash tables (M8)
-# error cases and printing of structs, hash tables, alists; assorted library procedures
-# 1 lines
-PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
-
-## stack overflow handlers (M8)
-# a handler that returns a number of words must resume the call that overflowed
+## Guile VM stack accounting (EXCLUDED)
+# a stack overflow handler that returns a number of words of Guile's VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)
 # 1 lines
 PASS: eval.test: stack overflow handlers: overflow handler can allow recursion to continue
 
 ## frames, stacks and procedure introspection (M10)
 # make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# 32 lines
+# test names that print procedures with their name and arity
+# the arity warning asks a keyword procedure and an applicable struct for their arities
+# 41 lines
 PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda
@@ -319,6 +271,13 @@ PASS: optargs.test: define*: missing argument (compile -O0)
 PASS: optargs.test: define*: missing argument (compile -O2)
 PASS: optargs.test: define*: unrecognized keyword (compile -O0)
 PASS: optargs.test: define*: unrecognized keyword (compile -O2)
+PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> ())
+PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
+PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
+PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> 10 (3 4))
+PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ((a b) (d e) (g h)))
+PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ())
+PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> (1 2 3) (4 5 6))
 PASS: session.test: procedure-arguments: aok? is preserved
 PASS: session.test: procedure-arguments: interpreted procedures (simple)
 PASS: session.test: procedure-arguments: lambda
@@ -331,3 +290,5 @@ PASS: srcprop.test: source-properties: read properties: bignums
 PASS: srcprop.test: source-properties: read properties: complex numbers
 PASS: srcprop.test: source-properties: read properties: floats
 PASS: srcprop.test: source-properties: read properties: fractions
+PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
+PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct

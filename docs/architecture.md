@@ -1565,7 +1565,14 @@ lands; the fidelity check comes when the milestone ends.
 - **Resource limits:** `gc-stats` reports real counters and
   `call-with-stack-overflow-handler` lowers the stack limit for its
   extent, which is what `(ice-9 sandbox)` needs to stop a runaway
-  program.
+  program. A handler that returns (a number of words of Guile's VM
+  stack to add) does not resume the call: the overflow error is raised.
+  Listed as an exclusion (decided for Ronie, 2026-12-09).
+- **Collected ports:** a port that is collected while open comes back
+  through a guardian and is closed after the collection, which flushes
+  it, as libguile's port finalizer does; a revealed file port stays
+  open. **Weak vectors** are a type of their own (a length and a
+  weak-value table).
 - **Cold start:** stage 0 compiles rvm's copies of Guile's compiler
   passes once with stock Guile instead of interpreting them at every
   export, and a quoted constant is written once per file. A cold cache

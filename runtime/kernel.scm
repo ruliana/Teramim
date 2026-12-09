@@ -95,6 +95,10 @@
       (scm-error 'wrong-type-arg "module-reverse-lookup"
                  "Wrong type argument in position ~A (expecting ~A): ~S"
                  (list 1 "module" module) (list module)))
+  (if (not (variable? variable))
+      (scm-error 'wrong-type-arg "module-reverse-lookup"
+                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 2 "variable" variable) (list variable)))
   (let ((obarray (if module (%module-obarray module) (%get-pre-modules-obarray))))
     (or (%hash-reverse-lookup obarray variable)
         (and module
@@ -261,6 +265,25 @@
   (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
         ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
         ((string=? name "ice-9/eval-string") (resolve-interface '(rvm eval-string))))
+  ;; G13: Guile's `join-thread' returns when the thunk's values are
+  ;; stored, which is before the thread has exited.  Wait for the exit.
+  (if (string=? name "ice-9/threads")
+      (let* ((m (resolve-module '(ice-9 threads)))
+             (v (module-local-variable m 'join-thread))
+             (join (variable-ref v))
+             (data (module-ref m 'thread-join-data))
+             (results (module-ref m '%thread-results))
+             (thread-exited? (module-ref m 'thread-exited?))
+             (yield (module-ref m 'yield)))
+        (variable-set!
+         v (lambda (thread . rest)
+             (call-with-values (lambda () (apply join thread rest))
+               (lambda vals
+                 (if (results (car (data thread)))
+                     (let lp ()
+                       (if (not (thread-exited? thread))
+                           (begin (yield) (lp)))))
+                 (apply values vals)))))))
   (let ((mod (cond ((string=? name "rnrs/base") '(rnrs base))
                    ((string=? name "scheme/base") '(scheme base))
                    (else #f))))
@@ -441,6 +464,20 @@
 (define (%hashx-bucket hash table key)
   (let ((v (%hashx-buckets table)))
     (modulo (hash key (vector-length v)) (vector-length v))))
+;; The table grew or shrank to SIZE buckets (or #f): only HASH can
+;; place its handles (scm_i_rehash).
+(define (%hashx-resize! hash table size)
+  (when size
+    (let ((old (%hashx-buckets table))
+          (new (make-vector size '())))
+      (let lp ((i 0))
+        (when (< i (vector-length old))
+          (for-each (lambda (h)
+                      (let ((j (modulo (hash (car h) size) size)))
+                        (vector-set! new j (cons h (vector-ref new j)))))
+                    (vector-ref old i))
+          (lp (+ i 1))))
+      (%hashx-set-buckets! table new))))
 (define (%hashx-weak-entry assoc table key)
   (and (%weak-table? table) (list (assoc key (%hash-handles table)))))
 (define (hashx-get-handle hash assoc table key)
@@ -456,7 +493,7 @@
         (let ((i (%hashx-bucket hash table key))
               (h (cons key init)))
           (vector-set! v i (cons h (vector-ref v i)))
-          (%hashx-count! table 1)
+          (%hashx-resize! hash table (%hashx-count! table 1))
           h))))
 (define (hashx-set! hash assoc table key val)
   (cond ((%hashx-weak-entry assoc table key)
@@ -472,7 +509,7 @@
                 (h (assoc key (vector-ref v i))))
            (when h
              (vector-set! v i (delq! h (vector-ref v i)))
-             (%hashx-count! table -1))
+             (%hashx-resize! hash table (%hashx-count! table -1)))
            h))))
 
 
@@ -1227,9 +1264,18 @@
   (set-object-properties! obj (assq-set! (object-properties obj) key val))
   val)
 
-(define %promise-vtable (make-vtable "pwpw"))
+(define %promise-vtable
+  (make-vtable "pwpw"
+               (lambda (p port)
+                 (%put-string "#<promise " port)
+                 (write (struct-ref p 1) port)
+                 (%put-string ">" port))))
 (set-struct-vtable-name! %promise-vtable 'promise)
-(define (make-promise thunk) (make-struct/no-tail %promise-vtable #f thunk))
+(define (make-promise thunk)
+  (if (not (thunk? thunk))
+      (scm-error 'wrong-type-arg "make-promise" "Wrong type argument in position ~A: ~S"
+                 (list 1 thunk) (list thunk)))
+  (make-struct/no-tail %promise-vtable #f thunk))
 (define (promise? x) (and (struct? x) (eq? (struct-vtable x) %promise-vtable)))
 (define (force p)
   (if (not (promise? p))
@@ -1265,6 +1311,14 @@
                (if (not (eq? key 'quit)) (print-exception port #f key args))))))
       (%dynstack-pop!)
       result)))
+;; Ports that were collected open are closed, which flushes them
+;; (finalize_port in ports.c).
+(define (%close-dead-ports)
+  (let ((p (%dead-port-pop!)))
+    (when p
+      (catch #t (lambda () (close-port p)) (lambda _ #f))
+      (%close-dead-ports))))
+
 ;; Asyncs (async.c; rvm/src/runtime/asyncs.rs).  The interpreter calls
 ;; `%rvm-run-asyncs' between two instructions of the interrupted
 ;; procedure; whatever it returns is dropped.  One async is taken at a
@@ -1274,7 +1328,7 @@
     (if next
         (begin
           (cond ((procedure? next) (next))
-                ((eq? next 'gc) (run-hook after-gc-hook))
+                ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
                 (else
                  (let ((handler (vector-ref %signal-handlers next)))
                    (if (and (pair? handler) (procedure? (car handler)))
@@ -1666,49 +1720,6 @@
           (if (vector-ref %signal-handlers i)
               (sigaction i #f))
           (lp (+ i 1))))))
-
-;; Weak vectors (weak-vector.c), over a weak-value table indexed by
-;; position: a slot whose object was collected reads as #f, as in Guile.
-(define %weak-vector-vtable (make-vtable "pwpw"))
-(define (%make-weak-vector n fill)
-  (if (not (and (exact-integer? n) (>= n 0)))
-      (scm-error 'wrong-type-arg "make-weak-vector"
-                 "Wrong type argument in position ~A: ~S" (list 1 n) (list n)))
-  (let ((t (make-weak-value-hash-table)))
-    (let lp ((i 0))
-      (if (< i n) (begin (hashv-set! t i fill) (lp (+ i 1)))))
-    (make-struct/no-tail %weak-vector-vtable n t)))
-(define (%weak-vector? x) (and (struct? x) (eq? (struct-vtable x) %weak-vector-vtable)))
-(define (%weak-vector-index who wv i)
-  (if (not (%weak-vector? wv))
-      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A (expecting ~A): ~S"
-                 (list 1 "weak vector" wv) (list wv)))
-  (if (not (and (exact-integer? i) (<= 0 i) (< i (struct-ref wv 0))))
-      (scm-error 'out-of-range who "Argument ~A out of range: ~S" (list 2 i) (list i))))
-(define (%list->weak-vector l)
-  (let ((wv (%make-weak-vector (length l) #f)))
-    (let lp ((l l) (i 0))
-      (if (pair? l)
-          (begin (hashv-set! (struct-ref wv 1) i (car l)) (lp (cdr l) (+ i 1)))))
-    wv))
-(%register-extension!
- "scm_init_weak_vector_builtins"
- (list (cons 'make-weak-vector
-             (lambda (n . fill) (%make-weak-vector n (if (pair? fill) (car fill) #f))))
-       (cons 'weak-vector (lambda l (%list->weak-vector l)))
-       (cons 'list->weak-vector %list->weak-vector)
-       (cons 'weak-vector? %weak-vector?)
-       (cons 'weak-vector-length
-             (lambda (wv) (%weak-vector-index "weak-vector-length" wv 0) (struct-ref wv 0)))
-       (cons 'weak-vector-ref
-             (lambda (wv i)
-               (%weak-vector-index "weak-vector-ref" wv i)
-               (hashv-ref (struct-ref wv 1) i #f)))
-       (cons 'weak-vector-set!
-             (lambda (wv i x)
-               (%weak-vector-index "weak-vector-set!" wv i)
-               (hashv-set! (struct-ref wv 1) i x)
-               (if #f #f)))))
 
 ;; Stacks and frames (stacks.c, frames.c).  rvm does not reify VM frames
 ;; (no debugger): a stack is one opaque frame that knows nothing, enough

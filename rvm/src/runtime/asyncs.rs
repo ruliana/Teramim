@@ -167,7 +167,7 @@ fn nap(until: Option<Instant>) -> Duration {
 }
 
 /// A collection ended on the calling thread: its `after-gc-hook` runs as
-/// an async.
+/// an async, which first closes the ports that were collected open.
 pub fn after_gc() {
     // The hook (kernel.scm) is a struct [vtable, arity, procedures].  An
     // empty one is no work: marking it would also make a collection at
@@ -175,7 +175,7 @@ pub fn after_gc() {
     let listening = crate::interp::globals::globals()
         .lookup("after-gc-hook")
         .is_some_and(|h| o::is_struct(h) && o::get(h, 2) != crate::object::NIL);
-    if let (true, Some(t)) = (listening, me()) {
+    if let (true, Some(t)) = (listening || super::ports::dead_ports_pending(), me()) {
         t.intr.mark(AFTER_GC);
     }
 }

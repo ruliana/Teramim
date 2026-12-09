@@ -133,7 +133,12 @@ pub fn register(b: &mut Builder) {
         Ok(ht::buckets(strong_table(a[0], &who)?))
     });
     prim!(b, "%hashx-count!", 2, 2, 0, |c, a| {
-        ht::add_count(table(a[0], "hashx-set!")?, super::int_arg(a[1], "hashx-set!", 2)?);
+        // The size to rehash to, or #f.
+        let size = ht::add_count(table(a[0], "hashx-set!")?, super::int_arg(a[1], "hashx-set!", 2)?);
+        Ok(size.map_or(FALSE, |n| Value::fix(n as i64)))
+    });
+    prim!(b, "%hashx-set-buckets!", 2, 2, 0, |c, a| {
+        ht::set_buckets(strong_table(a[0], "hashx-set!")?, a[1]);
         Ok(UNSPECIFIED)
     });
     prim!(b, "%weak-table?", 1, 1, PURE, |c, a| Ok(Value::bool(ht::is_weak_table(a[0]))));

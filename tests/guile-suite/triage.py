@@ -30,6 +30,8 @@ RULES = [
      'folds eq? of two equal quoted lists to #t because Guile\'s assembler makes them one object; here they stay two, as in its evaluator'),
     ('Guile bytecode and ELF', 'EXCLUDED', r'load', r'load-compiled',
      'compiles a file to Guile bytecode and loads the .go'),
+    ('Guile VM stack accounting', 'EXCLUDED', r'eval', r'overflow handler can allow recursion',
+     'a stack overflow handler that returns a number of words of Guile\'s VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)'),
     ('Guile object layout', 'EXCLUDED', r'types', None,
      'reads Guile heap objects through the FFI'),
     ('Guile object layout', 'EXCLUDED', r'strings|symbols',
@@ -45,6 +47,8 @@ RULES = [
      'calls a libguile C function through the FFI'),
     ('C API and C extensions', 'EXCLUDED', r'fdes-finalizers', None,
      'load-extension of a libguile C extension'),
+    ('C API and C extensions', 'EXCLUDED', r'foreign', r'equal\? modulo finalizer',
+     'uses libguile\'s scm_is_pair as the finalizer (tests/diff covers the case with free)'),
     ('C API and C extensions', 'EXCLUDED', r'foreign', r'procedure->pointer',
      'procedure->pointer: C callbacks into Scheme (libffi closures)'),
 
@@ -88,6 +92,10 @@ RULES = [
      'make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof'),
     ('fluids, parameters and dynamic states', 'M8', r'fluids|parameters|srfi-39|control|continuations', None,
      'dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers'),
+    ('frames, stacks and procedure introspection', 'M10', r'r4rs', None,
+     'test names that print procedures with their name and arity'),
+    ('frames, stacks and procedure introspection', 'M10', r'tree-il', r'arity mismatch',
+     'the arity warning asks a keyword procedure and an applicable struct for their arities'),
     ('syntax and expansion', 'M8', r'syntax|syncase|srfi-17|tree-il|ecmascript|elisp|modules|interp|load|options|r5rs_pitfall|r4rs', None,
      'internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path'),
     ('SRFI-19 time zones', 'M8', r'srfi-19', None,
@@ -96,11 +104,6 @@ RULES = [
      'guarding an object twice; after-gc-hook'),
     ('FFI pointers', 'M8', r'foreign', None,
      'pointer finalizers and equality'),
-
-    ('stack overflow handlers', 'M8', r'eval', r'overflow handler can allow recursion',
-     'a handler that returns a number of words must resume the call that overflowed'),
-    ('weak vectors', 'M8', r'elisp', r'list->weak-vector',
-     'equal? on weak vectors (they are structs over a weak table here)'),
 
     # ---- M10: frames, stacks, debugging
     ('frames, stacks and procedure introspection', 'M10',

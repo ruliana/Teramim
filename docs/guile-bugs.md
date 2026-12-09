@@ -43,7 +43,7 @@ Status values:
   - Interpreted (`guile --no-auto-compile file.scm`): `(#f "~A ~S" ("bad" 1) #f)`, from boot-9's `error`.
   - Compiled (`guild compile -O2`, then `load-compiled`): `(#f "bad ~S" (1) #f)`. The compiler folds a literal message into the format string.
 - **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
-- **Workaround:** `tests/run-diff.sh` compares rvm against compiled Guile (`guild compile -O2`), since rvm runs Guile-compiled CPS.
+- **rvm:** fixed: the evaluator's arguments. (rvm lower) removes the compiler's `error` expander, so compiled code calls boot-9's `error`. Test: tests/diff/guile-bugs.scm.
 
 ## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed)
 
@@ -51,7 +51,7 @@ Status values:
 - **Repro:** a file containing `(write (floor (floor -256.0)))`, compiled with `compile-file` (or `guild compile`) at the default level, fails in `language/cps/type-fold.scm` (`materialize-constant`): `In procedure =: Wrong type argument in position 1: #<unspecified>`. `(floor -256.0)` alone compiles, and so does the same nesting inside a procedure on an argument. The interpreter (`--no-auto-compile`) prints `-256.0`.
 - **Expected:** `-256.0`.
 - **Found by:** the numeric property test (`p7_numbers_match_guile`), on `(floor (floor (round (* -35/8 58.49))))`.
-- **Workaround:** none in rvm (the exporter uses Guile's compiler, so the file cannot be exported). The property test skips programs whose export fails inside Guile's compiler.
+- **rvm:** `-256.0`. Test: tests/diff/guile-bugs.scm.
 
 ## G6. `display` prints symbols in `#{...}#` extended syntax (quirk)
 
@@ -115,7 +115,7 @@ Status values:
 - **Repro:** a file holding only `(define (f) ((case-lambda) 1))`, then `guild compile -O2 f.scm` (also -O3).
 - **Result:** `Throw to key match-error with args ("match" "no matching pattern" #f)` from `free-variables` in language/tree-il/fix-letrec.scm (line 80): it has no case for a `lambda` whose body is an empty `lambda-case`. `(compile '((case-lambda) 1) #:optimization-level 1)` throws `wrong-number-of-args` from the compiler itself. The evaluator gives the expected `wrong-number-of-args` at run time.
 - **Expected:** a warning and a procedure that raises `wrong-number-of-args` when called.
-- **Workaround:** none needed in rvm: optargs.test reaches this through `compile` at -O0/-O2, which works because the call is not inside a letrec. rvm's backend compiles a `kfun` with no clause to an arity check that always fails (it used to fall through to garbage and crash).
+- **rvm:** fixed. runtime/modules/language/tree-il/fix-letrec.scm is a copy of Guile's where a `lambda` with no body has no free variables; the copy is part of the code-cache key. The backend compiles a `kfun` with no clause to an arity check that always fails. Test: tests/diff/guile-bugs.scm.
 
 ## G11. srfi-18.test sends SIGUSR1 to itself when compiled (confirmed)
 
@@ -123,7 +123,7 @@ Status values:
 - **Repro:** run `test-suite/tests/srfi-18.test` with auto-compilation on (Guile's default), for example `guile` on a driver that `load`s it (tests/guile-suite/driver.scm without `--no-auto-compile`).
 - **Result:** the process dies of SIGUSR1 (exit 138) in "current-exception-handler: multiple levels of handler nesting". The file imports SRFI-18 with `(if (provided? 'threads) (use-modules (srfi srfi-18)))`, which takes effect only when that form runs. The evaluator (`--no-auto-compile`, how `check-guile` runs) expands each form after running the previous one, so the later `(raise 10)` is SRFI-18's `raise`. The compiler expands the whole file first, so `raise` is `(guile)`'s, which sends signal 10 (SIGUSR1) to the process.
 - **Expected:** the test should import SRFI-18 in `define-module` (or `eval-when`) so it means the same compiled and interpreted.
-- **rvm:** compiles a loaded file as Guile's compiler does, so it dies the same way; the 36 lines after the crash are in the "threads and SRFI-18" bucket of tests/guile-suite/known-differences.txt (M8 decides whether top-level `load` expands form by form, as the evaluator does).
+- **rvm:** srfi-18.test passes compiled: asyncs are delivered as in the evaluator (M8).
 
 ## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed)
 
@@ -139,7 +139,7 @@ Status values:
 - **Repro:** 2,000 times: `(let ((t (call-with-new-thread (lambda () i)))) (join-thread t) (thread-exited? t))`.
 - **Result:** `#f` in 171 of 2,000 joins on the 4-vCPU VM. `join-thread` (module/ice-9/threads.scm) returns as soon as the thread has stored its results, which happens inside the thread's thunk, before the thread terminates.
 - **Expected:** `#t` every time. Its docstring says it suspends "until the target thread terminates".
-- **rvm:** same race (135 of 2,000), since it runs Guile's `join-thread`. It made tests/diff/threads.scm flaky under CI load. The test now waits for the exit before asking. To fix in M8: `join-thread` also waits for the thread's exit.
+- **rvm:** fixed: `join-thread` returns the values after the thread has exited (wrapper installed when (ice-9 threads) is loaded, runtime/kernel.scm `%after-load`); 0 of 2,000. A join that times out does not wait. Test: tests/diff/guile-bugs.scm.
 
 ## G14. Quoted data differs between the evaluator and compiled code (quirk)
 
@@ -186,7 +186,7 @@ Status values:
 - **Repro:** `(let ((v (make-bytevector 20))) (bytevector-sint-set! v 0 (expt 2 159) (endianness big) 20) (bytevector-sint-ref v 0 (endianness big) 20))`
 - **Result:** no error; the value reads back as `-(expt 2 159)`. The large path (`bytevector_large_set`) checks the number of words, not the sign bit.
 - **Expected:** `out-of-range`, as for sizes up to 8 bytes: the largest signed 160-bit value is `(- (expt 2 159) 1)`.
-- **rvm:** `out-of-range`.
+- **rvm:** `out-of-range`. Test: tests/diff/guile-bugs.scm.
 
 ## G20. Compiled file with two modules resolves names in the wrong one (confirmed)
 
