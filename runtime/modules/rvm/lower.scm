@@ -121,7 +121,8 @@
               (cond
                (id (values (list '%%rvm:shared%% id a d) #t))
                ;; `write' would splice an encoded cdr into the list.
-               (ctor? (values (list '%%rvm:cons%% a d) #t))
+               ;; So it would end a list at #nil with nothing.
+               ((or ctor? (eq? d #nil)) (values (list '%%rvm:cons%% a d) #t))
                ((and (eq? a (car x)) (eq? d (cdr x))) (values x #f))
                (else (values (cons a d) #f))))))))
      ((vector? x)

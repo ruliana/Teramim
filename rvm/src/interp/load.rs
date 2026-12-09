@@ -1094,6 +1094,16 @@ pub fn register(b: &mut Builder) {
             Err(_) => true,
         }))
     });
+    // (%rvm-one-module-file? path): at most one top-level define-module
+    // (counted at the start of a line). Guile's compiler resolves the
+    // names of a file with more in the wrong module (docs/guile-bugs.md,
+    // G20), so such a file is evaluated.
+    prim!(b, "%rvm-one-module-file?", 1, 1, 0, |_c, a| {
+        let Some(path) = o::string_or_symbol(a[0]) else { return Ok(o::TRUE) };
+        let Ok(text) = std::fs::read(&path) else { return Ok(o::TRUE) };
+        let text = String::from_utf8_lossy(&text);
+        Ok(Value::bool(text.lines().filter(|l| l.starts_with("(define-module")).count() <= 1))
+    });
     // (%compile-cps-text text) => thunk: lowered CPS in the exporter's
     // text form, from rvm's own compiler ((rvm compile)).
     prim!(b, "%compile-cps-text", 1, 1, 0, |_c, a| {

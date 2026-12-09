@@ -91,6 +91,10 @@
                         (lp (cdr uses)))))))))
 
 (define (module-reverse-lookup module variable)
+  (if (and module (not (module? module)))
+      (scm-error 'wrong-type-arg "module-reverse-lookup"
+                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "module" module) (list module)))
   (let ((obarray (if module (%module-obarray module) (%get-pre-modules-obarray))))
     (or (%hash-reverse-lookup obarray variable)
         (and module
@@ -189,9 +193,41 @@
      ;; (boot-9 loads files before it installs the reader.)
      ((and (not (eq? read %c-read)) (%rvm-export-cycle? path)) #f)
      ((eq? m (%root-module)) "guile")
-     ((equal? (module-name m) '(guile-user)) "guile-user")
+     ((equal? (module-name m) '(guile-user)) (%rvm-user-env m))
      ((%rvm-module-file? path) default)
      (else #f))))
+
+;; The exporter expands a file loaded from (guile-user) in a fresh user
+;; module with the same imports: "guile-user ((srfi srfi-1) ...)".  What
+;; a name cannot say (an interface with a selection or a renamer, a
+;; macro defined in the module itself) leaves the file to the evaluator.
+(define (%rvm-user-env m)
+  ;; (A fresh user module has (guile) and an autoload of the compiler.)
+  (define fresh (module-uses (make-fresh-user-module)))
+  (define (default? u)
+    (let lp ((f fresh))
+      (and (pair? f)
+           (or (and (equal? (module-name u) (module-name (car f)))
+                    (eq? (module-kind u) (module-kind (car f))))
+               (lp (cdr f))))))
+  (define (named-interface u)
+    (let* ((name (module-name u))
+           (mod (resolve-module name #f #:ensure #f)))
+      (and mod (eq? u (module-public-interface mod)) name)))
+  (define (local-macro?)
+    (hash-fold (lambda (sym var found)
+                 (or found (and (variable-bound? var) (macro? (variable-ref var)))))
+               #f (module-obarray m)))
+  (let lp ((uses (module-uses m)) (names '()))
+    (cond
+     ((pair? uses)
+      (if (default? (car uses))
+          (lp (cdr uses) names)
+          (let ((name (named-interface (car uses))))
+            (and name (lp (cdr uses) (cons name names))))))
+     ((local-macro?) #f)
+     ((null? names) "guile-user")
+     (else (string-append "guile-user " (object->string (reverse names)))))))
 
 ;; (Kernel code cannot use `@': its module references go to the root.)
 (define (%rvm-eval-file path)
@@ -207,7 +243,10 @@
 (define (primitive-load path)
   (let ((hook (and (defined? '%load-hook) %load-hook)))
     (if hook (hook path)))
-  (let ((env (%rvm-load-env path "guile-user")))
+  ;; Guile's compiler resolves the names of a file that defines more
+  ;; than one module in the wrong one (docs/guile-bugs.md, G20).
+  (let ((env (and (%rvm-one-module-file? path)
+                  (%rvm-load-env path "guile-user"))))
     (if env
         ((%compile-file path env))
         (%rvm-eval-file path))))
@@ -278,6 +317,20 @@
 ;;; dynamic-stack entries; everything that calls Scheme (winders,
 ;;; unwinders, handlers) is here.
 
+;; A resumed capture point runs on the reinstated stack: enter the
+;; continuation's dynamic-stack entries again, each after its winder (a
+;; winder that throws is inside the entries entered before it).
+(define (%finish-resume r)
+  (let* ((k (%resumed-continuation r)) (n (%cont-entries k)))
+    (let lp ((i (%resumed-start r)))
+      (if (< i n)
+          (begin
+            (let ((w (%cont-winder k i)))
+              (if w (w)))
+            (%cont-push! r i)
+            (lp (+ i 1)))))
+    (apply values (%resumed-values r))))
+
 ;; Pop dynamic-stack entries down to DEPTH, running unwinders.
 (define (%unwind-to-depth depth)
   (let lp ()
@@ -293,7 +346,7 @@
                    '() #f))
     (let ((k (if (%prompt-escape? idx) #f (%capture-delimited idx))))
       (if (%resumed? k)
-          (apply values (%resumed-values k))
+          (%finish-resume k)
           (begin
             (%unwind-to-depth (+ idx 1))
             (apply %abort idx k args))))))
@@ -308,7 +361,7 @@
 (define (%rvm-call/cc f)
   (let ((k (%capture-full)))
     (if (%resumed? k)
-        (apply values (%resumed-values k))
+        (%finish-resume k)
         (f k))))
 (define call-with-current-continuation %rvm-call/cc)
 (define call/cc %rvm-call/cc)
@@ -319,18 +372,11 @@
 (define call-with-values %rvm-call-with-values)
 
 ;; Applying a continuation object.  Full continuations unwind to the
-;; common dynamic-stack prefix first.  Winders of the reinstated entries
-;; run in order before the entries are pushed back.
+;; common dynamic-stack prefix first.
 (define (%continuation-apply k . vals)
   (let ((common (%cont-common k)))
     (if common (%unwind-to-depth common))
-    (let ((start (or common 0)) (n (%cont-entries k)))
-      (let lp ((i start))
-        (if (< i n)
-            (let ((w (%cont-winder k i)))
-              (if w (w))
-              (lp (+ i 1)))))
-      (%resume k start (%make-resumed vals)))))
+    (%resume k (%make-resumed vals k (or common 0)))))
 
 (define (dynamic-wind in thunk out)
   (in)
@@ -747,25 +793,30 @@
 ;;; ------------------------------------------------------------------
 ;;; Run-time options (options.c).  SPECS: (name kind value) with kind
 ;;; boolean or value; the list form is libguile's.
-(define* (%make-options-interface specs #:optional (on-change #f))
+;;; libguile conses its option tables, so lists come out in reverse
+;;; table order; SPECS are written in table order.
+(define* (%make-options-interface who specs #:optional (on-change #f))
   (define (current)
     (let lp ((s specs) (out '()))
       (if (null? s)
-          (reverse out)
+          out
           (let ((name (car (car s))) (kind (cadr (car s))) (val (caddr (car s))))
             (lp (cdr s)
                 (if (eq? kind 'boolean)
                     (if val (cons name out) out)
-                    (cons* val name out)))))))
+                    (cons* name val out)))))))
+  ;; As libguile: the whole list is checked before any option changes.
   (define (change! args)
-    (for-each (lambda (s) (if (eq? (cadr s) 'boolean) (set-car! (cddr s) #f))) specs)
-    (let lp ((a args))
-      (when (pair? a)
-        (let ((s (assq (car a) specs)))
-          (cond
-           ((not s) (scm-error 'misc-error #f "Unknown option name: ~S" (list (car a)) #f))
-           ((eq? (cadr s) 'boolean) (set-car! (cddr s) #t) (lp (cdr a)))
-           (else (set-car! (cddr s) (cadr a)) (lp (cddr a))))))))
+    (let lp ((a args) (set '()))
+      (if (pair? a)
+          (let ((s (assq (car a) specs)))
+            (cond
+             ((not s) (scm-error 'misc-error who "Unknown option name: ~S" (list (car a)) #f))
+             ((eq? (cadr s) 'boolean) (lp (cdr a) (cons (cons s #t) set)))
+             (else (lp (cddr a) (cons (cons s (cadr a)) set)))))
+          (begin
+            (for-each (lambda (s) (if (eq? (cadr s) 'boolean) (set-car! (cddr s) #f))) specs)
+            (for-each (lambda (p) (set-car! (cddr (car p)) (cdr p))) (reverse set))))))
   (lambda args
     (cond
      ((null? args) (current))
@@ -774,15 +825,18 @@
         (change! (car args))
         (when on-change (on-change specs))
         old))
-     (else (map (lambda (s) (list (car s) (caddr s) "")) specs)))))
+     (else (reverse (map (lambda (s) (list (car s) (caddr s) "")) specs))))))
 
 (define debug-options-interface
   (%make-options-interface
-   (list (list 'show-file-name 'value #t) (list 'stack 'value 1048576)
-         (list 'backtrace 'boolean #t) (list 'depth 'value 20)
-         (list 'width 'value 79) (list 'warn-deprecated 'boolean #f))))
+   "debug-options-interface"
+   (list (list 'backwards 'boolean #f) (list 'width 'value 79)
+         (list 'depth 'value 20) (list 'backtrace 'boolean #t)
+         (list 'stack 'value 838860) (list 'show-file-name 'value #t)
+         (list 'warn-deprecated 'boolean #f))))
 (define read-options-interface
   (%make-options-interface
+   "read-options-interface"
    (list (list 'copy 'boolean #f) (list 'positions 'boolean #t)
          (list 'case-insensitive 'boolean #f) (list 'keywords 'value #f)
          (list 'r6rs-hex-escapes 'boolean #f) (list 'square-brackets 'boolean #t)
@@ -793,6 +847,7 @@
      (%set-print-r6rs-escapes! (caddr (assq 'r6rs-hex-escapes specs))))))
 (define print-options-interface
   (%make-options-interface
+   "print-options-interface"
    (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
          (list 'quote-keywordish-symbols 'value 'reader)
          (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f))
@@ -921,7 +976,7 @@
 (define (sort seq less)
   (%check-less less "sort")
   (cond ((pair? seq) (%sort-list seq less))
-        ((null? seq) '())
+        ((null? seq) seq)
         ((vector? seq) (list->vector (%sort-list (vector->list seq) less)))
         ((and (array? seq) (= 1 (array-rank seq)))
          (list->typed-array (array-type seq) (list (car (car (%array-bounds seq))))
@@ -940,7 +995,8 @@
               (when (pair? l) (array-set! seq (car l) i) (lp (+ i 1) (cdr l))))
             seq)
           (sort seq less))))
-(define stable-sort sort)
+;; (scm_stable_sort answers () for #nil, scm_sort the argument.)
+(define (stable-sort seq less) (if (null? seq) '() (sort seq less)))
 (define stable-sort! sort!)
 (define (sort-list l less) (sort l less))
 (define (sort-list! l less) (sort l less))
@@ -959,7 +1015,8 @@
 (define (merge a b less)
   (if (vector? a)
       (list->vector (%merge-lists (vector->list a) (vector->list b) less))
-      (%merge-lists (list-copy a) (list-copy b) less)))
+      ;; (As scm_merge: the rest of the longer list is shared.)
+      (%merge-lists a b less)))
 (define (merge! a b less) (merge a b less))
 
 ;;; ------------------------------------------------------------------
@@ -1176,7 +1233,8 @@
 (define (promise? x) (and (struct? x) (eq? (struct-vtable x) %promise-vtable)))
 (define (force p)
   (if (not (promise? p))
-      p
+      (scm-error 'wrong-type-arg "force" "Wrong type argument in position ~A: ~S"
+                 (list 1 p) (list p))
       (if (struct-ref p 0)
           (struct-ref p 1)
           (let ((v ((struct-ref p 1))))
@@ -1191,7 +1249,22 @@
         (lambda () (with-fluids* (cdr fluids) (cdr values) thunk)))))
 (define (with-fluid* fluid value thunk)
   (with-fluids ((fluid value)) (thunk)))
-(define (with-continuation-barrier thunk) (thunk))
+;; continuations.c: PROC returns exactly once.  No continuation is
+;; invoked across the barrier, and an exception is reported on the error
+;; port of the caller and becomes #f.
+(define (with-continuation-barrier proc)
+  (let ((port (current-error-port)))
+    (%push-barrier!)
+    (let ((result
+           (catch #t proc
+             (lambda (key . args)
+               (if (eq? key 'quit) (primitive-exit (%rvm-quit-status args)))
+               (print-exception (current-error-port) #f key args)
+               #f)
+             (lambda (key . args)
+               (if (not (eq? key 'quit)) (print-exception port #f key args))))))
+      (%dynstack-pop!)
+      result)))
 ;; Asyncs (async.c; rvm/src/runtime/asyncs.rs).  The interpreter calls
 ;; `%rvm-run-asyncs' between two instructions of the interrupted
 ;; procedure; whatever it returns is dropped.  One async is taken at a
@@ -1391,22 +1464,46 @@
     (cond ((null? l) (if seen? (reverse acc) (append (reverse acc) base)))
           ((string=? (car l) "...") (lp (cdr l) (append (reverse base) acc) #t))
           (else (lp (cdr l) (cons (car l) acc) seen?)))))
-(define* (search-path path filename #:optional (extensions '()) (require-exts? #f))
-  (let ((exts (if (string? extensions) (list extensions) extensions)))
-    (define (try base)
-      (or (and (not require-exts?) (file-exists? base)
-               (not (eq? 'directory (stat:type (stat base))))
-               base)
-          (let lp ((e exts))
-            (and (pair? e)
-                 (let ((f (string-append base (car e))))
-                   (if (file-exists? f) f (lp (cdr e))))))))
-    (if (absolute-file-name? filename)
-        (try filename)
-        (let lp ((dirs path))
-          (and (pair? dirs)
-               (or (try (string-append (car dirs) "/" filename))
-                   (lp (cdr dirs))))))))
+;; As search_path in load.c: a file name that has an extension takes
+;; none of EXTENSIONS.
+(define (search-path path filename . rest)
+  ;; (EXTENSIONS [REQUIRE-EXTS?]), or the extensions themselves (1.8).
+  (define listed? (and (pair? rest) (or (null? (car rest)) (pair? (car rest)))))
+  (define extensions (if listed? (car rest) rest))
+  (define require-exts? (and listed? (pair? (cdr rest)) (cadr rest)))
+  (define (file? f)
+    (and (file-exists? f) (not (eq? 'directory (stat:type (stat f))))))
+  (define (has-an-ext?)
+    (let lp ((e extensions))
+      (and (pair? e) (or (string-suffix? (car e) filename) (lp (cdr e))))))
+  (define (has-extension?)
+    (let lp ((i (- (string-length filename) 1)))
+      (and (>= i 0)
+           (let ((c (string-ref filename i)))
+             (cond ((char=? c #\.) #t)
+                   ((char=? c #\/) #f)
+                   (else (lp (- i 1))))))))
+  (if (not (list? path))
+      (scm-error 'misc-error "%search-path" "path is not a proper list: ~a" (list path) #f))
+  (if (not (list? extensions))
+      (scm-error 'misc-error "%search-path" "bad extensions list: ~a" (list extensions) #f))
+  (cond
+   ((absolute-file-name? filename)
+    (and (or (not require-exts?) (has-an-ext?)) (file? filename) filename))
+   ((and (has-extension?) require-exts? (not (has-an-ext?))) #f)
+   (else
+    (let ((exts (if (or (has-extension?) (null? extensions)) '("") extensions)))
+      (let lp ((dirs path))
+        (and (pair? dirs)
+             (let* ((dir (car dirs))
+                    (base (if (or (string-null? dir) (string-suffix? "/" dir))
+                              (string-append dir filename)
+                              (string-append dir "/" filename))))
+               (or (let try ((e exts))
+                     (and (pair? e)
+                          (let ((f (string-append base (car e))))
+                            (if (file? f) f (try (cdr e))))))
+                   (lp (cdr dirs))))))))))
 
 ;; (ice-9 rdelim) and (ice-9 rw) builtins.
 (define (%init-rdelim-builtins)

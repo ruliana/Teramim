@@ -1484,8 +1484,8 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,584 of 42,948 reference pass lines (99.2%), 131 of 173
-  files fully. Known differences: 364 (excluded 209, M8 121, M10 34).
+- **Suite:** 42,680 of 42,948 reference pass lines (99.4%), 145 of 173
+  files fully. Known differences: 268 (excluded 209, M8 27, M10 32).
 - **CI:** `guile-suite` and `bootstrap` are required checks; the suite
   job stops at the first test file with a regression. The local loop
   runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).
@@ -1499,6 +1499,19 @@ lands; the fidelity check comes when the milestone ends.
   read-only; integers of any width. **Dynamic states** are real:
   `with-dynamic-state` pushes a dynamic-stack entry that holds the state
   outside the extent, as a fluid binding holds the value it replaced.
+- **Continuations** (`continuations.c`, `dynstack.c`): a full
+  continuation is reinstated in two steps, first the stack slice, then
+  each winder of the extent it enters, run on the reinstated stack
+  before its dynamic-stack entry is pushed. A fluid binding of a
+  captured extent is a box shared by the live entry and the copy, so a
+  re-entered `parameterize` sees the value the extent had when it was
+  left. `with-continuation-barrier` pushes a barrier entry: a full
+  continuation may be called only where the innermost barrier is its
+  own, and a delimited one that contains a barrier is not resumable.
+- **`load`** expands a file in the module it is loaded from: the
+  exporter's fresh user module gets that module's imports, and a file
+  whose loader defines macros of its own, or that defines more than
+  one module (G20), is evaluated form by form.
 - **Quoted data** follows Guile's evaluator (G14).
 - **Ports** follow libguile's model: every port has byte buffers that
   Scheme code can read (`(ice-9 ports internal)`, suspendable ports),

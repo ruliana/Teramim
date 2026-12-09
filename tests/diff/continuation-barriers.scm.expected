@@ -1,0 +1,13 @@
+after
+first
+(misc-error "%continuation-call" "invoking continuation would cross continuation barrier: ~A")
+#f
+3
+(aborted 1 #t)
+1
+(wrong-type-arg #f "Wrong type (expecting ~A): ~S" "resumable continuation")
+(in body out in body out in body out)
+((1 11 21) 0)
+((0 inside) outside (1 inside) outside (2 inside))
+(3 ((caught 1) (caught 2) done))
+#t

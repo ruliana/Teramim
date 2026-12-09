@@ -134,7 +134,12 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             }
             let v = o::get(x, 0);
             if v == UNDEFINED && op == O1::VarRefChecked {
-                return Err(Error::unbound_variable(o::get(x, 1)));
+                // A module variable knows its name; any other one is
+                // libguile's variable-ref error.
+                return Err(match o::get(x, 1) {
+                    FALSE => Error::misc(Some("variable-ref"), "Unbound variable: ~S", vec![x]),
+                    name => Error::unbound_variable(name),
+                });
             }
             v.0
         }

@@ -182,7 +182,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "null?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == NIL || a[0] == o::ELISP_NIL)));
     prim!(b, "pair?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_pair(a[0]))));
     prim!(b, "list?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::list_to_vec(a[0]).is_some())));
-    prim!(b, "boolean?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == TRUE || a[0] == FALSE)));
+    prim!(b, "boolean?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == TRUE || a[0] == FALSE || a[0] == o::ELISP_NIL)));
     prim!(b, "procedure?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_procedure(a[0]))));
 
     // --- deletion (list.c) ---
@@ -334,5 +334,6 @@ pub fn register(b: &mut Builder) {
     prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_).unwrap_or(FALSE)));
     prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv).unwrap_or(FALSE)));
     prim!(b, "sloppy-assoc", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], equal).unwrap_or(FALSE)));
-    prim!(b, "nil?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == o::ELISP_NIL)));
+    // (scm_is_lisp_false: what Elisp takes for false.)
+    prim!(b, "nil?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == o::ELISP_NIL || a[0] == FALSE || a[0] == NIL)));
 }

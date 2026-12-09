@@ -44,6 +44,10 @@ struct Ids {
     cont_winder: u16,
     resumed: u16,
     resumed_vals: u16,
+    resumed_cont: u16,
+    resumed_start: u16,
+    cont_push: u16,
+    push_barrier: u16,
     make_resumed: u16,
     fluid_ref: u16,
     fluid_set: u16,
@@ -88,16 +92,16 @@ pub fn register(b: &mut Builder) {
         cont_winder: b.add("%cont-winder", 2, 2, c, never),
         resumed: b.add("%resumed?", 1, 1, 0, |_, a| Ok(Value::bool(is_resumed(a[0])))),
         resumed_vals: b.add("%resumed-values", 1, 1, 0, |_, a| Ok(o::get(a[0], 1))),
-        make_resumed: b.add("%make-resumed", 1, 1, 0, |_, a| {
-            Ok(o::make_struct(o::intern("%resumed"), &[a[0]], false))
+        // (%make-resumed vals k start): what a resumed capture point gets.
+        make_resumed: b.add("%make-resumed", 3, 3, 0, |_, a| {
+            Ok(o::make_struct(o::intern("%resumed"), &[a[0], a[1], a[2], Value::fix(0)], false))
         }),
-        fluid_ref: b.add("fluid-ref", 1, 1, 0, |_, a| {
-            if !o::is_fluid(a[0]) {
-                return Err(Error::wrong_type("fluid-ref", 1, "fluid", a[0]));
-            }
-            // The dynamic value, as the inline instruction reads it.
-            Ok(o::fluid_ref(a[0]))
-        }),
+        resumed_cont: b.add("%resumed-continuation", 1, 1, 0, |_, a| Ok(o::get(a[0], R_CONT))),
+        resumed_start: b.add("%resumed-start", 1, 1, 0, |_, a| Ok(o::get(a[0], 3))),
+        cont_push: b.add("%cont-push!", 2, 2, c, never),
+        push_barrier: b.add("%push-barrier!", 0, 0, c, never),
+        // (The inline instruction itself.)
+        fluid_ref: b.add("fluid-ref", 1, 1, 0, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
         fluid_set: b.add("fluid-set!", 2, 2, 0, |_, a| {
             if !o::is_fluid(a[0]) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", a[0]));
@@ -120,7 +124,7 @@ pub fn register(b: &mut Builder) {
         crate::heap::request_full_collection();
         Ok(o::UNSPECIFIED)
     });
-    let _ = (ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
+    let _ = (ids.resumed_cont, ids.resumed_start, ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
     IDS.set(ids).ok();
 }
 
@@ -191,7 +195,12 @@ pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
     }
     let e = t.dynstack.pop()?;
     match e.kind {
-        DS_FLUID => o::fluid_set_raw(e.a, e.b),
+        DS_FLUID => {
+            if e.c != 0 {
+                o::set(Value(e.c), 0, Value(o::fluid_raw(e.a)));
+            }
+            o::fluid_set_raw(e.a, e.b)
+        }
         DS_DYNSTATE => {
             crate::runtime::tasks::swap_dynamic_state(t, e.a);
         }
@@ -237,6 +246,11 @@ fn cont_entry(k: Value, i: usize) -> Entry {
     }
 }
 
+/// Fields of a resume marker: the continuation, and the base its slice
+/// was reinstated at.
+const R_CONT: usize = 2;
+const R_BASE: usize = 4;
+
 fn is_resumed(v: Value) -> bool {
     o::is_struct(v) && o::get(v, 0) == o::intern("%resumed")
 }
@@ -261,12 +275,15 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
     // Native frames resume in the interpreter (frames hold bytecode pcs).
     let base = unsafe { o::ptr(k).add(1 + CONT_HDR) };
     roots::walk_links(base, n, 0, &mut |_fp, h| unsafe { *base.add(h - 1) &= !RA_NATIVE });
-    for (j, e) in t.dynstack[from..].iter().enumerate() {
+    for (j, e) in t.dynstack[from..].iter_mut().enumerate() {
         let at = CONT_HDR + n + j * ENT_W;
+        // A fluid binding shares a box with its copies: the value inside
+        // the extent when it is left, restored on rewind.
+        if e.kind == DS_FLUID && e.c == 0 {
+            e.c = o::cons(Value(o::fluid_raw(e.a)), NIL).0;
+        }
         let b = match e.kind {
             DS_PROMPT => e.b - lo as u64,
-            // The value inside the extent: restored on rewind.
-            DS_FLUID => o::fluid_raw(e.a),
             DS_DYNSTATE => inner,
             _ => e.b,
         };
@@ -293,6 +310,7 @@ fn scan_cont(k: Value, f: &mut dyn FnMut(*mut u64)) {
         f(unsafe { o::ptr(k).add(1 + at + 2) });
         if kind != DS_PROMPT {
             f(unsafe { o::ptr(k).add(1 + at + 3) });
+            f(unsafe { o::ptr(k).add(1 + at + 4) });
         }
     }
 }
@@ -362,35 +380,18 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         return Ctl::Value(k);
     }
     if id == ids.resume {
-        // (%resume k start v ...): reinstate dynamic-stack entries start..
-        // (the prelude has run their winders), then the stack slice, and
-        // return the values to the capture point.
+        // (%resume k marker): reinstate the stack slice and return the
+        // marker to the capture point, which rewinds the dynamic stack on
+        // the reinstated stack (`%cont-push!`).
         let k = arg(t, 0);
-        let start = arg(t, 1).fix_val() as usize;
-        let vals: Vec<Value> = (2..nargs).map(|i| arg(t, i)).collect();
+        let vals: Vec<Value> = (1..nargs).map(|i| arg(t, i)).collect();
         let n = cont_n(k);
         let full = o::get_raw(k, 0) == 0;
         let base = if full { cont_base(k) } else { nfp - 2 };
         if base + n + vals.len() + 64 > t.stack_words {
             return Ctl::Err(Error::stack_overflow());
         }
-        for i in start..cont_m(k) {
-            let mut e = cont_entry(k, i);
-            match e.kind {
-                DS_PROMPT => e.b += base as u64,
-                DS_FLUID => {
-                    let inner = e.b;
-                    e.b = o::fluid_raw(e.a);
-                    o::fluid_set_raw(e.a, inner);
-                }
-                DS_DYNSTATE => {
-                    e.a = crate::runtime::tasks::swap_dynamic_state(t, Value(e.b));
-                    e.b = 0;
-                }
-                _ => {}
-            }
-            t.dynstack.push(e);
-        }
+        o::set(vals[0], R_BASE, Value::fix(base as i64));
         // A delimited slice keeps the invoker's header (its first 2 words).
         let skip = if full { 0 } else { 2 };
         for i in skip..n {
@@ -451,15 +452,63 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.cont_common {
         let k = arg(t, 0);
+        let m = cont_m(k);
         if o::get_raw(k, 0) != 0 {
+            // A slice with a barrier in it has frames that are not ours
+            // to copy in libguile.
+            if (0..m).any(|i| cont_entry(k, i).kind == DS_BARRIER) {
+                return Ctl::Err(Error::throw(
+                    "wrong-type-arg",
+                    None,
+                    "Wrong type (expecting ~A): ~S",
+                    vec![o::string("resumable continuation"), k],
+                    Some(vec![k]),
+                ));
+            }
             return Ctl::Value(FALSE);
         }
-        let m = cont_m(k);
+        // The innermost barrier here and in the continuation must be the
+        // same one (libguile's continuation root).
+        let here = t.dynstack.iter().rev().find(|e| e.kind == DS_BARRIER).map(|e| e.id);
+        let there = (0..m).rev().map(|i| cont_entry(k, i)).find(|e| e.kind == DS_BARRIER).map(|e| e.id);
+        if here != there {
+            return Ctl::Err(Error::misc(
+                Some("%continuation-call"),
+                "invoking continuation would cross continuation barrier: ~A",
+                vec![k],
+            ));
+        }
         let mut i = 0;
         while i < m && i < t.dynstack.len() && t.dynstack[i].id == cont_entry(k, i).id {
             i += 1;
         }
         return Ctl::Value(Value::fix(i as i64));
+    }
+    if id == ids.cont_push {
+        // (%cont-push! marker i): entry i of the continuation is entered
+        // again (its winder has run).
+        let (r, i) = (arg(t, 0), arg(t, 1).fix_val() as usize);
+        let mut e = cont_entry(o::get(r, R_CONT), i);
+        match e.kind {
+            DS_PROMPT => e.b += o::get(r, R_BASE).fix_val() as u64,
+            DS_FLUID => {
+                let inner = o::get_raw(Value(e.c), 0);
+                e.b = o::fluid_raw(e.a);
+                o::fluid_set_raw(e.a, inner);
+            }
+            DS_DYNSTATE => {
+                e.a = crate::runtime::tasks::swap_dynamic_state(t, Value(e.b));
+                e.b = 0;
+            }
+            _ => {}
+        }
+        t.dynstack.push(e);
+        return Ctl::Value(o::UNSPECIFIED);
+    }
+    if id == ids.push_barrier {
+        let id = t.fresh_id();
+        t.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, a: FALSE, b: 0, c: 0 });
+        return Ctl::Value(o::UNSPECIFIED);
     }
     if id == ids.cont_count {
         return Ctl::Value(Value::fix(cont_m(arg(t, 0)) as i64));
@@ -471,7 +520,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     if id == ids.suspendable {
         // Every frame up to a prompt is a VM frame we can copy.
         let tag = arg(t, 0);
-        let found = t.dynstack.iter().any(|e| e.kind == DS_PROMPT && e.a == tag);
+        // ... unless a barrier is in the way.
+        let found = t.dynstack.iter().rev().take_while(|e| e.kind != DS_BARRIER).any(|e| e.kind == DS_PROMPT && e.a == tag);
         return Ctl::Value(Value::bool(found));
     }
     if id == ids.fluid_ref_star {
