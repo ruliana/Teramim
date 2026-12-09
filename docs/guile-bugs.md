@@ -172,6 +172,22 @@ Status values:
 - **Result:** nothing in Guile: `eq?` between a flonum and a constant is never true there (flonums are heap objects), and the `eqv?` code that follows compares the values. With immediate flonums the branch decides: rvm answered `#t` for `(eqv? -0.0 0.0)` and `#f` for `(eqv? -0.0 -0.0)`.
 - **rvm:** the range [0, 0] of a flonum names no constant (runtime/modules/language/cps/type-fold.scm, `materialize-constant`).
 
+## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(string->symbol (substring/shared (string-copy "hello world") 6 11))`
+- **Result:** `hello`. The symbol is made from the start of the string that owns the characters, with the substring's length; the substring's offset is ignored. `(string->symbol (substring "hello world" 6 11))` is right.
+- **Expected:** `world`.
+- **rvm:** `world` (tests/diff/strings-shared.scm).
+
+## G19. `bytevector-sint-set!` wider than 8 bytes accepts a value one past the largest (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(let ((v (make-bytevector 20))) (bytevector-sint-set! v 0 (expt 2 159) (endianness big) 20) (bytevector-sint-ref v 0 (endianness big) 20))`
+- **Result:** no error; the value reads back as `-(expt 2 159)`. The large path (`bytevector_large_set`) checks the number of words, not the sign bit.
+- **Expected:** `out-of-range`, as for sizes up to 8 bytes: the largest signed 160-bit value is `(- (expt 2 159) 1)`.
+- **rvm:** `out-of-range`.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

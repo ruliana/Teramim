@@ -27,7 +27,7 @@
 //! module (`load-extension ... "scm_init_ice_9_ports"`); a few that
 //! boot-9.scm needs early are also bound in the root module.
 
-mod enc;
+pub mod enc;
 
 use super::bytevectors as bv;
 use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, VARIADIC, int_arg};
@@ -2802,7 +2802,7 @@ fn file_coding(p: Value) -> Option<String> {
     if cur < 0 {
         return None;
     }
-    let mut buf = [0u8; 500];
+    let mut buf = [0u8; 520];
     let n = unsafe { libc::pread(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), cur - buffered) };
     if n <= 0 {
         return None;
@@ -2810,26 +2810,47 @@ fn file_coding(p: Value) -> Option<String> {
     scan_for_encoding(&buf[..n as usize])
 }
 
+/// libguile's scm_i_scan_for_encoding (read.c), on the bytes it would
+/// have in `header`.
 fn scan_for_encoding(text: &[u8]) -> Option<String> {
-    let mut from = 0;
-    while let Some(at) = text[from..].windows(6).position(|w| w == b"coding").map(|i| i + from) {
-        from = at + 6;
-        let mut i = at + 6;
-        if i >= text.len() || !matches!(text[i], b':' | b'=') {
-            continue;
-        }
-        i += 1;
-        while i < text.len() && matches!(text[i], b' ' | b'\t') {
-            i += 1;
-        }
-        let start = i;
-        while i < text.len() && (text[i].is_ascii_alphanumeric() || matches!(text[i], b'-' | b'_' | b'.')) {
-            i += 1;
-        }
-        let line_start = text[..at].iter().rposition(|&c| c == b'\n').map(|x| x + 1).unwrap_or(0);
-        if i > start && text[line_start..at].contains(&b';') {
-            return Some(String::from_utf8_lossy(&text[start..i]).to_ascii_uppercase());
+    const NAME_MAX: usize = 20;
+    const SEARCH: usize = 500 + NAME_MAX;
+    let find = |from: usize, pat: &[u8]| text[from..].windows(pat.len()).position(|w| w == pat).map(|i| i + from);
+    let at = |i: usize| text.get(i).copied().unwrap_or(0);
+    // Past "coding" followed by ':' or '='.
+    let mut pos = 0;
+    loop {
+        pos = find(pos, b"coding")? + 6;
+        if pos >= SEARCH || matches!(at(pos), b':' | b'=') {
+            pos += 1;
+            break;
         }
     }
-    None
+    while pos <= SEARCH && matches!(at(pos), b' ' | b'\t') {
+        pos += 1;
+    }
+    // No room left for a whole name: not a truncated one.
+    if pos >= SEARCH - NAME_MAX {
+        return None;
+    }
+    let start = pos;
+    let mut end = start;
+    while end <= SEARCH && end < text.len() && (at(end).is_ascii_alphanumeric() || b"_-.:/,+=()".contains(&at(end))) {
+        end += 1;
+    }
+    if end == start {
+        return None;
+    }
+    // Backwards: a semicolon on the line, else inside #! ... !#.
+    let mut p = start.min(text.len() - 1);
+    let in_comment = loop {
+        if text[p] == b';' {
+            break true;
+        }
+        if text[p] == b'\n' || p == 0 {
+            break matches!((find(0, b"#!"), find(0, b"!#")), (Some(b), Some(e)) if b < start && end <= e);
+        }
+        p -= 1;
+    };
+    in_comment.then(|| String::from_utf8_lossy(&text[start..end]).to_ascii_uppercase())
 }

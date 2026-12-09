@@ -7,7 +7,7 @@
 
 use super::numbers::{self, Num};
 use super::{Builder, Error, R, ALLOCATES};
-use crate::object::{self as o, UNSPECIFIED, Value};
+use crate::object::{self as o, Value};
 use crate::prim;
 use dashu_base::{BitTest, UnsignedAbs};
 use dashu_int::UBig;
@@ -144,28 +144,6 @@ fn seed_bytes(v: Value) -> R<Vec<u8>> {
     }
 }
 
-fn f64_vector_fill(v: Value, who: &str, mut f: impl FnMut() -> f64) -> R<()> {
-    if o::is_vector(v) {
-        for i in 0..o::len_of(v) {
-            o::set(v, i, o::flonum(f()));
-        }
-        Ok(())
-    } else {
-        Err(Error::wrong_type(who, 1, "rank 1 array", v))
-    }
-}
-
-fn sum_squares(v: Value) -> f64 {
-    (0..o::len_of(v)).map(|i| o::flonum_val(o::get(v, i))).map(|x| x * x).sum()
-}
-
-fn scale(v: Value, c: f64) {
-    for i in 0..o::len_of(v) {
-        let x = o::flonum_val(o::get(v, i));
-        o::set(v, i, o::flonum(x * c));
-    }
-}
-
 pub fn register(b: &mut Builder) {
     T_RSTATE.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -251,22 +229,4 @@ pub fn register(b: &mut Builder) {
         1
     )?))));
     prim!(b, "%random:exp", 1, 1, ALLOCATES, |c, a| Ok(o::flonum(-uniform01(state(a[0], "random:exp", 1)?).ln())));
-    prim!(b, "%random:normal-vector!", 2, 2, ALLOCATES, |c, a| {
-        let s = state(a[1], "random:normal-vector!", 2)?;
-        f64_vector_fill(a[0], "random:normal-vector!", || normal01(s))?;
-        Ok(UNSPECIFIED)
-    });
-    prim!(b, "%random:hollow-sphere!", 2, 2, ALLOCATES, |c, a| {
-        let s = state(a[1], "random:hollow-sphere!", 2)?;
-        f64_vector_fill(a[0], "random:hollow-sphere!", || normal01(s))?;
-        scale(a[0], 1.0 / sum_squares(a[0]).sqrt());
-        Ok(UNSPECIFIED)
-    });
-    prim!(b, "%random:solid-sphere!", 2, 2, ALLOCATES, |c, a| {
-        let s = state(a[1], "random:solid-sphere!", 2)?;
-        f64_vector_fill(a[0], "random:solid-sphere!", || normal01(s))?;
-        let n = o::len_of(a[0]) as f64;
-        scale(a[0], uniform01(s).powf(1.0 / n) / sum_squares(a[0]).sqrt());
-        Ok(UNSPECIFIED)
-    });
 }

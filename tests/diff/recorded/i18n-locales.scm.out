@@ -1,0 +1,14 @@
+0
+(system-error "make-locale" "Failed to install locale" () (2))
+("123\xa0456" "123\u202f456" "123.456")
+"-1\xa0234\xa0567,89"
+"1\xa0234,6"
+"12\xa0345,68"
+"123\xa0456,00 +EUR"
+"1\u202f234,57 EUR "
+("\xa0" "\u202f" ".")
+("," (3 . #0#) "+EUR" "EUR " "mars" "lundi" "ISO-8859-1")
+(#t #f #t #t #t)
+(#\ǲ #\ǲ #\İ #\i #\ß)
+("İI" "ıi" "STRASSE" "Hello World ǅx" "II")
+(123 1.5)

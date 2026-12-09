@@ -417,19 +417,16 @@ pub fn register(b: &mut Builder) {
 
     // Interruptible sleeps: the time left (kernel.scm runs the asyncs).
     prim!(b, "%sleep", 1, 1, BLOCKS, |c, a| {
-        c.flush();
         let n = int_arg(a[0], "sleep", 1)?.max(0) as u64;
         let left = nap(Some(Instant::now() + Duration::from_secs(n)));
         Ok(Value::fix(left.as_secs_f64().round() as i64))
     });
     prim!(b, "%usleep", 1, 1, BLOCKS, |c, a| {
-        c.flush();
         let n = int_arg(a[0], "usleep", 1)?.max(0) as u64;
         let left = nap(Some(Instant::now() + Duration::from_micros(n)));
         Ok(Value::fix(left.as_micros() as i64))
     });
     prim!(b, "%pause", 0, 0, BLOCKS, |c, a| {
-        c.flush();
         nap(None);
         Ok(UNSPECIFIED)
     });

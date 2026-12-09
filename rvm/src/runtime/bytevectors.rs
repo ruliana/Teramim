@@ -18,6 +18,8 @@
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::prim;
+use super::numbers::Num;
+use dashu_int::{IBig, UBig};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -69,10 +71,44 @@ const ALIGN: usize = 64;
 #[inline(always)]
 pub fn data(v: Value) -> *mut u8 {
     if o::get_raw(v, W_RES) != HOST {
-        to_host(v);
+        return data_slow(v);
     }
     let p = o::get_raw(v, W_PTR);
     if p != 0 { p as *mut u8 } else { unsafe { o::ptr(v).add(1 + HEADER_WORDS) as *mut u8 } }
+}
+
+/// A slice (`bytevector-slice`) has no bytes of its own: its residency
+/// word is 0, its pointer word the offset into its owner's bytes, and
+/// one more word holds the owner (never itself a slice).
+const W_OWNER: usize = 4;
+
+#[cold]
+fn data_slow(v: Value) -> *mut u8 {
+    if o::header(v) & o::F_SHARED != 0 {
+        return unsafe { data(o::get(v, W_OWNER)).add(o::get_raw(v, W_PTR) as usize) };
+    }
+    to_host(v);
+    data(v)
+}
+
+fn scan_bv(v: Value, f: &mut dyn FnMut(*mut u64)) {
+    if o::header(v) & o::F_SHARED != 0 {
+        f(unsafe { o::ptr(v).add(1 + W_OWNER) });
+    }
+}
+
+/// `n` bytes of `v` from `start`, sharing storage; read-only if `v` is.
+fn slice(v: Value, start: usize, n: usize) -> Value {
+    let shared = o::header(v) & o::F_SHARED != 0;
+    let (owner, base) = if shared { (o::get(v, W_OWNER), o::get_raw(v, W_PTR) as usize) } else { (v, 0) };
+    let s = o::new_obj(ty(), o::F_SHARED | o::header(v) & o::F_RO, HEADER_WORDS + 1);
+    let width = ETYPES[etype(v)].1;
+    o::set_raw(s, 0, n as u64);
+    o::set_raw(s, 1, if start % width == 0 && n % width == 0 { etype(v) as u64 } else { 0 });
+    o::set_raw(s, W_PTR, (base + start) as u64);
+    o::set_raw(s, W_RES, 0);
+    o::init(s, W_OWNER, owner);
+    s
 }
 
 /// Spec `StartDownload`/`FinishDownload`, then a host write invalidates
@@ -197,23 +233,25 @@ fn bv_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     if is_bv(v) { Ok(v) } else { Err(Error::wrong_type(who, pos, "bytevector", v)) }
 }
 
+/// The bytevector a primitive writes to (libguile: "mutable bytevector").
+pub fn mut_bv_arg(v: Value, who: &str, pos: usize) -> R<Value> {
+    if o::is_mut(v, ty()) { Ok(v) } else { Err(Error::wrong_type(who, pos, "mutable bytevector", v)) }
+}
+
+/// A word size in bytes (libguile: scm_to_size_t, then not zero).
+fn size_arg(v: Value, who: &str) -> R<usize> {
+    match super::to_ulong(v)? {
+        0 => Err(Error::value_out_of_range(who, v)),
+        n => Ok(n as usize),
+    }
+}
+
 fn index(v: Value, i: Value, width: usize, who: &str) -> R<usize> {
     let k = super::int_arg(i, who, 2)?;
     if k < 0 || k as usize + width > len(v) {
         return Err(Error::out_of_range(who, 2, i));
     }
     Ok(k as usize)
-}
-
-fn int_val(v: Value, who: &str, pos: usize) -> R<i128> {
-    if v.is_fix() {
-        return Ok(v.fix_val() as i128);
-    }
-    super::numbers::to_i128(v).ok_or_else(|| Error::wrong_type(who, pos, "exact integer", v))
-}
-
-fn int_result(i: i128) -> R<Value> {
-    super::numbers::from_i128(i)
 }
 
 #[derive(Clone, Copy)]
@@ -269,22 +307,53 @@ fn sign_extend(x: u128, size: usize) -> i128 {
     ((x << shift) as i128) >> shift
 }
 
-fn get_int(v: Value, i: usize, size: usize, signed: bool, end: End) -> i128 {
-    let x = read_uint(&bytes(v)[i..i + size], end);
-    if signed { sign_extend(x, size) } else { x as i128 }
+fn get_int(v: Value, i: usize, size: usize, signed: bool, end: End) -> Value {
+    let b = &bytes(v)[i..i + size];
+    if size < 16 {
+        let x = read_uint(b, end);
+        return super::numbers::val(super::numbers::norm_i128(if signed { sign_extend(x, size) } else { x as i128 }));
+    }
+    let u = match end {
+        End::Little => UBig::from_le_bytes(b),
+        End::Big => UBig::from_be_bytes(b),
+    };
+    let negative = signed && b[match end { End::Little => size - 1, End::Big => 0 }] & 0x80 != 0;
+    let x = if negative { IBig::from(u) - (IBig::ONE << (size * 8)) } else { IBig::from(u) };
+    super::numbers::val(Num::B(x))
 }
 
-fn set_int(v: Value, i: usize, size: usize, signed: bool, end: End, x: i128, who: &str, val: Value) -> R<()> {
-    let bits = size * 8;
-    let (lo, hi): (i128, i128) = if signed {
-        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-    } else {
-        (0, if bits >= 127 { i128::MAX } else { (1i128 << bits) - 1 })
-    };
-    if x < lo || x > hi {
-        return Err(Error::out_of_range(who, 3, val));
+fn set_int(v: Value, i: usize, size: usize, signed: bool, end: End, who: &str, val: Value) -> R<()> {
+    if size < 8 && val.is_fix() {
+        let (x, bits) = (val.fix_val(), size * 8);
+        let (lo, hi) = if signed { (-(1i64 << (bits - 1)), 1i64 << (bits - 1)) } else { (0, 1i64 << bits) };
+        if x < lo || x >= hi {
+            return Err(Error::value_out_of_range(who, val));
+        }
+        write_uint(&mut bytes(v)[i..i + size], x as u128, end);
+        return Ok(());
     }
-    write_uint(&mut bytes(v)[i..i + size], x as u128, end);
+    let x = match super::numbers::get(val) {
+        Some(Num::I(x)) => IBig::from(x),
+        Some(Num::B(x)) => x,
+        _ => return Err(Error::wrong_type(who, 3, "exact integer", val)),
+    };
+    let bits = size * 8;
+    let (lo, hi) = if signed {
+        (-(IBig::ONE << (bits - 1)), IBig::ONE << (bits - 1))
+    } else {
+        (IBig::ZERO, IBig::ONE << bits)
+    };
+    if x < lo || x >= hi {
+        return Err(Error::value_out_of_range(who, val));
+    }
+    // Two's complement of a negative value.
+    let u = UBig::try_from(if x < IBig::ZERO { x + (IBig::ONE << bits) } else { x }).unwrap();
+    let le = u.to_le_bytes();
+    let dst = &mut bytes(v)[i..i + size];
+    for (k, d) in dst.iter_mut().enumerate() {
+        let j = match end { End::Little => k, End::Big => size - 1 - k };
+        *d = le.get(j).copied().unwrap_or(0);
+    }
     Ok(())
 }
 
@@ -292,7 +361,7 @@ pub fn register(b: &mut Builder) {
     T_BV.get_or_init(|| {
         o::register_type(o::TypeDesc {
             name: "bytevector",
-            scan: o::Scan::None,
+            scan: o::Scan::Custom(scan_bv),
             print: Some(print_bv),
             equal: Some(equal_bv),
         })
@@ -324,7 +393,7 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(bytes(x) == bytes(y)))
     });
     prim!(b, "bytevector-fill!", 2, 4, 0, |c, a| {
-        let v = bv_arg(a[0], "bytevector-fill!", 1)?;
+        let v = mut_bv_arg(a[0], "bytevector-fill!", 1)?;
         let x = super::int_arg(a[1], "bytevector-fill!", 2)?;
         let n = len(v);
         let s = match a.get(2) { Some(&s) => super::int_arg(s, "bytevector-fill!", 3)? as usize, None => 0 };
@@ -338,7 +407,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector-copy!", 5, 5, 0, |c, a| {
         let src = bv_arg(a[0], "bytevector-copy!", 1)?;
         let ss = super::int_arg(a[1], "bytevector-copy!", 2)? as usize;
-        let dst = bv_arg(a[2], "bytevector-copy!", 3)?;
+        let dst = mut_bv_arg(a[2], "bytevector-copy!", 3)?;
         let ds = super::int_arg(a[3], "bytevector-copy!", 4)? as usize;
         let n = super::int_arg(a[4], "bytevector-copy!", 5)? as usize;
         if ss + n > len(src) {
@@ -353,19 +422,30 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector-copy", 1, 1, ALLOCATES, |c, a| {
         let v = bv_arg(a[0], "bytevector-copy", 1)?;
         let b = bytes(v).to_vec();
-        Ok(from_bytes(&b, etype(v)))
+        Ok(from_bytes(&b, 0))
     });
     prim!(b, "bytevector-slice", 2, 3, ALLOCATES, |c, a| {
-        // A copy, not a view (recorded deviation).
         let v = bv_arg(a[0], "bytevector-slice", 1)?;
-        let s = super::int_arg(a[1], "bytevector-slice", 2)? as usize;
-        let n = match a.get(2) { Some(&x) => super::int_arg(x, "bytevector-slice", 3)? as usize, None => len(v).saturating_sub(s) };
-        if s + n > len(v) {
-            return Err(Error::out_of_range("bytevector-slice", 2, a[1]));
+        let start = super::to_ulong(a[1])?;
+        let n = match a.get(2) {
+            Some(&x) => super::to_ulong(x)?,
+            None => (len(v) as u64).saturating_sub(start),
+        };
+        if start.checked_add(n).is_none_or(|end| end > len(v) as u64) {
+            return Err(Error::value_out_of_range("bytevector-slice", a[1]));
         }
-        Ok(from_bytes(&bytes(v)[s..s + n], 0))
+        Ok(slice(v, start as usize, n as usize))
     });
     prim!(b, "uniform-array->bytevector", 1, 1, ALLOCATES, |c, a| {
+        // A bitvector's contents are 32-bit words in libguile.
+        if super::bitvectors::is_bitvector(a[0]) {
+            let n = super::bitvectors::len(a[0]);
+            let v = make(n.div_ceil(32) * 4, 0);
+            for i in (0..n).filter(|&i| super::bitvectors::get(a[0], i)) {
+                bytes(v)[i / 8] |= 1 << (i % 8);
+            }
+            return Ok(v);
+        }
         let v = bv_arg(a[0], "uniform-array->bytevector", 1)?;
         Ok(from_bytes(bytes(v), 0))
     });
@@ -380,7 +460,7 @@ pub fn register(b: &mut Builder) {
         Ok(Value::fix(bytes(v)[i] as i8 as i64))
     });
     prim!(b, "bytevector-u8-set!", 3, 3, 0, |c, a| {
-        let v = bv_arg(a[0], "bytevector-u8-set!", 1)?;
+        let v = mut_bv_arg(a[0], "bytevector-u8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-u8-set!")?;
         let x = super::int_arg(a[2], "bytevector-u8-set!", 3)?;
         if !(0..=255).contains(&x) {
@@ -390,7 +470,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "bytevector-s8-set!", 3, 3, 0, |c, a| {
-        let v = bv_arg(a[0], "bytevector-s8-set!", 1)?;
+        let v = mut_bv_arg(a[0], "bytevector-s8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-s8-set!")?;
         let x = super::int_arg(a[2], "bytevector-s8-set!", 3)?;
         if !(-128..=127).contains(&x) {
@@ -420,25 +500,18 @@ pub fn register(b: &mut Builder) {
     fn sized(a: &[Value], who: &str, signed: bool) -> R<Value> {
         let v = bv_arg(a[0], who, 1)?;
         let end = endianness(Some(&a[2]), who, 3)?;
-        let size = super::int_arg(a[3], who, 4)?.max(1) as usize;
-        if size > 16 {
-            return Err(Error::unsupported("integers wider than 128 bits in bytevectors"));
-        }
+        let size = size_arg(a[3], who)?;
         let i = index(v, a[1], size, who)?;
-        int_result(get_int(v, i, size, signed, end))
+        Ok(get_int(v, i, size, signed, end))
     }
     prim!(b, "bytevector-uint-ref", 4, 4, ALLOCATES, |c, a| sized(a, "bytevector-uint-ref", false));
     prim!(b, "bytevector-sint-ref", 4, 4, ALLOCATES, |c, a| sized(a, "bytevector-sint-ref", true));
     fn sized_set(a: &[Value], who: &str, signed: bool) -> R<Value> {
-        let v = bv_arg(a[0], who, 1)?;
+        let v = mut_bv_arg(a[0], who, 1)?;
         let end = endianness(Some(&a[3]), who, 4)?;
-        let size = super::int_arg(a[4], who, 5)?.max(1) as usize;
-        if size > 16 {
-            return Err(Error::unsupported("integers wider than 128 bits in bytevectors"));
-        }
+        let size = size_arg(a[4], who)?;
         let i = index(v, a[1], size, who)?;
-        let x = int_val(a[2], who, 3)?;
-        set_int(v, i, size, signed, end, x, who, a[2])?;
+        set_int(v, i, size, signed, end, who, a[2])?;
         Ok(UNSPECIFIED)
     }
     prim!(b, "bytevector-uint-set!", 5, 5, 0, |c, a| sized_set(a, "bytevector-uint-set!", false));
@@ -446,13 +519,14 @@ pub fn register(b: &mut Builder) {
     fn to_list(a: &[Value], who: &str, signed: bool) -> R<Value> {
         let v = bv_arg(a[0], who, 1)?;
         let end = endianness(Some(&a[1]), who, 2)?;
-        let size = super::int_arg(a[2], who, 3)?.max(1) as usize;
+        let size = super::hashtab::bound_arg(a[2])? as usize;
         if len(v) % size != 0 {
-            return Err(Error::out_of_range(who, 3, a[2]));
+            let what = o::string("an exact positive integer that divides the bytevector length");
+            return Err(Error::throw("wrong-type-arg", Some(who), "Wrong type (expecting ~A): ~S", vec![what, a[2]], Some(vec![a[2]])));
         }
         let mut items = Vec::new();
         for k in 0..len(v) / size {
-            items.push(int_result(get_int(v, k * size, size, signed, end))?);
+            items.push(get_int(v, k * size, size, signed, end));
         }
         Ok(o::list(&items))
     }
@@ -461,11 +535,10 @@ pub fn register(b: &mut Builder) {
     fn from_list(a: &[Value], who: &str, signed: bool) -> R<Value> {
         let items = super::proper_list(a[0], who, 1)?;
         let end = endianness(Some(&a[1]), who, 2)?;
-        let size = super::int_arg(a[2], who, 3)?.max(1) as usize;
+        let size = super::hashtab::bound_arg(a[2])? as usize;
         let v = make(items.len() * size, 0);
         for (k, &x) in items.iter().enumerate() {
-            let i = int_val(x, who, 1)?;
-            set_int(v, k * size, size, signed, end, i, who, x)?;
+            set_int(v, k * size, size, signed, end, who, x)?;
         }
         Ok(v)
     }
@@ -476,25 +549,23 @@ pub fn register(b: &mut Builder) {
             prim!(b, $ref, 3, 3, ALLOCATES, |c, a| {
                 let v = bv_arg(a[0], $ref, 1)?;
                 let i = index(v, a[1], $size, $ref)?;
-                int_result(get_int(v, i, $size, $signed, endianness(Some(&a[2]), $ref, 3)?))
+                Ok(get_int(v, i, $size, $signed, endianness(Some(&a[2]), $ref, 3)?))
             });
             prim!(b, $nref, 2, 2, ALLOCATES, |c, a| {
                 let v = bv_arg(a[0], $nref, 1)?;
                 let i = index(v, a[1], $size, $nref)?;
-                int_result(get_int(v, i, $size, $signed, End::Little))
+                Ok(get_int(v, i, $size, $signed, End::Little))
             });
             prim!(b, $set, 4, 4, 0, |c, a| {
-                let v = bv_arg(a[0], $set, 1)?;
+                let v = mut_bv_arg(a[0], $set, 1)?;
                 let i = index(v, a[1], $size, $set)?;
-                let x = int_val(a[2], $set, 3)?;
-                set_int(v, i, $size, $signed, endianness(Some(&a[3]), $set, 4)?, x, $set, a[2])?;
+                set_int(v, i, $size, $signed, endianness(Some(&a[3]), $set, 4)?, $set, a[2])?;
                 Ok(UNSPECIFIED)
             });
             prim!(b, $nset, 3, 3, 0, |c, a| {
-                let v = bv_arg(a[0], $nset, 1)?;
+                let v = mut_bv_arg(a[0], $nset, 1)?;
                 let i = index(v, a[1], $size, $nset)?;
-                let x = int_val(a[2], $nset, 3)?;
-                set_int(v, i, $size, $signed, End::Little, x, $nset, a[2])?;
+                set_int(v, i, $size, $signed, End::Little, $nset, a[2])?;
                 Ok(UNSPECIFIED)
             });
         }};
@@ -526,14 +597,14 @@ pub fn register(b: &mut Builder) {
                 Ok(o::flonum(get(v, i, End::Little)))
             });
             prim!(b, $set, 4, 4, 0, |c, a| {
-                let v = bv_arg(a[0], $set, 1)?;
+                let v = mut_bv_arg(a[0], $set, 1)?;
                 let i = index(v, a[1], $size, $set)?;
                 let f = super::numbers::to_f64(a[2], $set)?;
                 put(v, i, endianness(Some(&a[3]), $set, 4)?, f);
                 Ok(UNSPECIFIED)
             });
             prim!(b, $nset, 3, 3, 0, |c, a| {
-                let v = bv_arg(a[0], $nset, 1)?;
+                let v = mut_bv_arg(a[0], $nset, 1)?;
                 let i = index(v, a[1], $size, $nset)?;
                 let f = super::numbers::to_f64(a[2], $nset)?;
                 put(v, i, End::Little, f);
@@ -628,8 +699,7 @@ pub fn register(b: &mut Builder) {
                         }
                         "c32" | "c64" => super::arrays::bv_set(v, et, k, fill)?,
                         _ => {
-                            let x = int_val(fill, "make-srfi-4-vector", 3)?;
-                            set_int(v, i, size, tag.starts_with('s'), End::Little, x, "make-srfi-4-vector", fill)?;
+                            set_int(v, i, size, tag.starts_with('s'), End::Little, "make-srfi-4-vector", fill)?;
                         }
                     }
                 }

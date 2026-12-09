@@ -455,7 +455,6 @@ pub fn register(b: &mut Builder) {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("call-with-new-thread", 1, "procedure", a[0]));
         }
-        c.flush();
         spawn(a[0])
     });
     prim!(b, "yield", 0, 0, 0, |c, a| {

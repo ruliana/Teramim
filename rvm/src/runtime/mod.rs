@@ -7,6 +7,7 @@
 //! before the first thread starts; the table is read-only afterwards.
 
 pub mod chars;
+pub mod charset_data;
 pub mod charsets;
 pub mod arrays;
 pub mod bitvectors;
@@ -29,6 +30,7 @@ pub mod symbols;
 pub mod tasks;
 pub mod system;
 pub mod threads;
+pub mod unicode;
 pub mod vectors;
 
 use crate::object::{self, FALSE, Value};
@@ -268,13 +270,16 @@ impl Error {
         Error::throw(
             "wrong-type-arg",
             Some(subr),
-            &format!("Wrong type argument in position {} (expecting {}): ~S", pos, what),
-            vec![v],
+            "Wrong type argument in position ~A (expecting ~A): ~S",
+            vec![Value::fix(pos as i64), object::string(what), v],
             Some(vec![v]),
         )
     }
     /// Guile's message for arithmetic on a non-number.
     pub fn wrong_type_pos(subr: &str, pos: usize, v: Value) -> Error {
+        if pos == 0 {
+            return Error::throw("wrong-type-arg", Some(subr), "Wrong type: ~S", vec![v], Some(vec![v]));
+        }
         Error::throw(
             "wrong-type-arg",
             Some(subr),
@@ -282,6 +287,10 @@ impl Error {
             vec![Value::fix(pos as i64), v],
             Some(vec![v]),
         )
+    }
+    /// libguile's scm_out_of_range (no position).
+    pub fn value_out_of_range(subr: &str, v: Value) -> Error {
+        Error::throw("out-of-range", Some(subr), "Value out of range: ~S", vec![v], Some(vec![v]))
     }
     pub fn out_of_range(subr: &str, pos: usize, v: Value) -> Error {
         Error::throw(

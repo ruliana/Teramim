@@ -9,6 +9,8 @@ pub type Var = u32;
 pub enum Cont {
     Kfun {
         name: Sexp,
+        /// The whole metadata alist (name, documentation, properties).
+        props: Sexp,
         self_var: Option<Var>,
         kentry: Option<Label>,
     },
@@ -165,6 +167,7 @@ fn parse_cont(p: &[Sexp]) -> R<Cont> {
             }
             Cont::Kfun {
                 name,
+                props: p[1].clone(),
                 self_var: opt_int(&p[2])?,
                 kentry: opt_int(&p[4])?,
             }

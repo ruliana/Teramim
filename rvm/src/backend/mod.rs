@@ -403,10 +403,12 @@ impl<'a> FnC<'a> {
                 self.handlers.insert(*kh);
             }
         }
-        let Cont::Kfun { name, .. } = self.cont(self.info.kfun) else {
+        let Cont::Kfun { name, props, .. } = self.cont(self.info.kfun) else {
             unreachable!()
         };
         let name = name.to_literal();
+        let props = if props.items().is_some() { props.to_literal() } else { crate::object::NIL };
+        self.consts.push(props);
 
         let order = self.order.clone();
         for (i, &l) in order.iter().enumerate() {
@@ -474,6 +476,7 @@ impl<'a> FnC<'a> {
         Ok(Func {
             id: self.fid[&self.info.kfun],
             name,
+            props,
             code: code.into(),
             nslots: self.nslots,
             frame_len: self.nslots + 2 + self.max_out,
@@ -1211,9 +1214,8 @@ impl<'a> FnC<'a> {
                 self.emit(I::Set3 { op, a: arg(0)?, b: arg(2)?, c: arg(3)? });
                 return Ok(false);
             }
-            // with-dynamic-state: fluids are not switched (deviation; see
-            // docs/architecture.md M3 status).
-            "push-dynamic-state" | "pop-dynamic-state" => return Ok(false),
+            "push-dynamic-state" => return self.emit_primcall("%push-dynamic-state", param, args, d),
+            "pop-dynamic-state" => return self.emit_primcall("%pop-dynamic-state", param, args, d),
             // --- top level ---
             "current-module" => {
                 let fl = self.env.the_module();
@@ -1439,6 +1441,11 @@ impl<'a> FnC<'a> {
                     b: arg(1)?,
                     imm: imm()?,
                 });
+                // As struct-set! below: the value is the result.
+                if d != self.scratch {
+                    self.emit(I::Mov(d, arg(1)?));
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             "struct-set!" => {

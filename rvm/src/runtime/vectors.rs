@@ -44,11 +44,29 @@ pub fn register(b: &mut Builder) {
         Ok(o::list(&o::vector_items(vec_arg(a[0], "vector->list")?)))
     });
     prim!(b, "list->vector", 1, 1, ALLOCATES, |_c, a| Ok(o::vector(&proper_list(a[0], "list->vector", 1)?)));
-    prim!(b, "vector-fill!", 2, 2, 0, |_c, a| {
+    prim!(b, "vector-fill!", 2, 4, 0, |_c, a| {
         if !o::is_mut(a[0], o::T_VECTOR) {
             return Err(Error::wrong_type("vector-fill!", 1, "mutable vector", a[0]));
         }
-        for i in 0..o::len_of(a[0]) {
+        // libguile: start in [0, len], end in [start, len].
+        let bound = |i: usize, lo: usize, hi: usize| -> R<usize> {
+            let Some(&v) = a.get(i) else { return Ok(if i == 2 { lo } else { hi }) };
+            match super::to_ulong(v) {
+                Ok(x) if (lo as u64..=hi as u64).contains(&x) => Ok(x as usize),
+                Ok(_) => Err(Error::throw(
+                    "out-of-range",
+                    None,
+                    "Value out of range ~S to< ~S: ~S",
+                    vec![Value::fix(lo as i64), Value::fix(hi as i64), v],
+                    Some(vec![v]),
+                )),
+                Err(e) => Err(e),
+            }
+        };
+        let len = o::len_of(a[0]);
+        let start = bound(2, 0, len)?;
+        let end = bound(3, start, len)?;
+        for i in start..end {
             o::set(a[0], i, a[1]);
         }
         Ok(UNSPECIFIED)

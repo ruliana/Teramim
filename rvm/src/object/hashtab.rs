@@ -91,12 +91,29 @@ pub fn weakness(t: Value) -> i64 {
     flags(t) & (WEAK_KEY | WEAK_VALUE)
 }
 
+/// libguile's bucket-vector sizes (hashtab.c); a table prints its size.
+const SIZES: [usize; 24] = [
+    31, 61, 113, 223, 443, 883, 1759, 3517, 7027, 14051, 28099, 56197, 112363, 224717, 449419, 898823, 1797641,
+    3595271, 7190537, 14381041, 28762081, 57524111, 115048217, 230096423,
+];
+/// Bit position in the flags of the index of the size the table was made
+/// with: it never shrinks below that.
+const MIN_SHIFT: u32 = 8;
+
+fn size_index(n: usize) -> usize {
+    SIZES.iter().position(|&s| s == n).expect("hash table size")
+}
+
+fn min_index(t: Value) -> usize {
+    (flags(t) >> MIN_SHIFT) as usize
+}
+
 pub fn make(kind: Kind, weak: i64, size: usize) -> Value {
-    let n = size.max(7).next_power_of_two() - 1;
-    let n = n.max(31);
+    let i = SIZES.iter().position(|&s| s >= size).unwrap_or(SIZES.len() - 1);
+    let n = SIZES[i];
     let t = alloc_object(type_id(), 5, Value::fix(0));
     init(t, 0, if weak != 0 { super::weak::make_buckets(n) } else { make_vector(n, NIL) });
-    init(t, 2, Value::fix(kind as i64 | weak));
+    init(t, 2, Value::fix(kind as i64 | weak | (i as i64) << MIN_SHIFT));
     if weak != 0 {
         super::weak::register(t);
     }
@@ -368,9 +385,10 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
     };
     let n = count(t) + 1;
     set(t, 1, Value::fix(n as i64));
-    let nb = len_of(b);
-    if n > 2 * nb {
-        rehash(t, nb * 2 + 1);
+    // libguile grows past 9/10 full.
+    let i = size_index(len_of(b));
+    if n > 9 * SIZES[i] / 10 && i + 1 < SIZES.len() {
+        rehash(t, SIZES[i + 1]);
     }
     h
 }
@@ -398,7 +416,19 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
             } else {
                 set_next(w, prev, next);
             }
-            set(t, 1, Value::fix(count(t) as i64 - 1));
+            let n = count(t) - 1;
+            set(t, 1, Value::fix(n as i64));
+            // libguile shrinks below 1/4 full, to the largest size that is
+            // again at least 1/4 full, and never below the initial size.
+            let min = min_index(t);
+            let mut i = size_index(len_of(b));
+            if i > min && n < SIZES[i] / 4 {
+                i -= 1;
+                while i > min && n < SIZES[i] / 4 {
+                    i -= 1;
+                }
+                rehash(t, SIZES[i]);
+            }
             return Some(if w { cons(get(h, 0), get(h, 1)) } else { h });
         }
         prev = l;
@@ -445,6 +475,12 @@ pub fn set_kind(t: Value, k: Kind) {
     set(t, 2, Value::fix(f | k as i64));
     let n = len_of(get(t, 0));
     rehash(t, n);
+}
+
+/// Adjust the entry count (`hashx-*` links handles itself).
+pub fn add_count(t: Value, d: i64) {
+    let _g = lock(t);
+    set(t, 1, Value::fix(count(t) as i64 + d));
 }
 
 /// The bucket vector (for `hashx-*`, which hash with user procedures).

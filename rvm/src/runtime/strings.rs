@@ -1,7 +1,7 @@
 //! Strings plugin. The string layout is in `object` because literals and
 //! error messages need it; every string operation is here.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, index_arg, int_arg, proper_list};
+use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list, unicode};
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
 
@@ -11,6 +11,34 @@ pub fn str_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     } else {
         Err(Error::wrong_type(who, pos, "string", v))
     }
+}
+
+/// A string that may be written to (strings.c, scm_i_string_start_writing).
+pub fn mut_str_arg(v: Value, who: &str, pos: usize) -> R<Value> {
+    let s = str_arg(v, who, pos)?;
+    if !o::is_mut(s, o::T_STRING) {
+        return Err(Error::misc(None, "string is read-only: ~s", vec![s]));
+    }
+    Ok(s)
+}
+
+/// An index into a string of `len` characters, with libguile's report.
+pub fn str_index(v: Value, len: usize, who: &str, pos: usize) -> R<usize> {
+    let i = int_arg(v, who, pos)?;
+    if i < 0 || i as usize >= len {
+        return Err(if len == 0 {
+            Error::throw("out-of-range", None, "Value out of range: ~S", vec![v], Some(vec![v]))
+        } else {
+            Error::throw(
+                "out-of-range",
+                None,
+                "Value out of range ~S to< ~S: ~S",
+                vec![Value::fix(0), Value::fix(len as i64 - 1), v],
+                Some(vec![v]),
+            )
+        });
+    }
+    Ok(i as usize)
 }
 
 pub fn chars(v: Value, who: &str, pos: usize) -> R<Vec<char>> {
@@ -30,7 +58,7 @@ fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) 
     for (i, &s) in a.iter().enumerate() {
         let mut cs = chars(s, who, i + 1)?;
         if ci {
-            cs = cs.iter().flat_map(|c| c.to_lowercase()).collect();
+            cs = cs.iter().map(|&c| unicode::fold(c)).collect();
         }
         if let Some(p) = &prev {
             if !ok(p.cmp(&cs)) {
@@ -57,14 +85,12 @@ pub fn register(b: &mut Builder) {
     )));
     prim!(b, "string-ref", 2, 2, PURE, |_c, a| {
         let s = str_arg(a[0], "string-ref", 1)?;
-        let i = index_arg(a[1], o::string_len(s), "string-ref", 2)?;
+        let i = str_index(a[1], o::string_len(s), "string-ref", 2)?;
         Ok(Value::chr(o::string_ref(s, i)))
     });
     prim!(b, "string-set!", 3, 3, 0, |_c, a| {
-        if !o::is_mut(a[0], o::T_STRING) {
-            return Err(Error::wrong_type("string-set!", 1, "mutable string", a[0]));
-        }
-        let i = index_arg(a[1], o::string_len(a[0]), "string-set!", 2)?;
+        mut_str_arg(a[0], "string-set!", 1)?;
+        let i = str_index(a[1], o::string_len(a[0]), "string-set!", 2)?;
         o::string_set(a[0], i, char_arg(a[2], "string-set!", 3)?);
         Ok(o::UNSPECIFIED)
     });
@@ -121,8 +147,8 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string_from_chars(&out))
     });
-    prim!(b, "string->list", 1, 1, ALLOCATES, |_c, a| {
-        let s = chars(a[0], "string->list", 1)?;
+    prim!(b, "string->list", 1, 3, ALLOCATES, |_c, a| {
+        let s = sub(a, 0, "string->list")?;
         Ok(o::list(&s.iter().map(|&c| Value::chr(c)).collect::<Vec<_>>()))
     });
     prim!(b, "list->string", 1, 1, ALLOCATES, |_c, a| {
@@ -133,22 +159,19 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&out))
     });
     prim!(b, "string-upcase", 1, 1, ALLOCATES, |_c, a| {
-        let s: String = chars(a[0], "string-upcase", 1)?.iter().collect();
-        Ok(o::string(&s.to_uppercase()))
+        Ok(o::string_from_chars(&up(&chars(a[0], "string-upcase", 1)?)))
     });
     prim!(b, "string-downcase", 1, 1, ALLOCATES, |_c, a| {
-        let s: String = chars(a[0], "string-downcase", 1)?.iter().collect();
-        Ok(o::string(&s.to_lowercase()))
+        Ok(o::string_from_chars(&down(&chars(a[0], "string-downcase", 1)?)))
     });
     prim!(b, "string-null?", 1, 1, PURE, |_c, a| Ok(Value::bool(
         o::string_len(str_arg(a[0], "string-null?", 1)?) == 0
     )));
-    prim!(b, "string-fill!", 2, 2, 0, |_c, a| {
-        if !o::is_mut(a[0], o::T_STRING) {
-            return Err(Error::wrong_type("string-fill!", 1, "mutable string", a[0]));
-        }
+    prim!(b, "string-fill!", 2, 4, 0, |_c, a| {
+        mut_str_arg(a[0], "string-fill!", 1)?;
         let c = char_arg(a[1], "string-fill!", 2)?;
-        for i in 0..o::string_len(a[0]) {
+        let (st, en) = range(a, 2, o::string_len(a[0]), "string-fill!")?;
+        for i in st..en {
             o::string_set(a[0], i, c);
         }
         Ok(o::UNSPECIFIED)
@@ -161,17 +184,37 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
-    prim!(b, "string-join", 1, 2, ALLOCATES, |_c, a| {
+    // srfi-13.c, scm_string_join.
+    prim!(b, "string-join", 1, 3, ALLOCATES, |_c, a| {
         let items = proper_list(a[0], "string-join", 1)?;
-        let sep: String = match a.get(1) {
-            Some(&s) => chars(s, "string-join", 2)?.iter().collect(),
-            None => " ".into(),
+        let space = o::string(" ");
+        let sep = match a.get(1) {
+            Some(&s) => str_arg(s, "string-join", 2)?,
+            None => space,
         };
-        let mut parts = Vec::new();
-        for s in items {
-            parts.push(chars(s, "string-join", 1)?.iter().collect::<String>());
+        let grammar = match a.get(2) {
+            None => "infix",
+            Some(&g) => match o::symbol_name(g) {
+                Some(n @ ("infix" | "strict-infix" | "suffix" | "prefix")) => n,
+                _ => return Err(Error::wrong_type_pos("string-join", 3, g)),
+            },
+        };
+        if grammar == "strict-infix" && items.is_empty() {
+            return Err(Error::misc(Some("string-join"), "strict-infix grammar requires non-empty list", vec![]));
         }
-        Ok(o::string(&parts.join(&sep)))
+        let sep = (sep, 0, o::string_len(sep));
+        let mut parts = Vec::with_capacity(2 * items.len());
+        for (i, s) in items.into_iter().enumerate() {
+            let s = str_arg(s, "string-append", 1)?;
+            if grammar == "prefix" || i > 0 && grammar != "suffix" {
+                parts.push(sep);
+            }
+            parts.push((s, 0, o::string_len(s)));
+            if grammar == "suffix" {
+                parts.push(sep);
+            }
+        }
+        Ok(o::string_concat(&parts))
     });
 
     // --- srfi-13 subset implemented in C by Guile ---
@@ -207,8 +250,16 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "string-split", 2, 2, ALLOCATES, |_c, a| {
         let s = chars(a[0], "string-split", 1)?;
-        let c = char_arg(a[1], "string-split", 2)?;
-        let parts: Vec<Value> = s.split(|&x| x == c).map(o::string_from_chars).collect();
+        // A char or a char-set here; kernel.scm adds predicates.
+        let parts: Vec<Value> = if a[1].is_char() {
+            let c = a[1].char_val();
+            s.split(|&x| x == c).map(o::string_from_chars).collect()
+        } else if super::charsets::is_charset(a[1]) {
+            let set = super::charsets::ranges(a[1]);
+            s.split(|&x| super::charsets::contains(&set, x as u32)).map(o::string_from_chars).collect()
+        } else {
+            return Err(Error::wrong_type_pos("string-split", 2, a[1]));
+        };
         Ok(o::list(&parts))
     });
     prim!(b, "reverse-list->string", 1, 1, ALLOCATES, |_c, a| {
@@ -245,7 +296,7 @@ pub fn register(b: &mut Builder) {
         let y = chars(a[1], who, 2)?;
         let (s1, e1) = range(a, 2, x.len(), who)?;
         let (s2, e2) = range(a, 4, y.len(), who)?;
-        let fold = |c: char| if ci { c.to_lowercase().next().unwrap_or(c) } else { c };
+        let fold = |c: char| if ci { unicode::fold(c) } else { c };
         let (p, q) = (&x[s1..e1], &y[s2..e2]);
         let mut i = 0;
         while i < p.len() && i < q.len() && fold(p[i]) == fold(q[i]) {
@@ -296,7 +347,7 @@ pub fn register(b: &mut Builder) {
         let y = chars(a[1], "string-prefix-length-ci", 2)?;
         let (s1, e1) = range(a, 2, x.len(), "string-prefix-length-ci")?;
         let (s2, e2) = range(a, 4, y.len(), "string-prefix-length-ci")?;
-        let l = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+        let l = |c: &char| unicode::fold(*c);
         Ok(Value::fix(x[s1..e1].iter().zip(&y[s2..e2]).take_while(|(p, q)| l(p) == l(q)).count() as i64))
     });
     prim!(b, "string-suffix-length", 2, 6, PURE, |_c, a| {
@@ -311,7 +362,7 @@ pub fn register(b: &mut Builder) {
         let y = chars(a[1], "string-suffix-length-ci", 2)?;
         let (s1, e1) = range(a, 2, x.len(), "string-suffix-length-ci")?;
         let (s2, e2) = range(a, 4, y.len(), "string-suffix-length-ci")?;
-        let l = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+        let l = |c: &char| unicode::fold(*c);
         Ok(Value::fix(x[s1..e1].iter().rev().zip(y[s2..e2].iter().rev()).take_while(|(p, q)| l(p) == l(q)).count() as i64))
     });
     prim!(b, "string-prefix-ci?", 2, 6, PURE, |_c, a| {
@@ -319,7 +370,7 @@ pub fn register(b: &mut Builder) {
         let y = chars(a[1], "string-prefix-ci?", 2)?;
         let (s1, e1) = range(a, 2, x.len(), "string-prefix-ci?")?;
         let (s2, e2) = range(a, 4, y.len(), "string-prefix-ci?")?;
-        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| unicode::fold(*c)).collect() };
         Ok(Value::bool(l(&y[s2..e2]).starts_with(&l(&x[s1..e1]))))
     });
     prim!(b, "string-suffix-ci?", 2, 6, PURE, |_c, a| {
@@ -327,11 +378,11 @@ pub fn register(b: &mut Builder) {
         let y = chars(a[1], "string-suffix-ci?", 2)?;
         let (s1, e1) = range(a, 2, x.len(), "string-suffix-ci?")?;
         let (s2, e2) = range(a, 4, y.len(), "string-suffix-ci?")?;
-        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        let l = |v: &[char]| -> Vec<char> { v.iter().map(|c| unicode::fold(*c)).collect() };
         Ok(Value::bool(l(&y[s2..e2]).ends_with(&l(&x[s1..e1]))))
     });
     prim!(b, "string-contains-ci", 2, 6, PURE, |_c, a| {
-        let l = |v: Vec<char>| -> Vec<char> { v.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect() };
+        let l = |v: Vec<char>| -> Vec<char> { v.iter().map(|c| unicode::fold(*c)).collect() };
         let x = l(chars(a[0], "string-contains-ci", 1)?);
         let y = l(chars(a[1], "string-contains-ci", 2)?);
         let (s1, e1) = range(a, 2, x.len(), "string-contains-ci")?;
@@ -399,7 +450,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&s))
     });
     prim!(b, "string-reverse!", 1, 3, 0, |_c, a| {
-        let mut s = chars(a[0], "string-reverse!", 1)?;
+        let mut s = o::string_chars(mut_str_arg(a[0], "string-reverse!", 1)?);
         let (st, en) = range(a, 1, s.len(), "string-reverse!")?;
         s[st..en].reverse();
         for (i, c) in s.iter().enumerate() {
@@ -441,11 +492,16 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string_from_chars(&out))
     });
-    prim!(b, "substring/shared", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/shared")?)));
+    // strings.c, scm_substring_shared: the whole string is the string itself.
+    prim!(b, "substring/shared", 2, 3, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "substring/shared", 1)?;
+        let (st, en) = range(a, 1, o::string_len(s), "substring/shared")?;
+        Ok(if en - st == o::string_len(s) { s } else { o::shared_substring(s, st, en) })
+    });
     prim!(b, "substring/copy", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/copy")?)));
-    prim!(b, "substring/read-only", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/read-only")?)));
+    prim!(b, "substring/read-only", 2, 3, ALLOCATES, |_c, a| Ok(o::read_only_string(&sub(a, 0, "substring/read-only")?)));
     prim!(b, "string-copy!", 3, 5, 0, |_c, a| {
-        let t = str_arg(a[0], "string-copy!", 1)?;
+        let t = mut_str_arg(a[0], "string-copy!", 1)?;
         let at = int_arg(a[1], "string-copy!", 2)? as usize;
         let src = sub(a, 2, "string-copy!")?;
         if at + src.len() > o::string_len(t) {
@@ -459,7 +515,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "substring-move!", 5, 5, 0, |_c, a| {
         let src = chars(a[0], "substring-move!", 1)?;
         let (s, e) = range(a, 1, src.len(), "substring-move!")?;
-        let t = str_arg(a[3], "substring-move!", 4)?;
+        let t = mut_str_arg(a[3], "substring-move!", 4)?;
         let at = int_arg(a[4], "substring-move!", 5)? as usize;
         if at + (e - s) > o::string_len(t) {
             return Err(Error::out_of_range("substring-move!", 5, a[4]));
@@ -480,7 +536,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&out))
     });
     fn case_map(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>, bang: bool) -> R<Value> {
-        let s = chars(a[0], who, 1)?;
+        let s = o::string_chars(if bang { mut_str_arg(a[0], who, 1)? } else { str_arg(a[0], who, 1)? });
         let (st, en) = range(a, 1, s.len(), who)?;
         let mapped = f(&s[st..en]);
         if bang && mapped.len() == en - st {
@@ -495,21 +551,17 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&out))
     }
     fn up(s: &[char]) -> Vec<char> {
-        s.iter().flat_map(|c| c.to_uppercase()).collect()
+        s.iter().map(|&c| unicode::upcase(c)).collect()
     }
     fn down(s: &[char]) -> Vec<char> {
-        s.iter().flat_map(|c| c.to_lowercase()).collect()
+        s.iter().map(|&c| unicode::downcase(c)).collect()
     }
     fn title(s: &[char]) -> Vec<char> {
         let mut out = Vec::with_capacity(s.len());
         let mut in_word = false;
         for &c in s {
-            if c.is_alphabetic() {
-                if in_word {
-                    out.extend(c.to_lowercase());
-                } else {
-                    out.extend(c.to_uppercase());
-                }
+            if super::charsets::is_alphabetic(c) {
+                out.push(if in_word { unicode::downcase(c) } else { unicode::titlecase(c) });
                 in_word = true;
             } else {
                 out.push(c);
@@ -524,19 +576,20 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-titlecase!", 1, 3, 0, |_c, a| case_map(a, "string-titlecase!", title, true));
     prim!(b, "string-capitalize", 1, 1, ALLOCATES, |_c, a| case_map(a, "string-capitalize", title, false));
     prim!(b, "string-capitalize!", 1, 1, 0, |_c, a| case_map(a, "string-capitalize!", title, true));
-    prim!(b, "string-hash", 1, 4, PURE, |_c, a| {
-        let s = sub(a, 0, "string-hash")?;
-        let s: Vec<Value> = vec![o::string_from_chars(&s)];
-        let h = crate::object::hashtab::hash_equal(s[0]);
-        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash", 2)?.max(1) as u64, None => 1 << 40 };
-        Ok(Value::fix((h % bound) as i64))
-    });
-    prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| {
-        let s: Vec<char> = down(&sub(a, 0, "string-hash-ci")?);
-        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&s));
-        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash-ci", 2)?.max(1) as u64, None => 1 << 40 };
-        Ok(Value::fix((h % bound) as i64))
-    });
+    // libguile: (hash (substring s start end) bound), bound defaulting to
+    // the largest fixnum.
+    fn hash_sub(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>) -> R<Value> {
+        let s = chars(a[0], who, 1)?;
+        let (st, en) = range(a, 2, s.len(), who)?;
+        let bound = match a.get(1) {
+            Some(&v) => super::hashtab::bound_arg(v)?,
+            None => crate::object::value::FIX_MAX as u64,
+        };
+        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&f(&s[st..en])));
+        Ok(super::numbers::from_u64(h % bound))
+    }
+    prim!(b, "string-hash", 1, 4, PURE, |_c, a| hash_sub(a, "string-hash", |s| s.to_vec()));
+    prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| hash_sub(a, "string-hash-ci", down));
     prim!(b, "string-rindex", 2, 4, PURE, |_c, a| {
         let s = chars(a[0], "string-rindex", 1)?;
         let c = char_arg(a[1], "string-rindex", 2)?;
@@ -550,10 +603,18 @@ pub fn register(b: &mut Builder) {
         let s = chars(a[0], "string-bytes-per-char", 1)?;
         Ok(Value::fix(if s.iter().all(|&c| (c as u32) < 256) { 1 } else { 4 }))
     });
-    for n in ["string-normalize-nfc", "string-normalize-nfd", "string-normalize-nfkc", "string-normalize-nfkd"] {
-        // Identity: no normalization tables yet (recorded deviation).
-        b.add(n, 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&chars(a[0], "string-normalize", 1)?)));
-    }
+    prim!(b, "string-normalize-nfc", 1, 1, ALLOCATES, |_c, a| {
+        Ok(o::string_from_chars(&unicode::normalize(unicode::Form::Nfc, &chars(a[0], "string-normalize-nfc", 1)?)))
+    });
+    prim!(b, "string-normalize-nfd", 1, 1, ALLOCATES, |_c, a| {
+        Ok(o::string_from_chars(&unicode::normalize(unicode::Form::Nfd, &chars(a[0], "string-normalize-nfd", 1)?)))
+    });
+    prim!(b, "string-normalize-nfkc", 1, 1, ALLOCATES, |_c, a| {
+        Ok(o::string_from_chars(&unicode::normalize(unicode::Form::Nfkc, &chars(a[0], "string-normalize-nfkc", 1)?)))
+    });
+    prim!(b, "string-normalize-nfkd", 1, 1, ALLOCATES, |_c, a| {
+        Ok(o::string_from_chars(&unicode::normalize(unicode::Form::Nfkd, &chars(a[0], "string-normalize-nfkd", 1)?)))
+    });
     prim!(b, "xsubstring", 2, 6, ALLOCATES, |_c, a| {
         let s = chars(a[0], "xsubstring", 1)?;
         let from = int_arg(a[1], "xsubstring", 2)?;
@@ -567,5 +628,9 @@ pub fn register(b: &mut Builder) {
         let out: Vec<char> = (from..to).map(|i| src[i.rem_euclid(n) as usize]).collect();
         Ok(o::string_from_chars(&out))
     });
-    prim!(b, "%string-dump", 1, 1, ALLOCATES, |_c, a| Ok(o::list(&[o::cons(o::intern("string"), a[0])])));
+    prim!(b, "%string-dump", 1, 1, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "%string-dump", 1)?;
+        let ro = Value::bool(!o::is_mut(s, o::T_STRING));
+        Ok(o::list(&[o::cons(o::intern("string"), s), o::cons(o::intern("read-only"), ro)]))
+    });
 }

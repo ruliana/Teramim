@@ -82,7 +82,8 @@ jobs:
       - name: Warm the code cache (rvm's compiler, once)
         run: time rvm/target/release/rvm tools/seed.scm
       - name: Test-suite ratchet
-        run: tests/guile-suite/check.sh /tmp/gsuite
+        # Stop at the first test file with a regression.
+        run: FAIL_FAST=1 tests/guile-suite/check.sh /tmp/gsuite
       - name: Results
         if: always()
         uses: actions/upload-artifact@v4

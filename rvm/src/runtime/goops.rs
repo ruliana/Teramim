@@ -42,7 +42,6 @@ const C_SYNTAX: usize = 15;
 const C_FOREIGN: usize = 17;
 const C_HASHTABLE: usize = 18;
 const C_FLUID: usize = 19;
-const C_VM_CONT: usize = 22;
 const C_BYTEVECTOR: usize = 23;
 const C_UVEC: usize = 24;
 const C_ARRAY: usize = 25;
@@ -177,7 +176,9 @@ pub fn class_of(x: Value) -> Value {
         o::T_FLUID => class(C_FLUID),
         o::T_PRIM | o::T_CLOSURE if generic_of(x).is_some() => class(6),
         o::T_CLOSURE | o::T_PRIM => class(C_PROCEDURE),
-        o::T_CONT => class(C_VM_CONT),
+        // A continuation is called like any procedure (<vm-continuation>
+        // is libguile's unwrapped object).
+        o::T_CONT => class(C_PROCEDURE),
         o::T_STRUCT => {
             let vt = st::vtable_of(x);
             let f = st::vtable_flags(vt);

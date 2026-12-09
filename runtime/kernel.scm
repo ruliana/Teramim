@@ -179,10 +179,15 @@
 ;; loaded file in the current module, so a file loaded from any other
 ;; module, unless it starts by naming its own module, is read and
 ;; evaluated form by form, as Guile's primitive-load does (M6).
+;; So is a file that an exporter up the process chain is compiling
+;; (modules that import each other): its compiled form does not exist yet.
+(define %c-read read)
 (define (%rvm-load-env path default)
   (let ((m (current-module)))
     (cond
      ((or (not m) (not (%module-system-booted?))) default)
+     ;; (boot-9 loads files before it installs the reader.)
+     ((and (not (eq? read %c-read)) (%rvm-export-cycle? path)) #f)
      ((eq? m (%root-module)) "guile")
      ((equal? (module-name m) '(guile-user)) "guile-user")
      ((%rvm-module-file? path) default)
@@ -384,51 +389,109 @@
         (lp (cdr hs) (if (pred (car (car hs)) (cdr (car hs))) (+ n 1) n))
         n)))
 
-;; User-supplied hash and association procedures.
+;; User-supplied hash and association procedures. A weak table has no
+;; handles (weak-table.c): ASSOC sees a copy of its entries, and the entry
+;; found is reached again by the identity of its key.
 (define (%hashx-bucket hash table key)
   (let ((v (%hashx-buckets table)))
     (modulo (hash key (vector-length v)) (vector-length v))))
+(define (%hashx-weak-entry assoc table key)
+  (and (%weak-table? table) (list (assoc key (%hash-handles table)))))
 (define (hashx-get-handle hash assoc table key)
-  (let ((v (%hashx-buckets table)))
+  (let ((v (%hashx-buckets table "scm_hash_fn_get_handle")))
     (assoc key (vector-ref v (%hashx-bucket hash table key)))))
 (define (hashx-ref hash assoc table key . dflt)
-  (let ((h (hashx-get-handle hash assoc table key)))
+  (let ((h (cond ((%hashx-weak-entry assoc table key) => car)
+                 (else (hashx-get-handle hash assoc table key)))))
     (if h (cdr h) (if (pair? dflt) (car dflt) #f))))
 (define (hashx-create-handle! hash assoc table key init)
-  (or (hashx-get-handle hash assoc table key)
-      (let* ((v (%hashx-buckets table))
-             (i (%hashx-bucket hash table key))
-             (h (cons key init)))
-        (vector-set! v i (cons h (vector-ref v i)))
-        h)))
+  (let ((v (%hashx-buckets table "scm_hash_fn_create_handle_x")))
+    (or (hashx-get-handle hash assoc table key)
+        (let ((i (%hashx-bucket hash table key))
+              (h (cons key init)))
+          (vector-set! v i (cons h (vector-ref v i)))
+          (%hashx-count! table 1)
+          h))))
 (define (hashx-set! hash assoc table key val)
-  (set-cdr! (hashx-create-handle! hash assoc table key val) val)
+  (cond ((%hashx-weak-entry assoc table key)
+         => (lambda (e) (hashq-set! table (if (car e) (car (car e)) key) val)))
+        (else (set-cdr! (hashx-create-handle! hash assoc table key val) val)))
   val)
 (define (hashx-remove! hash assoc table key)
-  (let* ((v (%hashx-buckets table))
-         (i (%hashx-bucket hash table key))
-         (h (assoc key (vector-ref v i))))
-    (if h (vector-set! v i (delq! h (vector-ref v i))))
-    h))
+  (cond ((%hashx-weak-entry assoc table key)
+         => (lambda (e) (if (car e) (hashq-remove! table (car (car e))))))
+        (else
+         (let* ((v (%hashx-buckets table "hashx-remove!"))
+                (i (%hashx-bucket hash table key))
+                (h (assoc key (vector-ref v i))))
+           (when h
+             (vector-set! v i (delq! h (vector-ref v i)))
+             (%hashx-count! table -1))
+           h))))
 
 
 ;;; ------------------------------------------------------------------
 ;;; Hooks (libguile/hooks.c), as records of a kernel vtable.
 
-(define %hook-vtable (make-vtable "pwpw"))
+(define %hook-vtable
+  (make-vtable
+   "pwpw"
+   (lambda (h port)
+     (%put-string "#<hook " port)
+     (%put-string (number->string (struct-ref h 0)) port)
+     (%put-string " " port)
+     (%put-string (number->string (object-address h) 16) port)
+     (for-each (lambda (p)
+                 (%put-string " " port)
+                 (let ((name (procedure-name p)))
+                   (if name (write name port) (%put-string "?" port))))
+               (struct-ref h 1))
+     (%put-string ">" port))))
 (define* (make-hook #:optional (n-args 0))
+  (if (not (and (exact-integer? n-args)))
+      (scm-error 'wrong-type-arg #f "Wrong type (expecting ~A): ~S"
+                 (list "exact integer" n-args) (list n-args)))
+  (if (not (<= 0 n-args 16))
+      (scm-error 'out-of-range #f "Value out of range ~S to< ~S: ~S"
+                 (list 0 16 n-args) (list n-args)))
   (make-struct/no-tail %hook-vtable n-args '()))
 (define (hook? x) (and (struct? x) (eq? (struct-vtable x) %hook-vtable)))
-(define (hook-empty? h) (null? (struct-ref h 1)))
+;; The procedures of hook H, for the primitive WHO.
+(define (%hook-procedures h who)
+  (if (hook? h)
+      (struct-ref h 1)
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "hook" h) (list h))))
+(define (hook-empty? h) (null? (%hook-procedures h "hook-empty?")))
 (define* (add-hook! h proc #:optional append?)
-  (let ((procs (delq! proc (struct-ref h 1))))
-    (struct-set! h 1 (if append? (append procs (list proc)) (cons proc procs)))))
+  (let* ((procs (%hook-procedures h "add-hook!"))
+         (n (struct-ref h 0))
+         (arity (and (procedure? proc) (procedure-minimum-arity proc))))
+    (if (not (and arity
+                  (<= (car arity) n)
+                  (or (car (cddr arity)) (>= (+ (car arity) (cadr arity)) n))))
+        (scm-error 'wrong-type-arg "add-hook!" "Wrong type argument in position ~A: ~S"
+                   (list 2 proc) (list proc)))
+    (let ((rest (delq! proc procs)))
+      (struct-set! h 1 (if append? (append! rest (list proc)) (cons proc rest)))
+      (if #f #f))))
 (define (remove-hook! h proc)
-  (struct-set! h 1 (delq! proc (struct-ref h 1))))
-(define (reset-hook! h) (struct-set! h 1 '()))
-(define (hook->list h) (list-copy (struct-ref h 1)))
+  (struct-set! h 1 (delq! proc (%hook-procedures h "remove-hook!")))
+  (if #f #f))
+(define (reset-hook! h)
+  (%hook-procedures h "reset-hook!")
+  (struct-set! h 1 '())
+  (if #f #f))
+(define (hook->list h) (list-copy (%hook-procedures h "hook->list")))
 (define (run-hook h . args)
-  (for-each (lambda (p) (apply p args)) (struct-ref h 1)))
+  (let ((procs (%hook-procedures h "run-hook")))
+    (if (not (= (length args) (struct-ref h 0)))
+        (scm-error 'misc-error "run-hook" "Hook ~S requires ~A arguments"
+                   (list h (struct-ref h 0)) #f))
+    (let lp ((procs procs))
+      (when (pair? procs)
+        (apply (car procs) args)
+        (lp (cdr procs))))))
 
 
 ;;; ------------------------------------------------------------------
@@ -600,13 +663,12 @@
               (loop (- k 1))))
           (when (or (> old-min new-min) (< old-max new-max))
             (scm-error 'misc-error "make-shared-array" "mapping out of range" '() #f))
-          (let ((lb (caar shape)) (ub (cadar shape)))
-            (if (and (= rank 1) (= base 0) (= (vector-ref incs 0) 1) (= lb 0)
-                     (= (array-length root) (+ ub 1)))
-                root
-                (%make-array-view root base
-                                  (map (lambda (s inc) (list (car s) (cadr s) inc))
-                                       shape (vector->list incs)))))))))
+          (if (and (= rank 1) (= base 0) (= (vector-ref incs 0) 1) (= (caar shape) 0)
+                   (= (array-length root) (+ (cadar shape) 1)))
+              root
+              (%make-array-view root base
+                                (map (lambda (s inc) (list (car s) (cadr s) inc))
+                                     shape (vector->list incs))))))))
 
 (define (%array-check-shapes who ra0 others)
   (let ((b0 (%array-bounds ra0)))
@@ -913,6 +975,18 @@
 (define (%opt-end s rest) (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) (string-length s)))
 (define (%opt-start rest) (if (pair? rest) (car rest) 0))
 
+;; The primitive splits at a char or a char-set (strings.c, scm_string_split).
+(define string-split
+  (let ((split string-split))
+    (lambda (s pred)
+      (if (procedure? pred)
+          (let lp ((end (string-length s)) (i (string-length s)) (parts '()))
+            (cond ((zero? i) (cons (substring s 0 end) parts))
+                  ((pred (string-ref s (- i 1)))
+                   (lp (- i 1) (- i 1) (cons (substring s i end) parts)))
+                  (else (lp end (- i 1) parts))))
+          (split s pred)))))
+
 (define (string-index s pred . r)
   (let ((p (%char-pred pred)) (end (%opt-end s r)))
     (let lp ((i (%opt-start r)))
@@ -1180,18 +1254,63 @@
 (define* (random:uniform #:optional (state *random-state*)) (%random:uniform state))
 (define* (random:normal #:optional (state *random-state*)) (%random:normal state))
 (define* (random:exp #:optional (state *random-state*)) (%random:exp state))
-(define* (random:normal-vector! v #:optional (state *random-state*)) (%random:normal-vector! v state))
-(define* (random:hollow-sphere! v #:optional (state *random-state*)) (%random:hollow-sphere! v state))
-(define* (random:solid-sphere! v #:optional (state *random-state*)) (%random:solid-sphere! v state))
+;; Vectors of normal deviates (random.c), over any rank-1 array.
+(define (%random-vector-bounds who v)
+  (if (and (array? v) (= 1 (array-rank v)))
+      (let ((d (car (array-dimensions v))))
+        (if (pair? d) d (list 0 (- d 1))))
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "rank 1 array" v) (list v))))
+;; Fill V with normal deviates, then scale it by (SCALE sum-of-squares).
+(define (%random-vector! who v state scale)
+  (let* ((b (%random-vector-bounds who v)) (lo (car b)) (hi (cadr b)))
+    (let lp ((i lo) (sum 0.0))
+      (if (<= i hi)
+          (let ((x (%random:normal state)))
+            (array-set! v x i)
+            (lp (+ i 1) (+ sum (* x x))))
+          (let ((c (scale sum (+ 1 (- hi lo)))))
+            (if c
+                (let lp ((i lo))
+                  (when (<= i hi)
+                    (array-set! v (* c (array-ref v i)) i)
+                    (lp (+ i 1))))))))))
+(define* (random:normal-vector! v #:optional (state *random-state*))
+  (%random-vector! "random:normal-vector!" v state (lambda (sum n) #f)))
+(define* (random:hollow-sphere! v #:optional (state *random-state*))
+  (%random-vector! "random:hollow-sphere!" v state (lambda (sum n) (/ 1.0 (sqrt sum)))))
+(define* (random:solid-sphere! v #:optional (state *random-state*))
+  (%random-vector! "random:solid-sphere!" v state
+                   (lambda (sum n) (/ (expt (%random:uniform state) (/ 1.0 n)) (sqrt sum)))))
 
+;; A guardian is an applicable struct (an applicable smob in guardians.c).
+(define %guardian-vtable
+  (make-struct/no-tail
+   <applicable-struct-vtable> 'pwpw
+   (lambda (g port)
+     (let ((n (%guardian-counts (struct-ref g 1))))
+       (%put-string "#<guardian " port)
+       (%put-string (number->string (object-address g) 16) port)
+       (%put-string " (reachable: " port)
+       (%put-string (number->string (car n)) port)
+       (%put-string " unreachable: " port)
+       (%put-string (number->string (cdr n)) port)
+       (%put-string ")>" port)))))
 (define (make-guardian)
   (let ((g (%make-guardian)))
-    (case-lambda
-      (() (%guardian-pop! g))
-      ((obj) (%guardian-add! g obj))
-      ((obj throw?) (%guardian-add! g obj)))))
-(define (current-dynamic-state) #f)
-(define (dynamic-state? x) #f)
+    (make-struct/no-tail
+     %guardian-vtable
+     (case-lambda
+       (() (%guardian-pop! g))
+       ((obj) (%guardian-add! g obj))
+       ((obj throw?) (%guardian-add! g obj)))
+     g)))
+(define (with-dynamic-state state proc)
+  (%push-dynamic-state state)
+  (call-with-values proc
+    (lambda vals
+      (%pop-dynamic-state)
+      (apply values vals))))
 
 ;;; ------------------------------------------------------------------
 ;;; Odds and ends of posix.c, filesys.c, procprop.c, load.c, vectors.c,
@@ -1547,6 +1666,20 @@
 
 ;; GOOPS builtins (goops.c).  The primitives are in rvm/src/runtime/goops.rs;
 ;; class-of falls back to Scheme for classes made on demand.
+;; A vtable that is given a name has a class from then on, or from when
+;; GOOPS loads (struct.c, set-struct-vtable-name!; goops.c,
+;; create_struct_classes).
+(define %named-vtables (make-weak-key-hash-table))
+(hashq-set! %named-vtables <standard-vtable> #t)
+(hashq-set! %named-vtables <applicable-struct-vtable> #t)
+(hashq-set! %named-vtables <applicable-struct-with-setter-vtable> #t)
+(define %vtable-named! #f)
+(define set-struct-vtable-name!
+  (let ((set-name! set-struct-vtable-name!))
+    (lambda (vtable name)
+      (set-name! vtable name)
+      (hashq-set! %named-vtables vtable #t)
+      (if %vtable-named! (%vtable-named! vtable)))))
 (%register-extension!
  "scm_init_goops_builtins"
  (let ()
@@ -1618,10 +1751,31 @@
         ("condition-variable" <condition-variable>) ("regexp" <regexp>)
         ("hook" <hook>) ("random-state" <random-state>)
         ("directory-stream" <directory>) ("char-set" <character-set>)
-        ("guardian" <guardian> <applicable>) ("macro" <macro>)))
+        ("guardian" <guardian> <applicable>) ("macro" <macro>) ("stack" <stack>)
+        ;; A record type in Guile's (ice-9 futures).
+        ("future" <<future>>)))
+     ;; Types that are smobs in libguile and structs of a kernel vtable here.
+     (let ((kernel `((,%promise-vtable . "promise") (,%hook-vtable . "hook")
+                     (,%stack-vtable . "stack") (,%guardian-vtable . "guardian"))))
+       (for-each (lambda (e) (%set-vtable-class! (car e) (hash-ref smob-classes (cdr e))))
+                 kernel)
+       (%set-vtable-class! %frame-vtable (lookup '<frame>)))
+     ;; goops.scm looks <module> up before it is fully loaded.
      (class-for-vtable (struct-vtable (current-module)))
-     (port-class "file" 0))
-   (define (%goops-loaded) *unspecified*)
+     ;; One class per port type and direction (goops.c, create_port_classes).
+     (for-each (lambda (type) (port-class type 0))
+               '("file" "string" "soft" "void" "r6rs-bytevector-input-port"
+                 "r6rs-bytevector-output-port" "r6rs-custom-binary-input-port"
+                 "r6rs-custom-binary-output-port" "r6rs-custom-binary-input/output-port"
+                 "r6rs-transcoded-port")))
+   ;; The classes of the vtables named so far need the whole of GOOPS
+   ;; (an applicable struct class has slots to allocate).
+   (define (%goops-loaded)
+     (let ((made (list (struct-vtable (current-module)) %promise-vtable %hook-vtable
+                       %stack-vtable %frame-vtable %guardian-vtable)))
+       (hash-for-each (lambda (vt _) (or (memq vt made) (class-for-vtable vt)))
+                      %named-vtables))
+     (set! %vtable-named! class-for-vtable))
    (define (trampoline subr g)
      (if (memq (procedure-name subr) '(write display))
          (lambda* (prim obj #:optional (port (%rvm-current-output-port))) (g obj port))
@@ -1745,7 +1899,9 @@
    (define (list->integer l)
      (let lp ((l l) (n 0))
        (if (null? l) n (lp (cdr l) (+ (* 2 n) (if (car l) 1 0))))))
+   (define (booleans->integer . l) (list->integer l))
    (list (cons 'log2-binary-factors log2-binary-factors)
+         (cons 'booleans->integer booleans->integer)
          (cons 'copy-bit copy-bit)
          (cons 'rotate-bit-field rotate-bit-field)
          (cons 'reverse-bit-field reverse-bit-field)
@@ -2314,11 +2470,11 @@
    (append
     (list
      (cons 'locale-string->integer
-           (lambda* (str #:optional (base 10) (locale #f))
-             (let ((r (if locale (->int str base locale) (->int str base))))
+           (lambda (str . rest)
+             (let ((r (apply ->int str rest)))
                (values (car r) (cdr r)))))
      (cons 'locale-string->inexact
-           (lambda* (str #:optional (locale #f))
-             (let ((r (if locale (->inexact str locale) (->inexact str))))
+           (lambda (str . rest)
+             (let ((r (apply ->inexact str rest)))
                (values (car r) (cdr r))))))
     ext)))

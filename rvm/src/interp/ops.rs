@@ -193,7 +193,11 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", x));
             }
-            o::fluid_ref(x).0
+            let v = o::fluid_ref(x);
+            if v == o::UNDEFINED {
+                return Err(Error::misc(Some("fluid-ref"), "unbound fluid: ~S", vec![x]));
+            }
+            v.0
         }
         O1::StructVtable => {
             if !o::is_struct(x) {
@@ -237,7 +241,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             if !o::is_string(x) {
                 return Err(Error::wrong_type("string-ref", 1, "string", x));
             }
-            Value::chr(o::string_ref(x, index_arg(y, o::string_len(x), "string-ref", 2)?)).0
+            Value::chr(o::string_ref(x, crate::runtime::strings::str_index(y, o::string_len(x), "string-ref", 2)?)).0
         }
         O2::MakeVector => {
             let n = int_arg(x, "make-vector", 1)?;
@@ -275,7 +279,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
             }
-            let i = index_arg(y, o::len_of(x) - 1, "struct-ref", 2)?;
+            let i = crate::runtime::structs::index(y, o::len_of(x) - 1, "struct-ref")?;
             o::get(x, 1 + i).0
         }
     })
@@ -312,6 +316,9 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::StructRefImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
+            }
+            if imm as usize + 1 >= o::len_of(x) {
+                return Err(Error::out_of_range("struct-ref", 2, Value::fix(imm)));
             }
             o::get(x, 1 + imm as usize).0
         }
@@ -392,6 +399,7 @@ fn bv_ref(op: O2, x: Value, i: u64) -> R<u64> {
 pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
     if op as u8 >= O3Set::BvU8Set as u8 && op as u8 <= O3Set::BvF64Set as u8 {
         let k = op as u8 - O3Set::BvU8Set as u8;
+        crate::runtime::bytevectors::mut_bv_arg(x, "bytevector-set!", 1)?;
         let s = bv_slice(x, y.0, bv_size(k), "bytevector-set!")?;
         let w = if op == O3Set::BvF32Set { (f64::from_bits(z.0) as f32).to_bits() as u64 } else { z.0 };
         let n = s.len();
@@ -409,10 +417,8 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             o::set(x, i, z);
         }
         O3Set::StringSet => {
-            if !o::is_mut(x, o::T_STRING) {
-                return Err(Error::wrong_type("string-set!", 1, "mutable string", x));
-            }
-            let i = index_arg(y, o::string_len(x), "string-set!", 2)?;
+            crate::runtime::strings::mut_str_arg(x, "string-set!", 1)?;
+            let i = crate::runtime::strings::str_index(y, o::string_len(x), "string-set!", 2)?;
             if !z.is_char() {
                 return Err(Error::wrong_type("string-set!", 3, "character", z));
             }
@@ -422,7 +428,7 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-set!", 1, "struct", x));
             }
-            let i = index_arg(y, o::len_of(x) - 1, "struct-set!", 2)?;
+            let i = crate::runtime::structs::index(y, o::len_of(x) - 1, "struct-set!")?;
             o::set(x, 1 + i, z);
         }
     }
@@ -444,6 +450,9 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
         OISet::StructSetImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-set!", 1, "struct", x));
+            }
+            if i + 1 >= o::len_of(x) {
+                return Err(Error::out_of_range("struct-set!", 2, Value::fix(imm)));
             }
             o::set(x, 1 + i, y)
         }

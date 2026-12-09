@@ -1055,6 +1055,26 @@ pub fn register(b: &mut Builder) {
     });
     // (%compile-file path env) => thunk. ENV is the starting module's
     // name as a string ("guile" or "guile-user").
+    // An exporter up the process chain is compiling this file, and
+    // rvm's compiler is cached: the file is evaluated from source, as
+    // Guile loads a file it is in the middle of compiling (modules
+    // that import each other). `export` covers the cold compiler.
+    prim!(b, "%rvm-export-cycle?", 1, 1, 0, |_c, a| {
+        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-export-cycle?", 1, "string", a[0]))?;
+        let Ok(chain) = std::env::var("RVM_EXPORT_CHAIN") else { return Ok(o::FALSE) };
+        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+        // Not while a file the evaluator is made of is being compiled
+        // (a stale cache): evaluating would need that file.
+        const EVALUATOR: [&str; 3] = ["/ice-9/ports.scm", "/ice-9/eval.scm", "/rvm/memoize.scm"];
+        let files: Vec<&str> = chain.split('\n').collect();
+        Ok(Value::bool(
+            files.iter().any(|f| Path::new(f) == canon)
+                && !files.iter().any(|f| EVALUATOR.iter().any(|e| f.ends_with(e)))
+                && self_hosted()
+                // (A restage re-exports files whose compiled form exists.)
+                && ["guile", "guile-user"].iter().all(|env| cached_cps_body(Path::new(&path), env).is_none()),
+        ))
+    });
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());

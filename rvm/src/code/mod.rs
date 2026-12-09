@@ -82,6 +82,8 @@ pub struct KwSpec {
 pub struct Func {
     pub id: u32,
     pub name: Value,
+    /// Guile's procedure metadata: an alist (name, documentation, ...).
+    pub props: Value,
     pub code: Box<[I]>,
     /// Slots used by the body; the outgoing call header starts here.
     pub nslots: u32,
@@ -284,6 +286,7 @@ pub fn placeholder() -> &'static Func {
         Box::leak(Box::new(Func {
             id: u32::MAX,
             name: crate::object::FALSE,
+            props: crate::object::NIL,
             code: Box::new([]),
             nslots: 0,
             frame_len: 0,

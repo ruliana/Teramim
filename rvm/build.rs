@@ -33,4 +33,33 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
+    link_unistring();
+}
+
+/// libunistring (src/runtime/unicode.rs).  Machines that have the library
+/// often lack the `libunistring.so` name the linker looks for (it comes
+/// with the development package), so link the versioned file when that
+/// is all there is.
+fn link_unistring() {
+    let dirs = [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/local/lib",
+        "/opt/homebrew/lib",
+    ];
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
+            break;
+        }
+        if let Some(n) = names.iter().find(|n| n.starts_with("libunistring.so.")) {
+            println!("cargo:rustc-link-arg={}/{}", d, n);
+            return;
+        }
+    }
+    println!("cargo:rustc-link-lib=dylib=unistring");
 }

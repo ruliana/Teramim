@@ -1484,8 +1484,21 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,319 of 42,948 reference pass lines (98.5%), 105 of 173
-  files fully. Known differences: 629 (excluded 205, M8 384, M10 40).
+- **Suite:** 42,584 of 42,948 reference pass lines (99.2%), 131 of 173
+  files fully. Known differences: 364 (excluded 209, M8 121, M10 34).
+- **CI:** `guile-suite` and `bootstrap` are required checks; the suite
+  job stops at the first test file with a regression. The local loop
+  runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).
+- **GOOPS** has a class for every named vtable, port type and
+  libguile smob that exists here; guardians are applicable structs.
+- **Hash tables** use libguile's sizes and its grow and shrink rule (a
+  table prints its size). **Procedure metadata** (docstrings,
+  properties) travels from the CPS to the code object.
+- **Bytevectors:** `bytevector-slice` shares storage (a slice names
+  its owner and an offset, as shared substrings do); literals are
+  read-only; integers of any width. **Dynamic states** are real:
+  `with-dynamic-state` pushes a dynamic-stack entry that holds the state
+  outside the extent, as a fluid binding holds the value it replaced.
 - **Quoted data** follows Guile's evaluator (G14).
 - **Ports** follow libguile's model: every port has byte buffers that
   Scheme code can read (`(ice-9 ports internal)`, suspendable ports),
@@ -1524,6 +1537,18 @@ lands; the fidelity check comes when the milestone ends.
   integer exponent squares. There is one NaN, so `eqv?` on immediate
   flonums stays bit equality. Two of Guile's compiler passes assumed
   heap flonums or the compiler's own answer and are adjusted (G16, G17).
+- **Strings and characters** take their data from where Guile takes
+  it. Case mapping, general categories, normalization, combining
+  classes and character names come from libunistring, linked like
+  libguile links it. The standard SRFI-14 sets are Guile's own static
+  tables (`runtime/charset_data.rs`, written by `tools/gen-charsets.scm`),
+  and `char-alphabetic?` and its siblings are membership of those
+  sets, as in `chars.c`: the sets are older than the machine's Unicode
+  library and the two disagree on about 4,000 characters. Strings own
+  their characters, except those made by `substring/shared`: such a
+  string is a length, an owner and a start, told apart by a header
+  flag in the one function that finds a string's characters.
+  `symbol->string` and `substring/read-only` give read-only strings.
 - **Resource limits:** `gc-stats` reports real counters and
   `call-with-stack-overflow-handler` lowers the stack limit for its
   extent, which is what `(ice-9 sandbox)` needs to stop a runaway
@@ -1532,6 +1557,13 @@ lands; the fidelity check comes when the milestone ends.
   passes once with stock Guile instead of interpreting them at every
   export, and a quoted constant is written once per file. A cold cache
   fills in about one minute (5.5 minutes before the fix).
+- **Modules that import each other:** an exporter that needs a file
+  another exporter up its process chain is compiling evaluates that
+  file from source, as Guile loads a file it is in the middle of
+  compiling. Before, it started stock Guile's exporter on it (43 s for
+  `(system repl repl)`); a cold run of the whole suite went from nine
+  minutes to under four. Stock Guile is now needed only while rvm's own
+  compiler is not cached.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
@@ -1553,6 +1585,17 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
+- **Unicode data:** libunistring, 2026-12-09 (Claude, for Ronie). It is
+  the library Guile uses, so case mapping and categories match on the
+  same machine; Rust's tables follow another Unicode version and have
+  no character names. Cost: one C library at run time (LGPL, present
+  wherever Guile is).
+- **Shared substrings by a header flag, not a string buffer object,**
+  2026-12-09 (Claude, for Ronie). libguile makes every string a view of
+  a separate buffer, which also gives copy-on-write `substring` and
+  one-byte storage. That costs every string an indirection and a second
+  object; revisit in M9 with memory numbers. Until then `substring`
+  copies and all strings are UTF-32.
 - **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06. See section 9.
   Template JIT, copy-and-patch and a speculative optimizing JIT were the
   alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.

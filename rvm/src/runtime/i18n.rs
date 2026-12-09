@@ -3,6 +3,8 @@
 //! `nl-langinfo`. Locales are glibc `locale_t` handles; the global locale
 //! is a handle of 0, meaning "whatever setlocale chose".
 
+use super::ports::enc::Decoded;
+use super::unicode::{self, Case};
 use super::{Builder, Error, R, ALLOCATES, PURE};
 use crate::object::{self as o, FALSE, NIL, Value};
 use crate::prim;
@@ -12,10 +14,8 @@ use std::sync::OnceLock;
 static T_LOCALE: OnceLock<u16> = OnceLock::new();
 
 unsafe extern "C" {
-    fn strcoll_l(a: *const libc::c_char, b: *const libc::c_char, l: libc::locale_t) -> libc::c_int;
     fn strtol_l(s: *const libc::c_char, end: *mut *mut libc::c_char, base: libc::c_int, l: libc::locale_t) -> libc::c_long;
     fn strtod_l(s: *const libc::c_char, end: *mut *mut libc::c_char, l: libc::locale_t) -> libc::c_double;
-    fn strcoll(a: *const libc::c_char, b: *const libc::c_char) -> libc::c_int;
 }
 
 fn ty() -> u16 {
@@ -36,9 +36,9 @@ fn make(handle: libc::locale_t) -> Value {
 /// (glibc's plain functions; `LC_GLOBAL_LOCALE` is not portable to `_l`).
 fn handle(a: &[Value], i: usize, who: &str) -> R<Option<libc::locale_t>> {
     match a.get(i) {
-        Some(&v) if v != o::UNDEFINED && v != FALSE => {
+        Some(&v) if v != o::UNDEFINED => {
             if !is_locale(v) {
-                return Err(Error::wrong_type(who, i + 1, "locale", v));
+                return Err(Error::wrong_type_pos(who, i + 1, v));
             }
             let h = o::get_raw(v, 0) as libc::locale_t;
             Ok(if h.is_null() { None } else { Some(h) })
@@ -75,51 +75,80 @@ fn cstring(v: Value, who: &str, pos: usize) -> R<CString> {
     CString::new(s).map_err(|_| Error::wrong_type(who, pos, "string without NUL", v))
 }
 
-fn text(v: Value, who: &str, pos: usize) -> R<String> {
+fn text(v: Value, who: &str, pos: usize) -> R<Vec<char>> {
     if v.is_char() {
-        return Ok(v.char_val().to_string());
+        return Ok(vec![v.char_val()]);
     }
-    super::system::str_arg(v, who, pos)
+    super::strings::chars(v, who, pos)
 }
 
-fn collate(a: &[Value], who: &str, ci: bool) -> R<i32> {
-    let (mut x, mut y) = (text(a[0], who, 1)?, text(a[1], who, 2)?);
-    if ci {
-        x = x.to_lowercase();
-        y = y.to_lowercase();
+/// Run `f` with `l` as the thread's locale (i18n.c, RUN_IN_LOCALE_SECTION).
+fn in_locale<T>(l: Option<libc::locale_t>, f: impl FnOnce() -> T) -> T {
+    let Some(l) = l else { return f() };
+    // SAFETY: `l` is a live handle of a locale object; the old locale is
+    // put back before returning.
+    unsafe {
+        let old = libc::uselocale(l);
+        let r = f();
+        libc::uselocale(old);
+        r
     }
+}
+
+fn collate(a: &[Value], who: &str, ci: bool) -> R<std::cmp::Ordering> {
+    let (x, y) = (text(a[0], who, 1)?, text(a[1], who, 2)?);
     let l = handle(a, 2, who)?;
-    let (cx, cy) = (CString::new(x).unwrap_or_default(), CString::new(y).unwrap_or_default());
-    Ok(unsafe {
-        match l {
-            Some(l) => strcoll_l(cx.as_ptr(), cy.as_ptr(), l),
-            None => strcoll(cx.as_ptr(), cy.as_ptr()),
-        }
-    })
+    in_locale(l, || unicode::locale_collate(&x, &y, ci))
+        .ok_or_else(|| Error::throw("system-error", Some(who), "~A", vec![o::string("Invalid or incomplete multibyte or wide character")], Some(vec![Value::fix(libc::EILSEQ as i64)])))
 }
 
-fn titlecase(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut start = true;
-    for c in s.chars() {
-        if start {
-            out.extend(c.to_uppercase());
-        } else {
-            out.extend(c.to_lowercase());
+/// i18n.c, chr_to_case: a mapping to several characters leaves the
+/// character as it is.
+fn char_case(a: &[Value], who: &str, to: Case) -> R<Value> {
+    let c = super::chars::ch(a[0], who, 1)?;
+    let l = handle(a, 1, who)?;
+    let r = in_locale(l, || unicode::locale_case(to, &[c]));
+    Ok(Value::chr(if r.len() == 1 { r[0] } else { c }))
+}
+
+fn string_case(a: &[Value], who: &str, to: Case) -> R<Value> {
+    let s = super::strings::chars(a[0], who, 1)?;
+    let l = handle(a, 1, who)?;
+    Ok(o::string_from_chars(&in_locale(l, || unicode::locale_case(to, &s))))
+}
+
+/// Text of the locale `l`, which is in its codeset; a byte sequence that
+/// is no character becomes `?` (libguile converts with that strategy).
+fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
+    let codeset = unsafe {
+        let p = match l {
+            Some(l) => libc::nl_langinfo_l(libc::CODESET, l),
+            None => libc::nl_langinfo(libc::CODESET),
+        };
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let mut n = 1;
+        loop {
+            match super::ports::enc::decode(&codeset, &b[i..i + n]) {
+                Decoded::Char(c) => out.push(c),
+                Decoded::Nothing => {}
+                Decoded::Incomplete if i + n < b.len() => {
+                    n += 1;
+                    continue;
+                }
+                Decoded::Incomplete | Decoded::Invalid => {
+                    out.push('?');
+                    n = 1;
+                }
+            }
+            break;
         }
-        start = !(c.is_alphabetic() || c.is_numeric() || c == '\'');
+        i += n;
     }
-    out
-}
-
-fn upcase_char(c: char) -> char {
-    let mut u = c.to_uppercase();
-    if u.len() == 1 { u.next().unwrap() } else { c }
-}
-
-fn downcase_char(c: char) -> char {
-    let mut u = c.to_lowercase();
-    if u.len() == 1 { u.next().unwrap() } else { c }
+    o::string_from_chars(&out)
 }
 
 /// glibc nl_item values for the items whose result is not a string.
@@ -205,14 +234,7 @@ fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
             _ => "unspecified",
         });
     }
-    // Text in the locale's codeset: UTF-8 decodes; anything else is
-    // treated as Latin-1 with non-ASCII bytes as '?' (Guile's
-    // conversion strategy here is question-mark).
-    let s = match std::str::from_utf8(b) {
-        Ok(s) => s.to_string(),
-        Err(_) => b.iter().map(|&c| if c < 0x80 { c as char } else { '?' }).collect(),
-    };
-    o::string(&s)
+    locale_text(b, l)
 }
 
 pub fn register(b: &mut Builder) {
@@ -247,38 +269,27 @@ pub fn register(b: &mut Builder) {
         };
         let h = unsafe { libc::newlocale(mask, name.as_ptr(), base) };
         if h.is_null() {
-            return Err(super::system::sys_error("make-locale", std::io::Error::last_os_error(), a.to_vec()));
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            return Err(Error::throw("system-error", Some("make-locale"), "Failed to install locale", vec![], Some(vec![Value::fix(errno as i64)])));
         }
         Ok(make(h))
     });
-    prim!(b, "string-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale<?", false)? < 0)));
-    prim!(b, "string-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale>?", false)? > 0)));
-    prim!(b, "string-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci<?", true)? < 0)));
-    prim!(b, "string-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci>?", true)? > 0)));
-    prim!(b, "string-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci=?", true)? == 0)));
-    prim!(b, "char-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale<?", false)? < 0)));
-    prim!(b, "char-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale>?", false)? > 0)));
-    prim!(b, "char-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci<?", true)? < 0)));
-    prim!(b, "char-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci>?", true)? > 0)));
-    prim!(b, "char-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci=?", true)? == 0)));
-    prim!(b, "char-locale-downcase", 1, 2, PURE, |c, a| {
-        super::chars::ch(a[0], "char-locale-downcase", 1).map(|c| Value::chr(downcase_char(c)))
-    });
-    prim!(b, "char-locale-upcase", 1, 2, PURE, |c, a| {
-        super::chars::ch(a[0], "char-locale-upcase", 1).map(|c| Value::chr(upcase_char(c)))
-    });
-    prim!(b, "char-locale-titlecase", 1, 2, PURE, |c, a| {
-        super::chars::ch(a[0], "char-locale-titlecase", 1).map(|c| Value::chr(upcase_char(c)))
-    });
-    prim!(b, "string-locale-upcase", 1, 2, ALLOCATES, |c, a| {
-        Ok(o::string(&super::system::str_arg(a[0], "string-locale-upcase", 1)?.to_uppercase()))
-    });
-    prim!(b, "string-locale-downcase", 1, 2, ALLOCATES, |c, a| {
-        Ok(o::string(&super::system::str_arg(a[0], "string-locale-downcase", 1)?.to_lowercase()))
-    });
-    prim!(b, "string-locale-titlecase", 1, 2, ALLOCATES, |c, a| {
-        Ok(o::string(&titlecase(&super::system::str_arg(a[0], "string-locale-titlecase", 1)?)))
-    });
+    prim!(b, "string-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale<?", false)?.is_lt())));
+    prim!(b, "string-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale>?", false)?.is_gt())));
+    prim!(b, "string-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci<?", true)?.is_lt())));
+    prim!(b, "string-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci>?", true)?.is_gt())));
+    prim!(b, "string-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci=?", true)?.is_eq())));
+    prim!(b, "char-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale<?", false)?.is_lt())));
+    prim!(b, "char-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale>?", false)?.is_gt())));
+    prim!(b, "char-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci<?", true)?.is_lt())));
+    prim!(b, "char-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci>?", true)?.is_gt())));
+    prim!(b, "char-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci=?", true)?.is_eq())));
+    prim!(b, "char-locale-downcase", 1, 2, PURE, |c, a| char_case(a, "char-locale-downcase", Case::Lower));
+    prim!(b, "char-locale-upcase", 1, 2, PURE, |c, a| char_case(a, "char-locale-upcase", Case::Upper));
+    prim!(b, "char-locale-titlecase", 1, 2, PURE, |c, a| char_case(a, "char-locale-titlecase", Case::Title));
+    prim!(b, "string-locale-upcase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-upcase", Case::Upper));
+    prim!(b, "string-locale-downcase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-downcase", Case::Lower));
+    prim!(b, "string-locale-titlecase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-titlecase", Case::Title));
     // (%locale-string->integer str base locale) => (n . chars) or (#f . 0)
     prim!(b, "%locale-string->integer", 1, 3, ALLOCATES, |c, a| {
         let s = cstring(a[0], "locale-string->integer", 1)?;

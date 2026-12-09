@@ -11,7 +11,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "symbol?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_symbol(a[0]))));
     prim!(b, "keyword?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_keyword(a[0]))));
     prim!(b, "symbol->string", 1, 1, ALLOCATES, |_c, a| match o::symbol_name(a[0]) {
-        Some(s) => Ok(o::string(s)),
+        // Read-only, as in libguile (symbols.c).
+        Some(s) => Ok(o::read_only_string(&s.chars().collect::<Vec<_>>())),
         None => Err(Error::wrong_type("symbol->string", 1, "symbol", a[0])),
     });
     prim!(b, "string->symbol", 1, 1, ALLOCATES, |_c, a| {
@@ -30,7 +31,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "gensym", 0, 1, ALLOCATES, |_c, a| {
         let prefix = match a.first() {
             Some(&p) if o::is_string(p) => o::string_to_rust(p),
-            _ => " g".into(),
+            // libguile appends the counter with string-append.
+            Some(&p) => {
+                let what = o::string("string");
+                return Err(Error::throw("wrong-type-arg", Some("string-append"), "Wrong type (expecting ~A): ~S", vec![what, p], Some(vec![p])));
+            }
+            None => " g".into(),
         };
         let n = GENSYM.fetch_add(1, Relaxed);
         // Interned, as in Guile (symbol-interned? is #t): code that is
@@ -70,6 +76,6 @@ pub fn register(b: &mut Builder) {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string-ci->symbol", 1, "string", a[0]));
         }
-        Ok(o::intern(&o::string_to_rust(a[0]).to_lowercase()))
+        Ok(o::intern(&o::string_to_rust(a[0]).chars().map(super::unicode::downcase).collect::<String>()))
     });
 }

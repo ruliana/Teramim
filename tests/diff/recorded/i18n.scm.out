@@ -3,7 +3,7 @@
 (42 4) (255 2) (#f 0) (350.0 5) 
 #t #f #t #t #t #t 
 #\A #\a #\A "ABC" "abc" "Hello World" 
-"." "" () "ANSI_X3.4-1968" "AM" "PM" 
+"." "" () "UTF-8" "AM" "PM" 
 "Sunday" "Sat" "January" "Dec" 
 "%a %b %e %H:%M:%S %Y" "%m/%d/%y" "%H:%M:%S" 
 "1234567" "1234.50" 

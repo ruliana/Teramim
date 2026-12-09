@@ -950,7 +950,11 @@ impl<'a> Gen<'a> {
             OI::FreeRef => self.load_field(x, (8 * (2 + imm)) as i32),
             OI::PairRef => self.load_field(x, (8 * (1 + imm)) as i32),
             OI::StructRefImm => {
-                self.type_guard(x, o::T_STRUCT, false, slow);
+                // The header length counts the vtable word.
+                let hd = self.type_guard(x, o::T_STRUCT, false, slow);
+                let len = self.b.ins().ushr_imm_s(hd, 32);
+                let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm + 1);
+                self.guard(c, slow);
                 self.load_field(x, (8 * (2 + imm)) as i32)
             }
             OI::VectorRefImm => {
@@ -1145,7 +1149,10 @@ impl<'a> Gen<'a> {
                     }
                     OISet::PairSet => Some(imm),
                     OISet::StructSetImm => {
-                        self.type_guard(x, o::T_STRUCT, false, slow);
+                        let hd = self.type_guard(x, o::T_STRUCT, false, slow);
+                        let len = self.b.ins().ushr_imm_s(hd, 32);
+                        let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm + 1);
+                        self.guard(c, slow);
                         Some(1 + imm)
                     }
                     OISet::VectorSetImm => {

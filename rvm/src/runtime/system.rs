@@ -111,6 +111,18 @@ fn supports_source_props(v: Value) -> bool {
     v.is_heap() && !o::is_symbol(v) && !o::is_keyword(v) && !o::is_number(v)
 }
 
+/// A procedure's property alist: the one set on it, else its code's.
+fn properties(v: Value) -> Value {
+    let p = table_ref(tables().procprops, v);
+    if p != FALSE {
+        return p;
+    }
+    if o::is(v, o::T_CLOSURE) {
+        return crate::code::get(o::closure_code(v)).props;
+    }
+    NIL
+}
+
 pub fn procedure_name(v: Value) -> Value {
     let p = table_ref(tables().procprops, v);
     if let Some(h) = assq(p, sym("name")) {
@@ -432,8 +444,7 @@ pub fn register(b: &mut Builder) {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("procedure-properties", 1, "procedure", a[0]));
         }
-        let p = table_ref(tables().procprops, a[0]);
-        let p = if p == FALSE { NIL } else { p };
+        let p = properties(a[0]);
         if assq(p, sym("name")).is_none() {
             let n = procedure_name(a[0]);
             if n != FALSE {
@@ -475,8 +486,10 @@ pub fn register(b: &mut Builder) {
         Ok(procedure_name(a[0]))
     });
     prim!(b, "procedure-documentation", 1, 1, 0, |c, a| {
-        let p = table_ref(tables().procprops, a[0]);
-        Ok(assq(p, sym("documentation")).map(|h| o::get(h, 1)).unwrap_or(FALSE))
+        if !o::is_procedure(a[0]) {
+            return Err(Error::wrong_type("procedure-documentation", 1, "procedure", a[0]));
+        }
+        Ok(assq(properties(a[0]), sym("documentation")).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
     prim!(b, "procedure-source", 1, 1, 0, |c, a| Ok(FALSE));
 
@@ -580,6 +593,10 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "%guardian-pop!", 1, 1, 0, |c, a| Ok(o::weak::guardian_pop(a[0]).unwrap_or(FALSE)));
+    prim!(b, "%guardian-counts", 1, 1, ALLOCATES, |c, a| {
+        let (reachable, unreachable) = o::weak::guardian_counts(a[0]);
+        Ok(o::cons(Value::fix(reachable as i64), Value::fix(unreachable as i64)))
+    });
     // Guile's SCM bits: a fixnum is (n << 2) | 2 (r6rs fixnum? tests bit
     // 1); other objects have that bit clear.
     prim!(b, "object-address", 1, 1, PURE, |c, a| {
