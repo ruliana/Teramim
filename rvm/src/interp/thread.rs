@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicU32;
 pub const DS_PROMPT: u8 = 1;
 pub const DS_WIND: u8 = 2;
 pub const DS_FLUID: u8 = 3;
+/// `with-dynamic-state`: the entry holds the state outside the extent.
+pub const DS_DYNSTATE: u8 = 4;
 
 /// One dynamic-stack entry. `a` and `b` hold values except for prompts,
 /// where `b` is the frame pointer of the frame that installed the prompt.
@@ -21,7 +23,8 @@ pub struct Entry {
     pub escape: bool,
     /// Unique per thread; continuations compare entries by id.
     pub id: u64,
-    /// Prompt: tag. Wind: winder thunk. Fluid: the fluid.
+    /// Prompt: tag. Wind: winder thunk. Fluid: the fluid. Dynamic state:
+    /// the state on the other side of the entry.
     pub a: Value,
     /// Prompt: frame pointer (raw). Wind: unwinder thunk. Fluid: saved value.
     pub b: u64,

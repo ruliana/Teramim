@@ -186,12 +186,16 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
 /// Pop the top dynamic-stack entry, restoring a fluid's value. Returns the
 /// entry.
 pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
-    if t.latent.len() > t.latent_head && t.dynstack.last().is_some_and(|e| e.kind == DS_FLUID) {
+    if t.latent.len() > t.latent_head && t.dynstack.last().is_some_and(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
         crate::runtime::tasks::closing(t);
     }
     let e = t.dynstack.pop()?;
-    if e.kind == DS_FLUID {
-        o::fluid_set_raw(e.a, e.b);
+    match e.kind {
+        DS_FLUID => o::fluid_set_raw(e.a, e.b),
+        DS_DYNSTATE => {
+            crate::runtime::tasks::swap_dynamic_state(t, e.a);
+        }
+        _ => {}
     }
     Some(e)
 }
@@ -241,6 +245,11 @@ fn is_resumed(v: Value) -> bool {
 fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -> Value {
     let n = hi - lo;
     let m = t.dynstack.len() - from;
+    // The state inside a `with-dynamic-state` extent: restored on rewind.
+    let inner = match t.dynstack[from..].iter().any(|e| e.kind == DS_DYNSTATE) {
+        true => crate::runtime::tasks::current_dynamic_state().0,
+        false => 0,
+    };
     let k = o::alloc_object(o::T_CONT, CONT_HDR + n + m * ENT_W, Value::fix(0));
     o::set_raw(k, 0, delimited as u64);
     o::set_raw(k, 1, n as u64);
@@ -258,6 +267,7 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
             DS_PROMPT => e.b - lo as u64,
             // The value inside the extent: restored on rewind.
             DS_FLUID => o::fluid_raw(e.a),
+            DS_DYNSTATE => inner,
             _ => e.b,
         };
         o::set_raw(k, at, e.kind as u64 | (e.escape as u64) << 8);
@@ -373,6 +383,10 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
                     e.b = o::fluid_raw(e.a);
                     o::fluid_set_raw(e.a, inner);
                 }
+                DS_DYNSTATE => {
+                    e.a = crate::runtime::tasks::swap_dynamic_state(t, Value(e.b));
+                    e.b = 0;
+                }
                 _ => {}
             }
             t.dynstack.push(e);
@@ -467,16 +481,23 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         if !o::is_fluid(fl) {
             return Ctl::Err(Error::wrong_type("fluid-ref*", 1, "fluid", fl));
         }
-        if !d.is_fix() || d.fix_val() < 0 {
-            return Ctl::Err(Error::wrong_type("fluid-ref*", 2, "index", d));
-        }
-        let depth = d.fix_val() as usize;
+        let depth = match crate::runtime::to_ulong(d) {
+            Ok(n) => n as usize,
+            Err(e) => return Ctl::Err(e),
+        };
         let mut v = o::fluid_ref(fl);
         let mut n = 0;
         if depth > 0 {
             for e in t.dynstack.iter().rev() {
-                if e.kind == DS_FLUID && e.a == fl {
-                    v = if e.b == 0 { o::get(fl, 0) } else { Value(e.b) };
+                // A binding entry saves the value it replaced; a dynamic
+                // state entry counts when the state outside has a value.
+                let old = match e.kind {
+                    DS_FLUID if e.a == fl => Some(if e.b == 0 { o::get(fl, 0) } else { Value(e.b) }),
+                    DS_DYNSTATE => crate::runtime::tasks::dynamic_state_value(e.a, fl),
+                    _ => None,
+                };
+                if let Some(old) = old {
+                    v = old;
                     n += 1;
                     if n == depth {
                         break;

@@ -6,6 +6,8 @@
 # compare against those recordings instead of running Guile.
 cd "$(dirname "$0")/.." || exit 2
 RVM=${RVM:-rvm/target/release/rvm}
+# One locale on every machine: it decides the encoding of the output.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 [ $# -eq 0 ] && set -- tests/diff/*.scm
 tmp=$(mktemp -d)
 # A fresh cache: each program runs twice, compiled (cold) and from the

@@ -27,7 +27,7 @@
 
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R};
 use crate::heap;
-use crate::interp::thread::{self as vt, DS_FLUID, TaskSave, Thread};
+use crate::interp::thread::{self as vt, DS_DYNSTATE, DS_FLUID, Entry, TaskSave, Thread};
 use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::collections::VecDeque;
@@ -226,6 +226,8 @@ fn fluids_at(t: &Thread, depth: usize) -> Vec<u64> {
                 v.resize(i + 1, 0);
                 v[i] = e.b;
             }
+        } else if e.kind == DS_DYNSTATE {
+            v = slots(e.a);
         }
     }
     v
@@ -265,8 +267,8 @@ pub fn fiber_suspending(t: &mut Thread) {
     }
 }
 
-fn snapshot_at(t: &Thread, depth: usize) -> Value {
-    let mut v = fluids_at(t, depth);
+/// A dynamic state object of the raw fluid slots `v`.
+fn dynstate(mut v: Vec<u64>) -> Value {
     while v.last() == Some(&0) {
         v.pop();
     }
@@ -277,25 +279,50 @@ fn snapshot_at(t: &Thread, depth: usize) -> Value {
     s
 }
 
+fn slots(s: Value) -> Vec<u64> {
+    (0..o::len_of(s)).map(|i| o::get_raw(s, i)).collect()
+}
+
+/// The calling thread's fluid values as an object (`current-dynamic-state`):
+/// thread-local fluids are not part of it.
+pub fn current_dynamic_state() -> Value {
+    dynstate(o::inherit_dynamic_state())
+}
+
+/// Make `state` the thread's dynamic state; returns the one it replaces.
+pub fn swap_dynamic_state(t: &mut Thread, state: Value) -> Value {
+    let old = current_dynamic_state();
+    let mut new = slots(state);
+    o::keep_thread_locals(&mut new, &t.fluids);
+    t.fluids = new;
+    old
+}
+
+/// The value fluid `fl` has in `state`, if it has one of its own there.
+pub fn dynamic_state_value(state: Value, fl: Value) -> Option<Value> {
+    let i = o::get(fl, 1).fix_val() as usize;
+    (i < o::len_of(state)).then(|| o::get_raw(state, i)).filter(|&w| w != 0).map(Value)
+}
+
+fn dynstate_arg(v: Value, who: &str) -> R<Value> {
+    if o::is(v, *T_DYNSTATE.get().unwrap()) { Ok(v) } else { Err(Error::wrong_type_pos(who, 0, v)) }
+}
+
+fn snapshot_at(t: &Thread, depth: usize) -> Value {
+    dynstate(fluids_at(t, depth))
+}
+
 /// The dynamic state of a snapshot object, for thread `t` to run a fork
 /// of its own in: the thread keeps its thread-local fluids.
 fn fluids_of(t: &Thread, dyn_: Value) -> Vec<u64> {
-    let mut v: Vec<u64> = (0..o::len_of(dyn_)).map(|i| o::get_raw(dyn_, i)).collect();
+    let mut v = slots(dyn_);
     o::keep_thread_locals(&mut v, &t.fluids);
     v
 }
 
 /// The dynamic state fork `f` runs in, as an object.
 fn snapshot(t: &Thread, f: Value) -> Value {
-    let mut v = fluids_at(t, fork_depth(t, f));
-    while v.last() == Some(&0) {
-        v.pop();
-    }
-    let s = o::alloc_object(*T_DYNSTATE.get().unwrap(), v.len(), FALSE);
-    for (i, w) in v.iter().enumerate() {
-        o::set_raw(s, i, *w);
-    }
-    s
+    dynstate(fluids_at(t, fork_depth(t, f)))
 }
 
 /// Promote latent fork `f` of the running task: make it stealable.
@@ -483,6 +510,26 @@ pub fn register(b: &mut Builder) {
     });
     crate::interp::safepoint::set_poll_hook(at_poll);
 
+    // --- dynamic states (fluids.c, dynstack.c)
+    prim!(b, "current-dynamic-state", 0, 0, ALLOCATES, |c, a| Ok(current_dynamic_state()));
+    prim!(b, "dynamic-state?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], *T_DYNSTATE.get().unwrap()))));
+    prim!(b, "set-current-dynamic-state", 1, 1, ALLOCATES, |c, a| {
+        Ok(swap_dynamic_state(me(), dynstate_arg(a[0], "set-current-dynamic-state")?))
+    });
+    // The two halves of with-dynamic-state (kernel.scm): the entry holds
+    // the state outside the extent, as a fluid binding holds the value.
+    prim!(b, "%push-dynamic-state", 1, 1, ALLOCATES, |c, a| {
+        let t = me();
+        let outer = swap_dynamic_state(t, dynstate_arg(a[0], "with-dynamic-state")?);
+        let id = t.fresh_id();
+        t.dynstack.push(Entry { kind: DS_DYNSTATE, escape: false, id, a: outer, b: 0, c: 0 });
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "%pop-dynamic-state", 0, 0, 0, |c, a| {
+        crate::interp::control::unwind_one(me());
+        Ok(UNSPECIFIED)
+    });
+
     prim!(b, "%task-set-worker!", 1, 1, 0, |c, a| {
         WORKER_LOOP.get_or_init(|| o::root(a[0]));
         Ok(UNSPECIFIED)
@@ -566,7 +613,7 @@ pub fn register(b: &mut Builder) {
                         (0..n).all(|i| fl.get(i).copied().unwrap_or(0) == cur.get(i).copied().unwrap_or(0))
                     };
                     if same { None } else { Some(fl) }
-                } else if t.dynstack[depth..].iter().any(|e| e.kind == DS_FLUID) {
+                } else if t.dynstack[depth..].iter().any(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
                     let mut fl = fluids_at(t, depth);
                     o::keep_thread_locals(&mut fl, &t.fluids);
                     Some(fl)

@@ -1214,9 +1214,8 @@ impl<'a> FnC<'a> {
                 self.emit(I::Set3 { op, a: arg(0)?, b: arg(2)?, c: arg(3)? });
                 return Ok(false);
             }
-            // with-dynamic-state: fluids are not switched (deviation; see
-            // docs/architecture.md M3 status).
-            "push-dynamic-state" | "pop-dynamic-state" => return Ok(false),
+            "push-dynamic-state" => return self.emit_primcall("%push-dynamic-state", param, args, d),
+            "pop-dynamic-state" => return self.emit_primcall("%pop-dynamic-state", param, args, d),
             // --- top level ---
             "current-module" => {
                 let fl = self.env.the_module();

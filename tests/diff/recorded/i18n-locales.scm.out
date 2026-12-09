@@ -9,6 +9,6 @@
 ("\xa0" "\u202f" ".")
 ("," (3 . #0#) "+EUR" "EUR " "mars" "lundi" "ISO-8859-1")
 (#t #f #t #t #t)
-(#\762 #\762 #\460 #\i #\337)
-("\u0130I" "\u0131i" "STRASSE" "Hello World \u01c5x" "II")
+(#\ǲ #\ǲ #\İ #\i #\ß)
+("İI" "ıi" "STRASSE" "Hello World ǅx" "II")
 (123 1.5)

@@ -14,7 +14,7 @@ out=${1:-$(mktemp -d /tmp/gsuite-XXXXXX)}
 GT_TIMEOUT=${GT_TIMEOUT:-300} "$here/run.sh" "$out" rvm "$@"
 if [ -e "$out/STOP" ]; then
   echo "stopped at the first regression (FAIL_FAST); files not listed here did not run"
-  grep -l REGRESSION "$out"/*.cmp | xargs cat
+  for name in $(cat "$out/STOP"); do cat "$out/$name.cmp"; done
   exit 1
 fi
 python3 "$here/gsuite.py" compare "$here/reference.txt" "$out" \

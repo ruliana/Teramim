@@ -1484,8 +1484,8 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,503 of 42,948 reference pass lines (99.0%), 124 of 173
-  files fully. Known differences: 445 (excluded 221, M8 190, M10 34).
+- **Suite:** 42,584 of 42,948 reference pass lines (99.2%), 131 of 173
+  files fully. Known differences: 364 (excluded 209, M8 121, M10 34).
 - **CI:** `guile-suite` and `bootstrap` are required checks; the suite
   job stops at the first test file with a regression. The local loop
   runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).
@@ -1494,6 +1494,11 @@ lands; the fidelity check comes when the milestone ends.
 - **Hash tables** use libguile's sizes and its grow and shrink rule (a
   table prints its size). **Procedure metadata** (docstrings,
   properties) travels from the CPS to the code object.
+- **Bytevectors:** `bytevector-slice` shares storage (a slice names
+  its owner and an offset, as shared substrings do); literals are
+  read-only; integers of any width. **Dynamic states** are real:
+  `with-dynamic-state` pushes a dynamic-stack entry that holds the state
+  outside the extent, as a fluid binding holds the value it replaced.
 - **Quoted data** follows Guile's evaluator (G14).
 - **Ports** follow libguile's model: every port has byte buffers that
   Scheme code can read (`(ice-9 ports internal)`, suspendable ports),

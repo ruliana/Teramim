@@ -36,9 +36,9 @@ fn make(handle: libc::locale_t) -> Value {
 /// (glibc's plain functions; `LC_GLOBAL_LOCALE` is not portable to `_l`).
 fn handle(a: &[Value], i: usize, who: &str) -> R<Option<libc::locale_t>> {
     match a.get(i) {
-        Some(&v) if v != o::UNDEFINED && v != FALSE => {
+        Some(&v) if v != o::UNDEFINED => {
             if !is_locale(v) {
-                return Err(Error::wrong_type(who, i + 1, "locale", v));
+                return Err(Error::wrong_type_pos(who, i + 1, v));
             }
             let h = o::get_raw(v, 0) as libc::locale_t;
             Ok(if h.is_null() { None } else { Some(h) })

@@ -8,12 +8,12 @@
 #\a #\b #\c #t 
 "line one" 9 
 #\l "ine" 
-"one" "line two" "? three" #t 
-"ANSI_X3.4-1968" 
+"one" "line two" "λ three" #t 
+"UTF-8" 
 "ISO-8859-1" #vu8(108 105 110 101) 
-7 
-"line one\nline two\n? three\n" 
-#\h #\351 3 
+8 
+"line one\nline two\nλ three\n" 
+#\h #\é 3 
 #\Z llo world 
 "acd!" 
 "42\"x\"" 

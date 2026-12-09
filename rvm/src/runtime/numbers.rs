@@ -105,7 +105,7 @@ fn norm_rat(q: RBig) -> Num {
     }
 }
 
-fn norm_i128(i: i128) -> Num {
+pub fn norm_i128(i: i128) -> Num {
     if i >= o::FIX_MIN as i128 && i <= o::FIX_MAX as i128 {
         Num::I(i as i64)
     } else {

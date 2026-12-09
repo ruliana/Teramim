@@ -663,13 +663,12 @@
               (loop (- k 1))))
           (when (or (> old-min new-min) (< old-max new-max))
             (scm-error 'misc-error "make-shared-array" "mapping out of range" '() #f))
-          (let ((lb (caar shape)) (ub (cadar shape)))
-            (if (and (= rank 1) (= base 0) (= (vector-ref incs 0) 1) (= lb 0)
-                     (= (array-length root) (+ ub 1)))
-                root
-                (%make-array-view root base
-                                  (map (lambda (s inc) (list (car s) (cadr s) inc))
-                                       shape (vector->list incs)))))))))
+          (if (and (= rank 1) (= base 0) (= (vector-ref incs 0) 1) (= (caar shape) 0)
+                   (= (array-length root) (+ (cadar shape) 1)))
+              root
+              (%make-array-view root base
+                                (map (lambda (s inc) (list (car s) (cadr s) inc))
+                                     shape (vector->list incs))))))))
 
 (define (%array-check-shapes who ra0 others)
   (let ((b0 (%array-bounds ra0)))
@@ -1255,9 +1254,34 @@
 (define* (random:uniform #:optional (state *random-state*)) (%random:uniform state))
 (define* (random:normal #:optional (state *random-state*)) (%random:normal state))
 (define* (random:exp #:optional (state *random-state*)) (%random:exp state))
-(define* (random:normal-vector! v #:optional (state *random-state*)) (%random:normal-vector! v state))
-(define* (random:hollow-sphere! v #:optional (state *random-state*)) (%random:hollow-sphere! v state))
-(define* (random:solid-sphere! v #:optional (state *random-state*)) (%random:solid-sphere! v state))
+;; Vectors of normal deviates (random.c), over any rank-1 array.
+(define (%random-vector-bounds who v)
+  (if (and (array? v) (= 1 (array-rank v)))
+      (let ((d (car (array-dimensions v))))
+        (if (pair? d) d (list 0 (- d 1))))
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A (expecting ~A): ~S"
+                 (list 1 "rank 1 array" v) (list v))))
+;; Fill V with normal deviates, then scale it by (SCALE sum-of-squares).
+(define (%random-vector! who v state scale)
+  (let* ((b (%random-vector-bounds who v)) (lo (car b)) (hi (cadr b)))
+    (let lp ((i lo) (sum 0.0))
+      (if (<= i hi)
+          (let ((x (%random:normal state)))
+            (array-set! v x i)
+            (lp (+ i 1) (+ sum (* x x))))
+          (let ((c (scale sum (+ 1 (- hi lo)))))
+            (if c
+                (let lp ((i lo))
+                  (when (<= i hi)
+                    (array-set! v (* c (array-ref v i)) i)
+                    (lp (+ i 1))))))))))
+(define* (random:normal-vector! v #:optional (state *random-state*))
+  (%random-vector! "random:normal-vector!" v state (lambda (sum n) #f)))
+(define* (random:hollow-sphere! v #:optional (state *random-state*))
+  (%random-vector! "random:hollow-sphere!" v state (lambda (sum n) (/ 1.0 (sqrt sum)))))
+(define* (random:solid-sphere! v #:optional (state *random-state*))
+  (%random-vector! "random:solid-sphere!" v state
+                   (lambda (sum n) (/ (expt (%random:uniform state) (/ 1.0 n)) (sqrt sum)))))
 
 ;; A guardian is an applicable struct (an applicable smob in guardians.c).
 (define %guardian-vtable
@@ -1281,8 +1305,12 @@
        ((obj) (%guardian-add! g obj))
        ((obj throw?) (%guardian-add! g obj)))
      g)))
-(define (current-dynamic-state) #f)
-(define (dynamic-state? x) #f)
+(define (with-dynamic-state state proc)
+  (%push-dynamic-state state)
+  (call-with-values proc
+    (lambda vals
+      (%pop-dynamic-state)
+      (apply values vals))))
 
 ;;; ------------------------------------------------------------------
 ;;; Odds and ends of posix.c, filesys.c, procprop.c, load.c, vectors.c,

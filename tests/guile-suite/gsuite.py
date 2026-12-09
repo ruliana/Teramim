@@ -130,7 +130,7 @@ def cmd_compare(ref_path, out, known_path=None, missing_path=None, files=None):
     by_file = collections.Counter(file_of(l) for l in missing.elements())
     files = {file_of(l) for l in ref}
     print('matched %d of %d reference pass lines (%.2f%%); %d of %d files fully'
-          % (total - nmiss, total, 100.0 * (total - nmiss) / total,
+          % (total - nmiss, total, 100.0 * (total - nmiss) / max(total, 1),
              len(files - set(by_file)), len(files)))
     for f, n in by_file.most_common():
         print('  %5d %s' % (n, f))

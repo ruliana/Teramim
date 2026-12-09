@@ -265,7 +265,7 @@ pub fn register_kernel_types() {
 // ---------------------------------------------------------------- allocation
 
 #[inline(always)]
-fn new_obj(ty: u16, flags: u64, len: usize) -> Value {
+pub fn new_obj(ty: u16, flags: u64, len: usize) -> Value {
     let p = heap::alloc_words(1 + len);
     unsafe { *p = make_header(ty, flags, len as u32) };
     Value(p as u64)

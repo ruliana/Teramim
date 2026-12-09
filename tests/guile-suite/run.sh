@@ -50,7 +50,7 @@ one() {
   rm -rf "$tmp"
   if [ -n "${FAIL_FAST:-}" ]; then
     python3 "$here/gsuite.py" compare "$here/reference.txt" "$out" \
-      --known "$here/known-differences.txt" --files "$name" >"$out/$name.cmp" || touch "$out/STOP"
+      --known "$here/known-differences.txt" --files "$name" >"$out/$name.cmp" 2>&1 || echo "$name" >>"$out/STOP"
   fi
 }
 export -f one

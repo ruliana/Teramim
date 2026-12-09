@@ -193,7 +193,11 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", x));
             }
-            o::fluid_ref(x).0
+            let v = o::fluid_ref(x);
+            if v == o::UNDEFINED {
+                return Err(Error::misc(Some("fluid-ref"), "unbound fluid: ~S", vec![x]));
+            }
+            v.0
         }
         O1::StructVtable => {
             if !o::is_struct(x) {
@@ -395,6 +399,7 @@ fn bv_ref(op: O2, x: Value, i: u64) -> R<u64> {
 pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
     if op as u8 >= O3Set::BvU8Set as u8 && op as u8 <= O3Set::BvF64Set as u8 {
         let k = op as u8 - O3Set::BvU8Set as u8;
+        crate::runtime::bytevectors::mut_bv_arg(x, "bytevector-set!", 1)?;
         let s = bv_slice(x, y.0, bv_size(k), "bytevector-set!")?;
         let w = if op == O3Set::BvF32Set { (f64::from_bits(z.0) as f32).to_bits() as u64 } else { z.0 };
         let n = s.len();

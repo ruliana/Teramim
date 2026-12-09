@@ -174,9 +174,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], |x, y| x == y, "assq"));
     prim!(b, "assv", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eqv, "assv"));
     prim!(b, "assoc", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
-    prim!(b, "eq?", 2, 2, PURE, |_c, a| Ok(Value::bool(crate::object::eq(a[0], a[1]))));
-    prim!(b, "eqv?", 2, 2, PURE, |_c, a| Ok(Value::bool(eqv(a[0], a[1]))));
-    prim!(b, "equal?", 2, 2, PURE, |_c, a| Ok(Value::bool(equal(a[0], a[1]))));
+    // libguile: (eq? x ...) holds when every neighbouring pair does.
+    prim!(b, "eq?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| crate::object::eq(w[0], w[1])))));
+    prim!(b, "eqv?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| eqv(w[0], w[1])))));
+    prim!(b, "equal?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| equal(w[0], w[1])))));
     prim!(b, "not", 1, 1, PURE, |_c, a| Ok(Value::bool(!a[0].is_true())));
     prim!(b, "null?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == NIL || a[0] == o::ELISP_NIL)));
     prim!(b, "pair?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_pair(a[0]))));

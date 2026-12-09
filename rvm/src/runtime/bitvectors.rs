@@ -214,8 +214,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bitvector-set-bits!", 2, 2, 0, |c, a| {
         let v = bv_arg(a[0], "bitvector-set-bits!", 1)?;
         let k = bv_arg(a[1], "bitvector-set-bits!", 2)?;
-        if len(k) != len(v) {
-            return Err(Error::misc(Some("bitvector-set-bits!"), "bit vectors must have equal length", vec![]));
+        if len(k) > len(v) {
+            return Err(Error::misc(None, "selection bitvector longer than target bitvector", vec![]));
         }
         for (w, x) in words(v).iter_mut().zip(words(k).iter()) {
             *w |= *x;
@@ -225,8 +225,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bitvector-clear-bits!", 2, 2, 0, |c, a| {
         let v = bv_arg(a[0], "bitvector-clear-bits!", 1)?;
         let k = bv_arg(a[1], "bitvector-clear-bits!", 2)?;
-        if len(k) != len(v) {
-            return Err(Error::misc(Some("bitvector-clear-bits!"), "bit vectors must have equal length", vec![]));
+        if len(k) > len(v) {
+            return Err(Error::misc(None, "selection bitvector longer than target bitvector", vec![]));
         }
         for (w, x) in words(v).iter_mut().zip(words(k).iter()) {
             *w &= !*x;
@@ -236,8 +236,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bitvector-count-bits", 2, 2, PURE, |c, a| {
         let v = bv_arg(a[0], "bitvector-count-bits", 1)?;
         let k = bv_arg(a[1], "bitvector-count-bits", 2)?;
-        if len(k) != len(v) {
-            return Err(Error::misc(Some("bitvector-count-bits"), "bit vectors must have equal length", vec![]));
+        if len(k) > len(v) {
+            return Err(Error::misc(None, "selection bitvector longer than target bitvector", vec![]));
         }
         let n: u32 = words(v).iter().zip(words(k).iter()).map(|(w, x)| (w & x).count_ones()).sum();
         Ok(Value::fix(n as i64))

@@ -180,6 +180,14 @@ Status values:
 - **Expected:** `world`.
 - **rvm:** `world` (tests/diff/strings-shared.scm).
 
+## G19. `bytevector-sint-set!` wider than 8 bytes accepts a value one past the largest (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(let ((v (make-bytevector 20))) (bytevector-sint-set! v 0 (expt 2 159) (endianness big) 20) (bytevector-sint-ref v 0 (endianness big) 20))`
+- **Result:** no error; the value reads back as `-(expt 2 159)`. The large path (`bytevector_large_set`) checks the number of words, not the sign bit.
+- **Expected:** `out-of-range`, as for sizes up to 8 bytes: the largest signed 160-bit value is `(- (expt 2 159) 1)`.
+- **rvm:** `out-of-range`.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
