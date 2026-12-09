@@ -21,29 +21,32 @@ fn cxr(v: Value, path: &str, who: &str) -> R<Value> {
     Ok(v)
 }
 
-fn mem_generic(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> Value {
-    let mut l = l;
+/// memq, memv, member (list.c): the list must end in ().
+fn mem_generic(x: Value, l0: Value, eq: fn(Value, Value) -> bool, who: &str) -> R<Value> {
+    let mut l = l0;
     while is_pair(l) {
         if eq(x, get(l, 0)) {
-            return l;
+            return Ok(l);
         }
         l = get(l, 1);
     }
-    FALSE
+    if l == NIL || l == o::ELISP_NIL { Ok(FALSE) } else { Err(Error::wrong_type(who, 2, "list", l0)) }
 }
 
-fn ass_generic(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> Value {
-    let mut l = l;
+/// assq, assv, assoc (alist.c): every element up to the match must be a
+/// pair and the list must end in (). The sloppy forms are `assf` below.
+fn ass_generic(x: Value, l0: Value, eq: fn(Value, Value) -> bool, who: &str) -> R<Value> {
+    let mut l = l0;
     while is_pair(l) {
         let e = get(l, 0);
-        if let Some(k) = car(e) {
-            if eq(x, k) {
-                return e;
-            }
+        match car(e) {
+            Some(k) if eq(x, k) => return Ok(e),
+            Some(_) => {}
+            None => return Err(Error::wrong_type(who, 2, "association list", l0)),
         }
         l = get(l, 1);
     }
-    FALSE
+    if l == NIL || l == o::ELISP_NIL { Ok(FALSE) } else { Err(Error::wrong_type(who, 2, "association list", l0)) }
 }
 
 pub fn register(b: &mut Builder) {
@@ -165,12 +168,12 @@ pub fn register(b: &mut Builder) {
         }
         Ok(l)
     });
-    prim!(b, "memq", 2, 2, PURE, |_c, a| Ok(mem_generic(a[0], a[1], |x, y| x == y)));
-    prim!(b, "memv", 2, 2, PURE, |_c, a| Ok(mem_generic(a[0], a[1], eqv)));
-    prim!(b, "member", 2, 2, PURE, |_c, a| Ok(mem_generic(a[0], a[1], equal)));
-    prim!(b, "assq", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], |x, y| x == y)));
-    prim!(b, "assv", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], eqv)));
-    prim!(b, "assoc", 2, 2, PURE, |_c, a| Ok(ass_generic(a[0], a[1], equal)));
+    prim!(b, "memq", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], |x, y| x == y, "memq"));
+    prim!(b, "memv", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eqv, "memv"));
+    prim!(b, "member", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], equal, "member"));
+    prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], |x, y| x == y, "assq"));
+    prim!(b, "assv", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eqv, "assv"));
+    prim!(b, "assoc", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
     prim!(b, "eq?", 2, 2, PURE, |_c, a| Ok(Value::bool(crate::object::eq(a[0], a[1]))));
     prim!(b, "eqv?", 2, 2, PURE, |_c, a| Ok(Value::bool(eqv(a[0], a[1]))));
     prim!(b, "equal?", 2, 2, PURE, |_c, a| Ok(Value::bool(equal(a[0], a[1]))));

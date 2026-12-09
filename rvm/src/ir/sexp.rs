@@ -7,8 +7,8 @@ use std::sync::Arc as Rc;
 
 thread_local! {
     /// Literals of the unit that are one object wherever they occur:
-    /// strings and constructor forms (`(%%rvm:shared%% ID ...)` among
-    /// them), by their text.
+    /// constructor forms (`(%%rvm:shared%% ID ...)` among them), by
+    /// their text.
     static LIT_INTERN: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
 }
 
@@ -93,14 +93,10 @@ impl Sexp {
 
     /// Convert to an immortal, read-only heap value.
     pub fn to_literal(&self) -> Value {
-        // A quoted list or vector is a fresh object per occurrence, as in
+        // A quoted list, vector or string is a fresh object per occurrence, as in
         // Guile's evaluator; the exporter marks the ones the program
         // reaches twice as `(%%rvm:shared%% ID ...)` (lower.scm).
-        let shared = match self {
-            Sexp::Str(_) => true,
-            Sexp::List(items, None) => matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")),
-            _ => false,
-        };
+        let shared = matches!(self, Sexp::List(items, None) if matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")));
         if shared {
             let key = format!("{:?}", self);
             if let Some(v) = LIT_INTERN.with(|t| t.borrow().get(&key).copied()) {

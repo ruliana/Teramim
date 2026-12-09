@@ -87,10 +87,10 @@
 ;; or folded it to ((cdr '(a b c)) is the tail of that list, not an
 ;; equal one), and two equal quoted lists are two objects, as in Guile's
 ;; evaluator: `append-reverse!' on '(1) must not change another '(1).
-;; SHARED maps the pairs and vectors that the program's constants reach
-;; more than once to an id; each is written (%%rvm:shared%% ID CAR CDR)
-;; or (%%rvm:shared%% ID VECTOR) at every reference, and the loader
-;; makes one object per id.  Everything else is written plainly and
+;; SHARED maps the pairs, vectors and strings that the program's
+;; constants reach more than once to an id; each is written
+;; (%%rvm:shared%% ID CAR CDR) or (%%rvm:shared%% ID VECTOR-OR-STRING)
+;; at every reference, and the loader makes one object per id.  Everything else is written plainly and
 ;; becomes a fresh object.
 (define (encode x shared)
   ;; Returns the encoding; `ctor?' says it is a `(%%rvm:NAME%% ...)'
@@ -123,17 +123,19 @@
         (if id
             (values (list '%%rvm:shared%% id v) #t)
             (values v #f))))
+     ((and (string? x) (hashq-ref shared x))
+      => (lambda (id) (values (list '%%rvm:shared%% id x) #t)))
      (else (values x #f))))
   (encode x))
 
-;; The pairs and vectors reached more than once from the constants of
-;; CPS (a hashq table, object -> id).
+;; The pairs, vectors and strings reached more than once from the
+;; constants of CPS (a hashq table, object -> id).
 (define (shared-constants cps)
   (define seen (make-hash-table))
   (define shared (make-hash-table))
   (define next 0)
   (define (visit x)
-    (when (or (pair? x) (vector? x))
+    (when (or (pair? x) (vector? x) (string? x))
       (cond
        ((hashq-ref seen x)
         (unless (hashq-ref shared x)
@@ -143,10 +145,11 @@
         (hashq-set! seen x #t)
         (cond
          ((pair? x) (visit (car x)) (visit (cdr x)))
-         (else (let lp ((i 0))
-                 (when (< i (vector-length x))
-                   (visit (vector-ref x i))
-                   (lp (1+ i))))))))))
+         ((vector? x)
+          (let lp ((i 0))
+            (when (< i (vector-length x))
+              (visit (vector-ref x i))
+              (lp (1+ i))))))))))
   (intmap-fold
    (lambda (k cont seed)
      (match cont

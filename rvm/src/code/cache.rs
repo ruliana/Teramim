@@ -48,8 +48,8 @@ pub enum Recipe {
 
 /// One entry of a unit's literal table. Literals are stored as a DAG:
 /// equal atoms and constructor forms of a unit are one entry, so they
-/// are one object after loading; a pair or a vector is an entry of its
-/// own per occurrence (quoted lists are mutable and distinct, see
+/// are one object after loading; a pair, a vector or a string is an
+/// entry of its own per occurrence (quoted lists are mutable and distinct, see
 /// lower.scm). Children come before parents.
 #[derive(Hash, PartialEq, Eq, Clone)]
 enum Node {
@@ -126,7 +126,8 @@ impl Lits {
             atom => {
                 let mut w = W { b: Vec::new() };
                 put_sexp(&mut w, atom);
-                self.add(Node::Atom(w.b))
+                // A string is an object of its own per occurrence too.
+                if matches!(atom, Sexp::Str(_)) { self.fresh(Node::Atom(w.b)) } else { self.add(Node::Atom(w.b)) }
             }
         }
     }
