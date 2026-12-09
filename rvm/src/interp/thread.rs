@@ -14,6 +14,8 @@ pub const DS_WIND: u8 = 2;
 pub const DS_FLUID: u8 = 3;
 /// `with-dynamic-state`: the entry holds the state outside the extent.
 pub const DS_DYNSTATE: u8 = 4;
+/// `with-continuation-barrier`: no continuation is invoked across it.
+pub const DS_BARRIER: u8 = 5;
 
 /// One dynamic-stack entry. `a` and `b` hold values except for prompts,
 /// where `b` is the frame pointer of the frame that installed the prompt.
@@ -28,7 +30,9 @@ pub struct Entry {
     pub a: Value,
     /// Prompt: frame pointer (raw). Wind: unwinder thunk. Fluid: saved value.
     pub b: u64,
-    /// Prompt: handler return address (function id << 32 | pc).
+    /// Prompt: handler return address (function id << 32 | pc). Fluid: 0,
+    /// or a box (a pair) shared with the continuations that captured the
+    /// entry: the value inside the extent when it was last left.
     pub c: u64,
 }
 

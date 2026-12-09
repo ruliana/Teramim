@@ -1,0 +1,4 @@
+((pair 1 2) other)
+(a a)
+(hello 30 30 (guile-user))
+(guile-user)

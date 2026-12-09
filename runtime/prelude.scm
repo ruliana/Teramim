@@ -34,6 +34,20 @@
 ;;; dynamic-stack entries; everything that calls Scheme (winders,
 ;;; unwinders, handlers) is here. Names with % are internal.
 
+;; A resumed capture point runs on the reinstated stack: enter the
+;; continuation's dynamic-stack entries again, each after its winder (a
+;; winder that throws is inside the entries entered before it).
+(define (%finish-resume r)
+  (let* ((k (%resumed-continuation r)) (n (%cont-entries k)))
+    (let lp ((i (%resumed-start r)))
+      (if (< i n)
+          (begin
+            (let ((w (%cont-winder k i)))
+              (if w (w)))
+            (%cont-push! r i)
+            (lp (+ i 1)))))
+    (apply values (%resumed-values r))))
+
 ;; Pop dynamic-stack entries down to DEPTH, running unwinders.
 (define (%unwind-to-depth depth)
   (let lp ()
@@ -48,7 +62,7 @@
         (throw 'misc-error "abort-to-prompt" "Abort to unknown prompt" '() #f))
     (let ((k (if (%prompt-escape? idx) #f (%capture-delimited idx))))
       (if (%resumed? k)
-          (apply values (%resumed-values k))
+          (%finish-resume k)
           (begin
             (%unwind-to-depth (+ idx 1))
             (apply %abort idx k args))))))
@@ -56,23 +70,16 @@
 (define (call-with-current-continuation f)
   (let ((k (%capture-full)))
     (if (%resumed? k)
-        (apply values (%resumed-values k))
+        (%finish-resume k)
         (f k))))
 (define call/cc call-with-current-continuation)
 
-;; Applying a continuation object. Full continuations unwind to the
-;; common dynamic-stack prefix first. Winders of the reinstated entries run
-;; in order before the entries are pushed back.
+;; Applying a continuation object.  Full continuations unwind to the
+;; common dynamic-stack prefix first.
 (define (%continuation-apply k . vals)
   (let ((common (%cont-common k)))
     (if common (%unwind-to-depth common))
-    (let ((start (or common 0)) (n (%cont-entries k)))
-      (let lp ((i start))
-        (if (< i n)
-            (let ((w (%cont-winder k i)))
-              (if w (w))
-              (lp (+ i 1)))))
-      (%resume k start (%make-resumed vals)))))
+    (%resume k (%make-resumed vals k (or common 0)))))
 
 (define %default-prompt-tag (make-prompt-tag 'default))
 (define (default-prompt-tag) %default-prompt-tag)

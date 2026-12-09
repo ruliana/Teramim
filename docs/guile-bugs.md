@@ -188,6 +188,14 @@ Status values:
 - **Expected:** `out-of-range`, as for sizes up to 8 bytes: the largest signed 160-bit value is `(- (expt 2 159) 1)`.
 - **rvm:** `out-of-range`.
 
+## G20. Compiled file with two modules resolves names in the wrong one (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `test-suite/tests/syncase.test` up to "identifier-syntax", compiled with `compile-file` (the test-suite itself runs in the evaluator). The file defines a procedure in a second module, switches back with `(define-module (test-suite test-syncase))`, then `(define qux 30)` and tests that read `qux`.
+- **Result:** `Unbound variable: qux` in six tests, `Unbound variable: string-match` in three. A declarative file is one `letrec*`; the compiler captures the current module once, where the first group of procedure definitions is bound, and every top-level reference in the rest of the file (the body of that `fix`) is looked up in that module. Compiled with `(user-modules-declarative? #f)` those pass and "macro-generating macro: module hygiene" fails instead (`Unbound variable: hello`): a macro of the first module expands, in the second, to a name the first module defines later in the same file; the expander emits a plain top-level reference when the name is not defined yet at expansion time, and the compiler ignores the module the reference carries.
+- **Expected:** the evaluator's answer: a name is looked up in the module that is current when its top-level form runs.
+- **rvm:** `load` evaluates a file that defines more than one module form by form (`primitive-load` in runtime/kernel.scm); modules found on the load path are compiled. A script run as `tera FILE` is compiled, as `guile FILE` compiles it.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

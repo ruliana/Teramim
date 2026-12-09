@@ -4,9 +4,9 @@
 # The list only shrinks: remove lines as they start to match.
 #
 # EXCLUDED    209 lines
-# M8          121 lines
-# M10          34 lines
-# total       364 lines
+# M8           27 lines
+# M10          32 lines
+# total       268 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -14,7 +14,8 @@
 # writes and reads Guile bytecode
 # checks the target triple in Guile ELF headers
 # folds eq? of two equal quoted lists to #t because Guile's assembler makes them one object; here they stay two, as in its evaluator
-# 105 lines
+# compiles a file to Guile bytecode and loads the .go
+# 106 lines
 PASS: compiler.test: read-and-compile tree-il: bytecode can be read
 PASS: compiler.test: read-and-compile tree-il: proc executes
 PASS: dwarf.test: ((load-thunk-from-memory bv))
@@ -47,6 +48,7 @@ PASS: dwarf.test: (source-line-for-user s2)
 PASS: dwarf.test: (source-line-for-user s3)
 PASS: dwarf.test: (source-line-for-user source)
 PASS: dwarf.test: (source-line-for-user source)
+PASS: load.test: return value of `load': load-compiled
 PASS: peval.test: partial evaluation: (eq? (quote (a b)) (quote (a b)))
 PASS: peval.test: partial evaluation: (eqv? (quote (a b)) (quote (a b)))
 PASS: rtl-compilation.test: case-lambda: no match
@@ -126,7 +128,7 @@ PASS: vm.test: load-thunk-from-memory: wrong byte order
 # reads %string-dump and %symbol-dump: stringbuf sharing, copy-on-write, Latin-1/UCS-4 storage and hashes of libguile strings
 # classes of smob types that exist only inside libguile
 # classes that exist because of what ran before the test: record types of the compiler modules the evaluator loads while expanding (test-suite lib), and one nameless vtable of libguile
-# 83 lines
+# 82 lines
 PASS: goops.test: basic classes: class-precedence-list: #{<finalized smob>}#
 PASS: goops.test: basic classes: class-precedence-list: <<language>>
 PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
@@ -153,7 +155,6 @@ PASS: strings.test: string internals: encodings: SMP list->string is UCS-4 encod
 PASS: strings.test: string internals: encodings: SMP strings are UCS-4 encoded
 PASS: strings.test: string internals: length of new string same as stringbuf
 PASS: strings.test: string internals: new string starts at 1st char in stringbuf
-PASS: strings.test: string internals: writable strings are not read-only
 PASS: symbols.test: symbol internals: contents of new symbol same as stringbuf
 PASS: symbols.test: symbol internals: encodings: ASCII symbols are Latin-1 encoded
 PASS: symbols.test: symbol internals: encodings: BMP symbols are UCS-4 encoded
@@ -238,80 +239,11 @@ PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword
 
-## threads and SRFI-18 (M8)
-# srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
-# 49 lines
-PASS: srfi-18.test: condition-variable-broadcast!: condition-variable-broadcast! wakes up multiple threads
-PASS: srfi-18.test: condition-variable-name: make-condition-variable with name binds name
-PASS: srfi-18.test: condition-variable-name: make-condition-variable without name does not bind name
-PASS: srfi-18.test: condition-variable-signal!: condition-variable-signal! wakes up single thread
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific is initially #f
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific-set! can set value
-PASS: srfi-18.test: condition-variable?: make-condition-variable creates condition variable
-PASS: srfi-18.test: condition-variable?: symbol not condition variable
-PASS: srfi-18.test: current-exception-handler: current handler returned at top level
-PASS: srfi-18.test: current-exception-handler: exception handler installation is thread-safe
-PASS: srfi-18.test: current-exception-handler: multiple levels of handler nesting
-PASS: srfi-18.test: current-exception-handler: specified handler set under with-exception-handler
-PASS: srfi-18.test: mutex-lock!: can lock mutex for non-current thread
-PASS: srfi-18.test: mutex-lock!: locking abandoned mutex throws exception
-PASS: srfi-18.test: mutex-lock!: mutex-lock! returns false on timeout
-PASS: srfi-18.test: mutex-lock!: mutex-lock! returns true when lock obtained within timeout
-PASS: srfi-18.test: mutex-lock!: sleeping threads notified of abandonment
-PASS: srfi-18.test: mutex-name: make-mutex with name binds name
-PASS: srfi-18.test: mutex-name: make-mutex without name does not bind name
-PASS: srfi-18.test: mutex-specific: mutex-specific is initially #f
-PASS: srfi-18.test: mutex-specific: mutex-specific-set! can set value
-PASS: srfi-18.test: mutex-state: mutex state of locked, owned mutex is owner thread
-PASS: srfi-18.test: mutex-unlock!: can unlock from any thread
-PASS: srfi-18.test: mutex-unlock!: mutex unlock is false when condition times out
-PASS: srfi-18.test: mutex-unlock!: mutex unlock is true when condition is signalled
-PASS: srfi-18.test: mutex-unlock!: recursive lock unblocked by second thread
-PASS: srfi-18.test: mutex-unlock!: recursive lock waits
-PASS: srfi-18.test: mutex-unlock!: unlock changes mutex state
-PASS: srfi-18.test: mutex?: make-mutex creates mutex
-PASS: srfi-18.test: mutex?: symbol not mutex
-PASS: srfi-18.test: seconds->time: seconds->time is reversible
-PASS: srfi-18.test: seconds->time: seconds->time makes rational into time
-PASS: srfi-18.test: thread-join!: join waits on timeout
-PASS: srfi-18.test: thread-name: make-thread with name binds name
-PASS: srfi-18.test: thread-name: make-thread without name does not bind name
-PASS: srfi-18.test: thread-sleep!: thread does not sleep on past time
-PASS: srfi-18.test: thread-sleep!: thread sleep with time
-PASS: srfi-18.test: thread-sleep!: thread sleeps fractions of a second
-PASS: srfi-18.test: thread-specific: thread-specific is initially #f
-PASS: srfi-18.test: thread-specific: thread-specific-set! can set value
-PASS: srfi-18.test: thread?: current-thread is thread
-PASS: srfi-18.test: thread?: foo not thread
-PASS: srfi-18.test: time->seconds: time->seconds is reversible
-PASS: srfi-18.test: time->seconds: time->seconds makes time into rational
-PASS: srfi-18.test: time?: current-time is time
-PASS: srfi-18.test: time?: number is not time
-PASS: srfi-18.test: time?: symbol not time
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures non-SRFI-18 throw
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures top level exception
-
 ## syntax and expansion (M8)
 # internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path
-# 43 lines
-PASS: elisp.test: elisp: (if #f (quote a) (quote b))
-PASS: elisp.test: scheme: lists formed using nil value: last-pair
+# 13 lines
 PASS: elisp.test: scheme: lists formed using nil value: list->weak-vector
-PASS: elisp.test: scheme: nil value as an empty list: sort
-PASS: elisp.test: scheme: nil value is a boolean: boolean?
-PASS: interp.test: Internal defines 1
-PASS: interp.test: Internal defines 2
-PASS: interp.test: closure bodies: apply: expansion
-PASS: interp.test: closure bodies: apply: iloc escape
-PASS: interp.test: closure bodies: eval: expansion
-PASS: interp.test: closure bodies: eval: iloc escape
-PASS: load.test: elisp-nil: search-path for "ugly.scm" with extensions (".ss" ".scm" "") yields "dir3/ugly.scm"
-PASS: load.test: elisp-nil: search-path for "ugly.ss" with extensions (".ss" ".scm" "") yields #f
-PASS: load.test: return value of `load': load-compiled
-PASS: load.test: search-path for "ugly.scm" with extensions (".ss" ".scm" "") yields "dir3/ugly.scm"
-PASS: load.test: search-path for "ugly.ss" with extensions (".ss" ".scm" "") yields #f
 PASS: modules.test: foundations: module-reverse-lookup [wrong-type-arg]
-PASS: options.test: options: setting an option doesn't reset other options
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> ())
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
@@ -321,40 +253,8 @@ PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<pr
 PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> (1 2 3) (4 5 6))
 PASS: r4rs.test: (6 9): (#<procedure> #<promise 6>)
 PASS: r4rs.test: (6 9): (#<procedure> #<promise 6>)
-PASS: r5rs_pitfall.test: 1.1
-PASS: r5rs_pitfall.test: 1.3
-PASS: srfi-17.test: set!: target uses macro: (set! (@@ ...) 1)
-PASS: syncase.test: identifier-syntax: global reference
-PASS: syncase.test: identifier-syntax: global reference (settable)
-PASS: syncase.test: identifier-syntax: global set!
-PASS: syncase.test: identifier-syntax: lexical hygienic reference
-PASS: syncase.test: identifier-syntax: lexical hygienic reference (settable)
-PASS: syncase.test: identifier-syntax: lexical hygienic set!
-PASS: syncase.test: primitives: primcall in default module
-PASS: syncase.test: primitives: primref in (guile)
-PASS: syncase.test: primitives: primref in default module
-PASS: syntax.test: letrec*: bindings: initial bindings are undefined
-PASS: syntax.test: letrec: bindings: initial bindings are undefined
 PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
 PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
-
-## fluids, parameters and dynamic states (M8)
-# dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers
-# 14 lines
-PASS: continuations.test: continuations: blocked attempt to cross a continuation barrier
-PASS: continuations.test: continuations: can print a continuation
-PASS: continuations.test: continuations: exit unwinds dynwinds inside a continuation barrier
-PASS: continuations.test: continuations: get a continuation's stack ID
-PASS: continuations.test: continuations: throwing to a rewound catch context
-PASS: continuations.test: continuations: uncaught exception is handled by continuation barrier
-PASS: control.test: suspendable-continuation?: escape-only with barrier
-PASS: control.test: suspendable-continuation?: full with barrier
-PASS: parameters.test: current-error-port: call/cc re-enter
-PASS: parameters.test: current-input-port: call/cc re-enter
-PASS: parameters.test: current-output-port: call/cc re-enter
-PASS: srfi-39.test: current-error-port: call/cc re-enter
-PASS: srfi-39.test: current-input-port: call/cc re-enter
-PASS: srfi-39.test: current-output-port: call/cc re-enter
 
 ## SRFI-19 time zones (M8)
 # local DST when no time zone offset is given
@@ -365,13 +265,6 @@ PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if n
 PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
 PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
 PASS: srfi-19.test: SRFI date/time library: string->date respects local DST if no time zone is read
-
-## records, structs and hash tables (M8)
-# error cases and printing of structs, hash tables, alists; assorted library procedures
-# 3 lines
-PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
-PASS: srfi-10.test: hash-comma read extension: basic feature
-PASS: srfi-71.test: too few values
 
 ## FFI pointers (M8)
 # pointer finalizers and equality
@@ -393,22 +286,31 @@ PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
 PASS: ports.test: non-revealed port is closed
 PASS: suspendable-ports.test: non-revealed port is closed
 
+## records, structs and hash tables (M8)
+# error cases and printing of structs, hash tables, alists; assorted library procedures
+# 1 lines
+PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
+
+## stack overflow handlers (M8)
+# a handler that returns a number of words must resume the call that overflowed
+# 1 lines
+PASS: eval.test: stack overflow handlers: overflow handler can allow recursion to continue
+
 ## frames, stacks and procedure introspection (M10)
 # make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# 34 lines
+# 32 lines
 PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda*
+PASS: continuations.test: continuations: get a continuation's stack ID
 PASS: coverage.test: instrumented-source-files: source files are listed as expected
 PASS: coverage.test: instrumented/executed-lines: instr >= exec
-PASS: eval.test: promises: extended promise behaviour: forcing a non-promise object is not supported
 PASS: eval.test: promises: extended promise behaviour: unmemoizing a promise
 PASS: eval.test: stacks: arguments of a primitive stack frame
 PASS: eval.test: stacks: inner trim with prompt tag
 PASS: eval.test: stacks: outer trim with prompt tag
 PASS: eval.test: stacks: stack involving a primitive
-PASS: hooks.test: hooks: run-hook: destructive procs
 PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O0)
 PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O2)
 PASS: optargs.test: define*: invalid keyword (compile -O0)
@@ -417,7 +319,6 @@ PASS: optargs.test: define*: missing argument (compile -O0)
 PASS: optargs.test: define*: missing argument (compile -O2)
 PASS: optargs.test: define*: unrecognized keyword (compile -O0)
 PASS: optargs.test: define*: unrecognized keyword (compile -O2)
-PASS: procprop.test: procedure-arity: apply
 PASS: session.test: procedure-arguments: aok? is preserved
 PASS: session.test: procedure-arguments: interpreted procedures (simple)
 PASS: session.test: procedure-arguments: lambda

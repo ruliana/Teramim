@@ -91,6 +91,7 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         f(&mut e.a as *mut _ as *mut u64);
         if e.kind != DS_PROMPT {
             f(&mut e.b as *mut u64);
+            f(&mut e.c as *mut u64);
         }
     }
     for w in t.fluids.iter_mut() {
@@ -118,6 +119,7 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
             f(&mut e.a as *mut _ as *mut u64);
             if e.kind != DS_PROMPT {
                 f(&mut e.b as *mut u64);
+            f(&mut e.c as *mut u64);
             }
         }
         for w in s.fluids.iter_mut() {

@@ -1,0 +1,25 @@
+((#t #t #f #t) (#t #t #t #t) (#f #t #t #f) (#t #f #f #f) (#f #f #f #f))
+(#t #t #t #t)
+(#t #t #t)
+(() #t #t ())
+((1 2 3 4 5 6 7 8 9 10 11 12) #t)
+(wrong-type-arg "force" "Wrong type argument in position ~A: ~S" (1 1) (1))
+(misc-error "variable-ref" "Unbound variable: ~S")
+(misc-error "variable-ref" "Unbound variable: ~S")
+(wrong-type-arg "module-reverse-lookup" "Wrong type argument in position ~A (expecting ~A): ~S" (1 "module" 1) (1))
+(misc-error "read-options-interface" "Unknown option name: ~S" (backwards) #f)
+(square-brackets keywords #f positions)
+(show-file-name #t stack 838860 backtrace depth 20 width 79)
+(escape-newlines quote-keywordish-symbols reader highlight-suffix "}" highlight-prefix "{")
+(square-brackets keywords #f case-insensitive positions)
+(square-brackets keywords #f positions)
+(show-file-name #t stack 838860 backtrace depth 20 width 100)
+(show-file-name #t stack 838860 backtrace depth 20 width 79 backwards)
+(show-file-name #t stack 838860 backtrace depth 20 width 79)
+("foo.scm" "baz.ss" "ugly.scm" #f "ugly.scm" #f)
+("foo.scm" "foo.scm" #f #f)
+"foo.scm"
+"ugly.scm"
+(misc-error "%search-path" "path is not a proper list: ~a" ("not-a-list") #f)
+"foo.scm"
+"baz.ss"

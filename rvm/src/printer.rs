@@ -277,9 +277,13 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             }
             out.push(')');
         }
-        T_VARIABLE => out.push_str("#<variable>"),
+        T_VARIABLE => {
+            out.push_str(&format!("#<variable {:x} value: ", v.0));
+            print(o::get(v, 0), true, out);
+            out.push('>');
+        }
         T_CLOSURE | T_PRIM => out.push_str("#<procedure>"),
-        T_CONT => out.push_str("#<continuation>"),
+        T_CONT => out.push_str(&format!("#<continuation {} @ {:x}>", o::get_raw(v, 1), v.0)),
         T_FLUID => out.push_str("#<fluid>"),
         T_STRUCT => {
             let vt = o::get(v, 0);

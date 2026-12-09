@@ -28,6 +28,8 @@ RULES = [
      'checks the target triple in Guile ELF headers'),
     ('Guile bytecode and ELF', 'EXCLUDED', r'peval', r'\(eqv?\? \(quote \(a b\)\) \(quote \(a b\)\)\)',
      'folds eq? of two equal quoted lists to #t because Guile\'s assembler makes them one object; here they stay two, as in its evaluator'),
+    ('Guile bytecode and ELF', 'EXCLUDED', r'load', r'load-compiled',
+     'compiles a file to Guile bytecode and loads the .go'),
     ('Guile object layout', 'EXCLUDED', r'types', None,
      'reads Guile heap objects through the FFI'),
     ('Guile object layout', 'EXCLUDED', r'strings|symbols',
@@ -82,6 +84,8 @@ RULES = [
      'system* exit codes, pipe2 O_CLOEXEC, ttyname, affinity'),
     ('records, structs and hash tables', 'M8', r'records|structs|hash|alist|srfi-69|weaks|srfi-43|srfi-60|common-list|poe|srfi-171|srfi-10|srfi-71|match', None,
      'error cases and printing of structs, hash tables, alists; assorted library procedures'),
+    ('frames, stacks and procedure introspection', 'M10', r'continuations', r'stack ID',
+     'make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof'),
     ('fluids, parameters and dynamic states', 'M8', r'fluids|parameters|srfi-39|control|continuations', None,
      'dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers'),
     ('syntax and expansion', 'M8', r'syntax|syncase|srfi-17|tree-il|ecmascript|elisp|modules|interp|load|options|r5rs_pitfall|r4rs', None,
@@ -92,6 +96,11 @@ RULES = [
      'guarding an object twice; after-gc-hook'),
     ('FFI pointers', 'M8', r'foreign', None,
      'pointer finalizers and equality'),
+
+    ('stack overflow handlers', 'M8', r'eval', r'overflow handler can allow recursion',
+     'a handler that returns a number of words must resume the call that overflowed'),
+    ('weak vectors', 'M8', r'elisp', r'list->weak-vector',
+     'equal? on weak vectors (they are structs over a weak table here)'),
 
     # ---- M10: frames, stacks, debugging
     ('frames, stacks and procedure introspection', 'M10',
