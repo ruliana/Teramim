@@ -249,7 +249,12 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     let rv = if nret > 0 { Value(w!(fp)) } else { crate::object::UNSPECIFIED };
                     fp -= delta;
                     func = ra_func(ra_);
-                    if ra_ & RA_GENERIC != 0 {
+                    if ra_ & (RA_GENERIC | RA_RAISE) == RA_GENERIC {
+                        // Asyncs ran at a safepoint poll: take the poll again.
+                        fun = code::get_in(fslots, func);
+                        code = &fun.code;
+                        pc = (ra_ & RA_PC_MASK) as usize;
+                    } else if ra_ & RA_GENERIC != 0 {
                         // A primitive generic completed an instruction.
                         fun = code::get_in(fslots, func);
                         code = &fun.code;
@@ -537,7 +542,10 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             t.fp = fp;
                             t.func = func;
                             t.pc = loop_pc as u32;
-                            safepoint::poll_slow(t);
+                            if safepoint::poll_slow(t) {
+                                err_pc = loop_pc as u64;
+                                break 'run Error::Interrupt;
+                            }
                         }
                         // On-stack replacement at the loop head.
                         let n = fun.native.load(Relaxed);
@@ -559,7 +567,10 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             t.fp = fp;
                             t.func = func;
                             t.pc = (pc - 1) as u32;
-                            safepoint::poll_slow(t);
+                            if safepoint::poll_slow(t) {
+                                err_pc = pc as u64 - 1;
+                                break 'run Error::Interrupt;
+                            }
                         }
                     }
                     I::BrFalse { neg, a, t: tg } => {
@@ -956,6 +967,26 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
         // Raise `e` from the frame at fp, which stopped at err_pc.
         if func == u32::MAX {
             return Err(e);
+        }
+        if let Error::Interrupt = e {
+            // Call the kernel's async runner above the interrupted frame;
+            // its return resumes the frame at the poll.
+            let f = code::get(func);
+            let callee = fp + f.frame_len as usize + 2;
+            match globals().lookup("%rvm-run-asyncs") {
+                Some(run) if o::is_procedure(run) && callee + 64 <= t.stack_words && err_pc != RA_PC_MASK => {
+                    t.set_word(callee - 2, (callee - fp) as u64);
+                    t.set_word(callee - 1, ra(func, err_pc as u32) | RA_GENERIC);
+                    t.set_word(callee, run.0);
+                    nfp = callee;
+                    nargs = 0;
+                    tail = false;
+                    pending_dispatch = true;
+                    let _ = (&mut pc, &mut code);
+                    continue;
+                }
+                _ => return Err(e),
+            }
         }
         if err_pc != RA_PC_MASK {
             let f = code::get(func);

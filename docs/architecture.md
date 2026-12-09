@@ -1484,8 +1484,8 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,192 of 42,948 reference pass lines (98.2%), 98 of 173
-  files fully. Known differences: 756 (excluded 205, M8 510, M10 41).
+- **Suite:** 42,232 of 42,948 reference pass lines (98.3%), 103 of 173
+  files fully. Known differences: 716 (excluded 205, M8 471, M10 40).
 - **Quoted data** follows Guile's evaluator (G14).
 - **Ports** follow libguile's model: every port has byte buffers that
   Scheme code can read (`(ice-9 ports internal)`, suspendable ports),
@@ -1504,6 +1504,21 @@ lands; the fidelity check comes when the milestone ends.
 - **Top-level name caches** are per name and procedure, not per name
   and file, which gives the evaluator's answer when a module gains an
   import in the middle of a file (G15).
+- **Asyncs and signals** (`async.c`, `scmsigs.c`): each thread has an
+  interrupt record (pending signals, queued thunks, how to wake it).
+  A poll that finds work leaves the procedure as an error would, and
+  the interpreter calls the kernel's async runner above the interrupted
+  frame, then executes the poll again; native code needs no new exit.
+  The C signal handler only writes the signal number to a pipe; one
+  Rust thread reads it and marks the target thread. Blocking
+  primitives (`sleep`, `select`, mutex and condition waits, reads on
+  file descriptors) stop waiting when an async arrives, run it through
+  a redirect, and are called again. Delivery at a poll is
+  edge-triggered, so the runner's own polls do not start a second one.
+- **Resource limits:** `gc-stats` reports real counters and
+  `call-with-stack-overflow-handler` lowers the stack limit for its
+  extent, which is what `(ice-9 sandbox)` needs to stop a runaway
+  program.
 - **Cold start:** stage 0 compiles rvm's copies of Guile's compiler
   passes once with stock Guile instead of interpreting them at every
   export, and a quoted constant is written once per file. A cold cache

@@ -196,6 +196,10 @@ pub fn collections() -> u64 {
     backend::collections()
 }
 
+pub fn counters() -> [u64; 4] {
+    backend::counters()
+}
+
 pub fn gc_stats() -> String {
     backend::stats()
 }

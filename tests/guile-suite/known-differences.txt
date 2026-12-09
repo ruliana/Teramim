@@ -4,9 +4,9 @@
 # The list only shrinks: remove lines as they start to match.
 #
 # EXCLUDED    205 lines
-# M8          510 lines
-# M10          41 lines
-# total       756 lines
+# M8          471 lines
+# M10          40 lines
+# total       716 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -596,52 +596,6 @@ PASS: syntax.test: letrec: bindings: initial bindings are undefined
 PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
 PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
 
-## threads and SRFI-18 (M8)
-# srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
-# 42 lines
-PASS: srfi-18.test: condition-variable-name: make-condition-variable with name binds name
-PASS: srfi-18.test: condition-variable-name: make-condition-variable without name does not bind name
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific is initially #f
-PASS: srfi-18.test: condition-variable-specific: condition-variable-specific-set! can set value
-PASS: srfi-18.test: condition-variable?: make-condition-variable creates condition variable
-PASS: srfi-18.test: condition-variable?: symbol not condition variable
-PASS: srfi-18.test: current-exception-handler: exception handler installation is thread-safe
-PASS: srfi-18.test: current-exception-handler: multiple levels of handler nesting
-PASS: srfi-18.test: make-thread: make-thread creates new thread
-PASS: srfi-18.test: mutex-lock!: can lock mutex for non-current thread
-PASS: srfi-18.test: mutex-lock!: locking abandoned mutex throws exception
-PASS: srfi-18.test: mutex-name: make-mutex with name binds name
-PASS: srfi-18.test: mutex-name: make-mutex without name does not bind name
-PASS: srfi-18.test: mutex-specific: mutex-specific is initially #f
-PASS: srfi-18.test: mutex-specific: mutex-specific-set! can set value
-PASS: srfi-18.test: mutex-state: mutex state of locked, owned mutex is owner thread
-PASS: srfi-18.test: mutex?: make-mutex creates mutex
-PASS: srfi-18.test: mutex?: symbol not mutex
-PASS: srfi-18.test: seconds->time: seconds->time is reversible
-PASS: srfi-18.test: thread-join!: join receives timeout val if timeout expires
-PASS: srfi-18.test: thread-join!: join throws exception on timeout without timeout val
-PASS: srfi-18.test: thread-join!: join waits on timeout
-PASS: srfi-18.test: thread-name: make-thread with name binds name
-PASS: srfi-18.test: thread-name: make-thread without name does not bind name
-PASS: srfi-18.test: thread-sleep!: thread does not sleep on past time
-PASS: srfi-18.test: thread-sleep!: thread sleep with time
-PASS: srfi-18.test: thread-sleep!: thread sleeps fractions of a second
-PASS: srfi-18.test: thread-specific: thread-specific is initially #f
-PASS: srfi-18.test: thread-specific: thread-specific-set! can set value
-PASS: srfi-18.test: thread-terminate!: termination destroys non-started thread
-PASS: srfi-18.test: thread-terminate!: termination destroys started thread
-PASS: srfi-18.test: thread?: current-thread is thread
-PASS: srfi-18.test: thread?: foo not thread
-PASS: srfi-18.test: time->seconds: time->seconds is reversible
-PASS: srfi-18.test: time->seconds: time->seconds makes time into rational
-PASS: srfi-18.test: time?: current-time is time
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures non-SRFI-18 throw
-PASS: srfi-18.test: uncaught-exception-reason: initial handler captures top level exception
-PASS: threads.test: cancel-thread: cancel result passed to join
-PASS: threads.test: cancel-thread: cancel succeeds
-PASS: threads.test: join-thread: join-thread returns timeoutval on timeout
-PASS: threads.test: join-thread: timed joining fails if timeout exceeded
-
 ## records, structs and hash tables (M8)
 # error cases and printing of structs, hash tables, alists; assorted library procedures
 # 32 lines
@@ -678,37 +632,41 @@ PASS: structs.test: low-level struct procedures: struct-set!
 PASS: structs.test: low-level struct procedures: struct-set! out-of-range
 PASS: weaks.test: weak-hash: assoc can do anything
 
-## signals and timers (M8)
-# sigaction handlers never run and setitimer is absent; sandbox and filesys hang on them
-# 28 lines
-PASS: sandbox.test: allocation limit: 0 alloc loop
-PASS: sandbox.test: allocation limit: 0 recurse
-PASS: sandbox.test: allocation limit: 1e6 alloc loop
-PASS: sandbox.test: allocation limit: 1e6 recurse
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote (cons 1 2)))
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote (quote foo)))
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox (quote vector-set!) #:bindings all-pure-and-impure-bindings)
-PASS: sandbox.test: eval-in-sandbox: (eval-in-sandbox 42)
-PASS: sandbox.test: eval-in-sandbox: @@ unavailable
-PASS: sandbox.test: eval-in-sandbox: call-with-output-file unavailable
-PASS: sandbox.test: eval-in-sandbox: current-input-port unavailable
-PASS: sandbox.test: eval-in-sandbox: foo unavailable
-PASS: sandbox.test: eval-in-sandbox: limit exceeded
-PASS: sandbox.test: eval-in-sandbox: open-file unavailable
-PASS: sandbox.test: eval-in-sandbox: set! unavailable
-PASS: sandbox.test: eval-in-sandbox: vector-set! unavailable
-PASS: sandbox.test: time limit: 0 busy loop
-PASS: sandbox.test: time limit: 0 sleep
-PASS: sandbox.test: time limit: 0.001 busy loop
-PASS: sandbox.test: time limit: 0.001 sleep
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_PROF
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_REAL
-PASS: signals.test: setitimer: current itimers are 0: ITIMER_VIRTUAL
-PASS: signals.test: setitimer: setting values correctly: initial setting
-PASS: signals.test: setitimer: setting values correctly: reset to zero
-PASS: signals.test: setitimer: usecs > 1e6: initial setting
-PASS: signals.test: setitimer: usecs > 1e6: reset to zero
-PASS: signals.test: sigaction: handler arg is an invalid integer
+## threads and SRFI-18 (M8)
+# srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
+# 32 lines
+PASS: srfi-18.test: condition-variable-name: make-condition-variable with name binds name
+PASS: srfi-18.test: condition-variable-name: make-condition-variable without name does not bind name
+PASS: srfi-18.test: condition-variable-specific: condition-variable-specific is initially #f
+PASS: srfi-18.test: condition-variable-specific: condition-variable-specific-set! can set value
+PASS: srfi-18.test: condition-variable?: make-condition-variable creates condition variable
+PASS: srfi-18.test: condition-variable?: symbol not condition variable
+PASS: srfi-18.test: current-exception-handler: exception handler installation is thread-safe
+PASS: srfi-18.test: current-exception-handler: multiple levels of handler nesting
+PASS: srfi-18.test: mutex-lock!: locking abandoned mutex throws exception
+PASS: srfi-18.test: mutex-name: make-mutex with name binds name
+PASS: srfi-18.test: mutex-name: make-mutex without name does not bind name
+PASS: srfi-18.test: mutex-specific: mutex-specific is initially #f
+PASS: srfi-18.test: mutex-specific: mutex-specific-set! can set value
+PASS: srfi-18.test: mutex-state: mutex state of locked, owned mutex is owner thread
+PASS: srfi-18.test: mutex?: make-mutex creates mutex
+PASS: srfi-18.test: mutex?: symbol not mutex
+PASS: srfi-18.test: seconds->time: seconds->time is reversible
+PASS: srfi-18.test: thread-join!: join waits on timeout
+PASS: srfi-18.test: thread-name: make-thread with name binds name
+PASS: srfi-18.test: thread-name: make-thread without name does not bind name
+PASS: srfi-18.test: thread-sleep!: thread does not sleep on past time
+PASS: srfi-18.test: thread-sleep!: thread sleep with time
+PASS: srfi-18.test: thread-sleep!: thread sleeps fractions of a second
+PASS: srfi-18.test: thread-specific: thread-specific is initially #f
+PASS: srfi-18.test: thread-specific: thread-specific-set! can set value
+PASS: srfi-18.test: thread?: current-thread is thread
+PASS: srfi-18.test: thread?: foo not thread
+PASS: srfi-18.test: time->seconds: time->seconds is reversible
+PASS: srfi-18.test: time->seconds: time->seconds makes time into rational
+PASS: srfi-18.test: time?: current-time is time
+PASS: srfi-18.test: uncaught-exception-reason: initial handler captures non-SRFI-18 throw
+PASS: srfi-18.test: uncaught-exception-reason: initial handler captures top level exception
 
 ## fluids, parameters and dynamic states (M8)
 # dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers
@@ -784,13 +742,6 @@ PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if n
 PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
 PASS: srfi-19.test: SRFI date/time library: string->date respects local DST if no time zone is read
 
-## guardians and GC hooks (M8)
-# guarding an object twice; after-gc-hook
-# 3 lines
-PASS: gc.test: gc: after-gc-hook gets called
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in one guardian
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in two guardians
-
 ## FFI pointers (M8)
 # pointer finalizers and equality
 # 2 lines
@@ -804,9 +755,15 @@ PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer
 PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
 PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
 
+## guardians and GC hooks (M8)
+# guarding an object twice; after-gc-hook
+# 2 lines
+PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in one guardian
+PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in two guardians
+
 ## frames, stacks and procedure introspection (M10)
 # make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# 41 lines
+# 40 lines
 PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda
@@ -847,4 +804,3 @@ PASS: srcprop.test: source-properties: read properties: bignums
 PASS: srcprop.test: source-properties: read properties: complex numbers
 PASS: srcprop.test: source-properties: read properties: floats
 PASS: srcprop.test: source-properties: read properties: fractions
-PASS: statprof.test: return values

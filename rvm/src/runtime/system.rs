@@ -527,15 +527,47 @@ pub fn register(b: &mut Builder) {
     prim!(b, "issue-deprecation-warning", 0, VARIADIC, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "%warn-auto-compilation-enabled", 0, 0, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "gc-stats", 0, 0, ALLOCATES, |c, a| {
+        // gc.c: times in internal time units (nanoseconds here), sizes in
+        // bytes. The heap has no free list to report.
+        let [time, in_use, total, since] = crate::heap::counters();
         Ok(o::list(&[
-            o::cons(sym("gc-time-taken"), Value::fix(0)),
-            o::cons(sym("heap-size"), Value::fix(0)),
+            o::cons(sym("gc-time-taken"), Value::fix(time as i64)),
+            o::cons(sym("heap-size"), Value::fix(in_use as i64)),
             o::cons(sym("heap-free-size"), Value::fix(0)),
-            o::cons(sym("heap-total-allocated"), Value::fix(0)),
-            o::cons(sym("heap-allocated-since-gc"), Value::fix(0)),
-            o::cons(sym("protected-objects"), Value::fix(0)),
+            o::cons(sym("heap-total-allocated"), Value::fix(total as i64)),
+            o::cons(sym("heap-allocated-since-gc"), Value::fix(since as i64)),
+            o::cons(sym("protected-objects"), Value::fix(o::root_count() as i64)),
             o::cons(sym("gc-times"), Value::fix(crate::heap::collections() as i64)),
         ]))
+    });
+    // (%rvm-limit-stack! words): leave the calling frame WORDS more stack
+    // words, if that is less than it has; returns the limit replaced.
+    // (%rvm-restore-stack-limit! limit): put one back.
+    prim!(b, "%rvm-limit-stack!", 1, 1, BLOCKS, |c, a| {
+        let words = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)?;
+        // SAFETY: the calling thread's own VM thread; a blocking
+        // primitive's frame pointer is published.
+        let t = unsafe { &mut *crate::interp::thread::current() };
+        let old = if t.overflow_limit != 0 { t.overflow_limit } else { t.limit };
+        let new = old.min(t.fp.saturating_add(words.max(1) as usize));
+        if t.overflow_limit != 0 {
+            t.overflow_limit = new;
+        } else {
+            t.limit = new;
+            t.limit_ptr = t.stack as usize + new * 8;
+        }
+        Ok(Value::fix(old as i64))
+    });
+    prim!(b, "%rvm-restore-stack-limit!", 1, 1, 0, |c, a| {
+        let limit = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)? as usize;
+        let t = unsafe { &mut *crate::interp::thread::current() };
+        if t.overflow_limit != 0 {
+            t.overflow_limit = limit;
+        } else {
+            t.limit = limit;
+            t.limit_ptr = t.stack as usize + limit * 8;
+        }
+        Ok(UNSPECIFIED)
     });
     prim!(b, "%procedure-minimum-arity", 1, 1, ALLOCATES, |c, a| Ok(match minimum_arity(a[0]) {
         Some((req, opt, rest)) => o::list(&[Value::fix(req as i64), Value::fix(opt as i64), Value::bool(rest)]),

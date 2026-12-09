@@ -118,6 +118,11 @@ pub struct Thread {
     /// What `%fiber-resume` set aside, innermost last: the resumer's
     /// stack and dynamic state.
     pub fiber_saves: Vec<FiberSave>,
+    /// What other threads may touch to interrupt this one
+    /// (`runtime::asyncs`).
+    pub intr: &'static crate::runtime::asyncs::Interrupt,
+    /// Depth of `call-with-blocked-asyncs`: asyncs wait while nonzero.
+    pub block_asyncs: u32,
 }
 
 /// A resumer's context while the fiber it resumed runs.
@@ -171,6 +176,7 @@ pub fn deactivate() {
 
 impl Drop for Thread {
     fn drop(&mut self) {
+        self.intr.detach();
         // SAFETY: the stack was mapped by `unbound` with this size.
         unsafe { libc::munmap(self.stack as *mut libc::c_void, self.stack_words * 8) };
     }
@@ -337,7 +343,10 @@ impl Thread {
             fiber_val: 0,
             sched_slot: 0,
             fiber_saves: Vec::new(),
+            intr: crate::runtime::asyncs::Interrupt::new(),
+            block_asyncs: 0,
         });
+        t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
         t.limit = words - STACK_MARGIN.min(words / 4);
         t.limit_ptr = t.stack as usize + t.limit * 8;

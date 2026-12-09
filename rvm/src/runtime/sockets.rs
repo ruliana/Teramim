@@ -38,12 +38,17 @@ fn bytes_arg<'a>(v: Value, who: &str) -> R<&'a mut [u8]> {
     if bv::is_bv(v) { Ok(bv::bytes(v)) } else { Err(Error::wrong_type(who, 1, "bytevector", v)) }
 }
 
-/// Retry a call that a signal interrupted (SCM_SYSCALL).
-fn syscall<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> T {
+/// Retry a call that a signal interrupted, after its handler has run
+/// (SCM_SYSCALL): with an async pending, the kernel runs it and calls
+/// the primitive again.
+fn syscall<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> R<T> {
     loop {
         let r = f();
         if r != T::from(-1) || errno() != libc::EINTR {
-            return r;
+            return Ok(r);
+        }
+        if let Some(e) = super::asyncs::eintr() {
+            return Err(e);
         }
     }
 }
@@ -409,7 +414,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 1, "accept")? as i32;
         let mut addr = Storage::new();
         // SAFETY: accept4(2) fills the address storage.
-        let new = syscall(|| unsafe { libc::accept4(fd, addr.ptr(), &mut addr.len, flags) });
+        let new = syscall(|| unsafe { libc::accept4(fd, addr.ptr(), &mut addr.len, flags) })?;
         if new < 0 {
             // A non-blocking socket with no connection waiting.
             if matches!(errno(), libc::EAGAIN) {
@@ -442,7 +447,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 2, "recv!")? as i32;
         let buf = bytes_arg(a[1], "recv!")?;
         // SAFETY: recv(2) writes at most the buffer's length.
-        let n = syscall(|| unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags) });
+        let n = syscall(|| unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags) })?;
         if n < 0 {
             return Err(errno_err("recv!"));
         }
@@ -453,7 +458,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 2, "send")? as i32;
         let buf = bytes_arg(a[1], "send")?;
         // SAFETY: send(2) reads the buffer.
-        let n = syscall(|| unsafe { libc::send(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags) });
+        let n = syscall(|| unsafe { libc::send(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags) })?;
         if n < 0 {
             return Err(errno_err("send"));
         }
@@ -475,7 +480,7 @@ pub fn register(b: &mut Builder) {
         let mut addr = Storage::new();
         let part = &mut buf[start..end];
         // SAFETY: recvfrom(2) writes at most the slice and the address storage.
-        let n = syscall(|| unsafe { libc::recvfrom(fd, part.as_mut_ptr() as *mut libc::c_void, part.len(), flags, addr.ptr(), &mut addr.len) });
+        let n = syscall(|| unsafe { libc::recvfrom(fd, part.as_mut_ptr() as *mut libc::c_void, part.len(), flags, addr.ptr(), &mut addr.len) })?;
         if n < 0 {
             return Err(errno_err(who));
         }
@@ -494,7 +499,7 @@ pub fn register(b: &mut Builder) {
         };
         let buf = bytes_arg(a[1], who)?;
         // SAFETY: sendto(2) reads the buffer and the address.
-        let n = syscall(|| unsafe { libc::sendto(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags, addr.ptr(), addr.len) });
+        let n = syscall(|| unsafe { libc::sendto(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags, addr.ptr(), addr.len) })?;
         if n < 0 {
             return Err(errno_err(who));
         }
@@ -776,7 +781,10 @@ pub fn register(b: &mut Builder) {
         };
         let buffered: Vec<i16> = fds.iter().map(|f| f.revents).collect();
         // SAFETY: poll(2) on the local array.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
+        let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
+        // SAFETY: poll(2) on the local array. A signal ends it with EINTR,
+        // which the caller sees, as in Guile.
+        if crate::interp::thread::blocking(|| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
             return Err(errno_err(who));
         }
         let mut out = Vec::new();
@@ -824,7 +832,7 @@ pub fn register(b: &mut Builder) {
             timeout = 0;
         }
         // SAFETY: poll(2) on `n` pollfd structures inside the bytevector.
-        let mut rv = syscall(|| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, timeout) });
+        let mut rv = syscall(|| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, timeout) })?;
         if rv < 0 {
             return Err(errno_err(who));
         }

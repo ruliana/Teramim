@@ -1118,9 +1118,59 @@
 (define (with-fluid* fluid value thunk)
   (with-fluids ((fluid value)) (thunk)))
 (define (with-continuation-barrier thunk) (thunk))
-(define (call-with-blocked-asyncs thunk) (thunk))
-(define (call-with-unblocked-asyncs thunk) (thunk))
-(define (system-async-mark proc . _) (proc))
+;; Asyncs (async.c; rvm/src/runtime/asyncs.rs).  The interpreter calls
+;; `%rvm-run-asyncs' between two instructions of the interrupted
+;; procedure; whatever it returns is dropped.  One async is taken at a
+;; time, so that the others stay queued when one leaves non-locally.
+(define (%rvm-run-asyncs)
+  (let ((next (%rvm-next-async)))
+    (if next
+        (begin
+          (cond ((procedure? next) (next))
+                ((eq? next 'gc) (run-hook after-gc-hook))
+                (else
+                 (let ((handler (vector-ref %signal-handlers next)))
+                   (if (and (pair? handler) (procedure? (car handler)))
+                       ((car handler) next)))))
+          (%rvm-run-asyncs)))))
+;; An async for the calling thread runs before the mark returns: Guile
+;; runs it at the next tick, and its primitives tick where compiled code
+;; here has no poll (threads.test, "asyncs are still working").
+(define* (system-async-mark thunk #:optional (thread #nil))
+  (if (eq? thread #nil)
+      (begin (%system-async-mark thunk) (%rvm-run-asyncs))
+      (begin (%system-async-mark thunk thread)
+             (if (eq? thread (current-thread)) (%rvm-run-asyncs)))))
+;; An interruptible primitive that stopped waiting for an async: run it,
+;; then call the primitive again.
+(define (%rvm-interrupted prim . args)
+  (%rvm-run-asyncs)
+  (apply prim args))
+(define (call-with-blocked-asyncs thunk)
+  (dynamic-wind
+    (lambda () (%rvm-block-asyncs! 1))
+    thunk
+    (lambda () (%rvm-block-asyncs! -1))))
+(define (call-with-unblocked-asyncs thunk)
+  (if (zero? (%rvm-block-asyncs! 0))
+      (scm-error 'misc-error "call-with-unblocked-asyncs"
+                 "asyncs already unblocked" '() #f))
+  (dynamic-wind
+    (lambda () (%rvm-block-asyncs! -1))
+    thunk
+    (lambda () (%rvm-block-asyncs! 1))))
+;; unistd sleeps end early when an async is pending, and run it.
+(define (sleep n)
+  (let ((left (%sleep n)))
+    (%rvm-run-asyncs)
+    left))
+(define (usleep n)
+  (let ((left (%usleep n)))
+    (%rvm-run-asyncs)
+    left))
+(define (pause)
+  (%pause)
+  (%rvm-run-asyncs))
 (define (noop . args) (if (pair? args) (car args) #f))
 ;;; Random numbers (random.c): the optional state defaults to the
 ;;; current value of *random-state*.
@@ -1330,8 +1380,10 @@
 (%register-extension!
  "scm_init_vm"
  (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
-       ;; No per-call limit: the handler runs once the VM stack itself
-       ;; overflows, after unwinding (Guile runs it at the overflow point).
+       ;; THUNK runs with LIMIT more words of stack; running out calls
+       ;; HANDLER where it happened, with the previous limit back in
+       ;; place.  A handler that returns must return a new limit (vm.c);
+       ;; the overflow is then raised as an error all the same.
        (cons 'call-with-stack-overflow-handler
              (lambda (limit thunk handler)
                (define (check who x)
@@ -1343,10 +1395,16 @@
                    (scm-error 'out-of-range who
                               "Value out of range: ~S" (list x) (list x))))
                (check "call-with-stack-overflow-handler" limit)
-               (catch 'stack-overflow thunk
-                 (lambda (k . args)
-                   (check "call-with-stack-overflow-handler" (handler))
-                   (apply throw k args)))))
+               (let ((old #f))
+                 (dynamic-wind
+                   (lambda () (set! old (%rvm-limit-stack! limit)))
+                   (lambda ()
+                     (with-throw-handler 'stack-overflow
+                       thunk
+                       (lambda args
+                         (%rvm-restore-stack-limit! old)
+                         (check "call-with-stack-overflow-handler" (handler)))))
+                   (lambda () (%rvm-restore-stack-limit! old))))))
        (cons 'vm-trace-level (lambda () %vm-trace-level))
        (cons 'set-vm-trace-level! (lambda (l) (set! %vm-trace-level l)))
        (cons 'vm-engine (lambda () %vm-engine))
@@ -1361,37 +1419,36 @@
        (cons 'vm-remove-next-hook! (lambda (f) #t))
        (cons 'vm-remove-abort-hook! (lambda (f) #t))))
 
-;; sigaction (scmsigs.c).  SIG_DFL and SIG_IGN set the process's
-;; disposition; a Scheme handler is recorded and returned by later calls
-;; but never run (rvm does not deliver signals to Scheme code), and the
-;; signal keeps its default action.
+;; sigaction (scmsigs.c).  A Scheme handler runs as an async of the
+;; thread that installed it (or of THREAD); the vector keeps
+;; (handler . flags) for each signal that has one.
 (define %signal-handlers (make-vector 65 #f))
-(define (sigaction signum . rest)
+(define* (sigaction signum #:optional (handler #nil) (flags 0)
+                    (thread (current-thread)))
   (if (not (and (exact-integer? signum) (< 0 signum 65)))
       (scm-error 'out-of-range "sigaction" "Argument ~A out of range: ~S"
                  (list 1 signum) (list signum)))
-  (let ((old (or (vector-ref %signal-handlers signum) (cons SIG_DFL 0))))
-    (if (pair? rest)
-        (let ((handler (car rest))
-              (flags (if (pair? (cdr rest)) (cadr rest) 0)))
-          (cond
-           ((not handler)
-            (%signal-disposition signum 0)
-            (vector-set! %signal-handlers signum #f))
-           ((procedure? handler)
-            (%signal-disposition signum 0)
-            (vector-set! %signal-handlers signum (cons handler flags)))
-           (else
-            (%signal-disposition signum handler)
-            (vector-set! %signal-handlers signum (cons handler flags))))))
-    old))
+  (if (not (or (eq? handler #nil) (not handler) (procedure? handler)
+               (and (exact-integer? handler)
+                    (or (= handler SIG_DFL) (= handler SIG_IGN)))))
+      (scm-error 'out-of-range "sigaction" "Argument ~A out of range: ~S"
+                 (list 2 handler) (list handler)))
+  (let* ((old (if (eq? handler #nil)
+                  (%sigaction signum)
+                  (%sigaction signum (if (procedure? handler) #t handler)
+                              flags thread)))
+         (old-handler (vector-ref %signal-handlers signum)))
+    (if (not (eq? handler #nil))
+        (vector-set! %signal-handlers signum
+                     (and (procedure? handler) (cons handler flags))))
+    (cons (if (eq? (car old) #t) (car old-handler) (car old))
+          (cdr old))))
 (define (restore-signals)
   (let lp ((i 1))
     (if (< i 65)
         (begin
           (if (vector-ref %signal-handlers i)
-              (begin (%signal-disposition i 0)
-                     (vector-set! %signal-handlers i #f)))
+              (sigaction i #f))
           (lp (+ i 1))))))
 
 ;; Weak vectors (weak-vector.c), over a weak-value table indexed by

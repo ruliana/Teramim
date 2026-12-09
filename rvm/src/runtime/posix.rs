@@ -417,6 +417,7 @@ pub fn register(b: &mut Builder) {
             Some(0) => {
                 crate::jit::after_fork();
                 super::threads::after_fork();
+                super::asyncs::after_fork();
                 Ok(fix(0))
             }
             Some(pid) => Ok(fix(pid as i64)),
@@ -426,7 +427,16 @@ pub fn register(b: &mut Builder) {
         let pid = int_arg(a[0], "waitpid", 1)? as i32;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
-        let r = crate::interp::thread::blocking(|| unsafe { libc::waitpid(pid, &mut st, opts) });
+        let r = loop {
+            let r = crate::interp::thread::blocking(|| unsafe { libc::waitpid(pid, &mut st, opts) });
+            if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break r;
+            }
+            // A signal: its handler runs, then the wait starts again.
+            if let Some(e) = super::asyncs::eintr() {
+                return Err(e);
+            }
+        };
         let r = check(r, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
@@ -617,35 +627,6 @@ pub fn register(b: &mut Builder) {
         let chars = String::from_utf8_lossy(&s.as_bytes()[..used]).chars().count();
         Ok(o::cons(tm_vector(&tm, FALSE), fix(chars as i64)))
     });
-    prim!(b, "sleep", 1, 1, BLOCKS, |c, a| {
-        c.flush();
-        let n = int_arg(a[0], "sleep", 1)?;
-        let left = crate::interp::thread::blocking(|| unsafe { libc::sleep(n.max(0) as u32) });
-        Ok(fix(left as i64))
-    });
-    prim!(b, "usleep", 1, 1, BLOCKS, |c, a| {
-        c.flush();
-        let n = int_arg(a[0], "usleep", 1)?;
-        crate::interp::thread::blocking(|| std::thread::sleep(std::time::Duration::from_micros(n.max(0) as u64)));
-        Ok(fix(0))
-    });
-    prim!(b, "pause", 0, 0, BLOCKS, |c, a| {
-        c.flush();
-        crate::interp::thread::blocking(|| unsafe { libc::pause() });
-        Ok(UNSPECIFIED)
-    });
-    // (%signal-disposition signum how): how 0 = SIG_DFL, 1 = SIG_IGN.
-    // Scheme handlers are not delivered (kernel.scm, `sigaction').
-    prim!(b, "%signal-disposition", 2, 2, 0, |c, a| {
-        let sig = int_arg(a[0], "sigaction", 1)? as i32;
-        let how = if int_arg(a[1], "sigaction", 2)? == 1 { libc::SIG_IGN } else { libc::SIG_DFL };
-        if unsafe { libc::signal(sig, how) } == libc::SIG_ERR {
-            return Err(Error::misc(Some("sigaction"), "~A", vec![o::string("invalid signal")]));
-        }
-        Ok(UNSPECIFIED)
-    });
-    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));
-
     // Files and directories.
     prim!(b, "umask", 0, 1, 0, |c, a| {
         let old = match a.first() {

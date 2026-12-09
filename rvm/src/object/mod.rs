@@ -1050,6 +1050,11 @@ impl Root {
 }
 
 /// Register a new root holding `v`.
+/// How many roots are registered (`gc-stats`).
+pub fn root_count() -> usize {
+    ROOTS.lock().unwrap().len()
+}
+
 pub fn root(v: Value) -> &'static Root {
     let r: &'static Root = Box::leak(Box::new(Root(AtomicU64::new(v.0))));
     ROOTS.lock().unwrap().push(r);

@@ -42,18 +42,24 @@ fn untag<T>(v: Value) -> &'static T {
 
 // ---------------------------------------------------------------- threads
 //
-// Thread object (immortal, no heap references): [exited?, id].
+// Thread object (immortal, no heap references): [exited?, id, interrupt].
 
 fn print_thread(v: Value, _w: bool, out: &mut String) {
     out.push_str(&format!("#<thread {} ({:x})>", o::get(v, 1).fix_val(), v.0));
 }
 
-fn make_thread_object() -> Value {
+fn make_thread_object(intr: &'static super::asyncs::Interrupt) -> Value {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-    let v = o::alloc_immortal_object(ty(&T_THREAD), 2, FALSE);
+    let v = o::alloc_immortal_object(ty(&T_THREAD), 3, FALSE);
     o::set_raw(v, 1, Value::fix(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).0);
+    o::set_raw(v, 2, tag_ptr(intr).0);
     // Immortal objects are read-only for Scheme; this one is ours to update.
     v
+}
+
+/// What interrupts the thread `v` (`asyncs`).
+pub fn interrupt_of(v: Value, who: &str) -> R<&'static super::asyncs::Interrupt> {
+    if o::is(v, ty(&T_THREAD)) { Ok(untag(o::get(v, 2))) } else { Err(Error::wrong_type(who, 2, "thread", v)) }
 }
 
 pub fn current_thread() -> Value {
@@ -62,7 +68,8 @@ pub fn current_thread() -> Value {
 
 /// Called once on the main VM thread.
 fn init_main() {
-    let me = make_thread_object();
+    // SAFETY: called on the main VM thread, after it was activated.
+    let me = make_thread_object(unsafe { (*vt::current()).intr });
     ME.with(|m| m.set(me));
     ALL.lock().unwrap().push(me.0);
 }
@@ -88,6 +95,10 @@ unsafe impl Send for Start {}
 
 fn thread_main(s: Start) {
     let Start { mut t, thunk, me } = s;
+    super::asyncs::unblock_signals();
+    // threads.c: a thread starts with asyncs blocked; (ice-9 threads)
+    // unblocks them around the thunk.
+    t.block_asyncs = 1;
     t.activate();
     ME.with(|m| m.set(me));
     let here = &t as *const _ as usize;
@@ -96,11 +107,11 @@ fn thread_main(s: Start) {
     t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
     let f = thunk.get();
     o::unroot(thunk);
+    // No flush here: the output port is shared, and another thread may be
+    // writing to it (Guile does not flush at thread exit either).
     if let Err(e) = crate::interp::call_closure(&mut t, f, &[]) {
-        t.ctx.flush();
         eprintln!("In thread {}: {}", o::get(me, 1).fix_val(), e.message());
     }
-    t.ctx.flush();
     if let Some(code) = t.ctx.exit {
         t.ctx.flush_all();
         std::process::exit(code);
@@ -124,17 +135,16 @@ const CHILD_STACK: usize = 256 << 20;
 
 pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
-    let me = make_thread_object();
     let root = o::root(thunk);
     // A detached thread (a fiber scheduler) is not below this thread's
     // heap in the heap tree: what it is handed is published to it.
     let detached = crate::heap::detach_pending();
     if detached {
         crate::heap::publish(thunk);
-        crate::heap::publish(me);
     }
     // Registration may wait for a pause to end: a blocking region.
     let t = vt::blocking(Thread::new_child);
+    let me = make_thread_object(t.intr);
     if detached {
         for &w in t.fluids.iter() {
             crate::heap::publish(Value(w));
@@ -240,7 +250,9 @@ fn try_take(st: &mut MState, kind: i64, me: u64) -> Option<R<()>> {
 }
 
 /// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout.
-fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
+/// Lock a mutex. `interruptible`: a pending async ends the wait with a
+/// redirect that runs it and calls the primitive again.
+fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
     let m = mutex_arg(a[0], "lock-mutex")?;
     let kind = o::get(m, M_KIND).fix_val();
     let me = current_thread().0;
@@ -254,11 +266,20 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
             return Ok(true);
         }
     }
+    let _s = interruptible.then(|| {
+        super::asyncs::sleeping(Box::new(move || {
+            let _g = inner.st.lock().unwrap();
+            inner.cv.notify_all();
+        }))
+    });
     let got = vt::blocking(|| {
         let mut st = inner.st.lock().unwrap();
         loop {
             if let Some(Ok(())) = try_take(&mut st, kind, me) {
-                return true;
+                return Some(true);
+            }
+            if interruptible && super::asyncs::interrupted() {
+                return None;
             }
             st.waiters += 1;
             st = match until {
@@ -267,7 +288,7 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
                     let now = Instant::now();
                     if now >= d {
                         st.waiters -= 1;
-                        return false;
+                        return Some(false);
                     }
                     inner.cv.wait_timeout(st, d - now).unwrap().0
                 }
@@ -275,6 +296,8 @@ fn lock(a: &[Value], until: Option<Instant>) -> R<bool> {
             st.waiters -= 1;
         }
     });
+    drop(_s);
+    let Some(got) = got else { return Err(super::asyncs::retry()) };
     if got {
         let m = a[0];
         let _st = minner(m).st.lock().unwrap();
@@ -355,27 +378,39 @@ fn wait_cv(a: &[Value]) -> R<Value> {
         drop(st);
         inner.cv.notify_one();
     }
+    let _s = super::asyncs::sleeping(Box::new(move || {
+        let _g = c.generation.lock().unwrap();
+        c.cv.notify_all();
+    }));
     let woken = vt::blocking(|| {
         let mut g = g;
         loop {
             if *g != start {
-                return true;
+                return Some(true);
+            }
+            if super::asyncs::interrupted() {
+                return None;
             }
             g = match until {
                 None => c.cv.wait(g).unwrap(),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
-                        return false;
+                        return Some(false);
                     }
                     c.cv.wait_timeout(g, d - now).unwrap().0
                 }
             };
         }
     });
-    // Reacquire.
-    lock(&a[1..2], None)?;
-    Ok(Value::bool(woken))
+    drop(_s);
+    // Reacquire; an async waits until the mutex is held again, and the
+    // wait then starts over.
+    lock(&a[1..2], None, false)?;
+    match woken {
+        Some(w) => Ok(Value::bool(w)),
+        None => Err(super::asyncs::retry()),
+    }
 }
 
 // ---------------------------------------------------------- atomic boxes
@@ -457,7 +492,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mutex?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_MUTEX)))));
     prim!(b, "lock-mutex", 1, 2, BLOCKS, |c, a| {
         let until = timeout_arg(a, 1, "lock-mutex")?;
-        Ok(Value::bool(lock(a, until)?))
+        Ok(Value::bool(lock(a, until, true)?))
     });
     prim!(b, "unlock-mutex", 1, 1, 0, |c, a| {
         unlock_inner(mutex_arg(a[0], "unlock-mutex")?, "unlock-mutex")?;

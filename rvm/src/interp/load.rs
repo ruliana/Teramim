@@ -1096,9 +1096,10 @@ pub fn register(b: &mut Builder) {
     define_value("%compile-fallback-path", FALSE);
     let features = [
         "record", "defmacro", "debug-extensions", "values", "array-for-each", "array", "sort",
+        "socket", "net-db", "ITIMER_VIRTUAL", "ITIMER_PROF",
         "regex", "popen", "fork", "EIDs", "posix", "readlink-port", "chdir-port", "inexact",
         "complex", "random", "i/o-extensions", "i18n", "current-time", "delay", "threads",
-        "char-ready?", "system", "socket", "net-db",
+        "char-ready?", "system",
     ];
     define_value("*features*", o::list(&features.iter().map(|f| o::intern(f)).collect::<Vec<_>>()));
     define_value("most-positive-fixnum", Value::fix(o::FIX_MAX));

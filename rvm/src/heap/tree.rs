@@ -457,6 +457,10 @@ fn vm_mutator(tp: usize) -> &'static mut VmMutator {
 
 /// Bytes handed out since the last global collection, and the limit.
 static SINCE_GLOBAL: AtomicUsize = AtomicUsize::new(0);
+/// Bytes handed out since the process started.
+static TOTAL_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+/// Bytes found live by the last global collection.
+static LAST_LIVE: AtomicUsize = AtomicUsize::new(0);
 static GLOBAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
 const MIN_HEAP: usize = 32 << 20;
 
@@ -464,6 +468,7 @@ const MIN_HEAP: usize = 32 << 20;
 /// next poll when a budget is spent (never collect here: section 4).
 fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     m.allocated += bytes as u64;
+    TOTAL_ALLOCATED.fetch_add(bytes as u64, Relaxed);
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
     if g > GLOBAL_BUDGET.load(Relaxed) {
@@ -1300,8 +1305,11 @@ fn global_collect() {
     let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
     GLOBAL_BUDGET.store(budget, Relaxed);
     SINCE_GLOBAL.store(0, Relaxed);
+    LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, Relaxed);
     PAUSE_NS.fetch_add(end - start, Relaxed);
+    // `after-gc-hook` runs as an async of the collecting thread.
+    crate::runtime::asyncs::after_gc();
     if std::env::var_os("RVM_GC_TRACE").is_some() {
         eprintln!(
             "[gc] #{} {} ms, {} MiB live, {} MiB in use, next after {} MiB{}",
@@ -1343,6 +1351,19 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
 
 pub fn collections() -> u64 {
     COLLECTIONS.load(Relaxed) + LOCAL_GCS.load(Relaxed)
+}
+
+/// For `gc-stats`: nanoseconds spent collecting, bytes in use (live at
+/// the last global collection plus what was handed out since), bytes
+/// handed out since the start, and since the last global collection.
+pub fn counters() -> [u64; 4] {
+    let since = SINCE_GLOBAL.load(Relaxed) as u64;
+    [
+        PAUSE_NS.load(Relaxed) + LOCAL_NS.load(Relaxed),
+        LAST_LIVE.load(Relaxed) as u64 + since,
+        TOTAL_ALLOCATED.load(Relaxed),
+        since,
+    ]
 }
 
 pub fn stats() -> String {

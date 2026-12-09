@@ -19,6 +19,7 @@ pub mod numbers;
 pub mod ports;
 pub mod posix;
 pub mod sockets;
+pub mod asyncs;
 pub mod foreign;
 pub mod random;
 pub mod regex;
@@ -246,6 +247,9 @@ pub enum Error {
     /// such as filling a custom port's buffer). Only the general call
     /// path honours it; a direct `PrimCall` reports it as unsupported.
     Redirect(Value),
+    /// Not an error: the thread has asyncs to run at this safepoint poll
+    /// (`asyncs`); the frame resumes afterwards.
+    Interrupt,
 }
 
 impl Error {
@@ -331,6 +335,7 @@ impl Error {
             }
             Error::KeyArgs(k, a) => (*k, *a),
             Error::Redirect(_) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
+            Error::Interrupt => Error::unsupported("an async outside a safepoint poll").to_key_args(),
         }
     }
 
@@ -352,6 +357,7 @@ impl Error {
                 crate::printer::to_string(*a, true)
             ),
             Error::Redirect(_) => "a port slow path from a direct primitive call is not supported yet".into(),
+            Error::Interrupt => "an async outside a safepoint poll".into(),
         }
     }
 }

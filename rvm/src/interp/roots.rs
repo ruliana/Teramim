@@ -28,6 +28,13 @@ fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
     let func = (ra >> 32) as u32;
     let pc = (ra & RA_PC_MASK) as u32;
     let f = code::get(func);
+    if ra & (RA_RAISE | RA_GENERIC) == RA_GENERIC {
+        // Interrupted at a safepoint poll to run asyncs.
+        return match f.maps.at_poll(pc) {
+            Some(m) => Some((&f.maps, m)),
+            None => panic!("no poll map for {} at pc {}", crate::printer::to_string(f.name, true), pc),
+        };
+    }
     if ra & RA_RAISE != 0 {
         if pc as u64 == RA_PC_MASK {
             return None;

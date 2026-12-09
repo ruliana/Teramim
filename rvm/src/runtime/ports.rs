@@ -578,7 +578,13 @@ fn stream_read(p: Value, dst: &mut [u8]) -> R<Option<usize>> {
                     return Ok(Some(n as usize));
                 }
                 match last_errno() {
-                    libc::EINTR => {}
+                    // A signal: its handler runs before the read starts
+                    // again (nothing was consumed).
+                    libc::EINTR => {
+                        if let Some(e) = super::asyncs::eintr() {
+                            return Err(e);
+                        }
+                    }
                     libc::EAGAIN => return Ok(None),
                     _ => return Err(sys_err("fport_read", p)),
                 }

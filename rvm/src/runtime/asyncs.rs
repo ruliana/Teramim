@@ -1,0 +1,436 @@
+//! Asyncs and signals (libguile/async.c, scmsigs.c).
+//!
+//! An async is a thunk a thread runs at its next safepoint poll, between
+//! two instructions: the interpreter pushes a call to the kernel's
+//! `%rvm-run-asyncs` above the interrupted frame and resumes the frame
+//! when it returns (`interp::run`, `Error::Interrupt`). Signal handlers
+//! are asyncs: the C handler writes the signal number to a pipe, and the
+//! delivery thread marks the thread that installed the handler.
+//!
+//! What another thread or the delivery thread may touch of a thread is
+//! its `Interrupt`: pending work, the thread's poll flag, and how to wake
+//! it when it sleeps in an interruptible wait.
+
+use super::{Builder, Error, R, ALLOCATES, BLOCKS, int_arg};
+use crate::interp::thread::{self as vt, Thread};
+use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
+use crate::prim;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Bits of `Interrupt::flags`.
+const QUEUED: u32 = 1;
+const AFTER_GC: u32 = 2;
+
+struct Links {
+    /// The thread's poll flag; null once the thread is gone.
+    poll: *const AtomicU32,
+    /// Wakes the thread from the interruptible wait it is in.
+    wake: Option<Box<dyn Fn() + Send>>,
+}
+unsafe impl Send for Links {}
+
+pub struct Interrupt {
+    /// Pending signals: bit `signum - 1`.
+    signals: AtomicU64,
+    flags: AtomicU32,
+    /// Set with the poll flag, taken by the poll that answers it: the
+    /// poll on entry to `%rvm-run-asyncs` must not start a second one.
+    notice: AtomicBool,
+    /// Thunks queued by `system-async-mark`, oldest first.
+    queue: Mutex<Vec<&'static o::Root>>,
+    links: Mutex<Links>,
+    /// `sleep`, `usleep` and `pause` wait here.
+    nap: Mutex<()>,
+    nap_cv: Condvar,
+}
+
+impl Interrupt {
+    pub fn new() -> &'static Interrupt {
+        Box::leak(Box::new(Interrupt {
+            signals: AtomicU64::new(0),
+            flags: AtomicU32::new(0),
+            notice: AtomicBool::new(false),
+            queue: Mutex::new(Vec::new()),
+            links: Mutex::new(Links { poll: std::ptr::null(), wake: None }),
+            nap: Mutex::new(()),
+            nap_cv: Condvar::new(),
+        }))
+    }
+    /// The thread starts taking polls at `poll`.
+    pub fn attach(&self, poll: *const AtomicU32) {
+        self.links.lock().unwrap().poll = poll;
+    }
+    /// The thread is gone: nothing more is delivered.
+    pub fn detach(&self) {
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        l.poll = std::ptr::null();
+        l.wake = None;
+    }
+    pub fn pending(&self) -> bool {
+        self.signals.load(SeqCst) != 0 || self.flags.load(SeqCst) != 0
+    }
+    /// Whether a poll should run asyncs: true once per notice.
+    pub fn noticed(&self) -> bool {
+        self.notice.swap(false, SeqCst)
+    }
+    /// Make the thread notice pending work: at its next poll, or now if
+    /// it sleeps.
+    pub fn notify(&self) {
+        self.notice.store(true, SeqCst);
+        let l = self.links.lock().unwrap();
+        if !l.poll.is_null() {
+            // SAFETY: `detach` clears the pointer, under this lock,
+            // before the thread's memory is released.
+            unsafe { (*l.poll).store(1, SeqCst) };
+        }
+        if let Some(w) = &l.wake {
+            w();
+        }
+    }
+    fn mark(&self, flag: u32) {
+        self.flags.fetch_or(flag, SeqCst);
+        self.notify();
+    }
+}
+
+fn me() -> Option<&'static mut Thread> {
+    let t = vt::current();
+    // SAFETY: the calling OS thread's own VM thread.
+    (!t.is_null()).then(|| unsafe { &mut *t })
+}
+
+/// Whether the calling thread should stop waiting and run asyncs.
+pub fn interrupted() -> bool {
+    me().is_some_and(|t| t.block_asyncs == 0 && t.intr.pending())
+}
+
+/// The error an interruptible primitive returns when `interrupted`: the
+/// kernel runs the asyncs and calls the primitive again.
+pub fn retry() -> Error {
+    match crate::interp::globals::globals().lookup("%rvm-interrupted") {
+        Some(f) if o::is_procedure(f) => Error::Redirect(f),
+        _ => Error::misc(None, "interrupted before the kernel was loaded", vec![]),
+    }
+}
+
+/// `r` unless it failed with EINTR and asyncs are pending.
+pub fn eintr() -> Option<Error> {
+    (std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) && interrupted()).then(retry)
+}
+
+/// While this lives, `wake` is how the calling thread is woken for an
+/// async. `wake` must take the lock the thread waits under, so that it
+/// cannot run between the thread's check of `interrupted` and its wait.
+pub struct Sleeping(Option<&'static Interrupt>);
+
+pub fn sleeping(wake: Box<dyn Fn() + Send>) -> Sleeping {
+    let intr = me().map(|t| t.intr);
+    if let Some(i) = intr {
+        i.links.lock().unwrap().wake = Some(wake);
+    }
+    Sleeping(intr)
+}
+
+impl Drop for Sleeping {
+    fn drop(&mut self) {
+        if let Some(i) = self.0 {
+            i.links.lock().unwrap_or_else(|e| e.into_inner()).wake = None;
+        }
+    }
+}
+
+/// Sleep until `until` (forever if None) or until an async is pending.
+/// Returns the time left.
+fn nap(until: Option<Instant>) -> Duration {
+    let Some(t) = me() else { return Duration::ZERO };
+    let intr = t.intr;
+    let _s = sleeping(Box::new(move || {
+        let _g = intr.nap.lock().unwrap();
+        intr.nap_cv.notify_all();
+    }));
+    vt::blocking(|| {
+        let mut g = intr.nap.lock().unwrap();
+        loop {
+            let now = Instant::now();
+            let left = until.map(|u| u.saturating_duration_since(now));
+            if left == Some(Duration::ZERO) || interrupted() {
+                return left.unwrap_or(Duration::ZERO);
+            }
+            g = match left {
+                Some(d) => intr.nap_cv.wait_timeout(g, d).unwrap().0,
+                None => intr.nap_cv.wait(g).unwrap(),
+            };
+        }
+    })
+}
+
+/// A collection ended on the calling thread: its `after-gc-hook` runs as
+/// an async.
+pub fn after_gc() {
+    // The hook (kernel.scm) is a struct [vtable, arity, procedures].  An
+    // empty one is no work: marking it would also make a collection at
+    // every poll (RVM_GC_STRESS=1) interrupt its own delivery for ever.
+    let listening = crate::interp::globals::globals()
+        .lookup("after-gc-hook")
+        .is_some_and(|h| o::is_struct(h) && o::get(h, 2) != crate::object::NIL);
+    if let (true, Some(t)) = (listening, me()) {
+        t.intr.mark(AFTER_GC);
+    }
+}
+
+// ---------------------------------------------------------------- signals
+
+const NSIG: usize = 65;
+
+/// The thread each signal's handler runs in.
+static TARGETS: [AtomicPtr<Interrupt>; NSIG] = [const { AtomicPtr::new(std::ptr::null_mut()) }; NSIG];
+/// Write end of the pipe the C handler reports to; -1 before the first
+/// handler is installed (and in a forked child until the next one).
+static PIPE_W: AtomicI32 = AtomicI32::new(-1);
+static STARTING: Mutex<()> = Mutex::new(());
+/// Dispositions found at the first change, for `(sigaction sig #f)`.
+static ORIGINAL: Mutex<Vec<Option<libc::sigaction>>> = Mutex::new(Vec::new());
+static HANDLING: [AtomicBool; NSIG] = [const { AtomicBool::new(false) }; NSIG];
+
+extern "C" fn take_signal(sig: libc::c_int) {
+    // Async-signal-safe: one write, errno preserved.
+    unsafe {
+        let e = *libc::__errno_location();
+        let b = sig as u8;
+        libc::write(PIPE_W.load(SeqCst), &b as *const u8 as *const _, 1);
+        *libc::__errno_location() = e;
+    }
+}
+
+/// Block every signal in the calling thread: helper threads leave
+/// signals to the threads that run Scheme code, whose system calls a
+/// signal must interrupt.
+pub fn block_signals() {
+    // SAFETY: plain signal-mask calls on local storage.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+    }
+}
+
+/// Undo `block_signals` in a thread that runs Scheme code.
+pub fn unblock_signals() {
+    // SAFETY: as above.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &all, std::ptr::null_mut());
+    }
+}
+
+fn start_delivery() -> R<()> {
+    let _g = STARTING.lock().unwrap();
+    if PIPE_W.load(SeqCst) >= 0 {
+        return Ok(());
+    }
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(super::system::sys_error("sigaction", std::io::Error::last_os_error(), vec![]));
+    }
+    let r = fds[0];
+    std::thread::Builder::new()
+        .name("signal delivery".into())
+        .spawn(move || {
+            block_signals();
+            loop {
+                let mut b = 0u8;
+                let n = unsafe { libc::read(r, &mut b as *mut u8 as *mut _, 1) };
+                if n == 0 {
+                    break;
+                }
+                let sig = b as usize;
+                if n == 1 && sig > 0 && sig < NSIG {
+                    let p = TARGETS[sig].load(SeqCst);
+                    if !p.is_null() {
+                        // SAFETY: interrupts are never freed.
+                        let intr = unsafe { &*p };
+                        intr.signals.fetch_or(1 << (sig - 1), SeqCst);
+                        intr.notify();
+                    }
+                }
+            }
+        })
+        .map_err(|e| Error::misc(Some("sigaction"), &format!("cannot start the signal delivery thread: {}", e), vec![]))?;
+    PIPE_W.store(fds[1], SeqCst);
+    Ok(())
+}
+
+/// In a forked child the delivery thread does not exist: the next
+/// handler installed starts one, and installed handlers report to it.
+pub fn after_fork() {
+    if PIPE_W.swap(-1, SeqCst) >= 0 {
+        let _ = start_delivery();
+    }
+}
+
+fn sig_arg(v: Value, who: &str) -> R<usize> {
+    let s = int_arg(v, who, 1)?;
+    if s <= 0 || s as usize >= NSIG {
+        return Err(Error::out_of_range(who, 1, v));
+    }
+    Ok(s as usize)
+}
+
+fn itimer_pair(v: &libc::itimerval) -> Value {
+    let tv = |t: &libc::timeval| o::cons(Value::fix(t.tv_sec as i64), Value::fix(t.tv_usec as i64));
+    let (a, b) = (tv(&v.it_interval), tv(&v.it_value));
+    o::cons(a, o::cons(b, NIL))
+}
+
+pub fn register(b: &mut Builder) {
+    // (%system-async-mark thunk [thread]): queue only (kernel.scm).
+    prim!(b, "%system-async-mark", 1, 2, 0, |c, a| {
+        let intr = match a.get(1) {
+            Some(&t) if t != o::UNDEFINED => {
+                let i = super::threads::interrupt_of(t, "system-async-mark")?;
+                // The thunk crosses to another thread's heap.
+                crate::heap::publish(a[0]);
+                i
+            }
+            _ => me().map(|t| t.intr).ok_or_else(|| Error::misc(Some("system-async-mark"), "not a VM thread", vec![]))?,
+        };
+        intr.queue.lock().unwrap().push(o::root(a[0]));
+        intr.mark(QUEUED);
+        Ok(UNSPECIFIED)
+    });
+    // (%rvm-next-async): the next thing to run for the calling thread: a
+    // thunk, a signal number, the symbol `gc` (run after-gc-hook), or #f.
+    prim!(b, "%rvm-next-async", 0, 0, ALLOCATES, |c, a| {
+        let Some(t) = me() else { return Ok(FALSE) };
+        if t.block_asyncs != 0 {
+            return Ok(FALSE);
+        }
+        let intr = t.intr;
+        let sigs = intr.signals.load(SeqCst);
+        if sigs != 0 {
+            let bit = sigs.trailing_zeros();
+            intr.signals.fetch_and(!(1 << bit), SeqCst);
+            return Ok(Value::fix(bit as i64 + 1));
+        }
+        if intr.flags.fetch_and(!AFTER_GC, SeqCst) & AFTER_GC != 0 {
+            return Ok(o::intern("gc"));
+        }
+        let mut q = intr.queue.lock().unwrap();
+        if q.is_empty() {
+            intr.flags.fetch_and(!QUEUED, SeqCst);
+            return Ok(FALSE);
+        }
+        let r = q.remove(0);
+        if q.is_empty() {
+            intr.flags.fetch_and(!QUEUED, SeqCst);
+        }
+        drop(q);
+        let thunk = r.get();
+        o::unroot(r);
+        Ok(thunk)
+    });
+    // (%rvm-block-asyncs! delta): the new blocking depth.
+    prim!(b, "%rvm-block-asyncs!", 1, 1, 0, |c, a| {
+        let Some(t) = me() else { return Ok(Value::fix(0)) };
+        let n = t.block_asyncs as i64 + int_arg(a[0], "%rvm-block-asyncs!", 1)?;
+        t.block_asyncs = n.max(0) as u32;
+        if t.block_asyncs == 0 && t.intr.pending() {
+            t.intr.notify();
+        }
+        Ok(Value::fix(t.block_asyncs as i64))
+    });
+
+    // (%sigaction signum): the disposition, 0 (SIG_DFL), 1 (SIG_IGN) or #t
+    // (a handler), and the flags.
+    // (%sigaction signum how flags thread): how 0, 1, #t (deliver to
+    // THREAD's asyncs) or #f (as found at start-up).
+    prim!(b, "%sigaction", 1, 4, ALLOCATES, |c, a| {
+        let who = "sigaction";
+        let sig = sig_arg(a[0], who)?;
+        // SAFETY: sigaction(2) on zeroed, then filled, structures.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(sig as i32, std::ptr::null(), &mut old) } != 0 {
+            return Err(super::system::sys_error(who, std::io::Error::last_os_error(), vec![a[0]]));
+        }
+        let old_how = if HANDLING[sig].load(SeqCst) {
+            TRUE
+        } else {
+            Value::fix(old.sa_sigaction as i64)
+        };
+        let result = o::cons(old_how, Value::fix(old.sa_flags as i64));
+        if a.len() == 1 {
+            return Ok(result);
+        }
+        let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
+        unsafe { libc::sigemptyset(&mut act.sa_mask) };
+        act.sa_flags = int_arg(a[2], who, 3)? as i32;
+        {
+            let mut orig = ORIGINAL.lock().unwrap();
+            orig.resize(NSIG, None);
+            orig[sig].get_or_insert(old);
+            if a[1] == FALSE {
+                act = orig[sig].unwrap();
+            }
+        }
+        if a[1] == TRUE {
+            let intr = super::threads::interrupt_of(a[3], who)?;
+            start_delivery()?;
+            TARGETS[sig].store(intr as *const Interrupt as *mut Interrupt, SeqCst);
+            act.sa_sigaction = take_signal as *const () as usize;
+        } else if a[1] != FALSE {
+            act.sa_sigaction = int_arg(a[1], who, 2)? as usize;
+        }
+        if unsafe { libc::sigaction(sig as i32, &act, std::ptr::null_mut()) } != 0 {
+            return Err(super::system::sys_error(who, std::io::Error::last_os_error(), vec![a[0]]));
+        }
+        HANDLING[sig].store(a[1] == TRUE, SeqCst);
+        Ok(result)
+    });
+    prim!(b, "getitimer", 1, 1, ALLOCATES, |c, a| {
+        let mut v: libc::itimerval = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getitimer(int_arg(a[0], "getitimer", 1)? as _, &mut v) } != 0 {
+            return Err(super::system::sys_error("getitimer", std::io::Error::last_os_error(), vec![]));
+        }
+        Ok(itimer_pair(&v))
+    });
+    prim!(b, "setitimer", 5, 5, ALLOCATES, |c, a| {
+        let who = "setitimer";
+        let tv = |s: Value, u: Value, p: usize| -> R<libc::timeval> {
+            // scmsigs.c: microseconds past a second carry into the seconds.
+            let (s, u) = (int_arg(s, who, p)?, int_arg(u, who, p + 1)?);
+            Ok(libc::timeval { tv_sec: (s + u / 1_000_000) as _, tv_usec: (u % 1_000_000) as _ })
+        };
+        let new = libc::itimerval { it_interval: tv(a[1], a[2], 2)?, it_value: tv(a[3], a[4], 4)? };
+        let mut old: libc::itimerval = unsafe { std::mem::zeroed() };
+        if unsafe { libc::setitimer(int_arg(a[0], who, 1)? as _, &new, &mut old) } != 0 {
+            return Err(super::system::sys_error(who, std::io::Error::last_os_error(), vec![]));
+        }
+        Ok(itimer_pair(&old))
+    });
+    super::define_value("ITIMER_REAL", Value::fix(libc::ITIMER_REAL as i64));
+    super::define_value("ITIMER_VIRTUAL", Value::fix(libc::ITIMER_VIRTUAL as i64));
+    super::define_value("ITIMER_PROF", Value::fix(libc::ITIMER_PROF as i64));
+    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(Value::fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));
+
+    // Interruptible sleeps: the time left (kernel.scm runs the asyncs).
+    prim!(b, "%sleep", 1, 1, BLOCKS, |c, a| {
+        c.flush();
+        let n = int_arg(a[0], "sleep", 1)?.max(0) as u64;
+        let left = nap(Some(Instant::now() + Duration::from_secs(n)));
+        Ok(Value::fix(left.as_secs_f64().round() as i64))
+    });
+    prim!(b, "%usleep", 1, 1, BLOCKS, |c, a| {
+        c.flush();
+        let n = int_arg(a[0], "usleep", 1)?.max(0) as u64;
+        let left = nap(Some(Instant::now() + Duration::from_micros(n)));
+        Ok(Value::fix(left.as_micros() as i64))
+    });
+    prim!(b, "%pause", 0, 0, BLOCKS, |c, a| {
+        c.flush();
+        nap(None);
+        Ok(UNSPECIFIED)
+    });
+}
