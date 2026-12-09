@@ -86,6 +86,10 @@ impl Value {
     /// Self-tagged flonum, if `f` is in the immediate ranges.
     #[inline(always)]
     pub fn imm_flonum(f: f64) -> Option<Value> {
+        // One NaN: `eqv?` on immediates is bit equality, and Guile's
+        // `eqv?` holds for any two NaNs (0.0/0.0 has the sign bit set on
+        // x86, f64::NAN has not).
+        let f = if f.is_nan() { f64::NAN } else { f };
         let r = f.to_bits().rotate_left(FLO_ROT).wrapping_add(FLO_BIAS);
         if r & 6 == 6 { Some(Value(r)) } else { None }
     }

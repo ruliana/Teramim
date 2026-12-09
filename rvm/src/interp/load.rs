@@ -341,7 +341,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
-        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/tree-il/peval"].iter().fold(h, |h, f| {
+        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/specialize-numbers", "language/tree-il/peval"].iter().fold(h, |h, f| {
             fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", HOME, f)).unwrap_or_default(), h)
         })
     });

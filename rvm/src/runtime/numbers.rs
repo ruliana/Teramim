@@ -302,9 +302,32 @@ fn cmul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
 }
 
+/// Complex division as libguile does it (numbers.c, scm_divide): scaled
+/// by the larger part of the divisor, so that squares do not overflow.
 fn cdiv(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let d = b.0 * b.0 + b.1 * b.1;
-    ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+    if b.0.abs() <= b.1.abs() {
+        let t = b.0 / b.1;
+        let d = b.1 * (1.0 + t * t);
+        ((a.0 * t + a.1) / d, (a.1 * t - a.0) / d)
+    } else {
+        let t = b.1 / b.0;
+        let d = b.0 * (1.0 + t * t);
+        ((a.0 + a.1 * t) / d, (a.1 - a.0 * t) / d)
+    }
+}
+
+/// A real divided by a complex number (same scaling; no imaginary part
+/// of the dividend to turn a zero into a NaN).
+fn rcdiv(a: f64, b: (f64, f64)) -> (f64, f64) {
+    if b.0.abs() <= b.1.abs() {
+        let t = b.0 / b.1;
+        let d = b.1 * (1.0 + t * t);
+        ((a * t) / d, -a / d)
+    } else {
+        let t = b.1 / b.0;
+        let d = b.0 * (1.0 + t * t);
+        (a / d, -(a * t) / d)
+    }
 }
 
 pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
@@ -319,7 +342,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
                     Op::Mul => return Ok(norm_i128(a * b)),
                     Op::Div => {
                         if b == 0 {
-                            return Err(Error::overflow("/"));
+                            return Err(Error::overflow("divide"));
                         }
                         if a % b == 0 {
                             return Ok(norm_i128(a / b));
@@ -334,7 +357,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
                 Op::Mul => norm_int(a * b),
                 Op::Div => {
                     if b.is_zero() {
-                        return Err(Error::overflow("/"));
+                        return Err(Error::overflow("divide"));
                     }
                     norm_rat(RBig::from_parts_signed(a, b))
                 }
@@ -348,7 +371,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
                 Op::Mul => norm_rat(a * b),
                 Op::Div => {
                     if b.is_zero() {
-                        return Err(Error::overflow("/"));
+                        return Err(Error::overflow("divide"));
                     }
                     norm_rat(a / b)
                 }
@@ -360,7 +383,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
                 return Ok(Num::F(-y.f64()));
             }
             if op == Op::Div && y.exact() && y.is_zero() {
-                return Err(Error::overflow("/"));
+                return Err(Error::overflow("divide"));
             }
             let (a, b) = (x.f64(), y.f64());
             Num::F(match op {
@@ -376,14 +399,39 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
                 return Ok(Num::C(-re, -im));
             }
             if op == Op::Div && y.exact() && y.is_zero() {
-                return Err(Error::overflow("/"));
+                return Err(Error::overflow("divide"));
             }
-            let (a, b) = (x.complex(), y.complex());
-            let (re, im) = match op {
-                Op::Add => (a.0 + b.0, a.1 + b.1),
-                Op::Sub => (a.0 - b.0, a.1 - b.1),
-                Op::Mul => cmul(a, b),
-                Op::Div => cdiv(a, b),
+            // A real operand has no imaginary part (libguile): the
+            // other's goes through untouched, signed zeros and NaNs too.
+            let (re, im) = match (&x, &y) {
+                (Num::C(xr, xi), Num::C(yr, yi)) => {
+                    let (a, b) = ((*xr, *xi), (*yr, *yi));
+                    match op {
+                        Op::Add => (a.0 + b.0, a.1 + b.1),
+                        Op::Sub => (a.0 - b.0, a.1 - b.1),
+                        Op::Mul => cmul(a, b),
+                        Op::Div => cdiv(a, b),
+                    }
+                }
+                (Num::C(xr, xi), _) => {
+                    let r = y.f64();
+                    match op {
+                        Op::Add => (xr + r, *xi),
+                        Op::Sub => (xr - r, *xi),
+                        Op::Mul => (xr * r, xi * r),
+                        Op::Div => (xr / r, xi / r),
+                    }
+                }
+                (_, Num::C(yr, yi)) => {
+                    let r = x.f64();
+                    match op {
+                        Op::Add => (r + yr, *yi),
+                        Op::Sub => (r - yr, -yi),
+                        Op::Mul => (r * yr, r * yi),
+                        Op::Div => rcdiv(r, (*yr, *yi)),
+                    }
+                }
+                _ => unreachable!(),
             };
             Num::C(re, im)
         }
@@ -421,6 +469,8 @@ pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
             Op::Sub if a.is_fix() && a.fix_val() == 0 => -y,
             Op::Sub => x - y,
             Op::Mul => x * y,
+            // As Guile: an exact zero divisor is an error, 0.0 is not.
+            Op::Div if b.is_fix() && b.fix_val() == 0 => return Err(Error::overflow("divide")),
             Op::Div => x / y,
         }));
     }
@@ -593,9 +643,15 @@ fn round_name(mode: Round) -> &'static str {
 pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
     let x = real(a, who, 1)?;
     let y = real(b, who, 2)?;
-    // Any zero divisor, exact or not (libguile scm_num_overflow).
+    // Any zero divisor, exact or not (libguile scm_num_overflow), under
+    // the name libguile reports: `euclidean` is `floor` there for this
+    // divisor, and floor/ of two exact numbers is "floor-divide".
     if y.is_zero() {
-        return Err(Error::overflow(who));
+        let name = who.trim_start_matches('%').replace("euclidean", "floor");
+        return Err(Error::overflow(&match name.strip_suffix('/') {
+            Some(stem) if x.exact() && y.exact() => format!("{}-divide", stem),
+            _ => name,
+        }));
     }
     if x.exact() && y.exact() {
         if let (Num::I(a), Num::I(b)) = (&x, &y) {
@@ -637,22 +693,16 @@ pub fn int_div(op: IntDiv, a: Value, b: Value) -> R<Value> {
         };
         return Ok(val(norm_i128(r)));
     }
-    let (who, mode) = match op {
-        IntDiv::Quo => ("quotient", Round::Truncate),
-        IntDiv::Rem => ("remainder", Round::Truncate),
-        IntDiv::Mod => ("modulo", Round::Floor),
+    // libguile checks the arguments under the R5RS name and divides with
+    // the procedure the name stands for (which a zero divisor reports).
+    let (who, divider, mode) = match op {
+        IntDiv::Quo => ("quotient", "truncate-quotient", Round::Truncate),
+        IntDiv::Rem => ("remainder", "truncate-remainder", Round::Truncate),
+        IntDiv::Mod => ("modulo", "floor-remainder", Round::Floor),
     };
     integer(a, who, 1)?;
     integer(b, who, 2)?;
-    if a.is_fix() && b.fix_val() == 0 && b.is_fix() {
-        let w = match op {
-            IntDiv::Quo => "quotient",
-            IntDiv::Rem => "remainder",
-            IntDiv::Mod => "modulo",
-        };
-        return Err(Error::overflow(w));
-    }
-    let (q, r) = divide(mode, a, b, who)?;
+    let (q, r) = divide(mode, a, b, divider)?;
     Ok(match op {
         IntDiv::Quo => q,
         _ => r,
@@ -742,6 +792,19 @@ fn big_sqrt_f64(b: &IBig) -> f64 {
     m.sqrt() * 2f64.powi(half)
 }
 
+/// Square root of the positive ratio n/d as a flonum, also when n, d or
+/// n/d is beyond the flonum range: the quotient is taken with about 128
+/// significant bits, scaled by an even power of two.
+fn ratio_sqrt_f64(n: &IBig, d: &IBig) -> f64 {
+    let s = (128 - (n.bit_len() as i64 - d.bit_len() as i64)) & !1;
+    let q = if s >= 0 { (n << s as usize) / d } else { n / (d << (-s) as usize) };
+    // sqrt(q) * 2^(-s/2), in two steps so that the power itself stays in
+    // range.
+    let k = -s / 2;
+    let (k1, k2) = (k / 2, k - k / 2);
+    q.to_f64().value().sqrt() * 2f64.powi(k1 as i32) * 2f64.powi(k2 as i32)
+}
+
 pub fn sqrt(v: Value) -> R<Value> {
     Ok(match num(v, "sqrt", 1)? {
         n @ (Num::I(_) | Num::B(_)) => {
@@ -758,25 +821,16 @@ pub fn sqrt(v: Value) -> R<Value> {
             if r.is_zero() { val(norm_int(s)) } else { flonum(big_sqrt_f64(&b)) }
         }
         Num::Q(q) => {
+            let (n, d) = (q.numerator(), IBig::from(q.denominator().clone()));
             if q.is_positive() {
-                let (sn, rn) = isqrt(q.numerator());
-                let (sd, rd) = isqrt(&IBig::from(q.denominator().clone()));
+                let (sn, rn) = isqrt(n);
+                let (sd, rd) = isqrt(&d);
                 if rn.is_zero() && rd.is_zero() {
                     return Ok(val(norm_rat(RBig::from_parts_signed(sn, sd))));
                 }
-                let f = q.to_f64().value();
-                flonum(if f.is_finite() && f != 0.0 {
-                    f.sqrt()
-                } else {
-                    big_sqrt_f64(q.numerator()) / big_sqrt_f64(&IBig::from(q.denominator().clone()))
-                })
+                flonum(ratio_sqrt_f64(n, &d))
             } else {
-                let f = -q.to_f64().value();
-                val(Num::C(0.0, if f.is_finite() && f != 0.0 {
-                    f.sqrt()
-                } else {
-                    big_sqrt_f64(&-q.numerator()) / big_sqrt_f64(&IBig::from(q.denominator().clone()))
-                }))
+                val(Num::C(0.0, ratio_sqrt_f64(&-n, &d)))
             }
         }
         Num::F(f) if f < 0.0 => val(Num::C(0.0, (-f).sqrt())),
@@ -931,34 +985,16 @@ fn expt(a: Value, b: Value) -> R<Value> {
             let p = val(p);
             return expt(p, Value::fix(-e));
         }
-        (_, Num::I(e)) if !matches!(x, Num::C(..)) => {
-            // Guile's integer-expt: exact 1 for a zero exponent; for a
-            // negative one, the reciprocal raised by squaring (so
-            // (expt 2.0 -1074) is 5e-324, not 1/inf).
-            let mut k = *e;
-            if k == 0 {
-                return Ok(Value::fix(1));
-            }
-            let mut n = x.f64();
-            if k < 0 {
-                if n == 0.0 {
-                    return Ok(flonum(f64::NAN));
-                }
-                n = 1.0 / n;
-                k = k.wrapping_neg();
-            }
-            let mut acc = 1.0f64;
-            loop {
-                if k & 1 == 1 {
-                    acc *= n;
-                }
-                k >>= 1;
-                if k == 0 {
-                    break;
-                }
-                n *= n;
-            }
-            return Ok(flonum(acc));
+        // An inexact base: by squaring (integer-expt), which gives exact 1
+        // for a zero exponent and 5e-324 for (expt 2.0 -1074).
+        (_, Num::I(_) | Num::B(_)) if !x.exact() => return integer_expt(a, b),
+        // An inexact integer exponent (libguile, scm_expt): the same with
+        // the exponent made exact, so that squaring a negative or complex
+        // number picks up no imaginary round-off; the result is inexact.
+        (_, Num::F(f)) if f.is_finite() && f.fract() == 0.0 => {
+            let base = to_inexact(a, "expt")?;
+            let r = integer_expt(base, val(f64_to_exact(*f)))?;
+            return to_inexact(r, "expt");
         }
         (_, Num::B(_)) if x.exact() && matches!(x, Num::I(-1 | 0 | 1)) => {
             let e = y.ibig();
@@ -992,9 +1028,84 @@ fn clog_num(x: &Num) -> (f64, f64) {
     clog(re, im)
 }
 
-fn float_fn(v: Value, who: &str, f: fn(f64) -> f64) -> R<Value> {
-    let x = real(v, who, 1)?;
-    Ok(flonum(f(x.f64())))
+/// A transcendental function as libguile defines it (numbers.c): `f` on
+/// a real inside `domain`, `cf` on a complex number or a real outside.
+fn float_fn(v: Value, who: &str, f: fn(f64) -> f64, domain: fn(f64) -> bool, cf: fn(C) -> C) -> R<Value> {
+    let z = match num(v, who, 1)? {
+        Num::C(re, im) => (re, im),
+        n => {
+            let x = n.f64();
+            if domain(x) {
+                return Ok(flonum(f(x)));
+            }
+            (x, 0.0)
+        }
+    };
+    let (re, im) = cf(z);
+    Ok(val(Num::C(re, im)))
+}
+
+type C = (f64, f64);
+fn everywhere(_: f64) -> bool {
+    true
+}
+fn unit(x: f64) -> bool {
+    (-1.0..=1.0).contains(&x)
+}
+fn csin((x, y): C) -> C {
+    (x.sin() * y.cosh(), x.cos() * y.sinh())
+}
+fn ccos((x, y): C) -> C {
+    (x.cos() * y.cosh(), -x.sin() * y.sinh())
+}
+fn ctan((x, y): C) -> C {
+    let (x, y) = (2.0 * x, 2.0 * y);
+    let w = x.cos() + y.cosh();
+    (x.sin() / w, y.sinh() / w)
+}
+fn csinh((x, y): C) -> C {
+    (x.sinh() * y.cos(), x.cosh() * y.sin())
+}
+fn ccosh((x, y): C) -> C {
+    (x.cosh() * y.cos(), x.sinh() * y.sin())
+}
+fn ctanh((x, y): C) -> C {
+    let (x, y) = (2.0 * x, 2.0 * y);
+    let w = x.cosh() + y.cos();
+    (x.sinh() / w, y.sin() / w)
+}
+/// log(z + sqrt(z^2 + 1))
+fn casinh(z: C) -> C {
+    let q = cmul(z, z);
+    let r = csqrt(q.0 + 1.0, q.1);
+    clog(z.0 + r.0, z.1 + r.1)
+}
+/// log(z + sqrt(z^2 - 1))
+fn cacosh(z: C) -> C {
+    let q = cmul(z, z);
+    let r = csqrt(q.0 - 1.0, q.1);
+    clog(z.0 + r.0, z.1 + r.1)
+}
+/// log((1 + z) / (1 - z)) / 2
+fn catanh(z: C) -> C {
+    let q = cdiv((1.0 + z.0, z.1), (1.0 - z.0, -z.1));
+    let l = clog(q.0, q.1);
+    (l.0 / 2.0, l.1 / 2.0)
+}
+/// -i asinh(iz)
+fn casin((x, y): C) -> C {
+    cmul((0.0, -1.0), casinh((-y, x)))
+}
+/// pi/2 + i asinh(iz)
+fn cacos((x, y): C) -> C {
+    let w = cmul((0.0, 1.0), casinh((-y, x)));
+    (std::f64::consts::FRAC_PI_2 + w.0, w.1)
+}
+/// log((i - z) / (i + z)) / 2i
+fn catan((x, y): C) -> C {
+    let q = cdiv((-x, 1.0 - y), (x, 1.0 + y));
+    let l = clog(q.0, q.1);
+    cdiv(l, (0.0, 2.0))
 }
 
 // ---------------------------------------------------------------- integers
@@ -1465,266 +1576,370 @@ fn hash_heap(v: Value) -> Option<u64> {
 // ---------------------------------------------------------------- reading
 
 /// Parse Scheme number syntax (R7RS with Guile's prefixes). Pure: no heap.
-pub fn parse(s: &str, radix: u32) -> Option<Num> {
-    let mut radix = radix;
-    let mut exactness: Option<bool> = None;
-    let mut t = s;
-    while t.len() >= 2 && t.as_bytes()[0] == b'#' {
-        match t.as_bytes()[1].to_ascii_lowercase() {
-            b'x' => radix = 16,
-            b'b' => radix = 2,
-            b'o' => radix = 8,
-            b'd' => radix = 10,
-            b'e' if exactness.is_none() => exactness = Some(true),
-            b'i' if exactness.is_none() => exactness = Some(false),
-            _ => return None,
-        }
-        t = &t[2..];
-    }
-    // #e with decimal syntax is exact as written (#e0.76 is 19/25), not
-    // the flonum's exact value.
-    if exactness == Some(true) && radix == 10 {
-        if let Some(n) = exact_decimal(t) {
-            return Some(n);
-        }
-    }
-    let n = parse_complex(t, radix)?;
-    Some(match exactness {
-        Some(true) => match n {
-            Num::F(f) if f.is_finite() => f64_to_exact(f),
-            Num::F(_) | Num::C(..) => return None,
-            n => n,
-        },
-        Some(false) => match n {
-            Num::C(..) | Num::F(_) => n,
-            n => Num::F(n.f64()),
-        },
-        None => n,
-    })
+// ---------------------------------------------------------------- reading
+//
+// libguile's number syntax (numbers.c: mem2uinteger, mem2decimal_from_point,
+// mem2ureal, mem2complex, scm_i_string_to_number), function for function.
+
+#[derive(Clone, Copy, PartialEq)]
+enum Exactness {
+    Unstated,
+    Inexact,
+    Exact,
 }
 
-/// `[sign]digits[.digits][e[sign]digits]` as an exact rational.
-fn exact_decimal(t: &str) -> Option<Num> {
-    let b = t.as_bytes();
-    let mut i = 0;
-    let neg = match b.first() {
-        Some(b'-') => {
-            i = 1;
-            true
-        }
-        Some(b'+') => {
-            i = 1;
-            false
-        }
-        _ => false,
-    };
-    let (mut digits, mut frac, mut any) = (String::new(), 0i64, false);
-    while i < b.len() && b[i].is_ascii_digit() {
-        digits.push(b[i] as char);
-        i += 1;
-        any = true;
-    }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            digits.push(b[i] as char);
-            frac += 1;
-            i += 1;
-            any = true;
-        }
-    }
-    if !any {
-        return None;
-    }
-    let mut exp = 0i64;
-    if i < b.len() && matches!(b[i], b'e' | b'E') {
-        let e: i64 = t[i + 1..].parse().ok()?;
-        if e.abs() > 100_000 {
-            return None;
-        }
-        exp = e;
-        i = b.len();
-    }
-    if i != b.len() {
-        return None;
-    }
-    let m: IBig = digits.parse().ok()?;
-    let m = if neg { -m } else { m };
-    let p = exp - frac;
-    let ten = IBig::from(10u8);
-    Some(if p >= 0 {
-        norm_int(m * ten.pow(p as usize))
-    } else {
-        norm_rat(RBig::from_parts_signed(m, ten.pow((-p) as usize)))
-    })
+/// Why a string is no number: its syntax, or (an error in Guile) a
+/// decimal exponent beyond the flonum range, with the exponent's text.
+enum Bad {
+    Syntax,
+    Exponent(String),
 }
 
-fn parse_complex(t: &str, radix: u32) -> Option<Num> {
-    if t.is_empty() {
-        return None;
+/// An unsigned real as read: an exact number, or decimal digits `m` times
+/// ten to the `p` (kept apart so that a short one becomes a flonum without
+/// bignum arithmetic).
+enum Ureal {
+    N(Num),
+    Dec { m: IBig, p: i64 },
+}
+
+impl Ureal {
+    fn exact(self) -> Num {
+        match self {
+            Ureal::N(n) => n,
+            Ureal::Dec { m, p } => {
+                let ten = IBig::from(10u8);
+                if p >= 0 { norm_int(m * ten.pow(p as usize)) } else { norm_rat(RBig::from_parts_signed(m, ten.pow((-p) as usize))) }
+            }
+        }
     }
-    let lower = t.to_ascii_lowercase();
-    if let Some(body) = lower.strip_suffix('i') {
-        // a+bi, a-bi, +bi, -bi, +i, -i
-        let split = body
-            .char_indices()
-            .skip(1)
-            .filter(|&(i, c)| (c == '+' || c == '-') && !matches!(body.as_bytes()[i - 1], b'e' if radix == 10))
-            .map(|(i, _)| i)
-            .last();
-        let (re, im) = match split {
-            Some(i) => (&body[..i], &body[i..]),
-            None => ("", body),
+    fn inexact(self) -> f64 {
+        const TEN: [f64; 23] = [
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18,
+            1e19, 1e20, 1e21, 1e22,
+        ];
+        match self {
+            // Both the digits and the power of ten are exact doubles, so
+            // one multiplication or division rounds correctly.
+            Ureal::Dec { m, p } if m.bit_len() <= 53 && p.abs() <= 22 => {
+                let f = m.to_f64().value();
+                if p >= 0 { f * TEN[p as usize] } else { f / TEN[(-p) as usize] }
+            }
+            u => u.exact().f64(),
+        }
+    }
+}
+
+struct NumReader<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl NumReader<'_> {
+    fn at_end(&self) -> bool {
+        self.i == self.b.len()
+    }
+
+    /// Digits of `radix`, then `#`s standing for zeros (which make the
+    /// number inexact).
+    fn uinteger(&mut self, radix: u32, x: &mut Exactness) -> Result<IBig, Bad> {
+        let digit = |c: u8| (c as char).to_digit(36).filter(|&d| d < radix);
+        let start = self.i;
+        if self.at_end() || digit(self.b[start]).is_none() {
+            return Err(Bad::Syntax);
+        }
+        let mut hash = false;
+        let mut text = String::new();
+        while !self.at_end() {
+            let c = self.b[self.i];
+            if c == b'#' {
+                hash = true;
+                text.push('0');
+            } else if !hash && digit(c).is_some() {
+                text.push(c as char);
+            } else {
+                break;
+            }
+            self.i += 1;
+        }
+        if hash {
+            *x = Exactness::Inexact;
+        }
+        Ok(if radix == 10 && text.len() <= 18 {
+            IBig::from(text.parse::<i64>().map_err(|_| Bad::Syntax)?)
+        } else {
+            IBig::from(UBig::from_str_radix(&text, radix).map_err(|_| Bad::Syntax)?)
+        })
+    }
+
+    /// The rest of a decimal number after its integer part `int`: a
+    /// fraction and an exponent, each optional.
+    fn decimal_from_point(&mut self, int: IBig, x: &mut Exactness) -> Result<Ureal, Bad> {
+        if self.at_end() {
+            return Ok(Ureal::N(norm_int(int)));
+        }
+        let (mut m, mut p) = (int, 0i64);
+        let mut lx = *x;
+        let mut decimal = false;
+        if self.b[self.i] == b'.' {
+            self.i += 1;
+            let ten = IBig::from(10u8);
+            while !self.at_end() {
+                let c = self.b[self.i];
+                let d = if c.is_ascii_digit() {
+                    if lx == Exactness::Inexact {
+                        return Err(Bad::Syntax);
+                    }
+                    c - b'0'
+                } else if c == b'#' {
+                    lx = Exactness::Inexact;
+                    0
+                } else {
+                    break;
+                };
+                self.i += 1;
+                m = m * &ten + d;
+                p -= 1;
+            }
+            lx = Exactness::Inexact;
+            decimal = true;
+        }
+        if !self.at_end() && matches!(self.b[self.i].to_ascii_lowercase(), b'd' | b'e' | b'f' | b'l' | b's') {
+            self.i += 1;
+            let start = self.i;
+            let negative = match self.b.get(self.i) {
+                Some(b'-') => {
+                    self.i += 1;
+                    true
+                }
+                Some(b'+') => {
+                    self.i += 1;
+                    false
+                }
+                _ => false,
+            };
+            if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+                return Err(Bad::Syntax);
+            }
+            // DBL_MAX_10_EXP; DBL_DIG + 1 more for a negative exponent.
+            const MAXEXP: i64 = 308;
+            let mut e = 0i64;
+            while !self.at_end() && self.b[self.i].is_ascii_digit() {
+                if e <= MAXEXP {
+                    e = e * 10 + (self.b[self.i] - b'0') as i64;
+                }
+                self.i += 1;
+            }
+            if e > if negative { MAXEXP + 15 + 1 } else { MAXEXP } {
+                return Err(Bad::Exponent(String::from_utf8_lossy(&self.b[start..self.i]).into_owned()));
+            }
+            p += if negative { -e } else { e };
+            lx = Exactness::Inexact;
+            decimal = true;
+        }
+        if lx == Exactness::Inexact {
+            *x = lx;
+        }
+        Ok(if decimal { Ureal::Dec { m, p } } else { Ureal::N(norm_int(m)) })
+    }
+
+    fn ureal(&mut self, radix: u32, forced: Exactness, signed: bool) -> Result<Num, Bad> {
+        let (b, i) = (self.b, self.i);
+        if self.at_end() {
+            return Err(Bad::Syntax);
+        }
+        // inf.0 and nan.0 need a sign before them.
+        if signed && forced != Exactness::Exact && i + 5 <= b.len() {
+            if b[i..i + 5].eq_ignore_ascii_case(b"inf.0") {
+                self.i += 5;
+                return Ok(Num::F(f64::INFINITY));
+            }
+            if b[i..i + 4].eq_ignore_ascii_case(b"nan.") {
+                self.i += 4;
+                // The fraction could name the NaN's payload; only 0 is read.
+                let mut x = Exactness::Unstated;
+                if !self.uinteger(10, &mut x)?.is_zero() {
+                    return Err(Bad::Syntax);
+                }
+                return Ok(Num::F(f64::NAN));
+            }
+        }
+        let mut implicit = Exactness::Unstated;
+        let u = if b[i] == b'.' {
+            if radix != 10 || !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                return Err(Bad::Syntax);
+            }
+            self.decimal_from_point(IBig::ZERO, &mut implicit)?
+        } else {
+            let n = self.uinteger(radix, &mut implicit)?;
+            if self.at_end() {
+                Ureal::N(norm_int(n))
+            } else if self.b[self.i] == b'/' {
+                self.i += 1;
+                let d = self.uinteger(radix, &mut implicit)?;
+                if d.is_zero() {
+                    return Err(Bad::Syntax);
+                }
+                Ureal::N(norm_rat(RBig::from_parts_signed(n, d)))
+            } else if radix == 10 {
+                self.decimal_from_point(n, &mut implicit)?
+            } else {
+                Ureal::N(norm_int(n))
+            }
         };
-        if !(im.starts_with('+') || im.starts_with('-')) {
-            return None;
+        Ok(match (forced, implicit) {
+            (Exactness::Exact, _) | (Exactness::Unstated, Exactness::Unstated | Exactness::Exact) => u.exact(),
+            _ => Num::F(u.inexact()),
+        })
+    }
+
+    /// `ureal`, leaving the position alone when there is none.
+    fn ureal_opt(&mut self, radix: u32, forced: Exactness, signed: bool) -> Result<Option<Num>, Bad> {
+        let start = self.i;
+        match self.ureal(radix, forced, signed) {
+            Ok(n) => Ok(Some(n)),
+            Err(Bad::Syntax) => {
+                self.i = start;
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
-        let imv = match im {
-            "+" => Num::I(1),
-            "-" => Num::I(-1),
-            _ => parse_real(im, radix)?,
+    }
+
+    /// `+` or `-` here: 1 or -1, and past it; 0 otherwise.
+    fn sign(&mut self) -> i64 {
+        let s = match self.b.get(self.i) {
+            Some(b'+') => 1,
+            Some(b'-') => -1,
+            _ => return 0,
         };
-        let rev = if re.is_empty() { Num::I(0) } else { parse_real(re, radix)? };
-        if imv.exact() && imv.is_zero() {
-            return Some(rev);
+        self.i += 1;
+        s
+    }
+
+    fn complex(&mut self, radix: u32, forced: Exactness) -> Result<Num, Bad> {
+        let signed = |n: Num, sign: i64| if sign == -1 { negate(n) } else { n };
+        let last = |r: &Self| if r.at_end() { Ok(()) } else { Err(Bad::Syntax) };
+        let sign = self.sign();
+        let Some(ureal) = self.ureal_opt(radix, forced, sign != 0)? else {
+            // +i or -i
+            if sign == 0 || !self.b.get(self.i).is_some_and(|c| c.eq_ignore_ascii_case(&b'i')) {
+                return Err(Bad::Syntax);
+            }
+            self.i += 1;
+            last(self)?;
+            return Ok(rectangular(Num::I(0), Num::I(sign)));
+        };
+        let ureal = signed(ureal, sign);
+        if self.at_end() {
+            return Ok(ureal);
         }
-        return Some(Num::C(rev.f64(), imv.f64()));
+        let c = self.b[self.i];
+        self.i += 1;
+        match c {
+            // +<ureal>i or -<ureal>i
+            b'i' | b'I' => {
+                if sign == 0 {
+                    return Err(Bad::Syntax);
+                }
+                last(self)?;
+                Ok(rectangular(Num::I(0), ureal))
+            }
+            // <real>@<real>
+            b'@' => {
+                let sign = self.sign();
+                let angle = self.ureal(radix, forced, sign != 0)?;
+                last(self)?;
+                Ok(polar(ureal, signed(angle, sign)))
+            }
+            // <real>[+-]<ureal>?i
+            b'+' | b'-' => {
+                let sign = if c == b'+' { 1 } else { -1 };
+                let imag = match self.ureal_opt(radix, forced, true)? {
+                    Some(n) => signed(n, sign),
+                    None => Num::I(sign),
+                };
+                if !self.b.get(self.i).is_some_and(|c| c.eq_ignore_ascii_case(&b'i')) {
+                    return Err(Bad::Syntax);
+                }
+                self.i += 1;
+                last(self)?;
+                Ok(rectangular(ureal, imag))
+            }
+            _ => Err(Bad::Syntax),
+        }
     }
-    if let Some((m, a)) = lower.split_once('@') {
-        let m = parse_real(m, radix)?.f64();
-        let a = parse_real(a, radix)?.f64();
-        return Some(Num::C(m * a.cos(), m * a.sin()));
-    }
-    parse_real(t, radix)
 }
 
-fn parse_real(t: &str, radix: u32) -> Option<Num> {
-    match t {
-        "+inf.0" => return Some(Num::F(f64::INFINITY)),
-        "-inf.0" => return Some(Num::F(f64::NEG_INFINITY)),
-        "+nan.0" | "-nan.0" => return Some(Num::F(f64::NAN)),
-        _ => {}
+fn negate(n: Num) -> Num {
+    match n {
+        Num::I(i) => norm_i128(-(i as i128)),
+        Num::B(b) => norm_int(-b),
+        Num::Q(q) => Num::Q(-q),
+        Num::F(f) => Num::F(-f),
+        Num::C(re, im) => Num::C(-re, -im),
     }
-    if let Some((n, d)) = t.split_once('/') {
-        let n = parse_uint(n, radix, true)?;
-        let d = parse_uint(d, radix, false)?;
-        if d.is_zero() {
-            return None;
-        }
-        return Some(norm_rat(RBig::from_parts_signed(n, d)));
-    }
-    if let Some(i) = parse_uint(t, radix, true) {
-        return Some(norm_int(i));
-    }
-    if radix != 10 {
-        return None;
-    }
-    parse_decimal(t)
 }
 
-fn parse_uint(t: &str, radix: u32, signed: bool) -> Option<IBig> {
-    let (neg, body) = match t.as_bytes().first()? {
-        b'+' if signed => (false, &t[1..]),
-        b'-' if signed => (true, &t[1..]),
-        _ => (false, t),
-    };
-    if body.is_empty() || !body.chars().all(|c| c.is_digit(radix)) {
-        return None;
-    }
-    let mag = if body.len() <= 18 && radix == 10 {
-        IBig::from(body.parse::<i64>().ok()?)
-    } else {
-        IBig::from(UBig::from_str_radix(body, radix).ok()?)
-    };
-    Some(if neg { -mag } else { mag })
+/// `make-rectangular`: an exact zero imaginary part gives the real part.
+fn rectangular(re: Num, im: Num) -> Num {
+    if im.exact() && im.is_zero() { re } else { Num::C(re.f64(), im.f64()) }
 }
 
-fn parse_decimal(t: &str) -> Option<Num> {
-    let b = t.as_bytes();
-    let mut i = 0;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
+/// `make-polar`: an exact zero magnitude or angle gives the magnitude.
+fn polar(mag: Num, ang: Num) -> Num {
+    if (mag.exact() && mag.is_zero()) || (ang.exact() && ang.is_zero()) {
+        return mag;
     }
-    let mut digits = 0;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-        digits += 1;
+    let (m, a) = (mag.f64(), ang.f64());
+    if !a.is_finite() {
+        // No direction: zero stays zero, anything else is lost.
+        return if m == 0.0 { Num::C(0.0, 0.0) } else { Num::C(f64::NAN, f64::NAN) };
     }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
-        return None;
-    }
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        i += 1;
-        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-            i += 1;
-        }
-        let s = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == s {
-            return None;
-        }
-    }
-    if i != b.len() {
-        return None;
-    }
-    t.parse::<f64>().ok().map(Num::F)
+    Num::C(m * a.cos(), m * a.sin())
 }
 
-/// libguile's `mem2decimal_from_point` rejects decimal exponents beyond
-/// DBL_MAX_10_EXP (308; 308 + DBL_DIG + 1 when negative) with an
-/// out-of-range error instead of returning #f.
-fn exponent_check(s: &str, radix: u32) -> R<()> {
-    let mut radix = radix;
+fn read_number(s: &str, radix: u32) -> Result<Num, Bad> {
     let b = s.as_bytes();
     let mut i = 0;
-    while i + 1 < b.len() && b[i] == b'#' {
-        match b[i + 1].to_ascii_lowercase() {
-            b'x' => radix = 16,
-            b'b' => radix = 2,
-            b'o' => radix = 8,
-            b'd' => radix = 10,
-            _ => {}
+    let mut forced = Exactness::Unstated;
+    let mut stated_radix = None;
+    // <prefix R>: a radix and an exactness, once each, in either order.
+    while i + 2 < b.len() && b[i] == b'#' {
+        let (r, x) = match b[i + 1].to_ascii_lowercase() {
+            b'b' => (Some(2), None),
+            b'o' => (Some(8), None),
+            b'd' => (Some(10), None),
+            b'x' => (Some(16), None),
+            b'i' => (None, Some(Exactness::Inexact)),
+            b'e' => (None, Some(Exactness::Exact)),
+            _ => return Err(Bad::Syntax),
+        };
+        if (r.is_some() && stated_radix.is_some()) || (x.is_some() && forced != Exactness::Unstated) {
+            return Err(Bad::Syntax);
         }
+        stated_radix = stated_radix.or(r);
+        forced = x.unwrap_or(forced);
         i += 2;
     }
-    if radix != 10 {
-        return Ok(());
-    }
-    while i < b.len() {
-        if (b[i] == b'e' || b[i] == b'E') && i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.' || b[i - 1] == b'#') {
-            let mut j = i + 1;
-            let neg = j < b.len() && b[j] == b'-';
-            if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-                j += 1;
-            }
-            let st = j;
-            let mut e: i64 = 0;
-            while j < b.len() && b[j].is_ascii_digit() {
-                if e <= 308 {
-                    e = e * 10 + (b[j] - b'0') as i64;
-                }
-                j += 1;
-            }
-            if j > st && e > if neg { 308 + 15 + 1 } else { 308 } {
-                let digits = &s[st..j];
-                let n = parse(digits, 10).map(val).unwrap_or(FALSE);
-                return Err(Error::out_of_range("string->number", 1, n));
-            }
-            i = j;
-        } else {
-            i += 1;
+    NumReader { b, i }.complex(stated_radix.unwrap_or(radix), forced)
+}
+
+/// The number `s` denotes, if any (None also for an exponent out of
+/// range, which `string->number` reports as an error).
+pub fn parse(s: &str, radix: u32) -> Option<Num> {
+    read_number(s, radix).ok()
+}
+
+fn string_to_number(s: &str, radix: u32) -> R<Value> {
+    match read_number(s, radix) {
+        Ok(n) => Ok(val(n)),
+        Err(Bad::Syntax) => Ok(FALSE),
+        Err(Bad::Exponent(text)) => {
+            let e = parse(&text, 10).map(val).unwrap_or(FALSE);
+            Err(Error::throw("out-of-range", Some("string->number"), "Value out of range: ~S", vec![e], Some(vec![e])))
         }
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------- primitives
@@ -1908,23 +2123,23 @@ pub fn register(b: &mut Builder) {
     prim!(b, "exp", 1, 1, PURE, |_c, a| exp(a[0]));
     prim!(b, "log", 1, 1, PURE, |_c, a| log(a[0]));
     prim!(b, "log10", 1, 1, PURE, |_c, a| log10(a[0]));
-    prim!(b, "sin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "sin", f64::sin) });
-    prim!(b, "cos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(Value::fix(1)) } else { float_fn(a[0], "cos", f64::cos) });
-    prim!(b, "tan", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "tan", f64::tan) });
-    prim!(b, "asin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "asin", f64::asin) });
-    prim!(b, "acos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(1) { Ok(Value::fix(0)) } else { float_fn(a[0], "acos", f64::acos) });
-    prim!(b, "sinh", 1, 1, PURE, |_c, a| float_fn(a[0], "sinh", f64::sinh));
-    prim!(b, "cosh", 1, 1, PURE, |_c, a| float_fn(a[0], "cosh", f64::cosh));
-    prim!(b, "tanh", 1, 1, PURE, |_c, a| float_fn(a[0], "tanh", f64::tanh));
-    prim!(b, "asinh", 1, 1, PURE, |_c, a| float_fn(a[0], "asinh", f64::asinh));
-    prim!(b, "acosh", 1, 1, PURE, |_c, a| float_fn(a[0], "acosh", f64::acosh));
-    prim!(b, "atanh", 1, 1, PURE, |_c, a| float_fn(a[0], "atanh", f64::atanh));
+    prim!(b, "sin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "sin", f64::sin, everywhere, csin) });
+    prim!(b, "cos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(Value::fix(1)) } else { float_fn(a[0], "cos", f64::cos, everywhere, ccos) });
+    prim!(b, "tan", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "tan", f64::tan, everywhere, ctan) });
+    prim!(b, "asin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "asin", f64::asin, unit, casin) });
+    prim!(b, "acos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(1) { Ok(Value::fix(0)) } else { float_fn(a[0], "acos", f64::acos, unit, cacos) });
+    prim!(b, "sinh", 1, 1, PURE, |_c, a| float_fn(a[0], "sinh", f64::sinh, everywhere, csinh));
+    prim!(b, "cosh", 1, 1, PURE, |_c, a| float_fn(a[0], "cosh", f64::cosh, everywhere, ccosh));
+    prim!(b, "tanh", 1, 1, PURE, |_c, a| float_fn(a[0], "tanh", f64::tanh, everywhere, ctanh));
+    prim!(b, "asinh", 1, 1, PURE, |_c, a| float_fn(a[0], "asinh", f64::asinh, everywhere, casinh));
+    prim!(b, "acosh", 1, 1, PURE, |_c, a| float_fn(a[0], "acosh", f64::acosh, |x| x >= 1.0, cacosh));
+    prim!(b, "atanh", 1, 1, PURE, |_c, a| float_fn(a[0], "atanh", f64::atanh, unit, catanh));
     prim!(b, "atan", 1, 2, PURE, |_c, a| if a.len() == 2 {
         Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?)))
     } else if a[0] == Value::fix(0) {
         Ok(a[0])
     } else {
-        float_fn(a[0], "atan", f64::atan)
+        float_fn(a[0], "atan", f64::atan, everywhere, catan)
     });
     // The CPS primcall for two-argument atan.
     prim!(b, "atan2", 2, 2, PURE, |_c, a| Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?))));
@@ -2023,12 +2238,7 @@ pub fn register(b: &mut Builder) {
             Some(&r) => super::int_arg(r, "string->number", 2)? as u32,
             None => 10,
         };
-        let s = o::string_to_rust(a[0]);
-        exponent_check(&s, radix)?;
-        Ok(match parse(&s, radix) {
-            Some(n) => val(n),
-            None => FALSE,
-        })
+        string_to_number(&o::string_to_rust(a[0]), radix)
     });
     fn logfold(a: &[Value], init: i64, op: Log, name: &str) -> R<Value> {
         let mut acc = Value::fix(init);

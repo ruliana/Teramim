@@ -4,9 +4,9 @@
 # The list only shrinks: remove lines as they start to match.
 #
 # EXCLUDED    205 lines
-# M8          471 lines
+# M8          384 lines
 # M10          40 lines
-# total       716 lines
+# total       629 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -231,97 +231,6 @@ PASS: unicode.test: (char->formal-name  )
 PASS: unicode.test: (char->formal-name a)
 PASS: unicode.test: (formal-name->char LATIN SMALL LETTER A)
 PASS: unicode.test: (formal-name->char not a known formal name)
-
-## number printing and inexact corner cases (M8)
-# number->string radix/precision, inexact->exact, gcd/lcm/min on inexacts
-# 87 lines
-PASS: numbers.test: *: infinities: (almost-real-nan? (* +inf.0+1.0i 0))
-PASS: numbers.test: *: infinities: (almost-real-nan? (* -inf.0+1.0i 0))
-PASS: numbers.test: *: infinities: (almost-real-nan? (* 0 +inf.0+1.0i))
-PASS: numbers.test: *: infinities: (almost-real-nan? (* 0 -inf.0+1.0i))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0 0.0+inf.0i))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0 0.0-inf.0i))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0 1.0+inf.0i))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0 1.0-inf.0i))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0.0+inf.0i 0))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 0.0-inf.0i 0))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 1.0+inf.0i 0))
-PASS: numbers.test: *: infinities: (imaginary-nan? (* 1.0-inf.0i 0))
-PASS: numbers.test: *: propagation of NaNs: (almost-real-nan? (* +nan.0+1.0i 0))
-PASS: numbers.test: *: propagation of NaNs: (almost-real-nan? (* 0 +nan.0+1.0i))
-PASS: numbers.test: *: propagation of NaNs: (imaginary-nan? (* 0 0.0+nan.0i))
-PASS: numbers.test: *: propagation of NaNs: (imaginary-nan? (* 0 1.0+nan.0i))
-PASS: numbers.test: *: propagation of NaNs: (imaginary-nan? (* 0.0+nan.0i 0))
-PASS: numbers.test: *: propagation of NaNs: (imaginary-nan? (* 1.0+nan.0i 0))
-PASS: numbers.test: *: signed zeroes: (eqv? -0.0+0.0i (* 0.0-1.0i -0.0))
-PASS: numbers.test: *: signed zeroes: (eqv? -0.0-0.0i (* 0.0+1.0i -0.0))
-PASS: numbers.test: *: signed zeroes: (eqv? 0.0-0.0i (* 0.0-1.0i 0.0))
-PASS: numbers.test: /: 1/complex: (/ 1e200+1e200i)
-PASS: numbers.test: /: division by zero: (/ +i 0.0)
-PASS: numbers.test: /: division by zero: (/ 1.0 0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: ceiling/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: centered/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: euclidean/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: floor/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: round/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 +inf.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 +nan.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 -inf.0)
-PASS: numbers.test: Number-theoretic division: truncate/: mixed types: (0 -inf.0)
-PASS: numbers.test: acos: (complex-nan? (acos +nan.0))
-PASS: numbers.test: asin: (complex-nan? (asin +nan.0))
-PASS: numbers.test: atan: (eqv-loosely? -1.42+0.5i (atan -0.5+2.0i))
-PASS: numbers.test: cos: (eqv-loosely? 1.543 (cos 0.0+1.0i))
-PASS: numbers.test: expt: (real-nan? (expt 0 -1.0))
-PASS: numbers.test: expt: (real-nan? (expt 0.0 -1.0))
-PASS: numbers.test: expt: (test-eqv? (* -1.0+0.0i 12398 12398) (expt 0.0+12398.0i 2.0))
-PASS: numbers.test: max: signed zeroes: (eqv? -0.0 (max -0.0 -0.0))
-PASS: numbers.test: min: signed zeroes: (eqv? -0.0 (min -0.0 -0.0))
-PASS: numbers.test: min: signed zeroes: (eqv? -0.0 (min -0.0 0))
-PASS: numbers.test: min: signed zeroes: (eqv? -0.0 (min -0.0 0.0))
-PASS: numbers.test: min: signed zeroes: (eqv? -0.0 (min 0 -0.0))
-PASS: numbers.test: min: signed zeroes: (eqv? -0.0 (min 0.0 -0.0))
-PASS: numbers.test: numerator: -0.0
-PASS: numbers.test: sin: (eqv-loosely? 0.0+1.175i (sin 0.0+1.0i))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 2 2000) (expt 3 2001))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 2 2001) (expt 3 2000))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 2 2001) (expt 3 2001))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 3 2000) (expt 2 2001))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 3 2001) (expt 2 2000))
-PASS: numbers.test: sqrt: extreme ratios: (/ (expt 3 2001) (expt 2 2001))
-PASS: numbers.test: sqrt: smallest inexact
-PASS: numbers.test: string->number: non number strings
-PASS: numbers.test: string->number: valid complex number strings
-PASS: numbers.test: string->number: valid number strings
-PASS: numbers.test: tan: (eqv-loosely? 0.0+0.76i (tan 0.0+1.0i))
-PASS: r6rs-arithmetic-flonums.test: flnumerator: negative zero
 
 ## strings, SRFI-13/14 and Unicode (M8)
 # string-split/join argument forms, normalization tables, titlecase, shared substrings, error cases

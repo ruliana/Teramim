@@ -157,6 +157,21 @@ Status values:
 - **Expected:** one behaviour.
 - **rvm:** close to the evaluator's: one looked-up variable per name and procedure (rvm/src/passes/toplevel.rs). References in the same procedure still share a lookup, as Guile's CSE merges them before rvm sees the code.
 
+## G16. `(/ 1.0 0)` gives `+inf.0` when compiled, an error in the evaluator (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define (d x y) (/ x y)) (d 1.0 0)`, compiled at -O2.
+- **Result:** `+inf.0` (and `+nan.0` for `(d 0.0 0)`). The evaluator raises `numerical-overflow`, as `scm_divide` does for an exact zero divisor. The compiler infers a flonum result and specializes the division to `fdiv`, converting the exact zero to `0.0`. numbers.test ("division by zero", `(/ 1.0 0)`) passes only in the evaluator.
+- **Expected:** the error in both.
+- **rvm:** the error. `div` is specialized to `fdiv` only when the divisor is a flonum or its range excludes zero (runtime/modules/language/cps/specialize-numbers.scm; tests/diff/numbers-corner.scm).
+
+## G17. Dead comparison against the wrong flonum zero (harmless in Guile)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(lambda (x) (eqv? -0.0 x))` at -O2: the type folder reduces `eq?` on a flonum whose range is [0, 0] to `eq-constant? 0.0`, also when the constant is `-0.0` (a range holds exact bounds, so both zeros have the same one).
+- **Result:** nothing in Guile: `eq?` between a flonum and a constant is never true there (flonums are heap objects), and the `eqv?` code that follows compares the values. With immediate flonums the branch decides: rvm answered `#t` for `(eqv? -0.0 0.0)` and `#f` for `(eqv? -0.0 -0.0)`.
+- **rvm:** the range [0, 0] of a flonum names no constant (runtime/modules/language/cps/type-fold.scm, `materialize-constant`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

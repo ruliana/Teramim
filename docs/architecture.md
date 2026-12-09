@@ -1484,8 +1484,8 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,232 of 42,948 reference pass lines (98.3%), 103 of 173
-  files fully. Known differences: 716 (excluded 205, M8 471, M10 40).
+- **Suite:** 42,319 of 42,948 reference pass lines (98.5%), 105 of 173
+  files fully. Known differences: 629 (excluded 205, M8 384, M10 40).
 - **Quoted data** follows Guile's evaluator (G14).
 - **Ports** follow libguile's model: every port has byte buffers that
   Scheme code can read (`(ice-9 ports internal)`, suspendable ports),
@@ -1515,6 +1515,15 @@ lands; the fidelity check comes when the milestone ends.
   file descriptors) stop waiting when an async arrives, run it through
   a redirect, and are called again. Delivery at a poll is
   edge-triggered, so the runner's own polls do not start a second one.
+- **Numbers** follow `numbers.c` where it is observable: the reader of
+  number syntax is a port of libguile's, function for function (`#`
+  digits, exponent markers, polar forms, the out-of-range exponent
+  error); complex arithmetic treats a real operand as having no
+  imaginary part and divides with scaling; the transcendental functions
+  take complex arguments with libguile's formulas; `expt` with an
+  integer exponent squares. There is one NaN, so `eqv?` on immediate
+  flonums stays bit equality. Two of Guile's compiler passes assumed
+  heap flonums or the compiler's own answer and are adjusted (G16, G17).
 - **Resource limits:** `gc-stats` reports real counters and
   `call-with-stack-overflow-handler` lowers the stack limit for its
   extent, which is what `(ice-9 sandbox)` needs to stop a runaway

@@ -15,7 +15,8 @@
 ;;; License along with this program.  If not, see
 ;;; <http://www.gnu.org/licenses/>.
 
-;;; rvm: copy of Guile 3.0.9's module with one fix (G12, docs/guile-bugs.md).
+;;; rvm: copy of Guile 3.0.9's module with two changes, marked "rvm:": G12
+;;; (docs/guile-bugs.md) and flonum zero in materialize-constant.
 
 ;;; Commentary:
 ;;;
@@ -53,7 +54,10 @@
               (eqv? min max))) (kf))
    ((eqv? type &fixnum) (kt min))
    ((eqv? type &bignum) (kt min))
-   ((eqv? type &flonum) (kt (exact->inexact min)))
+   ;; rvm: the range [0, 0] holds two flonums, 0.0 and -0.0, so it names
+   ;; no constant.  (Harmless in Guile, where `eq?' on a flonum constant
+   ;; is never true; here flonums are immediate and the branch decides.)
+   ((eqv? type &flonum) (if (eqv? min 0) (kf) (kt (exact->inexact min))))
    ((eqv? type &char) (kt (integer->char min)))
    ((eqv? type &special-immediate)
     (cond

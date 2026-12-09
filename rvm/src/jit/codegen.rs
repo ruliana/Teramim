@@ -391,9 +391,13 @@ impl<'a> Gen<'a> {
         let b = self.b.ins().rotr(b, k);
         self.f64_of(b)
     }
-    /// Encode `f` as an immediate flonum, or go to `slow` (out of range).
+    /// Encode `f` as an immediate flonum, or go to `slow` (out of range, NaN).
     fn flo_encode(&mut self, f: CV, slow: Block) -> CV {
         use crate::object::value::enc::{FLO_BIAS, FLO_ROT};
+        // A NaN is encoded by the slow path, which makes it the one NaN
+        // (`Value::imm_flonum`).
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, f, f);
+        self.guard(ord, slow);
         let b = self.bits_of(f);
         let k = self.iconst(I64, FLO_ROT as i64);
         let r = self.b.ins().rotl(b, k);
