@@ -14,6 +14,21 @@
 ;; G5: folding `floor' of `floor' of a negative flonum constant.
 (write (floor (floor -256.0))) (newline)
 
+;; G8: a `par-map' body that throws next to bodies that use futures
+;; (Guile hangs on half of its runs).
+(use-modules (ice-9 threads) (ice-9 futures))
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(define (work i)
+  (catch 'boom
+    (lambda ()
+      (par-map (lambda (j)
+                 (if (= j 2) (throw 'boom j) (touch (future (fib 12)))))
+               (iota 4)))
+    (lambda (key x) x)))
+(write (let lp ((n 0) (last #f))
+         (if (= n 20) last (lp (+ n 1) (par-map work (iota 10))))))
+(newline)
+
 ;; G10: a call to a `case-lambda' with no clause, inside a procedure.
 (define (no-clause) ((case-lambda) 1))
 (write (car (caught no-clause))) (newline)

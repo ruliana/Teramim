@@ -1357,16 +1357,24 @@
 ;; `%rvm-run-asyncs' between two instructions of the interrupted
 ;; procedure; whatever it returns is dropped.  One async is taken at a
 ;; time, so that the others stay queued when one leaves non-locally.
+;; An async that leaves non-locally never comes back here: on the way
+;; out, the ones still queued are announced again for the next poll
+;; (spec/Asyncs.tla, BodyEscape).
+(define (%rvm-run-async next)
+  (cond ((procedure? next) (next))
+        ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
+        (else
+         (let ((handler (vector-ref %signal-handlers next)))
+           (if (and (pair? handler) (procedure? (car handler)))
+               ((car handler) next))))))
 (define (%rvm-run-asyncs)
   (let ((next (%rvm-next-async)))
     (if next
-        (begin
-          (cond ((procedure? next) (next))
-                ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
-                (else
-                 (let ((handler (vector-ref %signal-handlers next)))
-                   (if (and (pair? handler) (procedure? (car handler)))
-                       ((car handler) next)))))
+        (let ((returned #f))
+          (dynamic-wind
+            noop
+            (lambda () (%rvm-run-async next) (set! returned #t))
+            (lambda () (if (not returned) (%rvm-block-asyncs! 0))))
           (%rvm-run-asyncs)))))
 ;; An async for the calling thread runs before the mark returns: Guile
 ;; runs it at the next tick, and its primitives tick where compiled code

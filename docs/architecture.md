@@ -404,6 +404,7 @@ is checked exhaustively by TLC within stated bounds (for example 3 threads,
 | `CodeTable.tla` | Append-only function table with concurrent readers and redefinition | A reader never sees a partly installed function; ids are never reused | | M3.2 |
 | `Continuation.tla` | A captured slice handed between threads (Fibers) | At most one thread runs a one-shot slice at a time; a multi-shot slice is never mutated in place | | M3.2 |
 | `Residency.tla` | Buffer host/device/version transitions with concurrent readers and writers | No read returns data older than the last completed write | A pending sync completes | M3.3 |
+| `Asyncs.tla` | Marks from other threads (work, notice, poll flag and wake as separate steps); polls; the runner; async bodies that poll, sleep, block asyncs or leave non-locally | A thread never sleeps on work it may run; work it may run is always announced for the next poll | Pending work is taken unless the thread blocks asyncs | M8 |
 
 `HeapTree.tla` and `Heartbeat.tla` for the parallel runtime are listed in
 section 10.9, with properties P11 to P15.
@@ -1585,6 +1586,10 @@ lands; the fidelity check comes when the milestone ends.
   file descriptors) stop waiting when an async arrives, run it through
   a redirect, and are called again. Delivery at a poll is
   edge-triggered, so the runner's own polls do not start a second one.
+  `spec/Asyncs.tla` models this. It found that asyncs still queued
+  when one left non-locally were not announced again (they ran at the
+  next mark or sleep); the runner now announces them on the way out.
+  Guile drops them (G22). Queued thunks run newest first, as in Guile.
 - **Numbers** follow `numbers.c` where it is observable: the reader of
   number syntax is a port of libguile's, function for function (`#`
   digits, exponent markers, polar forms, the out-of-range exponent
@@ -1628,6 +1633,27 @@ lands; the fidelity check comes when the milestone ends.
   `(system repl repl)`); a cold run of the whole suite went from nine
   minutes to under four. Stock Guile is now needed only while rvm's own
   compiler is not cached.
+
+- **Speed against M7.** All 79 programs of sets A and B ran on the M8
+  binary (3 runs). The cloud VM was about 20% faster that day than on
+  the baseline day (median time against the baseline: A 0.80, B 0.85),
+  so the programs that stood out were run again, alternating with the
+  M7 binary built from its tag. One was really slower: `io-read-lines`
+  2.2x (`read-line` took one character at a time through the new port
+  code). Outside the sets, text in the C locale was up to 8x slower than
+  M7 (the encoding is ASCII there, which goes through iconv, one call
+  per character) and a string port cost 500 ns to make (55 ns in M7).
+  Two passes: `read-line` moves a run of buffered ASCII at once; iconv
+  answers for one-byte inputs are remembered per encoding (each
+  conversion starts from the reset state, so an answer depends only on
+  its input); string ports get 64-byte buffers instead of 1,024. After:
+  `io-read-lines` 0.9x of M7; in the C locale `read-char` 0.9x and
+  `display` 0.3x of Guile's time, `read-line` 0.35x; a string port
+  150 ns. Not fixed: start-up is 1.7 ms longer than M7 (`hello` 20.5 ms
+  against 18.8 ms, minimum of 60 runs), because the kernel is a quarter
+  larger; start-up is M9 work. The benchmark harness runs under
+  Python, which sets a UTF-8 locale for its children, so sets A and B
+  never measure the C locale.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in

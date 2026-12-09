@@ -4,7 +4,7 @@
 //! Conversions are one character at a time and stateless: a thread keeps
 //! one pair of descriptors per encoding name and resets it before use.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -15,36 +15,71 @@ unsafe extern "C" {
     fn iconv(cd: IconvT, inbuf: *mut *mut c_char, inleft: *mut usize, outbuf: *mut *mut c_char, outleft: *mut usize) -> usize;
 }
 
-#[derive(Clone, Copy)]
 struct Pair {
+    name: String,
     /// Port encoding to UTF-8.
     input: IconvT,
     /// UTF-8 to port encoding.
     output: IconvT,
+    /// What `decode` gave for each one-byte input and `encode` for each
+    /// ASCII character (0: not asked yet). Every conversion starts from
+    /// the reset state, so a result depends on nothing but its input.
+    decoded: [Cell<u32>; 256],
+    encoded: [Cell<u16>; 128],
 }
+
+// Entries of `decoded` (a character is stored as D_CHAR + its code).
+const D_INCOMPLETE: u32 = 1;
+const D_INVALID: u32 = 2;
+const D_NOTHING: u32 = 3;
+const D_CHAR: u32 = 4;
+// Entries of `encoded` (one byte is stored as E_BYTE + the byte).
+const E_NONE: u16 = 1;
+const E_LONG: u16 = 2;
+const E_BYTE: u16 = 0x100;
 
 thread_local! {
-    static CDS: RefCell<HashMap<String, Option<Pair>>> = RefCell::new(HashMap::new());
+    static CDS: RefCell<HashMap<String, Option<&'static Pair>>> = RefCell::new(HashMap::new());
+    /// The pair used last: text is converted one character at a time.
+    static LAST: Cell<Option<&'static Pair>> = const { Cell::new(None) };
 }
 
-fn pair(name: &str) -> Option<Pair> {
-    CDS.with(|t| {
-        *t.borrow_mut().entry(name.to_string()).or_insert_with(|| {
-            let n = CString::new(name).ok()?;
-            let u = c"UTF-8";
-            let bad = usize::MAX as IconvT;
-            // SAFETY: both names are NUL-terminated strings.
-            let input = unsafe { iconv_open(u.as_ptr(), n.as_ptr()) };
-            if input == bad {
-                return None;
-            }
-            let output = unsafe { iconv_open(n.as_ptr(), u.as_ptr()) };
-            if output == bad {
-                return None;
-            }
-            Some(Pair { input, output })
-        })
-    })
+fn open(name: &str) -> Option<&'static Pair> {
+    let n = CString::new(name).ok()?;
+    let u = c"UTF-8";
+    let bad = usize::MAX as IconvT;
+    // SAFETY: both names are NUL-terminated strings.
+    let input = unsafe { iconv_open(u.as_ptr(), n.as_ptr()) };
+    if input == bad {
+        return None;
+    }
+    let output = unsafe { iconv_open(n.as_ptr(), u.as_ptr()) };
+    if output == bad {
+        return None;
+    }
+    // A thread keeps its descriptors until it ends.
+    Some(Box::leak(Box::new(Pair {
+        name: name.to_string(),
+        input,
+        output,
+        decoded: std::array::from_fn(|_| Cell::new(0)),
+        encoded: std::array::from_fn(|_| Cell::new(0)),
+    })))
+}
+
+fn pair(name: &str) -> Option<&'static Pair> {
+    if let Some(p) = LAST.get().filter(|p| p.name == name) {
+        return Some(p);
+    }
+    let p = CDS.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(name) {
+            Some(p) => *p,
+            None => *t.entry(name.to_string()).or_insert(open(name)),
+        }
+    });
+    LAST.set(p.or(LAST.get()));
+    p
 }
 
 /// iconv knows the encoding.
@@ -70,6 +105,25 @@ fn errno() -> c_int {
 /// `port-decode-char`).
 pub fn decode(name: &str, bytes: &[u8]) -> Decoded {
     let Some(p) = pair(name) else { return Decoded::Invalid };
+    let &[b] = bytes else { return decode_with(p, bytes) };
+    let memo = &p.decoded[b as usize];
+    if memo.get() == 0 {
+        memo.set(match decode_with(p, bytes) {
+            Decoded::Incomplete => D_INCOMPLETE,
+            Decoded::Invalid => D_INVALID,
+            Decoded::Nothing => D_NOTHING,
+            Decoded::Char(c) => D_CHAR + c as u32,
+        });
+    }
+    match memo.get() {
+        D_INCOMPLETE => Decoded::Incomplete,
+        D_INVALID => Decoded::Invalid,
+        D_NOTHING => Decoded::Nothing,
+        n => Decoded::Char(char::from_u32(n - D_CHAR).unwrap()),
+    }
+}
+
+fn decode_with(p: &Pair, bytes: &[u8]) -> Decoded {
     let mut out = [0u8; 8];
     let mut inp = bytes.as_ptr() as *mut c_char;
     let mut inleft = bytes.len();
@@ -94,6 +148,26 @@ pub fn decode(name: &str, bytes: &[u8]) -> Decoded {
 /// no such character.
 pub fn encode(name: &str, c: char, out: &mut Vec<u8>) -> bool {
     let Some(p) = pair(name) else { return false };
+    let Some(memo) = p.encoded.get(c as usize) else { return encode_with(p, c, out) };
+    if memo.get() == 0 {
+        let mut bytes = Vec::new();
+        memo.set(match (encode_with(p, c, &mut bytes), &bytes[..]) {
+            (false, _) => E_NONE,
+            (true, &[b]) => E_BYTE + b as u16,
+            (true, _) => E_LONG,
+        });
+    }
+    match memo.get() {
+        E_NONE => false,
+        E_LONG => encode_with(p, c, out),
+        n => {
+            out.push((n - E_BYTE) as u8);
+            true
+        }
+    }
+}
+
+fn encode_with(p: &Pair, c: char, out: &mut Vec<u8>) -> bool {
     let mut src = [0u8; 4];
     let s = c.encode_utf8(&mut src);
     let mut buf = [0u8; 32];
