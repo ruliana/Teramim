@@ -3,9 +3,9 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    212 lines
+# EXCLUDED    204 lines
 # M10          41 lines
-# total       253 lines
+# total       245 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -215,8 +215,7 @@ PASS: types.test: structs: simple struct
 # calls a libguile C function through the FFI
 # load-extension of a libguile C extension
 # uses libguile's scm_is_pair as the finalizer (tests/diff covers the case with free)
-# procedure->pointer: C callbacks into Scheme (libffi closures)
-# 23 lines
+# 15 lines
 PASS: fdes-finalizers.test: multiple: call-count
 PASS: fdes-finalizers.test: multiple: call-count
 PASS: fdes-finalizers.test: multiple: call-count
@@ -229,14 +228,6 @@ PASS: fdes-finalizers.test: with removal: call-count
 PASS: fdes-finalizers.test: with removal: call-count
 PASS: foreign.test: make-pointer: equal? modulo finalizer
 PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer!)
-PASS: foreign.test: procedure->pointer: arity
-PASS: foreign.test: procedure->pointer: bijection
-PASS: foreign.test: procedure->pointer: procedure is retained
-PASS: foreign.test: procedure->pointer: procedures returning a pointer
-PASS: foreign.test: procedure->pointer: procedures returning void
-PASS: foreign.test: procedure->pointer: qsort
-PASS: foreign.test: procedure->pointer: qsort, wrong arity
-PASS: foreign.test: procedure->pointer: qsort, wrong return type
 PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword

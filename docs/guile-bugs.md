@@ -196,6 +196,14 @@ Status values:
 - **Expected:** the evaluator's answer: a name is looked up in the module that is current when its top-level form runs.
 - **rvm:** `load` evaluates a file that defines more than one module form by form (`primitive-load` in runtime/kernel.scm); modules found on the load path are compiled. A script run as `tera FILE` is compiled, as `guile FILE` compiles it.
 
+## G21. A compiled loop never sees a `set!` made by another thread (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(let* ((stop #f) (other (call-with-new-thread (lambda () (let lp ((n 0)) (if stop n (begin (make-vector 1000 n) (lp (+ n 1))))))))) (set! stop #t) (join-thread other))`, in a file.
+- **Result:** compiled (`guile FILE`), the thread never ends. Loop-invariant code motion (language/cps/licm.scm) hoists the read of the variable's box out of the loop: nothing in the loop writes a box. The evaluator (`--no-auto-compile`) ends at once.
+- **Expected:** the evaluator's answer: a loop that polls a variable sees the assignment.
+- **rvm:** the same hang, since it runs Guile's optimizer. Not fixed in M8: the fix (no hoisting of reads of mutable memory out of loops) costs single-thread speed that M9 measures, and the rules for shared state belong to M11. Until then a flag shared between threads wants an atomic box (tests/diff/ffi-callbacks.scm).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

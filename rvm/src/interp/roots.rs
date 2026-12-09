@@ -52,7 +52,13 @@ fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
 fn visit_frames(w: *mut u64, h: usize, lo: usize, f: &mut dyn FnMut(usize)) {
     walk_links(w, h, lo, &mut |fp, h| {
         let ra = unsafe { *w.add(h - 1) };
-        if let Some((_, m)) = frame_map(ra) {
+        if (ra >> 32) as u32 == NATIVE_TOP {
+            // A blocking primitive that native code called back from
+            // (`run::call_from_native`): its arguments.
+            for i in 1..=(ra & RA_PC_MASK) as usize {
+                f(fp + i);
+            }
+        } else if let Some((_, m)) = frame_map(ra) {
             for s in StackMaps::slots(m) {
                 f(fp + s);
             }

@@ -1,0 +1,15 @@
+0
+(0 1 2 3 4 5 7 9 77 127)
+(wrong-type-arg "Wrong type (expecting ~A): ~S")
+(wrong-number-of-args "Wrong number of arguments to ~A")
+(0.75 0.75)
+#<pointer 0x309>
+#t
+#t
+42
+41
+(3 2)
+(-3 -2)
+(4 0 #f)
+#t
+42

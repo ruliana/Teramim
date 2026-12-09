@@ -99,6 +99,37 @@ pub fn call_closure(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Vec<
     Ok((0..t.nret).map(|i| t.val(rfp + i)).collect())
 }
 
+/// Call `proc` from native code that a blocking primitive called (a C
+/// callback). The primitive's frame is published (`t.fp`, NATIVE_TOP);
+/// the new frames go above its arguments and link to it, so a stack walk
+/// passes through.
+pub fn call_from_native(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Value, Error> {
+    assert!(t.func == super::thread::NATIVE_TOP, "a C callback outside a foreign call");
+    let (sfp, sn) = (t.fp, t.native_nargs);
+    let fp = sfp + 1 + sn + 2;
+    if fp + args.len() + 64 > t.limit {
+        return Err(Error::stack_overflow());
+    }
+    t.set_word(fp - 2, (fp - sfp) as u64);
+    t.set_word(fp - 1, ra(super::thread::NATIVE_TOP, sn as u32));
+    t.set_word(fp, proc_.0);
+    for (i, a) in args.iter().enumerate() {
+        t.set_word(fp + 1 + i, a.0);
+    }
+    t.can_native = false;
+    t.callbacks += 1;
+    let r = run(t, fp, args.len(), Start::Dispatch);
+    t.callbacks -= 1;
+    t.fp = sfp;
+    t.func = super::thread::NATIVE_TOP;
+    t.native_nargs = sn;
+    t.can_native = true;
+    match r? {
+        Exit::Ret(rfp) => Ok(if t.nret > 0 { t.val(rfp) } else { crate::object::UNSPECIFIED }),
+        Exit::Unwind => Err(Error::misc(None, "control transfer out of a C callback", vec![])),
+    }
+}
+
 /// How an interpreter activation ends.
 pub enum Exit {
     /// The entry frame returned `t.nret` values at this frame pointer.

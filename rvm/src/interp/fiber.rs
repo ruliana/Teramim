@@ -291,6 +291,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     t.stack_words = d.words;
     t.limit = d.words - STACK_MARGIN.min(d.words / 4);
     t.limit_ptr = t.stack as usize + t.limit * 8;
+    // The fiber's own stack has no C frames, whatever resumes it.
+    let callbacks = std::mem::take(&mut t.callbacks);
     let r = if !d.started {
         d.started = true;
         t.set_word(0, 0);
@@ -303,6 +305,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         t.nret = 1;
         run(t, 2, 0, Start::Resume)
     };
+    t.callbacks = callbacks;
     // What the fiber returned, read while its stack is still current.
     let ret = match &r {
         Ok(Exit::Ret(rfp)) => Some(if t.nret > 0 { t.val(*rfp) } else { UNSPECIFIED }),
@@ -353,6 +356,10 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
 }
 
 fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
+    if t.callbacks > 0 {
+        // C frames are on the machine stack: they cannot be set aside.
+        return Ctl::Err(Error::misc(None, "a fiber cannot suspend inside a C callback", vec![]));
+    }
     if t.fiber == 0 {
         return Ctl::Err(Error::misc(Some("%fiber-suspend"), "not in a fiber", vec![]));
     }

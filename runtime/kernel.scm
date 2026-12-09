@@ -1311,6 +1311,18 @@
                (if (not (eq? key 'quit)) (print-exception port #f key args))))))
       (%dynstack-pop!)
       result)))
+;; A C callback (procedure->pointer; `callback' in runtime/foreign.rs)
+;; runs PROC here.  C frames cannot be unwound: a throw is caught and
+;; handed back as (key . args), and the foreign call that C returns to
+;; throws it; a continuation cannot be invoked across the barrier.
+(define (%ffi-callback proc args)
+  (%push-barrier!)
+  (let ((result (catch #t
+                  (lambda () (vector (apply proc args)))
+                  (lambda key+args key+args))))
+    (%dynstack-pop!)
+    result))
+
 ;; Ports that were collected open are closed, which flushes them
 ;; (finalize_port in ports.c).
 (define (%close-dead-ports)
@@ -1962,16 +1974,31 @@
                    (scm-error 'wrong-type-arg "pointer->procedure"
                               "Wrong type argument in position ~A: ~S" (list 3 t) (list t))))
                arg-types)
-     (let ((n (length arg-types)))
-       (letrec ((proc (lambda args
-                        (unless (= (length args) n)
-                          (scm-error 'wrong-number-of-args #f
-                                     "Wrong number of arguments to ~A" (list proc) #f))
-                        (if return-errno?
-                            (let ((r (%ffi-call func-ptr return-type arg-types #t args)))
-                              (values (car r) (cdr r)))
-                            (%ffi-call func-ptr return-type arg-types #f args)))))
-         proc)))
+     (let ((call (if return-errno?
+                     (lambda (args)
+                       (let ((r (%ffi-call func-ptr return-type arg-types #t args)))
+                         (values (car r) (cdr r))))
+                     (lambda (args)
+                       (%ffi-call func-ptr return-type arg-types #f args)))))
+       ;; A procedure of the C function's arity, as libguile's stubs.
+       (case (length arg-types)
+         ((0) (lambda () (call '())))
+         ((1) (lambda (a) (call (list a))))
+         ((2) (lambda (a b) (call (list a b))))
+         ((3) (lambda (a b c) (call (list a b c))))
+         ((4) (lambda (a b c d) (call (list a b c d))))
+         ((5) (lambda (a b c d e) (call (list a b c d e))))
+         ((6) (lambda (a b c d e f) (call (list a b c d e f))))
+         ((7) (lambda (a b c d e f g) (call (list a b c d e f g))))
+         ((8) (lambda (a b c d e f g h) (call (list a b c d e f g h))))
+         (else
+          (let ((n (length arg-types)))
+            (letrec ((proc (lambda args
+                             (unless (= (length args) n)
+                               (scm-error 'wrong-number-of-args #f
+                                          "Wrong number of arguments to ~A" (list proc) #f))
+                             (call args))))
+              proc))))))
    (append bindings
            (list (cons '%null-pointer (make-pointer 0))
                  (cons 'pointer->bytevector pointer->bytevector)

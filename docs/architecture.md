@@ -1188,9 +1188,24 @@ Deviations found in the fidelity check:
   arithmetic and comparison instructions (on a wrong-type error, with
   the frame resumed after the method returns); a nested `equal?` on GOOPS
   instances does not dispatch.
-- The FFI calls C through a variadic function pointer with scalar
-  arguments only: no struct arguments or returns, no `procedure->pointer`
-  (no libffi).
+- The FFI has no libffi. A call out goes through a variadic function
+  pointer: eightbytes for the integer registers, for the vector
+  registers and for the stack, which covers scalars on x86-64 and
+  AArch64 and, on x86-64, structs by value (classified by the System V
+  rules in `runtime/foreign.rs`; small struct returns come back in two
+  registers, large ones through memory). On other machines a struct
+  type raises an error. `procedure->pointer` generates a C function with
+  Cranelift that stores its arguments and calls back into the
+  interpreter above the frame of the foreign call
+  (`run::call_from_native`); the callback's code and its procedure live
+  as long as the process. C frames cannot be unwound: a throw in a
+  callback is caught at the callback's edge, C runs on to its return
+  (later callbacks of that call do nothing), and the foreign call then
+  throws it; a continuation captured in a callback cannot be re-entered
+  after it (continuation barrier), where Guile copies the C stack; a
+  callback on a thread that Scheme did not start aborts. A foreign call
+  runs as native code: collections do not wait for it. Checked against a
+  C compiler by `rvm/tests/ffi.rs`.
 - The exporter adds Guile type inferrers for the high-level primcalls it
   keeps (`vector-ref`, `string-length`, `car`, ...), since Guile's own
   inferrers only know the lowered forms.
