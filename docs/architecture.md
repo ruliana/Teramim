@@ -1629,6 +1629,27 @@ lands; the fidelity check comes when the milestone ends.
   minutes to under four. Stock Guile is now needed only while rvm's own
   compiler is not cached.
 
+- **Speed against M7.** All 79 programs of sets A and B ran on the M8
+  binary (3 runs). The cloud VM was about 20% faster that day than on
+  the baseline day (median time against the baseline: A 0.80, B 0.85),
+  so the programs that stood out were run again, alternating with the
+  M7 binary built from its tag. One was really slower: `io-read-lines`
+  2.2x (`read-line` took one character at a time through the new port
+  code). Outside the sets, text in the C locale was up to 8x slower than
+  M7 (the encoding is ASCII there, which goes through iconv, one call
+  per character) and a string port cost 500 ns to make (55 ns in M7).
+  Two passes: `read-line` moves a run of buffered ASCII at once; iconv
+  answers for one-byte inputs are remembered per encoding (each
+  conversion starts from the reset state, so an answer depends only on
+  its input); string ports get 64-byte buffers instead of 1,024. After:
+  `io-read-lines` 0.9x of M7; in the C locale `read-char` 0.9x and
+  `display` 0.3x of Guile's time, `read-line` 0.35x; a string port
+  150 ns. Not fixed: start-up is 1.7 ms longer than M7 (`hello` 20.5 ms
+  against 18.8 ms, minimum of 60 runs), because the kernel is a quarter
+  larger; start-up is M9 work. The benchmark harness runs under
+  Python, which sets a UTF-8 locale for its children, so sets A and B
+  never measure the C locale.
+
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
 [final-push.md](final-push.md).

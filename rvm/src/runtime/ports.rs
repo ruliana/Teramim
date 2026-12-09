@@ -106,6 +106,7 @@ const B_EOF: usize = 3;
 
 /// libguile's default_buffer_size.
 const DEFAULT_BUF: usize = 1024;
+const MEMORY_BUF: usize = 64;
 const EILSEQ: i64 = libc::EILSEQ as i64;
 
 struct Fluids {
@@ -431,7 +432,7 @@ fn new_file_port(fl: i64, fd: i32, name: Value) -> Value {
 }
 
 fn new_memory_port(fl: i64, contents: Value, len: usize, encoding: Option<&str>, conv: i64) -> Value {
-    let p = new_port(fl | F_RANDOM, contents, FALSE, encoding, conv, (DEFAULT_BUF, DEFAULT_BUF));
+    let p = new_port(fl | F_RANDOM, contents, FALSE, encoding, conv, (MEMORY_BUF, MEMORY_BUF));
     set_fx(p, SLEN, len);
     p
 }
@@ -980,6 +981,21 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
             Ok(EOF)
         }
     }
+}
+
+/// Move the buffered ASCII characters before the next newline to `line`
+/// in one step: what `read_char` would do one character at a time.
+fn take_ascii_run(p: Value, line: &mut Vec<char>) {
+    if flags(p) & (F_BOM_READ | E_ICONV) != 0 {
+        return;
+    }
+    let b = rbuf(p);
+    let (cur, end) = (bcur(b), bend(b));
+    let bytes = &bv::bytes(bbv(b))[cur..end];
+    let n = bytes.iter().position(|&x| x == b'\n' || x >= 0x80).unwrap_or(bytes.len());
+    line.extend(bytes[..n].iter().map(|&x| x as char));
+    track(p, bytes[..n].iter().map(|&x| x as char));
+    set_fx(b, B_CUR, cur + n);
 }
 
 /// Run a reader that takes several characters. If a Scheme port must be
@@ -1711,14 +1727,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |c, a| {
         let p = in_port(a, 0, "%read-line")?;
         restartable(c, p, |c| {
-            let mut line = String::new();
+            let mut line: Vec<char> = Vec::new();
             loop {
+                take_ascii_run(p, &mut line);
                 let ch = read_char(c, p, false)?;
                 if ch == EOF {
-                    return Ok(if line.is_empty() { o::cons(EOF, EOF) } else { o::cons(o::string(&line), EOF) });
+                    return Ok(if line.is_empty() { o::cons(EOF, EOF) } else { o::cons(o::string_from_chars(&line), EOF) });
                 }
                 if ch.char_val() == '\n' {
-                    return Ok(o::cons(o::string(&line), ch));
+                    return Ok(o::cons(o::string_from_chars(&line), ch));
                 }
                 line.push(ch.char_val());
             }
