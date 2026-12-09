@@ -1385,6 +1385,103 @@ Deviations, all deliberate:
 - **`#nil`** now differs from `#f` in one bit, so a truth test is one OR
   and one compare; `null?` accepts it.
 
+**M7 status, 2026-12-08: done** (PRs 38 to 44; 40 relicensed the
+repository to LGPL-3.0-or-later; 41 and 43 applied the lean-codebase
+principle). Measured on the 4-vCPU cloud VM.
+- **Guile test-suite ratchet in CI** (`tests/guile-suite`). The harness
+  runs each file of Guile 3.0.9's test-suite in its own process with a
+  300 s limit. It compares the normalized pass lines against the
+  reference (stock Guile, `--no-auto-compile`). CI fails when a
+  reference line outside `known-differences.txt` stops matching.
+  - The first CI runs never finished: every file recompiled rvm's
+    compiler into an empty per-file cache (210 s a file). Now the cache
+    is shared, and each file takes seconds.
+  - Result: rvm matches 40,543 of 42,948 reference pass lines (94.4%).
+    75 of 173 files match fully. (M6 counted 38,991 of 40,096 with a
+    different reference run; the new reference includes every file.)
+  - The 2,412 lines rvm does not match are triaged in 24 buckets. Each
+    bucket has an owner milestone: M8 2,168, M10 41, excluded 203. The
+    largest buckets are port internals (621 lines), strings, SRFI-13/14
+    and Unicode (470), SRFI-1 linear update (393) and sockets (102).
+- **Excluded: 203 lines, above the 150 the plan assumed.** Guile
+  bytecode and ELF 115, Guile object layout (`types.test` and the like)
+  63, the C API 25. Each line is listed by name with its reason. Nothing
+  else is excluded.
+- **Self-hosted by default:** rvm exports CPS with its own compiler.
+  Stock Guile is needed only for stage 0 of the bootstrap.
+  `RVM_EXPORTER=guile` selects stock Guile.
+  - Case-dispatch order no longer depends on symbol hashes
+    (`language/cps/switch.scm`).
+  - Export children run with every `RVM_*` variable stripped except the
+    cache, optimization-level and Guile-data ones. `RVM_GC_STRESS` used
+    to leak into them.
+- **Bootstrap image** (`rvm --image build|install|restage`,
+  `tools/bootstrap.sh`).
+  - Stage 0 is stock Guile. Stages 1 to 3 are rvm. Stage 2 and stage 3
+    are byte-identical. Stage 1 cannot be: its macros carry Guile's
+    psyntax session ids.
+  - The `no-guile` CI job installs the stage-2 image in a container
+    without Guile and passes all diff tests against recorded outputs.
+- **Code cache:**
+  - The key covers the macros and modules a file was expanded against,
+    so editing a macro recompiles its users (`tests/cache.sh`). It also
+    covers a hash of rvm's primitives: the compiler folds constants
+    with them, so a changed primitive means a cold cache (about 3 min of
+    4-core time).
+  - `RVM_CACHE_LIMIT` evicts the least recently used entries, but never
+    the compiler's own. `rvm --cache show|clear`.
+  - Cold starts in parallel processes serialize on a lock file.
+- **`threads.test` hang:** 2,000 full runs, none bad. The isolated
+  join-in-`SCM_TICK` case ran 10,000 times, none bad. What looked like
+  hangs under stress were out-of-memory kills: each VM thread
+  allocated its 256 MiB stack through mimalloc's zeroing path, which
+  wrote every page. Stacks are now `MAP_NORESERVE` mappings.
+- **Benchmarks** (`bench/harness.py`). Median of 5 alternating runs,
+  wall time including start-up, peak RSS. Results are saved after each
+  program, and a run can be resumed. Baseline:
+  `bench/baselines/cloud-vm-4.json`. Set B has 23 programs, each with
+  Guile's output as its expected result.
+  - Set A: rvm faster on 32 of 56, geometric mean 1.30x.
+    The slowest are `pi` 0.23x, `chudnovsky` 0.43x and `array1` 0.45x
+    (bignums, arrays).
+  - Set B: rvm faster on 6 of 23, geometric mean 0.76x.
+    The slowest are `goops` 0.04x and `pi-digits` 0.09x. `hello` is
+    0.44x (start-up, 20 ms against 9 ms).
+  - Peak RSS is 5 to 8x Guile's (geometric mean). rvm's floor is about
+    80 MB even for `hello`.
+  - These are M9's targets.
+  - Rerun check: **not met.** Between two full runs, the rvm/Guile ratio
+    of 46 of 79 programs moved by 5% or less and 65 by 10% or less
+    (median 3.8%). Allocation-heavy programs moved by up to 2x. For
+    example, rvm's `earley` took 4.6 s, then 9.8 s, then 3.9 s, with the
+    same binary and cache. Within one run, the times cluster. Probing
+    `earley` gave 3.7 to 5.4 s with the same 4 collections each time:
+    the variance comes from the host (page-fault and memory cost, CPU
+    steal), not from rvm's work. The baseline therefore pools three
+    runs (`harness.py merge`: 10 to 15 samples per program, median),
+    and the harness records the hypervisor's steal time per program.
+    A flagged program is rerun before it counts as a regression.
+- **Guile bugs found:**
+  - G11: srfi-18.test sends itself SIGUSR1 when compiled.
+  - G12: `(* x -1)` is rewritten to `(- 0 x)`, which gives `0.0` for a
+    flonum zero. Fixed in rvm's copy of `type-fold.scm`.
+  - G13: `join-thread` returns before the thread has exited. Fix
+    planned for M8.
+
+Deviations:
+- **The benchmark ratchet is not a GitHub CI job.** One full run takes
+  about 4.5 hours, and the baselines belong to the 4-vCPU VM's machine
+  class. GitHub's runners are another class. Milestone threads run
+  `bench/harness.py compare bench/baselines/cloud-vm-4.json NEW.json`
+  on the VM before merging speed-relevant work.
+- **Excluded lines: 203, not under 150** (see above).
+- **Optimization passes for M7's own code:**
+  - Pass 1 was the suite harness's shared cache (210 s to seconds per
+    file).
+  - Pass 2 was the mapped VM stacks: 3.3 GB to under 150 MB of RSS per
+    threads.test run.
+  - Program speed and memory are M9.
+
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
 [final-push.md](final-push.md).

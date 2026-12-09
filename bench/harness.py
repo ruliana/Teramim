@@ -16,6 +16,11 @@
       more than the tolerance against the baseline (ratios, so baselines
       carry across machines of one class).  Peak RSS ratios likewise
       with --rss-tolerance (default 0.10).
+  harness.py merge OUT.json RESULTS.json...
+      Pool several runs: per program, the median of all their times and
+      the largest RSS.  Baselines are merged runs (one run on the cloud
+      VM can shift by 2x on allocation-heavy programs; docs/architecture.md
+      "M7 status").
 
 Set A needs R7RS (a checkout of ecraven/r7rs-benchmarks; bench/fetch-r7rs.sh).
 Timing method (docs/final-push.md): Guile 3.0.9 `compile-file -O3` with
@@ -169,9 +174,18 @@ def cmd_run(args):
             with open(outp + '.tmp', 'w') as f:
                 json.dump(results, f, indent=1, sort_keys=True)
             os.replace(outp + '.tmp', outp)
+    def steal():
+        # CPU time stolen by the hypervisor (jiffies, all CPUs): another
+        # tenant's load shows up here and in no wall-time column.
+        try:
+            with open('/proc/stat') as f:
+                return int(f.readline().split()[8])
+        except (OSError, IndexError, ValueError):
+            return 0
     for bset, name in progs:
         if name in results['programs']:
             continue
+        steal0 = steal()
         prog = Program(name, bset)
         entry = {'set': bset}
         cmds = {impl: prog.command(impl) for impl in impls}
@@ -188,6 +202,7 @@ def cmd_run(args):
         for impl in impls:
             e = entry[impl]
             e['median'] = round(statistics.median(e['times']), 4)
+        entry['steal_jiffies'] = steal() - steal0
         results['programs'][name] = entry
         line = '%-20s %s' % (name, '  '.join('%s %7.3fs %6.1fMB%s' % (
             impl, entry[impl]['median'], entry[impl]['rss_kb'] / 1024.0,
@@ -262,6 +277,29 @@ def cmd_compare(base_path, path, tol, rss_tol):
     return 1 if bad else 0
 
 
+def cmd_merge(out_path, paths):
+    """Pool the runs of several result files: per program and
+    implementation, the median of all times and the largest RSS."""
+    merged = {'meta': {'merged_from': paths}, 'programs': {}}
+    for path in paths:
+        for n, e in json.load(open(path))['programs'].items():
+            m = merged['programs'].setdefault(n, {'set': e['set']})
+            for impl in ('guile', 'rvm'):
+                if impl not in e:
+                    continue
+                x = m.setdefault(impl, {'times': [], 'rss_kb': 0, 'ok': True, 'exit': 0})
+                x['times'] += e[impl]['times']
+                x['rss_kb'] = max(x['rss_kb'], e[impl]['rss_kb'])
+                x['ok'] = x['ok'] and e[impl]['ok']
+    for e in merged['programs'].values():
+        for impl in ('guile', 'rvm'):
+            if impl in e:
+                e[impl]['median'] = round(statistics.median(e[impl]['times']), 4)
+    with open(out_path, 'w') as f:
+        json.dump(merged, f, indent=1, sort_keys=True)
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -279,6 +317,8 @@ def main(argv):
         if '--rss-tolerance' in args:
             i = args.index('--rss-tolerance'); rss_tol = float(args[i + 1]); del args[i:i + 2]
         return cmd_compare(args[0], args[1], tol, rss_tol)
+    if c == 'merge':
+        return cmd_merge(argv[2], argv[3:])
     print(__doc__)
     return 2
 
