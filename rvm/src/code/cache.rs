@@ -47,9 +47,10 @@ pub enum Recipe {
 }
 
 /// One entry of a unit's literal table. Literals are stored as a DAG:
-/// equal sub-literals of a unit are one entry, so they are one object
-/// after loading, as Guile's assembler shares equal constants of a
-/// compilation unit. Children come before parents.
+/// equal atoms and constructor forms of a unit are one entry, so they
+/// are one object after loading; a pair, a vector or a string is an
+/// entry of its own per occurrence (quoted lists are mutable and distinct, see
+/// lower.scm). Children come before parents.
 #[derive(Hash, PartialEq, Eq, Clone)]
 enum Node {
     /// An atom: its `put_sexp` encoding.
@@ -72,6 +73,8 @@ enum DNode {
 struct Lits {
     index: HashMap<Node, u32>,
     nodes: Vec<Node>,
+    /// `(%%rvm:shared%% ID ...)` forms seen, by id.
+    shared: HashMap<i64, u32>,
 }
 
 impl Lits {
@@ -79,10 +82,13 @@ impl Lits {
         if let Some(&i) = self.index.get(&n) {
             return i;
         }
-        let i = self.nodes.len() as u32;
-        self.nodes.push(n.clone());
+        let i = self.fresh(n.clone());
         self.index.insert(n, i);
         i
+    }
+    fn fresh(&mut self, n: Node) -> u32 {
+        self.nodes.push(n);
+        self.nodes.len() as u32 - 1
     }
     /// Mirrors `Sexp::to_literal_inner`.
     fn lit(&mut self, s: &Sexp) -> u32 {
@@ -90,8 +96,16 @@ impl Lits {
             Sexp::List(items, None) if matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")) => {
                 let Some(Sexp::Sym(m)) = items.first() else { unreachable!() };
                 let name = m[6..m.len() - 2].to_string();
+                let id = if name == "shared" { items.get(1).and_then(|x| x.int()) } else { None };
+                if let Some(&i) = id.and_then(|id| self.shared.get(&id)) {
+                    return i;
+                }
                 let args = items[1..].iter().map(|x| self.lit(x)).collect();
-                self.add(Node::Ctor(name, args))
+                let i = self.add(Node::Ctor(name, args));
+                if let Some(id) = id {
+                    self.shared.insert(id, i);
+                }
+                i
             }
             Sexp::List(items, tail) if !items.is_empty() => {
                 let mut acc = match tail {
@@ -100,19 +114,20 @@ impl Lits {
                 };
                 for x in items.iter().rev() {
                     let a = self.lit(x);
-                    acc = self.add(Node::Pair(a, acc));
+                    acc = self.fresh(Node::Pair(a, acc));
                 }
                 acc
             }
             Sexp::List(_, Some(t)) => self.lit(t),
             Sexp::Vector(items) => {
                 let v = items.iter().map(|x| self.lit(x)).collect();
-                self.add(Node::Vector(v))
+                self.fresh(Node::Vector(v))
             }
             atom => {
                 let mut w = W { b: Vec::new() };
                 put_sexp(&mut w, atom);
-                self.add(Node::Atom(w.b))
+                // A string is an object of its own per occurrence too.
+                if matches!(atom, Sexp::Str(_)) { self.fresh(Node::Atom(w.b)) } else { self.add(Node::Atom(w.b)) }
             }
         }
     }

@@ -3,17 +3,18 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    203 lines
-# M8         2168 lines
+# EXCLUDED    205 lines
+# M8         1752 lines
 # M10          41 lines
-# total      2412 lines
+# total      1998 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
 # loads a Guile ELF image
 # writes and reads Guile bytecode
 # checks the target triple in Guile ELF headers
-# 115 lines
+# folds eq? of two equal quoted lists to #t because Guile's assembler makes them one object; here they stay two, as in its evaluator
+# 117 lines
 PASS: compiler.test: read-and-compile tree-il: bytecode can be read
 PASS: compiler.test: read-and-compile tree-il: proc executes
 PASS: cross-compilation.test: cross-compilation: target `aarch64-linux-gnu' honored
@@ -58,6 +59,8 @@ PASS: dwarf.test: (source-line-for-user s2)
 PASS: dwarf.test: (source-line-for-user s3)
 PASS: dwarf.test: (source-line-for-user source)
 PASS: dwarf.test: (source-line-for-user source)
+PASS: peval.test: partial evaluation: (eq? (quote (a b)) (quote (a b)))
+PASS: peval.test: partial evaluation: (eqv? (quote (a b)) (quote (a b)))
 PASS: rtl-compilation.test: case-lambda: no match
 PASS: rtl-compilation.test: case-lambda: simple
 PASS: rtl-compilation.test: case-lambda: zero clauses called with args
@@ -1329,403 +1332,6 @@ PASS: strings.test: substring/shared: modify indirectly
 PASS: symbols.test: gensym: does not accept a symbol prefix
 PASS: symbols.test: symbol->string: result is an immutable string
 
-## srfi-1 linear update and improper lists (M8)
-# linear-update procedures leave the argument in a different state than Guile; improper-list errors missing
-# 393 lines
-PASS: srfi-1.test: append-reverse!: (equal? (quote (1 2 3)) (append-reverse! (quote (1)) (quote (2 3))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (1 2)) (append-reverse! (quote (1)) (quote (2))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (1)) (append-reverse! (quote (1)) (quote ())))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (2 1 3 4)) (append-reverse! (quote (1 2)) (quote (3 4))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (2 1 3)) (append-reverse! (quote (1 2)) (quote (3))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (2 1)) (append-reverse! (quote (1 2)) (quote ())))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (3 2 1 4 5)) (append-reverse! (quote (1 2 3)) (quote (4 5))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (3 2 1 4)) (append-reverse! (quote (1 2 3)) (quote (4))))
-PASS: srfi-1.test: append-reverse!: (equal? (quote (3 2 1)) (append-reverse! (quote (1 2 3)) (quote ())))
-PASS: srfi-1.test: count: one list: improper 1
-PASS: srfi-1.test: count: one list: improper 2
-PASS: srfi-1.test: count: one list: improper 3
-PASS: srfi-1.test: count: three lists: improper first 1
-PASS: srfi-1.test: count: three lists: improper first 2
-PASS: srfi-1.test: count: three lists: improper first 3
-PASS: srfi-1.test: count: three lists: improper second 1
-PASS: srfi-1.test: count: three lists: improper second 2
-PASS: srfi-1.test: count: three lists: improper second 3
-PASS: srfi-1.test: count: three lists: improper third 1
-PASS: srfi-1.test: count: three lists: improper third 2
-PASS: srfi-1.test: count: three lists: improper third 3
-PASS: srfi-1.test: count: two lists: improper first 1
-PASS: srfi-1.test: count: two lists: improper first 2
-PASS: srfi-1.test: count: two lists: improper first 3
-PASS: srfi-1.test: count: two lists: improper second 1
-PASS: srfi-1.test: count: two lists: improper second 2
-PASS: srfi-1.test: count: two lists: improper second 3
-PASS: srfi-1.test: delete!: (#f #f #f 1)
-PASS: srfi-1.test: delete!: (#f #f 1)
-PASS: srfi-1.test: delete!: (#f #f 2 0)
-PASS: srfi-1.test: delete!: (#f #f 2 1)
-PASS: srfi-1.test: delete!: (#f #f 2)
-PASS: srfi-1.test: delete!: (#f 1)
-PASS: srfi-1.test: delete!: (#f 2 0)
-PASS: srfi-1.test: delete!: (#f 2 1)
-PASS: srfi-1.test: delete!: (#f 2)
-PASS: srfi-1.test: delete!: (#f 3 0)
-PASS: srfi-1.test: delete!: (#f 3 1 0)
-PASS: srfi-1.test: delete!: (#f 3 1)
-PASS: srfi-1.test: delete!: (#f 3 2 0)
-PASS: srfi-1.test: delete!: (#f 3 2 1)
-PASS: srfi-1.test: delete!: (#f 3 2)
-PASS: srfi-1.test: delete!: (#f 3)
-PASS: srfi-1.test: delete!: (1)
-PASS: srfi-1.test: delete!: (2 0)
-PASS: srfi-1.test: delete!: (2 1)
-PASS: srfi-1.test: delete!: (2)
-PASS: srfi-1.test: delete!: (3 0)
-PASS: srfi-1.test: delete!: (3 1 0)
-PASS: srfi-1.test: delete!: (3 1)
-PASS: srfi-1.test: delete!: (3 2 0)
-PASS: srfi-1.test: delete!: (3 2 1)
-PASS: srfi-1.test: delete!: (3 2)
-PASS: srfi-1.test: delete!: (3)
-PASS: srfi-1.test: delete!: (4 0)
-PASS: srfi-1.test: delete!: (4 1 0)
-PASS: srfi-1.test: delete!: (4 1)
-PASS: srfi-1.test: delete!: (4 2 0)
-PASS: srfi-1.test: delete!: (4 2 1 0)
-PASS: srfi-1.test: delete!: (4 2 1)
-PASS: srfi-1.test: delete!: (4 2)
-PASS: srfi-1.test: delete!: (4 3 0)
-PASS: srfi-1.test: delete!: (4 3 1 0)
-PASS: srfi-1.test: delete!: (4 3 1)
-PASS: srfi-1.test: delete!: (4 3 2 0)
-PASS: srfi-1.test: delete!: (4 3 2 1)
-PASS: srfi-1.test: delete!: (4 3 2)
-PASS: srfi-1.test: delete!: (4 3)
-PASS: srfi-1.test: delete!: (4)
-PASS: srfi-1.test: delete!: eq?
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 2)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1 3)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 1)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2 3)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 1)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3 2)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0 3)
-PASS: srfi-1.test: delete-duplicates!: (0)
-PASS: srfi-1.test: delete-duplicates!: (0)
-PASS: srfi-1.test: delete-duplicates!: (0)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 2)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0 3)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 0)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2 3)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 0)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3 2)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1 3)
-PASS: srfi-1.test: delete-duplicates!: (1)
-PASS: srfi-1.test: delete-duplicates!: (1)
-PASS: srfi-1.test: delete-duplicates!: (1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 1)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0 3)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 0)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1 3)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 0)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3 1)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2 3)
-PASS: srfi-1.test: delete-duplicates!: (2)
-PASS: srfi-1.test: delete-duplicates!: (2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 1)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0 2)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 0)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1 2)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 0)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2 1)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3 2)
-PASS: srfi-1.test: delete-duplicates!: (3)
-PASS: srfi-1.test: delete-duplicates!: eq?
-PASS: srfi-1.test: delete-duplicates: eq?
-PASS: srfi-1.test: delete: eq?
-PASS: srfi-1.test: drop-right!: () -1
-PASS: srfi-1.test: drop-right!: (1) -1
-PASS: srfi-1.test: drop-right!: (4 5 6) -1
-PASS: srfi-1.test: drop-right!: (4 5) -1
-PASS: srfi-1.test: drop-right: () -1
-PASS: srfi-1.test: drop-right: (1) -1
-PASS: srfi-1.test: drop-right: (4 5 6) -1
-PASS: srfi-1.test: drop-right: (4 5) -1
-PASS: srfi-1.test: fold: two lists: improper first 1
-PASS: srfi-1.test: fold: two lists: improper first 2
-PASS: srfi-1.test: fold: two lists: improper first 3
-PASS: srfi-1.test: fold: two lists: improper second 1
-PASS: srfi-1.test: fold: two lists: improper second 2
-PASS: srfi-1.test: fold: two lists: improper second 3
-PASS: srfi-1.test: length+: improper list
-PASS: srfi-1.test: length+: not a pair
-PASS: srfi-1.test: list-copy: (equal? (quote (1 . 2)) (list-copy (quote (1 . 2))))
-PASS: srfi-1.test: list-copy: (equal? (quote (1 2 . 3)) (list-copy (quote (1 2 . 3))))
-PASS: srfi-1.test: list-copy: (equal? (quote (1 2 3 . 4)) (list-copy (quote (1 2 3 . 4))))
-PASS: srfi-1.test: list-copy: (equal? (quote (1 2 3 4 . 5)) (list-copy (quote (1 2 3 4 . 5))))
-PASS: srfi-1.test: list-copy: (equal? 1 (list-copy 1))
-PASS: srfi-1.test: lset-difference!: (equal? (quote ()) (lset-difference! = (list 3) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2 3)) (lset-difference! = (list 1 2 3 4) (quote (4))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2 3)) (lset-difference! = (list 1 2 4 3) (quote (4))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2 3)) (lset-difference! = (list 1 4 2 3) (quote (4))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2 3)) (lset-difference! = (list 4 1 2 3) (quote (4))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 1 2 3 4) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 1 2 3) (quote (3)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 1 3 2 4) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 1 3 2) (quote (3)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 1 3 4 2) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 3 1 2 4) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 3 1 2) (quote (3)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 3 1 4 2) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1 2)) (lset-difference! = (list 3 4 1 2) (quote (4)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (2 3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (2)) (quote (2 3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (2)) (quote (3 2))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (2)) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (3 2))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 2 3) (quote (3)) (quote (2))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 3 3) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 1 3) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 3 1 3) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 3 1) (quote (3))))
-PASS: srfi-1.test: lset-difference!: (equal? (quote (1)) (lset-difference! = (list 3 3 1) (quote (3))))
-PASS: srfi-1.test: lset-difference!: called arg order
-PASS: srfi-1.test: lset-difference!: proc - list
-PASS: srfi-1.test: lset-difference!: proc - num
-PASS: srfi-1.test: partition!: with improper list
-PASS: srfi-1.test: partition: with improper list
-PASS: srfi-1.test: take!: () -1
-PASS: srfi-1.test: take!: (1) -1
-PASS: srfi-1.test: take!: (4 5 6) -1
-PASS: srfi-1.test: take!: (4 5) -1
-PASS: srfi-1.test: take!: (equal? (quote (1)) (take! (quote (1)) 1))
-PASS: srfi-1.test: take!: (equal? (quote (4 5 6)) (take! (quote (4 5 6)) 3))
-PASS: srfi-1.test: take!: (equal? (quote (4 5)) (take! (quote (4 5 6)) 2))
-PASS: srfi-1.test: take!: (equal? (quote (4 5)) (take! (quote (4 5)) 2))
-PASS: srfi-1.test: take!: (equal? (quote (4)) (take! (quote (4 5 6)) 1))
-PASS: srfi-1.test: take!: (equal? (quote (4)) (take! (quote (4 5)) 1))
-PASS: srfi-1.test: take-right: () -1
-PASS: srfi-1.test: take-right: (1) -1
-PASS: srfi-1.test: take-right: (4 5 6) -1
-PASS: srfi-1.test: take-right: (4 5) -1
-
 ## sockets (M8)
 # no socket API (socket, bind, accept, getaddrinfo, inet-pton); web client and server tests need it
 # IP address parsing uses inet-pton
@@ -2166,7 +1772,7 @@ PASS: random.test: random:normal-vector!: uniform (f64)
 
 ## syntax and expansion (M8)
 # internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path
-# 50 lines
+# 49 lines
 PASS: ecmascript.test: parser: 2?+2;
 PASS: ecmascript.test: parser: 2?+2;
 PASS: elisp.test: elisp: (if #f (quote a) (quote b))
@@ -2183,7 +1789,6 @@ PASS: interp.test: closure bodies: eval: iloc escape
 PASS: load.test: elisp-nil: search-path for "ugly.scm" with extensions (".ss" ".scm" "") yields "dir3/ugly.scm"
 PASS: load.test: elisp-nil: search-path for "ugly.ss" with extensions (".ss" ".scm" "") yields #f
 PASS: load.test: return value of `load': load-compiled
-PASS: load.test: return value of `load': primitive-load
 PASS: load.test: search-path for "ugly.scm" with extensions (".ss" ".scm" "") yields "dir3/ugly.scm"
 PASS: load.test: search-path for "ugly.ss" with extensions (".ss" ".scm" "") yields #f
 PASS: modules.test: foundations: module-reverse-lookup [wrong-type-arg]
@@ -2217,59 +1822,6 @@ PASS: syntax.test: letrec*: bindings: initial bindings are undefined
 PASS: syntax.test: letrec: bindings: initial bindings are undefined
 PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
 PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
-
-## records, structs and hash tables (M8)
-# error cases and printing of structs, hash tables, alists; assorted library procedures
-# 49 lines
-PASS: alist.test: assoc deformed
-PASS: alist.test: assq deformed
-PASS: alist.test: assq-ref not
-PASS: alist.test: assv deformed
-PASS: alist.test: assv not
-PASS: alist.test: assv-ref not
-PASS: alist.test: sloppy-assq not
-PASS: alist.test: sloppy-assv not
-PASS: common-list.test: delete-if!: documented?
-PASS: common-list.test: delete-if!: non-empty list, remove none
-PASS: common-list.test: delete-if!: non-empty list, remove some
-PASS: common-list.test: delete-if-not!: documented?
-PASS: common-list.test: delete-if-not!: non-empty list, remove none
-PASS: common-list.test: delete-if-not!: non-empty list, remove some
-PASS: common-list.test: intersection: documented?
-PASS: common-list.test: remove-if-not: documented?
-PASS: common-list.test: remove-if: documented?
-PASS: common-list.test: set-difference: documented?
-PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
-PASS: hash.test: hash-set and hash-ref: (let ((table (make-hash-table 1))) (hash-set! table (quote one) 1) (hash-set! table (quote two) #t) (hash-set! table (quote three) #t) (hash-set! table (quote four) #t) (hash-set! table (quote five) #t) (hash-set! table (quote six) #t) (hash-set! table (quote seven) #t) (hash-set! table (quote eight) #t) (hash-set! table (quote nine) 9) (hash-set! table (quote ten) #t) (hash-set! table (quote eleven) #t) (hash-set! table (quote twelve) #t) (hash-set! table (quote thirteen) #t) (hash-set! table (quote fourteen) #t) (hash-set! table (quote fifteen) #t) (hash-set! table (quote sixteen) #t) (hash-set! table (quote seventeen) #t) (hash-set! table 18 #t) (hash-set! table 19 #t) (hash-set! table 20 #t) (hash-set! table 21 #t) (hash-set! table 22 #t) (hash-set! table 23 #t) (hash-set! table 24 #t) (hash-set! table 25 #t) (hash-set! table 26 #t) (hash-set! table 27 #t) (hash-set! table 28 #t) (hash-set! table 29 #t) (hash-set! table 30 (quote thirty)) (hash-set! table 31 #t) (hash-set! table 32 #t) (hash-set! table 33 (quote thirty-three)) (hash-set! table 34 #t) (hash-set! table 35 #t) (hash-set! table (quote foo) (quote bar)) (and (equal? 1 (hash-ref table (quote one))) (equal? 9 (hash-ref table (quote nine))) (equal? (quote thirty) (hash-ref table 30)) (equal? (quote thirty-three) (hash-ref table 33)) (equal? (quote bar) (hash-ref table (quote foo))) (string-suffix?  36/61> (with-output-to-string (lambda () (write table))))))
-PASS: hash.test: make-hash-table, hash-table?: (string-suffix?  0/113> (with-output-to-string (lambda () (write (make-hash-table 100)))))
-PASS: hash.test: make-hash-table, hash-table?: make-hash-table -1
-PASS: match.test: doesn't match: records: too many slots
-PASS: poe.test: perfect-funcq: 1 arg: called first s2
-PASS: poe.test: pure-funcq: 1 arg: called first x
-PASS: poe.test: pure-funcq: 1 arg: called first y
-PASS: poe.test: pure-funcq: 1 arg: not called second x
-PASS: poe.test: pure-funcq: 1 arg: not called second y
-PASS: poe.test: pure-funcq: 1 arg: not called third x
-PASS: poe.test: pure-funcq: no args: called first
-PASS: poe.test: pure-funcq: no args: not called second
-PASS: records.test: records: printer: f??
-PASS: records.test: records: record type name: f??
-PASS: srfi-10.test: hash-comma read extension: basic feature
-PASS: srfi-171.test: transducers: tdelete-duplicates with predicate
-PASS: srfi-43.test: list->vector: negative index
-PASS: srfi-43.test: reverse-list->vector: negative index
-PASS: srfi-43.test: vector-fill!: 3 args
-PASS: srfi-43.test: vector-fill!: 4 args
-PASS: srfi-43.test: vector-fill!: 4 args, empty range
-PASS: srfi-43.test: vector-fill!: 4 args, entire vector
-PASS: srfi-60.test: list->integer: (eqv? 0 (booleans->integer))
-PASS: srfi-60.test: list->integer: (eqv? 6 (booleans->integer #t #t #f))
-PASS: srfi-69.test: SRFI-69: string-ci=? tables work by default
-PASS: srfi-71.test: too few values
-PASS: structs.test: low-level struct procedures: struct-ref out-of-range
-PASS: structs.test: low-level struct procedures: struct-set!
-PASS: structs.test: low-level struct procedures: struct-set! out-of-range
-PASS: weaks.test: weak-hash: assoc can do anything
 
 ## threads and SRFI-18 (M8)
 # srfi-18.test dies of SIGUSR1 when compiled, in Guile too (G11; the evaluator expands form by form); timed join and cancel-thread
@@ -2316,6 +1868,44 @@ PASS: threads.test: cancel-thread: cancel result passed to join
 PASS: threads.test: cancel-thread: cancel succeeds
 PASS: threads.test: join-thread: join-thread returns timeoutval on timeout
 PASS: threads.test: join-thread: timed joining fails if timeout exceeded
+
+## records, structs and hash tables (M8)
+# error cases and printing of structs, hash tables, alists; assorted library procedures
+# 34 lines
+PASS: common-list.test: delete-if!: documented?
+PASS: common-list.test: delete-if-not!: documented?
+PASS: common-list.test: intersection: documented?
+PASS: common-list.test: remove-if-not: documented?
+PASS: common-list.test: remove-if: documented?
+PASS: common-list.test: set-difference: documented?
+PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
+PASS: hash.test: hash-set and hash-ref: (let ((table (make-hash-table 1))) (hash-set! table (quote one) 1) (hash-set! table (quote two) #t) (hash-set! table (quote three) #t) (hash-set! table (quote four) #t) (hash-set! table (quote five) #t) (hash-set! table (quote six) #t) (hash-set! table (quote seven) #t) (hash-set! table (quote eight) #t) (hash-set! table (quote nine) 9) (hash-set! table (quote ten) #t) (hash-set! table (quote eleven) #t) (hash-set! table (quote twelve) #t) (hash-set! table (quote thirteen) #t) (hash-set! table (quote fourteen) #t) (hash-set! table (quote fifteen) #t) (hash-set! table (quote sixteen) #t) (hash-set! table (quote seventeen) #t) (hash-set! table 18 #t) (hash-set! table 19 #t) (hash-set! table 20 #t) (hash-set! table 21 #t) (hash-set! table 22 #t) (hash-set! table 23 #t) (hash-set! table 24 #t) (hash-set! table 25 #t) (hash-set! table 26 #t) (hash-set! table 27 #t) (hash-set! table 28 #t) (hash-set! table 29 #t) (hash-set! table 30 (quote thirty)) (hash-set! table 31 #t) (hash-set! table 32 #t) (hash-set! table 33 (quote thirty-three)) (hash-set! table 34 #t) (hash-set! table 35 #t) (hash-set! table (quote foo) (quote bar)) (and (equal? 1 (hash-ref table (quote one))) (equal? 9 (hash-ref table (quote nine))) (equal? (quote thirty) (hash-ref table 30)) (equal? (quote thirty-three) (hash-ref table 33)) (equal? (quote bar) (hash-ref table (quote foo))) (string-suffix?  36/61> (with-output-to-string (lambda () (write table))))))
+PASS: hash.test: make-hash-table, hash-table?: (string-suffix?  0/113> (with-output-to-string (lambda () (write (make-hash-table 100)))))
+PASS: hash.test: make-hash-table, hash-table?: make-hash-table -1
+PASS: match.test: doesn't match: records: too many slots
+PASS: poe.test: pure-funcq: 1 arg: called first x
+PASS: poe.test: pure-funcq: 1 arg: called first y
+PASS: poe.test: pure-funcq: 1 arg: not called second x
+PASS: poe.test: pure-funcq: 1 arg: not called second y
+PASS: poe.test: pure-funcq: 1 arg: not called third x
+PASS: poe.test: pure-funcq: no args: called first
+PASS: poe.test: pure-funcq: no args: not called second
+PASS: records.test: records: printer: f??
+PASS: records.test: records: record type name: f??
+PASS: srfi-10.test: hash-comma read extension: basic feature
+PASS: srfi-171.test: transducers: tdelete-duplicates with predicate
+PASS: srfi-43.test: vector-fill!: 3 args
+PASS: srfi-43.test: vector-fill!: 4 args
+PASS: srfi-43.test: vector-fill!: 4 args, empty range
+PASS: srfi-43.test: vector-fill!: 4 args, entire vector
+PASS: srfi-60.test: list->integer: (eqv? 0 (booleans->integer))
+PASS: srfi-60.test: list->integer: (eqv? 6 (booleans->integer #t #t #f))
+PASS: srfi-69.test: SRFI-69: string-ci=? tables work by default
+PASS: srfi-71.test: too few values
+PASS: structs.test: low-level struct procedures: struct-ref out-of-range
+PASS: structs.test: low-level struct procedures: struct-set!
+PASS: structs.test: low-level struct procedures: struct-set! out-of-range
+PASS: weaks.test: weak-hash: assoc can do anything
 
 ## encodings of output ports (M8)
 # non-ASCII host names under a non-UTF-8 locale
@@ -2445,17 +2035,6 @@ PASS: posix.test: system*: https://bugs.gnu.org/52835
 PASS: posix.test: system*: https://bugs.gnu.org/55596
 PASS: posix.test: ttyname: non-tty argument
 PASS: posix.test: utime: file port
-
-## popen under load (M8)
-# popen.test died of SIGPIPE once in a loaded 4-job run (0 of 30 alone); cause not found yet
-# 7 lines
-PASS: popen.test: close-pipe: exit 0
-PASS: popen.test: close-pipe: exit 1
-PASS: popen.test: close-pipe: no args
-PASS: popen.test: open-pipe*: OPEN_BOTH
-PASS: popen.test: open-process
-PASS: popen.test: piped-process: with output
-PASS: popen.test: pipeline
 
 ## SRFI-19 time zones (M8)
 # local DST when no time zone offset is given

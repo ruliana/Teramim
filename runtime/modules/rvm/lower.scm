@@ -82,10 +82,22 @@
 
 ;; Constants `write' cannot print readably are encoded as lists headed
 ;; by a marker symbol; the VM's loader rebuilds them (ir/sexp.rs).
-(define (encode x)
+;;
+;; A quoted pair or vector is one object wherever the optimizer copied
+;; or folded it to ((cdr '(a b c)) is the tail of that list, not an
+;; equal one), and two equal quoted lists are two objects, as in Guile's
+;; evaluator: `append-reverse!' on '(1) must not change another '(1).
+;; SHARED maps the pairs, vectors and strings that the program's
+;; constants reach more than once to an id; each is written
+;; (%%rvm:shared%% ID CAR CDR) or (%%rvm:shared%% ID VECTOR-OR-STRING)
+;; at every reference, and the loader makes one object per id.  Everything else is written plainly and
+;; becomes a fresh object.
+(define (encode x shared)
   ;; Returns the encoding; `ctor?' says it is a `(%%rvm:NAME%% ...)'
   ;; constructor form (as opposed to data that merely starts with such
   ;; a symbol).
+  (define (encode x)
+    (call-with-values (lambda () (enc x)) (lambda (e ctor?) e)))
   (define (enc x)
     (cond
      ((syntax? x)
@@ -94,24 +106,75 @@
                     (encode (syntax-module x)) (encode (syntax-sourcev x)))
               #t))
      ((pair? x)
-      (let ((a (encode (car x))))
+      (let ((a (encode (car x)))
+            (id (hashq-ref shared x)))
         (call-with-values (lambda () (enc (cdr x)))
           (lambda (d ctor?)
             (cond
+             (id (values (list '%%rvm:shared%% id a d) #t))
              ;; `write' would splice an encoded cdr into the list.
              (ctor? (values (list '%%rvm:cons%% a d) #t))
              ((and (eq? a (car x)) (eq? d (cdr x))) (values x #f))
              (else (values (cons a d) #f)))))))
      ((vector? x)
-      (let* ((l (vector->list x)) (e (map encode l)))
-        (values (if (equal? e l) x (list->vector e)) #f)))
+      (let* ((l (vector->list x)) (e (map encode l))
+             (v (if (equal? e l) x (list->vector e)))
+             (id (hashq-ref shared x)))
+        (if id
+            (values (list '%%rvm:shared%% id v) #t)
+            (values v #f))))
+     ((and (string? x) (hashq-ref shared x))
+      => (lambda (id) (values (list '%%rvm:shared%% id x) #t)))
      (else (values x #f))))
-  (call-with-values (lambda () (enc x)) (lambda (e ctor?) e)))
+  (encode x))
+
+;; The pairs, vectors and strings reached more than once from the
+;; constants of CPS (a hashq table, object -> id).
+(define (shared-constants cps)
+  (define seen (make-hash-table))
+  (define shared (make-hash-table))
+  (define next 0)
+  (define (visit x)
+    ;; A syntax object's parts (wraps, marks, file names) are shared
+    ;; among the syntax objects of a macro.
+    (when (syntax? x)
+      (visit (syntax-expression x))
+      (visit (syntax-wrap x))
+      (visit (syntax-module x))
+      (visit (syntax-sourcev x)))
+    (when (or (pair? x) (vector? x) (string? x))
+      (cond
+       ((hashq-ref seen x)
+        (unless (hashq-ref shared x)
+          (hashq-set! shared x next)
+          (set! next (1+ next))))
+       (else
+        (hashq-set! seen x #t)
+        (cond
+         ((pair? x) (visit (car x)) (visit (cdr x)))
+         ((vector? x)
+          (let lp ((i 0))
+            (when (< i (vector-length x))
+              (visit (vector-ref x i))
+              (lp (1+ i))))))))))
+  (intmap-fold
+   (lambda (k cont seed)
+     (match cont
+       (($ $kargs _ _ ($ $continue _ _ ($ $const val))) (visit val))
+       ;; The two parameters that are constants of the program; the
+       ;; others are annotations of the compiler.
+       (($ $kargs _ _ ($ $continue _ _ ($ $primcall 'load-const/unlikely param _)))
+        (visit param))
+       (($ $kargs _ _ ($ $branch _ _ _ 'eq-constant? param _)) (visit param))
+       (_ #f)))
+   cps #f)
+  shared)
 
 (define* (emit-program cps #:optional (port (current-output-port)))
+  (define shared (shared-constants cps))
   (display "(program\n" port)
   (intmap-fold (lambda (k v _)
-                 (write (cons k (encode (unparse-cps v))) port)
+                 (write (cons k (encode (unparse-cps v) shared)) port)
                  (newline port))
                cps #f)
   (display ")\n" port))

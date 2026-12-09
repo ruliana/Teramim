@@ -141,6 +141,14 @@ Status values:
 - **Expected:** `#t` every time. Its docstring says it suspends "until the target thread terminates".
 - **rvm:** same race (135 of 2,000), since it runs Guile's `join-thread`. It made tests/diff/threads.scm flaky under CI load. The test now waits for the exit before asking. To fix in M8: `join-thread` also waits for the thread's exit.
 
+## G14. Quoted data differs between the evaluator and compiled code (quirk)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define (f) '(1 2 3)) (define (g) '(0 1 2 3)) (write (reverse! (f))) (write (g))` with `(use-modules (srfi srfi-1))`.
+- **Result:** the evaluator (`--no-auto-compile`) prints `(3 2 1)(0 1 2 3)`. Compiled, `reverse!` raises "expecting mutable pair": literals are read-only, and the assembler makes equal constants (and equal tails, so `'(1 2 3)` is the cdr of `'(0 1 2 3)`) one object. Guile's own srfi-1.test passes only in the evaluator; compiled it errors and then crashes.
+- **Expected:** one behaviour. R7RS leaves mutation of literals an error and sharing unspecified, so both are allowed.
+- **rvm:** the evaluator's: a quoted list, vector or string is the object the reader made, each occurrence its own, and lists are mutable (tests/diff/literal-identity.scm). Three compiler passes assumed the assembler's merging and are overridden: CSE keys heap constants by identity (runtime/modules/language/cps/cse.scm), peval folds `eq?`/`eqv?` of two constants with the primitive itself (runtime/modules/language/tree-il/peval.scm), and the exporter labels shared parts (runtime/modules/rvm/lower.scm). Two peval.test lines that expect the fold to `#t` are excluded.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

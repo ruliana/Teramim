@@ -265,6 +265,9 @@ pub fn register(b: &mut Builder) {
     // A pair whose cdr is an encoded literal: `write' would print
     // (a %%rvm:syntax%% ...), indistinguishable from a longer list.
     o::register_literal_ctor("cons", |a| o::literal_pair(a[0], a[1]));
+    // A pair `(ID CAR CDR)` or vector `(ID VECTOR)` the program reaches
+    // more than once: the loader calls this once per id.
+    o::register_literal_ctor("shared", |a| if a.len() == 3 { o::literal_pair(a[1], a[2]) } else { a[1] });
     let _ = TABLES.set(Tables {
         symprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
         // Weak keys, as in Guile (scm_source_whash, procedure overrides):
