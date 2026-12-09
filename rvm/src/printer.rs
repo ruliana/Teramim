@@ -89,40 +89,24 @@ fn char_name(c: char) -> Option<&'static str> {
     })
 }
 
-/// Is the locale's character encoding UTF-8 (LC_ALL, LC_CTYPE, LANG)?
-/// Guile's file ports use it: under another locale (C, POSIX) `write`
-/// escapes non-ASCII characters and `display` substitutes `?`.
-pub fn locale_utf8() -> bool {
-    static U: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *U.get_or_init(|| {
-        for k in ["LC_ALL", "LC_CTYPE", "LANG"] {
-            if let Ok(v) = std::env::var(k) {
-                if !v.is_empty() {
-                    let v = v.to_ascii_lowercase();
-                    return v.contains("utf-8") || v.contains("utf8");
-                }
-            }
-        }
-        false
-    })
-}
-
 thread_local! {
-    /// The port being printed to holds only ASCII (an fd port in a
-    /// non-UTF-8 locale).
-    static ASCII: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The port being printed to (raw bits, 0 for none): a character its
+    /// encoding lacks is written as an escape (print.c).
+    static PORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Print for a port that can or cannot hold non-ASCII characters.
-pub fn to_string_for(v: Value, write: bool, ascii: bool) -> String {
-    let old = ASCII.with(|a| a.replace(ascii));
+/// Print for `port`.
+pub fn to_string_for(v: Value, write: bool, port: Value) -> String {
+    let old = PORT.with(|a| a.replace(port.0));
     let s = to_string(v, write);
-    ASCII.with(|a| a.set(old));
+    PORT.with(|a| a.set(old));
     s
 }
 
-fn ascii() -> bool {
-    ASCII.with(|a| a.get())
+/// The port being printed to cannot hold `c`.
+fn cannot_put(c: char) -> bool {
+    let p = PORT.with(|a| a.get());
+    p != 0 && !crate::runtime::ports::can_put_char(Value(p), c)
 }
 
 fn write_string_char(c: char, out: &mut String) {
@@ -138,7 +122,7 @@ fn write_string_char(c: char, out: &mut String) {
         '\x0c' => out.push_str("\\f"),
         '\r' => out.push_str("\\r"),
         _ if n < 0x20 || (0x7f..0xa0).contains(&n) => out.push_str(&format!("\\x{:02x}", n)),
-        _ if n > 0x7f && ascii() => {
+        _ if n > 0x7f && cannot_put(c) => {
             if n <= 0xff {
                 out.push_str(&format!("\\x{:02x}", n))
             } else if n <= 0xffff {
@@ -163,7 +147,7 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             match char_name(c) {
                 Some(n) => out.push_str(n),
                 None if (c as u32) < 0x20 => out.push_str(&format!("x{:x}", c as u32)),
-                None if (0x7f..0xa0).contains(&(c as u32)) || ((c as u32) > 0x7f && ascii()) => {
+                None if (0x7f..0xa0).contains(&(c as u32)) || ((c as u32) > 0x7f && cannot_put(c)) => {
                     out.push_str(&format!("{:o}", c as u32))
                 }
                 None => out.push(c),
@@ -240,7 +224,7 @@ pub fn print(v: Value, write: bool, out: &mut String) {
                                 b'L' | b'M' | b'N' | b'P' | b'S'
                             ) =>
                         {
-                            out.push(if ascii() && !c.is_ascii() { '?' } else { c })
+                            out.push(c)
                         }
                         _ => out.push_str(&format!("\\x{:x};", c as u32)),
                     }
@@ -250,14 +234,12 @@ pub fn print(v: Value, write: bool, out: &mut String) {
                 out.push_str("#{");
                 for c in n.chars() {
                     if c == ' ' || subsequent_ok(c) {
-                        out.push(if ascii() && !c.is_ascii() { '?' } else { c });
+                        out.push(c);
                     } else {
                         out.push_str(&format!("\\x{:x};", c as u32));
                     }
                 }
                 out.push_str("}#");
-            } else if ascii() && !n.is_ascii() {
-                out.extend(n.chars().map(|c| if c.is_ascii() { c } else { '?' }));
             } else {
                 out.push_str(n)
             }

@@ -88,43 +88,63 @@
 ;; equal one), and two equal quoted lists are two objects, as in Guile's
 ;; evaluator: `append-reverse!' on '(1) must not change another '(1).
 ;; SHARED maps the pairs, vectors and strings that the program's
-;; constants reach more than once to an id; each is written
-;; (%%rvm:shared%% ID CAR CDR) or (%%rvm:shared%% ID VECTOR-OR-STRING)
-;; at every reference, and the loader makes one object per id.  Everything else is written plainly and
-;; becomes a fresh object.
-(define (encode x shared)
+;; constants reach more than once to an id.  The first reference in the
+;; file is written (%%rvm:shared%% ID CAR CDR) or (%%rvm:shared%% ID
+;; VECTOR-OR-STRING), the others (%%rvm:shared%% ID), and the loader
+;; makes one object per id.  WRITTEN holds the ones written so far:
+;; `encode' visits the parts of a constant in the order `write' prints
+;; them.  Everything else is written plainly and becomes a fresh object.
+(define (encode x shared written)
   ;; Returns the encoding; `ctor?' says it is a `(%%rvm:NAME%% ...)'
   ;; constructor form (as opposed to data that merely starts with such
   ;; a symbol).
   (define (encode x)
     (call-with-values (lambda () (enc x)) (lambda (e ctor?) e)))
+  (define (reference x)
+    (let ((id (hashq-ref shared x)))
+      (and id (hashq-ref written x) (list '%%rvm:shared%% id))))
   (define (enc x)
     (cond
      ((syntax? x)
-      (values (list '%%rvm:syntax%%
-                    (encode (syntax-expression x)) (encode (syntax-wrap x))
-                    (encode (syntax-module x)) (encode (syntax-sourcev x)))
-              #t))
+      (let* ((expression (encode (syntax-expression x)))
+             (wrap (encode (syntax-wrap x)))
+             (module (encode (syntax-module x)))
+             (sourcev (encode (syntax-sourcev x))))
+        (values (list '%%rvm:syntax%% expression wrap module sourcev) #t)))
+     ((reference x) => (lambda (ref) (values ref #t)))
      ((pair? x)
-      (let ((a (encode (car x)))
-            (id (hashq-ref shared x)))
-        (call-with-values (lambda () (enc (cdr x)))
-          (lambda (d ctor?)
-            (cond
-             (id (values (list '%%rvm:shared%% id a d) #t))
-             ;; `write' would splice an encoded cdr into the list.
-             (ctor? (values (list '%%rvm:cons%% a d) #t))
-             ((and (eq? a (car x)) (eq? d (cdr x))) (values x #f))
-             (else (values (cons a d) #f)))))))
+      (let ((id (hashq-ref shared x)))
+        (when id (hashq-set! written x #t))
+        (let ((a (encode (car x))))
+          (call-with-values (lambda () (enc (cdr x)))
+            (lambda (d ctor?)
+              (cond
+               (id (values (list '%%rvm:shared%% id a d) #t))
+               ;; `write' would splice an encoded cdr into the list.
+               (ctor? (values (list '%%rvm:cons%% a d) #t))
+               ((and (eq? a (car x)) (eq? d (cdr x))) (values x #f))
+               (else (values (cons a d) #f))))))))
      ((vector? x)
-      (let* ((l (vector->list x)) (e (map encode l))
-             (v (if (equal? e l) x (list->vector e)))
-             (id (hashq-ref shared x)))
-        (if id
-            (values (list '%%rvm:shared%% id v) #t)
-            (values v #f))))
+      (let ((id (hashq-ref shared x)))
+        (when id (hashq-set! written x #t))
+        (let* ((l (vector->list x))
+               (e (let lp ((l l))
+                    (if (null? l)
+                        '()
+                        (let ((first (encode (car l))))
+                          (cons first (lp (cdr l)))))))
+               (v (if (let same? ((e e) (l l))
+                        (or (null? e)
+                            (and (eq? (car e) (car l)) (same? (cdr e) (cdr l)))))
+                      x
+                      (list->vector e))))
+          (if id
+              (values (list '%%rvm:shared%% id v) #t)
+              (values v #f)))))
      ((and (string? x) (hashq-ref shared x))
-      => (lambda (id) (values (list '%%rvm:shared%% id x) #t)))
+      => (lambda (id)
+           (hashq-set! written x #t)
+           (values (list '%%rvm:shared%% id x) #t)))
      (else (values x #f))))
   (encode x))
 
@@ -172,9 +192,10 @@
 
 (define* (emit-program cps #:optional (port (current-output-port)))
   (define shared (shared-constants cps))
+  (define written (make-hash-table))
   (display "(program\n" port)
   (intmap-fold (lambda (k v _)
-                 (write (cons k (encode (unparse-cps v) shared)) port)
+                 (write (cons k (encode (unparse-cps v) shared written)) port)
                  (newline port))
                cps #f)
   (display ")\n" port))

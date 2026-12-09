@@ -107,6 +107,7 @@ impl Lits {
                 }
                 i
             }
+            Sexp::Shared(_, form) => self.lit(&form.0),
             Sexp::List(items, tail) if !items.is_empty() => {
                 let mut acc = match tail {
                     Some(t) => self.lit(t),
@@ -273,6 +274,7 @@ fn put_sexp(w: &mut W, s: &Sexp) {
             w.u8(8);
             w.str(t)
         }
+        Sexp::Shared(_, form) => put_sexp(w, &form.0),
         Sexp::List(items, tail) => {
             w.u8(if tail.is_some() { 10 } else { 9 });
             w.uv(items.len() as u64);

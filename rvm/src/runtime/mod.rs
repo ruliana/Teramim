@@ -38,45 +38,33 @@ pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
 
 /// What a primitive may touch besides its arguments: per-thread runtime
 /// state. Allocation goes through `object`/`heap` directly.
-/// Buffered standard output (bytes in the port's encoding), shared by
-/// every thread so output keeps its order.
-pub static STDOUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
 pub struct Ctx {
     /// Set by `exit`: the process exit status requested.
     pub exit: Option<i32>,
-    /// A port whose output must be handed to Scheme (custom and soft
-    /// ports) before the primitive's result is returned: the general call
-    /// path then calls `%rvm-port-drain` with the port and the result.
+    /// A Scheme port whose buffered output must be written before the
+    /// primitive's result is returned: the general call path then calls
+    /// `%rvm-port-drain` with the port and the result.
     pub drain: Value,
-    /// The port an `Error::Redirect` is about (see `ports`).
+    /// The port an `Error::Redirect` is about (see `ports`), how many
+    /// unread bytes the primitive needs in its read buffer, and whether
+    /// the primitive accumulates (the buffer then grows geometrically).
     pub slow_port: Value,
+    pub slow_need: usize,
+    pub slow_grow: bool,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { exit: None, drain: FALSE, slow_port: FALSE }
+        Ctx { exit: None, drain: FALSE, slow_port: FALSE, slow_need: 0, slow_grow: false }
     }
-    /// Flush standard output and every buffered file port (at exit).
+    /// Flush every open port (at exit).
     pub fn flush_all(&mut self) {
-        ports::flush_fd_ports(self);
-        self.flush();
+        ports::flush_all(self);
     }
+    /// Flush the standard output port.
     pub fn flush(&mut self) {
-        flush_stdout(&mut STDOUT.lock().unwrap());
+        ports::flush_stdout(self);
     }
-}
-
-/// Write out a locked standard-output buffer.
-pub fn flush_stdout(buf: &mut Vec<u8>) {
-    use std::io::Write;
-    if buf.is_empty() {
-        return;
-    }
-    let mut so = std::io::stdout().lock();
-    let _ = so.write_all(buf);
-    let _ = so.flush();
-    buf.clear();
 }
 
 impl Default for Ctx {

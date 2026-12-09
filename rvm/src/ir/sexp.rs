@@ -7,9 +7,25 @@ use std::sync::Arc as Rc;
 
 thread_local! {
     /// Literals of the unit that are one object wherever they occur:
-    /// constructor forms (`(%%rvm:shared%% ID ...)` among them), by
-    /// their text.
+    /// constructor forms, by their text.
     static LIT_INTERN: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
+    /// The objects of `(%%rvm:shared%% ID ...)` forms, by id.
+    static LIT_SHARED: std::cell::RefCell<std::collections::HashMap<i64, Value>> = Default::default();
+}
+
+/// The form `(%%rvm:shared%% ID PARTS...)` behind a `Sexp::Shared`. Its
+/// id says all there is to say about it: it prints as nothing.
+#[derive(Clone)]
+pub struct SharedForm(pub Rc<Sexp>);
+impl std::fmt::Debug for SharedForm {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+impl PartialEq for SharedForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &o.0) || self.0 == o.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +43,10 @@ pub enum Sexp {
     /// Proper or dotted list; `()` is `List([], None)`.
     List(Vec<Sexp>, Option<Box<Sexp>>),
     Vector(Vec<Sexp>),
+    /// A constant the program reaches from several places (lower.scm):
+    /// written `(%%rvm:shared%% ID PARTS...)` once and `(%%rvm:shared%%
+    /// ID)` after that, read as the first form each time.
+    Shared(i64, SharedForm),
     /// `#nil`, `#<eof>` and other unusual constants.
     Special(Value),
 }
@@ -89,15 +109,24 @@ impl Sexp {
     /// Start a new compilation unit: literals are shared only within one.
     pub fn new_literal_unit() {
         LIT_INTERN.with(|t| t.borrow_mut().clear());
+        LIT_SHARED.with(|t| t.borrow_mut().clear());
     }
 
     /// Convert to an immortal, read-only heap value.
     pub fn to_literal(&self) -> Value {
-        // A quoted list, vector or string is a fresh object per occurrence, as in
-        // Guile's evaluator; the exporter marks the ones the program
-        // reaches twice as `(%%rvm:shared%% ID ...)` (lower.scm).
-        let shared = matches!(self, Sexp::List(items, None) if matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")));
-        if shared {
+        // A quoted list, vector or string is a fresh object per
+        // occurrence, as in Guile's evaluator, except the ones the
+        // exporter found the program reaches twice.
+        if let Sexp::Shared(id, form) = self {
+            if let Some(v) = LIT_SHARED.with(|t| t.borrow().get(id).copied()) {
+                return v;
+            }
+            let v = form.0.to_literal_inner();
+            crate::code::cache::note(v, || crate::code::cache::Recipe::Lit(self.clone()));
+            LIT_SHARED.with(|t| t.borrow_mut().insert(*id, v));
+            return v;
+        }
+        if matches!(self, Sexp::List(items, None) if matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:"))) {
             let key = format!("{:?}", self);
             if let Some(v) = LIT_INTERN.with(|t| t.borrow().get(&key).copied()) {
                 return v;
@@ -149,6 +178,7 @@ impl Sexp {
                 object::literal_vector(&vs)
             }
             Sexp::Special(v) => *v,
+            Sexp::Shared(..) => self.to_literal(),
         }
     }
 }
@@ -156,6 +186,8 @@ impl Sexp {
 pub struct Reader<'a> {
     s: &'a [u8],
     pos: usize,
+    /// The `(%%rvm:shared%% ID ...)` forms read so far.
+    shared: std::collections::HashMap<i64, SharedForm>,
 }
 
 pub type RResult<T> = Result<T, String>;
@@ -169,6 +201,7 @@ impl<'a> Reader<'a> {
         Reader {
             s: s.as_bytes(),
             pos: 0,
+            shared: Default::default(),
         }
     }
 
@@ -406,6 +439,19 @@ impl<'a> Reader<'a> {
                     break;
                 }
                 _ => items.push(self.read()?.ok_or("eof in list")?),
+            }
+        }
+        if let (None, Some(Sexp::Sym(m)), Some(&Sexp::Int(id))) = (&tail, items.first(), items.get(1)) {
+            if &**m == "%%rvm:shared%%" {
+                let form = match items.len() {
+                    2 => self.shared.get(&id).cloned().ok_or_else(|| format!("shared constant {} is used before it is written", id))?,
+                    _ => {
+                        let form = SharedForm(Rc::new(Sexp::List(items, None)));
+                        self.shared.insert(id, form.clone());
+                        form
+                    }
+                };
+                return Ok(Sexp::Shared(id, form));
             }
         }
         Ok(Sexp::List(items, tail))

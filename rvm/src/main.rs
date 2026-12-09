@@ -248,7 +248,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    t.ctx.flush();
+    t.ctx.flush_all();
     #[cfg(feature = "check")]
     if std::env::var_os("RVM_P13").is_some() && !check_purity() {
         return 3;

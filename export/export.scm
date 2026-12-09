@@ -13,8 +13,27 @@
   (string-append (dirname (dirname (car (command-line)))) "/runtime/modules"))
 (set! %load-path (cons %rvm-modules %load-path))
 
-(use-modules (system base compile)
-             (ice-9 match)
+(use-modules (system base compile))
+
+;; Stage 0 (stock Guile runs this file): Guile finds its own compiled
+;; file older than our copy of a compiler pass and would interpret the
+;; copy, in every export of a cold start.  Compile each once into
+;; Guile's cache, where it looks next.  (Compiling a pass needs the pass
+;; loaded: the compiler would otherwise find its module still empty.)
+(unless (defined? '%rvm-port?)
+  (for-each
+   (lambda (name)
+     (let* ((source (string-append %rvm-modules "/"
+                                   (string-join (map symbol->string name) "/") ".scm"))
+            (compiled (compiled-file-name source)))
+       (unless (and (file-exists? compiled)
+                    (>= (stat:mtime (stat compiled)) (stat:mtime (stat source))))
+         (resolve-module name)
+         (compile-file source))))
+   '((language cps switch) (language cps type-fold) (language cps cse)
+     (language tree-il peval))))
+
+(use-modules (ice-9 match)
              (rvm lower))
 
 ;; Levels 0 and 1 are 2: below -O2 Guile compiles tree-il straight to

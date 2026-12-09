@@ -798,11 +798,9 @@ pub fn register(b: &mut Builder) {
         }
         let out = from_c(r);
         if matches!(a.get(1), Some(v) if *v != o::UNDEFINED) && (cat == libc::LC_ALL || cat == libc::LC_CTYPE) {
-            // posix.c: the default port encoding follows the locale.
-            let cs = unsafe { libc::nl_langinfo(libc::CODESET) };
-            if !cs.is_null() {
-                super::ports::set_default_encoding(from_c(cs));
-            }
+            // posix.c: the default port encoding and the encodings of the
+            // current ports follow the locale.
+            super::ports::locale_changed();
         }
         Ok(out)
     });
