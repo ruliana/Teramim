@@ -2470,11 +2470,11 @@
    (append
     (list
      (cons 'locale-string->integer
-           (lambda* (str #:optional (base 10) (locale #f))
-             (let ((r (if locale (->int str base locale) (->int str base))))
+           (lambda (str . rest)
+             (let ((r (apply ->int str rest)))
                (values (car r) (cdr r)))))
      (cons 'locale-string->inexact
-           (lambda* (str #:optional (locale #f))
-             (let ((r (if locale (->inexact str locale) (->inexact str))))
+           (lambda (str . rest)
+             (let ((r (apply ->inexact str rest)))
                (values (car r) (cdr r))))))
     ext)))
