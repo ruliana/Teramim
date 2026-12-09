@@ -993,13 +993,18 @@ pub fn equal(a: Value, b: Value) -> bool {
 
 // ---------------------------------------------------------------- literals
 
-/// Build an immortal, read-only literal (used by the CPS loader for
-/// constants). Literals never move, so code can embed them directly.
+/// Literal pairs: immortal (code embeds their address) but mutable, as
+/// in Guile, which has no immutable pairs (`append-reverse!` on a quoted
+/// list is legal). Their two slots are roots.
+static LITERAL_PAIRS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// Build an immortal literal (used by the CPS loader for constants).
+/// Literals never move, so code can embed them directly.
 pub fn literal_pair(a: Value, b: Value) -> Value {
-    let deep = if is_deep(a) && is_deep(b) { F_DEEP } else { 0 };
-    let v = new_immortal(T_PAIR, F_RO | deep, 2);
+    let v = new_immortal(T_PAIR, 0, 2);
     init(v, 0, a);
     init(v, 1, b);
+    LITERAL_PAIRS.lock().unwrap().push(v);
     v
 }
 pub fn literal_vector(items: &[Value]) -> Value {
@@ -1066,6 +1071,10 @@ pub fn unroot(r: &'static Root) {
 pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
     for r in ROOTS.lock().unwrap().iter() {
         f(r.0.as_ptr());
+    }
+    for &p in LITERAL_PAIRS.lock().unwrap().iter() {
+        f(unsafe { ptr(p).add(1) });
+        f(unsafe { ptr(p).add(2) });
     }
 }
 

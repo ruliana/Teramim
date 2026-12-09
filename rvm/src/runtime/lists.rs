@@ -152,7 +152,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "list-copy", 1, 1, ALLOCATES, |_c, a| Ok(list(&proper_list(a[0], "list-copy", 1)?)));
     prim!(b, "list-tail", 2, 2, PURE, |_c, a| {
         let mut l = a[0];
-        for _ in 0..int_arg(a[1], "list-tail", 2)? {
+        for _ in 0..crate::runtime::to_ulong(a[1])? {
             l = pair_parts(l, "list-tail")?.1;
         }
         Ok(l)
@@ -182,20 +182,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "procedure?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_procedure(a[0]))));
 
     // --- deletion (list.c) ---
-    fn del(x: Value, l: Value, eq: fn(Value, Value) -> bool, once: bool) -> Value {
-        let mut keep = Vec::new();
-        let mut l = l;
-        let mut done = false;
-        while is_pair(l) {
-            let e = get(l, 0);
-            if !done && eq(x, e) {
-                done = once;
-            } else {
-                keep.push(e);
-            }
-            l = get(l, 1);
-        }
-        list(&keep)
+    // The copying forms are the linear-update ones on `list-copy` of
+    // the list, as in list.c (an improper list is `list-copy`'s error).
+    fn del(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> R<Value> {
+        Ok(del_x(x, list(&proper_list(l, "list-copy", 1)?), eq, false))
     }
     fn del_x(x: Value, l: Value, eq: fn(Value, Value) -> bool, once: bool) -> Value {
         let mut head = l;
@@ -221,11 +211,11 @@ pub fn register(b: &mut Builder) {
     fn eq_(a: Value, b: Value) -> bool {
         a == b
     }
-    prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], equal, false)));
+    prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], equal));
     prim!(b, "delete!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], equal, false)));
-    prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eq_, false)));
+    prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], eq_));
     prim!(b, "delq!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, false)));
-    prim!(b, "delv", 2, 2, ALLOCATES, |_c, a| Ok(del(a[0], a[1], eqv, false)));
+    prim!(b, "delv", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], eqv));
     prim!(b, "delv!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, false)));
     prim!(b, "delq1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, true)));
     prim!(b, "delv1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, true)));
@@ -258,7 +248,7 @@ pub fn register(b: &mut Builder) {
     }
     fn arem(l: Value, k: Value, eq: fn(Value, Value) -> bool) -> Value {
         match assf(k, l, eq) {
-            Some(h) => del(h, l, eq_, true),
+            Some(h) => del_x(h, l, eq_, true),
             None => l,
         }
     }
@@ -295,10 +285,9 @@ pub fn register(b: &mut Builder) {
     prim!(b, "cdddar", 1, 1, PURE, |_c, a| cxr(a[0], "ddda", "cdddar"));
     prim!(b, "cddddr", 1, 1, PURE, |_c, a| cxr(a[0], "dddd", "cddddr"));
     prim!(b, "list-head", 2, 2, ALLOCATES, |_c, a| {
-        let n = int_arg(a[1], "list-head", 2)?;
         let mut out = Vec::new();
         let mut l = a[0];
-        for _ in 0..n.max(0) {
+        for _ in 0..crate::runtime::to_ulong(a[1])? {
             let (h, t) = pair_parts(l, "list-head")?;
             out.push(h);
             l = t;
@@ -323,9 +312,8 @@ pub fn register(b: &mut Builder) {
         }
     }
     fn nth_pair(l: Value, k: Value, who: &str) -> R<Value> {
-        let n = int_arg(k, who, 2)?;
         let mut l = l;
-        for _ in 0..n.max(0) {
+        for _ in 0..crate::runtime::to_ulong(k)? {
             l = pair_parts(l, who)?.1;
         }
         Ok(l)

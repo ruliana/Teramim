@@ -6,10 +6,10 @@ use crate::object::{self, Value};
 use std::sync::Arc as Rc;
 
 thread_local! {
+    /// Literals of the unit that are one object wherever they occur:
+    /// strings and constructor forms (`(%%rvm:shared%% ID ...)` among
+    /// them), by their text.
     static LIT_INTERN: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
-    /// Literal pairs of the unit by (car, cdr): the tails of equal lists
-    /// are one object too, as in Guile ('(b) is the cdr of '(a b)).
-    static PAIR_INTERN: std::cell::RefCell<std::collections::HashMap<(u64, u64), Value>> = Default::default();
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,15 +89,18 @@ impl Sexp {
     /// Start a new compilation unit: literals are shared only within one.
     pub fn new_literal_unit() {
         LIT_INTERN.with(|t| t.borrow_mut().clear());
-        PAIR_INTERN.with(|t| t.borrow_mut().clear());
     }
 
     /// Convert to an immortal, read-only heap value.
     pub fn to_literal(&self) -> Value {
-        // Guile interns equal? constants within a compilation unit, so two
-        // occurrences of '(1) are eq?.  Atoms that are immediates or
-        // interned anyway skip the table.
-        let shared = matches!(self, Sexp::List(..) | Sexp::Vector(..) | Sexp::Str(_));
+        // A quoted list or vector is a fresh object per occurrence, as in
+        // Guile's evaluator; the exporter marks the ones the program
+        // reaches twice as `(%%rvm:shared%% ID ...)` (lower.scm).
+        let shared = match self {
+            Sexp::Str(_) => true,
+            Sexp::List(items, None) => matches!(items.first(), Some(Sexp::Sym(m)) if m.starts_with("%%rvm:")),
+            _ => false,
+        };
         if shared {
             let key = format!("{:?}", self);
             if let Some(v) = LIT_INTERN.with(|t| t.borrow().get(&key).copied()) {
@@ -141,16 +144,7 @@ impl Sexp {
                     None => object::NIL,
                 };
                 for x in items.iter().rev() {
-                    let car = x.to_literal();
-                    let key = (car.0, acc.0);
-                    acc = match PAIR_INTERN.with(|t| t.borrow().get(&key).copied()) {
-                        Some(p) => p,
-                        None => {
-                            let p = object::literal_pair(car, acc);
-                            PAIR_INTERN.with(|t| t.borrow_mut().insert(key, p));
-                            p
-                        }
-                    };
+                    acc = object::literal_pair(x.to_literal(), acc);
                 }
                 acc
             }
