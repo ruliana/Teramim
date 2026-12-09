@@ -123,8 +123,12 @@ From the standing order:
 
 Added by this plan:
 - **Ratchets.** From M7 on, CI fails when a test-suite line that matched
-  stops matching, and when a set A or B program gets more than 5% slower
-  than the committed baseline (median of 5).
+  stops matching. A set A or B program must not get more than 5% slower
+  than the committed baseline. That check runs on the cloud VM, not in
+  GitHub CI (amended in M7: a full run takes about 4.5 hours, and the
+  baseline belongs to the VM's machine class): `bench/harness.py
+  compare bench/baselines/cloud-vm-4.json NEW.json`. Flagged programs
+  are rerun before they count.
 - **No skipped tests.** A known difference is listed with its bucket and
   the milestone that removes it. The list only shrinks.
 - **Fragile parts.** Before touching the collector, fibers or threads:
@@ -177,7 +181,10 @@ Exit criteria:
 - Editing a macro in one file recompiles its users (test).
 - The cache stays under its limit across the full test-suite run.
 - Baselines for sets A and B are committed; rerunning them differs by
-  less than 5% per program.
+  less than 5% per program. (Amended in M7: not met on the cloud VM.
+  Whole runs shift by up to 2x on allocation-heavy programs: host
+  memory cost and CPU steal. 46 of 79 programs stay within 5%. The
+  baseline pools three runs; see architecture.md "M7 status".)
 - No hang in 2,000 runs of `threads.test`.
 
 ### M8: runtime completeness
