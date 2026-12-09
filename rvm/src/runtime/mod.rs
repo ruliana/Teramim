@@ -270,8 +270,8 @@ impl Error {
         Error::throw(
             "wrong-type-arg",
             Some(subr),
-            &format!("Wrong type argument in position {} (expecting {}): ~S", pos, what),
-            vec![v],
+            "Wrong type argument in position ~A (expecting ~A): ~S",
+            vec![Value::fix(pos as i64), object::string(what), v],
             Some(vec![v]),
         )
     }

@@ -15,19 +15,26 @@ fn strong_table(v: Value, who: &str) -> R<Value> {
     if ht::is_table(v) && !ht::is_weak_table(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "hash-table", v)) }
 }
 
-fn size_arg(a: &[Value], i: usize, who: &str) -> R<usize> {
-    match a.get(i) {
-        None => Ok(31),
-        Some(v) => Ok(super::int_arg(*v, who, i + 1)?.max(0) as usize),
+fn size_arg(a: &[Value]) -> R<usize> {
+    a.first().map_or(Ok(0), |&v| super::to_ulong(v).map(|n| n as usize))
+}
+
+/// libguile's scm_to_unsigned_integer (size, 1, ULONG_MAX).
+pub fn bound_arg(v: Value) -> R<u64> {
+    match super::to_ulong(v)? {
+        0 => Err(Error::throw(
+            "out-of-range",
+            None,
+            "Value out of range ~S to< ~S: ~S",
+            vec![Value::fix(1), super::numbers::from_u64(u64::MAX), v],
+            Some(vec![v]),
+        )),
+        n => Ok(n),
     }
 }
 
-fn bounded(kind: Kind, a: &[Value], who: &str) -> R<Value> {
-    let n = super::int_arg(a[1], who, 2)?;
-    if n <= 0 {
-        return Err(Error::out_of_range(who, 2, a[1]));
-    }
-    Ok(Value::fix((ht::hash_for(kind, a[0]) % n as u64) as i64))
+fn bounded(kind: Kind, a: &[Value]) -> R<Value> {
+    Ok(super::numbers::from_u64(ht::hash_for(kind, a[0]) % bound_arg(a[1])?))
 }
 
 macro_rules! family {
@@ -75,22 +82,22 @@ pub fn register(b: &mut Builder) {
     prim!(b, "make-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
         Kind::Equal,
         0,
-        size_arg(a, 0, "make-hash-table")?
+        size_arg(a)?
     )));
     prim!(b, "make-weak-key-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_KEY,
-        size_arg(a, 0, "make-weak-key-hash-table")?
+        size_arg(a)?
     )));
     prim!(b, "make-weak-value-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_VALUE,
-        size_arg(a, 0, "make-weak-value-hash-table")?
+        size_arg(a)?
     )));
     prim!(b, "make-doubly-weak-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_KEY | ht::WEAK_VALUE,
-        size_arg(a, 0, "make-doubly-weak-hash-table")?
+        size_arg(a)?
     )));
     prim!(b, "hash-table?", 1, 1, PURE, |c, a| Ok(Value::bool(ht::is_table(a[0]))));
     prim!(b, "weak-key-hash-table?", 1, 1, PURE, |c, a| Ok(Value::bool(
@@ -119,9 +126,19 @@ pub fn register(b: &mut Builder) {
         }
         Ok(FALSE)
     });
-    prim!(b, "%hashx-buckets", 1, 1, 0, |c, a| Ok(ht::buckets(strong_table(a[0], "hashx-ref")?)));
-    prim!(b, "hashq", 2, 2, PURE, |c, a| bounded(Kind::Eq, a, "hashq"));
-    prim!(b, "hashv", 2, 2, PURE, |c, a| bounded(Kind::Eqv, a, "hashv"));
-    prim!(b, "hash", 2, 2, PURE, |c, a| bounded(Kind::Equal, a, "hash"));
+    // The bucket vector of a table with handles; the caller names the
+    // libguile function that refuses a weak table.
+    prim!(b, "%hashx-buckets", 1, 2, 0, |c, a| {
+        let who = match a.get(1) { Some(&w) => super::system::str_arg(w, "%hashx-buckets", 2)?, None => "hashx-ref".into() };
+        Ok(ht::buckets(strong_table(a[0], &who)?))
+    });
+    prim!(b, "%hashx-count!", 2, 2, 0, |c, a| {
+        ht::add_count(table(a[0], "hashx-set!")?, super::int_arg(a[1], "hashx-set!", 2)?);
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "%weak-table?", 1, 1, PURE, |c, a| Ok(Value::bool(ht::is_weak_table(a[0]))));
+    prim!(b, "hashq", 2, 2, PURE, |c, a| bounded(Kind::Eq, a));
+    prim!(b, "hashv", 2, 2, PURE, |c, a| bounded(Kind::Eqv, a));
+    prim!(b, "hash", 2, 2, PURE, |c, a| bounded(Kind::Equal, a));
     let _ = NIL;
 }

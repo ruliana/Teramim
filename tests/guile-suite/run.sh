@@ -3,7 +3,9 @@
 # Usage: tests/guile-suite/run.sh OUTDIR [guile|rvm] [NAME.test...]
 # Env: GUILE_SRC (Guile 3.0.9 source tree; fetch.sh unpacks one),
 #      JOBS (parallel files, default nproc), GT_TIMEOUT (seconds per file,
-#      default 300), RVM (binary).
+#      default 300), RVM (binary), FAIL_FAST (1: compare each file as
+#      it ends and start no more files after the first regression; the
+#      comparisons are in OUTDIR/NAME.cmp, OUTDIR/STOP marks the stop).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -27,8 +29,10 @@ RVM=${RVM:-$root/rvm/target/release/rvm}
 # would recompile rvm's compiler into an empty cache.
 export RVM_CACHE=${RVM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rvm}
 timeout_s=${GT_TIMEOUT:-300}
+rm -f "$out/STOP"
 one() {
   name=$1
+  [ -e "$out/STOP" ] && return
   tmp=$(mktemp -d /tmp/gt-XXXXXX)
   start=$(date +%s.%N)
   if [ "$impl" = guile ]; then
@@ -44,9 +48,13 @@ one() {
   end=$(date +%s.%N)
   printf '%s %s %.1f\n' "$name" "$status" "$(echo "$end - $start" | bc)" >"$out/$name.status"
   rm -rf "$tmp"
+  if [ -n "${FAIL_FAST:-}" ]; then
+    python3 "$here/gsuite.py" compare "$here/reference.txt" "$out" \
+      --known "$here/known-differences.txt" --files "$name" >"$out/$name.cmp" || touch "$out/STOP"
+  fi
 }
 export -f one
 export here src tests out impl RVM timeout_s
 printf '%s\n' "$@" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'one "$@"' _ {}
-cat "$out"/*.status | sort >"$out/status.txt"
+cat "$out"/*.status 2>/dev/null | sort >"$out/status.txt"
 awk '$2 == 124 || $2 == 137 { print "TIMEOUT " $1 }' "$out/status.txt"

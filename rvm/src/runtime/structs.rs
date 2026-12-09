@@ -229,7 +229,16 @@ fn struct_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     if o::is_struct(v) { Ok(v) } else { Err(Error::wrong_type(who, pos, "struct", v)) }
 }
 fn field_index(s: Value, p: Value, who: &str) -> R<usize> {
-    super::index_arg(p, size(s), who, 2)
+    index(p, size(s), who)
+}
+
+/// A field index as libguile reads it: scm_to_size_t, then the range check.
+pub fn index(p: Value, n: usize, who: &str) -> R<usize> {
+    let i = super::to_ulong(p)?;
+    if i >= n as u64 {
+        return Err(Error::out_of_range(who, 2, p));
+    }
+    Ok(i as usize)
 }
 
 pub fn register(b: &mut Builder) {

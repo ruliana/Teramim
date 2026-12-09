@@ -163,27 +163,35 @@ fn propagate(tr: &mut dyn WeakTracer, t: Value) -> bool {
     changed
 }
 
-/// Step 2 for one guardian: resurrect unreached objects. True if any.
-fn resurrect(tr: &mut dyn WeakTracer, g: Value) -> bool {
-    let mut changed = false;
+/// Step 3 for one guardian: unlink the entries of unreached objects into
+/// `dead`. Nothing is traced until every guardian has been asked, so an
+/// object guarded twice is found unreached twice.
+fn take_unreached(tr: &mut dyn WeakTracer, g: Value, dead: &mut Vec<(Value, Value)>) {
     let mut prev = NIL;
     let mut e = get(g, 0);
     while e != NIL {
         let next = get(e, 2);
-        let obj = get(e, 0);
-        if !tr.is_live(obj) {
-            // Move the entry from the registered chain to the ready chain.
+        if !tr.is_live(get(e, 0)) {
             if prev == NIL { put(g, 0, next) } else { put(prev, 2, next) }
-            tr.trace(obj);
-            put(e, 2, get(g, 1));
-            put(g, 1, e);
-            changed = true;
+            dead.push((g, e));
         } else {
             prev = e;
         }
         e = next;
     }
-    changed
+}
+
+/// The lengths of a guardian's registered and ready chains.
+pub fn guardian_counts(g: Value) -> (usize, usize) {
+    let len = |mut e: Value| {
+        let mut n = 0;
+        while e != NIL {
+            n += 1;
+            e = get(e, 2);
+        }
+        n
+    };
+    (len(get(g, 0)), len(get(g, 1)))
 }
 
 /// Ready objects are strong until popped. True if one was unreached.
@@ -289,12 +297,19 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
         }
     }
     // Step 3: guardians.
+    let mut dead = Vec::new();
     for &g in &live {
         if is(g, guardian_type()) {
-            changed |= resurrect(tr, g);
+            take_unreached(tr, g, &mut dead);
         }
     }
-    if changed {
+    // Resurrect: the entries move to the ready chains, in guarding order.
+    for &(g, e) in dead.iter().rev() {
+        tr.trace(get(e, 0));
+        put(e, 2, get(g, 1));
+        put(g, 1, e);
+    }
+    if !dead.is_empty() {
         return true;
     }
     // Step 4: forward guardian chains; dead registrants leave.

@@ -340,7 +340,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode2";
+const MAGIC: &[u8; 8] = b"rvmcode3";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -512,6 +512,7 @@ impl Writer {
 
 fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
     u.put_val(w, f.name)?;
+    u.put_val(w, f.props)?;
     w.uv(f.nslots as u64);
     w.uv(f.frame_len as u64);
     w.uv(f.code.len() as u64);
@@ -623,6 +624,7 @@ pub struct Unit {
 /// still to resolve.
 struct FuncD {
     name: u64,
+    props: u64,
     nslots: u32,
     frame_len: u32,
     code: Vec<I>,
@@ -746,6 +748,7 @@ fn check_ref(v: u64, nr: usize) -> R<u64> {
 
 fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
     let name = check_ref(get_val(r)?, nr)?;
+    let props = check_ref(get_val(r)?, nr)?;
     let nslots = r.u32()?;
     let frame_len = r.u32()?;
     let ncode = r.len()?;
@@ -871,6 +874,7 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
     }
     Ok(FuncD {
         name,
+        props,
         nslots,
         frame_len,
         code,
@@ -946,6 +950,7 @@ pub fn instantiate(u: Unit) -> Result<Value, String> {
         let func = Func {
             id: base + k as u32,
             name: val(f.name),
+            props: val(f.props),
             code: code.into(),
             nslots: f.nslots,
             frame_len: f.frame_len,

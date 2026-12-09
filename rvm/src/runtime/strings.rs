@@ -576,19 +576,20 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-titlecase!", 1, 3, 0, |_c, a| case_map(a, "string-titlecase!", title, true));
     prim!(b, "string-capitalize", 1, 1, ALLOCATES, |_c, a| case_map(a, "string-capitalize", title, false));
     prim!(b, "string-capitalize!", 1, 1, 0, |_c, a| case_map(a, "string-capitalize!", title, true));
-    prim!(b, "string-hash", 1, 4, PURE, |_c, a| {
-        let s = sub(a, 0, "string-hash")?;
-        let s: Vec<Value> = vec![o::string_from_chars(&s)];
-        let h = crate::object::hashtab::hash_equal(s[0]);
-        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash", 2)?.max(1) as u64, None => 1 << 40 };
-        Ok(Value::fix((h % bound) as i64))
-    });
-    prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| {
-        let s: Vec<char> = down(&sub(a, 0, "string-hash-ci")?);
-        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&s));
-        let bound = match a.get(1) { Some(&v) => int_arg(v, "string-hash-ci", 2)?.max(1) as u64, None => 1 << 40 };
-        Ok(Value::fix((h % bound) as i64))
-    });
+    // libguile: (hash (substring s start end) bound), bound defaulting to
+    // the largest fixnum.
+    fn hash_sub(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>) -> R<Value> {
+        let s = chars(a[0], who, 1)?;
+        let (st, en) = range(a, 2, s.len(), who)?;
+        let bound = match a.get(1) {
+            Some(&v) => super::hashtab::bound_arg(v)?,
+            None => crate::object::value::FIX_MAX as u64,
+        };
+        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&f(&s[st..en])));
+        Ok(super::numbers::from_u64(h % bound))
+    }
+    prim!(b, "string-hash", 1, 4, PURE, |_c, a| hash_sub(a, "string-hash", |s| s.to_vec()));
+    prim!(b, "string-hash-ci", 1, 4, PURE, |_c, a| hash_sub(a, "string-hash-ci", down));
     prim!(b, "string-rindex", 2, 4, PURE, |_c, a| {
         let s = chars(a[0], "string-rindex", 1)?;
         let c = char_arg(a[1], "string-rindex", 2)?;

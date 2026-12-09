@@ -116,8 +116,13 @@ def cmd_nonpass(out):
         print(line)
 
 
-def cmd_compare(ref_path, out, known_path=None, missing_path=None):
-    ref = read_lines(ref_path)
+def cmd_compare(ref_path, out, known_path=None, missing_path=None, files=None):
+    """FILES (NAME.test...) restricts the comparison to those test files."""
+    def only(c):
+        if not files:
+            return c
+        return collections.Counter({l: n for l, n in c.items() if file_of(l) in files})
+    ref = only(read_lines(ref_path))
     got = results(out)
     missing = ref - got
     total = sum(ref.values())
@@ -136,6 +141,7 @@ def cmd_compare(ref_path, out, known_path=None, missing_path=None):
     if not known_path:
         return 0
     known, bucket_of = read_known(known_path)
+    known = only(known)
     new = missing - known
     fixed = known - missing
     stale = known - ref
@@ -185,7 +191,12 @@ def main(argv):
             i = args.index('--missing')
             missing = args[i + 1]
             del args[i:i + 2]
-        return cmd_compare(args[0], args[1], known, missing)
+        files = None
+        if '--files' in args:
+            i = args.index('--files')
+            files = set(args[i + 1:])
+            del args[i:]
+        return cmd_compare(args[0], args[1], known, missing, files)
     print(__doc__)
     return 2
 

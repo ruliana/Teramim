@@ -1,0 +1,26 @@
+(wrong-type-arg "add-hook!" "Wrong type argument in position ~A (expecting ~A): ~S" (1 "hook" (foo)) ((foo)))
+#<unspecified>
+(wrong-type-arg "run-hook" "Wrong type argument in position ~A (expecting ~A): ~S" (1 "hook" (1 . 2)) ((1 . 2)))
+(i . no)
+(out-of-range #f "Value out of range ~S to< ~S: ~S" (0 16 -1) (-1))
+(wrong-type-arg #f "Wrong type (expecting ~A): ~S" ("exact integer" a) (a))
+(out-of-range #f "Value out of range ~S to< ~S: ~S" (0 18446744073709551615 -1) (-1))
+" 0/113>"
+(" 0/31>" " 0/31>" " 0/31>" " 0/61>" " 0/61>" " 0/113>" " 0/113>" " 0/223>" " 0/1759>" " 0/112363>")
+(" 1/31>" " 27/31>" " 28/61>" " 29/61>" " 55/113>" " 56/113>" " 57/113>" " 102/223>" " 103/223>" " 200/223>" " 201/443>" " 399/883>" " 400/883>" " 1000/1759>")
+(" 900/1759>" " 500/1759>" " 440/1759>" " 439/1759>" " 220/883>" " 219/443>" " 110/443>" " 109/223>" " 50/113>" " 20/61>" " 5/31>" " 0/31>")
+" 0/31>"
+" 0/113>"
+a
+(out-of-range "struct-ref" "Argument ~A out of range: ~S" (2 2) (2))
+(out-of-range "struct-set!" "Argument ~A out of range: ~S" (2 2) (2))
+(out-of-range #f "Value out of range ~S to< ~S: ~S" (0 18446744073709551615 -1) (-1))
+(out-of-range "struct-ref" "Argument ~A out of range: ~S" (2 3) (3))
+(out-of-range #f "Value out of range ~S to< ~S: ~S" (1 18446744073709551615 0) (0))
+#(1 x x 4 5)
+#(1 2 x x x)
+(out-of-range #f "Value out of range ~S to< ~S: ~S" (2 5 9) (9))
+(0 6 5)
+(wrong-type-arg "scm_hash_fn_get_handle" "Wrong type argument in position ~A (expecting ~A): ~S" (1 "hash-table" #<weak-table 1/31>) (#<weak-table 1/31>))
+(#t #t #t #t #t #t #t #t)
+"Return a new list that is the intersection of L1 and L2.\nOnly elements that occur in both lists occur in the result list."

@@ -3,10 +3,10 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    208 lines
-# M8          299 lines
-# M10          40 lines
-# total       547 lines
+# EXCLUDED    221 lines
+# M8          190 lines
+# M10          34 lines
+# total       445 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -136,7 +136,22 @@ PASS: vm.test: load-thunk-from-memory: wrong byte order
 ## Guile object layout (EXCLUDED)
 # reads Guile heap objects through the FFI
 # reads %string-dump and %symbol-dump: stringbuf sharing, copy-on-write, Latin-1/UCS-4 storage and hashes of libguile strings
-# 70 lines
+# classes of smob types that exist only inside libguile
+# classes that exist because of what ran before the test: record types of the compiler modules the evaluator loads while expanding (test-suite lib), and one nameless vtable of libguile
+# 83 lines
+PASS: goops.test: basic classes: class-precedence-list: #{<finalized smob>}#
+PASS: goops.test: basic classes: class-precedence-list: <<language>>
+PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
+PASS: goops.test: basic classes: class-precedence-list: <>
+PASS: goops.test: basic classes: class-precedence-list: <boot-closure>
+PASS: goops.test: basic classes: class-precedence-list: <catch-handler>
+PASS: goops.test: basic classes: class-precedence-list: <char-set-cursor>
+PASS: goops.test: basic classes: class-precedence-list: <continuation>
+PASS: goops.test: basic classes: class-precedence-list: <exception-handler>
+PASS: goops.test: basic classes: class-precedence-list: <malloc>
+PASS: goops.test: basic classes: class-precedence-list: <print-state>
+PASS: goops.test: basic classes: class-precedence-list: <srcprops>
+PASS: goops.test: basic classes: class-precedence-list: <thunk>
 PASS: strings.test: string internals: ASCII base string still immutable after copy-on-write
 PASS: strings.test: string internals: ASCII shared substrings are shared
 PASS: strings.test: string internals: ASCII substrings mutable after shared mutation
@@ -234,88 +249,6 @@ PASS: foreign.test: procedure->pointer: qsort, wrong return type
 PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword
-
-## GOOPS class graph (M8)
-# class-precedence-list of built-in classes rvm does not create
-# 78 lines
-PASS: goops.test: basic classes: class-precedence-list: #{<finalized smob>}#
-PASS: goops.test: basic classes: class-precedence-list: <&assertion-failure>
-PASS: goops.test: basic classes: class-precedence-list: <&compound-exception>
-PASS: goops.test: basic classes: class-precedence-list: <&error>
-PASS: goops.test: basic classes: class-precedence-list: <&exception-with-kind-and-args>
-PASS: goops.test: basic classes: class-precedence-list: <&exception>
-PASS: goops.test: basic classes: class-precedence-list: <&external-error>
-PASS: goops.test: basic classes: class-precedence-list: <&implementation-restriction>
-PASS: goops.test: basic classes: class-precedence-list: <&irritants>
-PASS: goops.test: basic classes: class-precedence-list: <&lexical>
-PASS: goops.test: basic classes: class-precedence-list: <&message>
-PASS: goops.test: basic classes: class-precedence-list: <&non-continuable>
-PASS: goops.test: basic classes: class-precedence-list: <&origin>
-PASS: goops.test: basic classes: class-precedence-list: <&programming-error>
-PASS: goops.test: basic classes: class-precedence-list: <&quit-exception>
-PASS: goops.test: basic classes: class-precedence-list: <&syntax>
-PASS: goops.test: basic classes: class-precedence-list: <&undefined-variable>
-PASS: goops.test: basic classes: class-precedence-list: <&warning>
-PASS: goops.test: basic classes: class-precedence-list: <<abort>>
-PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-with-setter-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <<fix>>
-PASS: goops.test: basic classes: class-precedence-list: <<foreign-library>>
-PASS: goops.test: basic classes: class-precedence-list: <<future>>
-PASS: goops.test: basic classes: class-precedence-list: <<language>>
-PASS: goops.test: basic classes: class-precedence-list: <<let-values>>
-PASS: goops.test: basic classes: class-precedence-list: <<parameter>>
-PASS: goops.test: basic classes: class-precedence-list: <<prompt>>
-PASS: goops.test: basic classes: class-precedence-list: <<standard-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
-PASS: goops.test: basic classes: class-precedence-list: <>
-PASS: goops.test: basic classes: class-precedence-list: <boot-closure>
-PASS: goops.test: basic classes: class-precedence-list: <catch-handler>
-PASS: goops.test: basic classes: class-precedence-list: <char-set-cursor>
-PASS: goops.test: basic classes: class-precedence-list: <continuation>
-PASS: goops.test: basic classes: class-precedence-list: <exception-handler>
-PASS: goops.test: basic classes: class-precedence-list: <malloc>
-PASS: goops.test: basic classes: class-precedence-list: <print-state>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-input-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-input-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-input-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-input-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-output-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-output-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-output-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-bytevector-output-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input/output-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input/output-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input/output-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-input/output-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-output-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-output-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-output-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-custom-binary-output-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-transcoded-port-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-transcoded-port-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-transcoded-port-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <r6rs-transcoded-port-port>
-PASS: goops.test: basic classes: class-precedence-list: <record-type>
-PASS: goops.test: basic classes: class-precedence-list: <soft-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <soft-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <soft-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <soft-port>
-PASS: goops.test: basic classes: class-precedence-list: <srcprops>
-PASS: goops.test: basic classes: class-precedence-list: <stack>
-PASS: goops.test: basic classes: class-precedence-list: <string-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <string-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <string-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <string-port>
-PASS: goops.test: basic classes: class-precedence-list: <thunk>
-PASS: goops.test: basic classes: class-precedence-list: <void-input-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <void-input-port>
-PASS: goops.test: basic classes: class-precedence-list: <void-output-port>
-PASS: goops.test: basic classes: class-precedence-list: <void-port>
 
 ## bytevectors and uniform arrays (M8)
 # arbitrary-size integer accessors, UTF-16/32, bitvector arrays, array-contents and shared-array-root
@@ -475,42 +408,6 @@ PASS: syntax.test: letrec: bindings: initial bindings are undefined
 PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
 PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct
 
-## records, structs and hash tables (M8)
-# error cases and printing of structs, hash tables, alists; assorted library procedures
-# 32 lines
-PASS: common-list.test: delete-if!: documented?
-PASS: common-list.test: delete-if-not!: documented?
-PASS: common-list.test: intersection: documented?
-PASS: common-list.test: remove-if-not: documented?
-PASS: common-list.test: remove-if: documented?
-PASS: common-list.test: set-difference: documented?
-PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
-PASS: hash.test: hash-set and hash-ref: (let ((table (make-hash-table 1))) (hash-set! table (quote one) 1) (hash-set! table (quote two) #t) (hash-set! table (quote three) #t) (hash-set! table (quote four) #t) (hash-set! table (quote five) #t) (hash-set! table (quote six) #t) (hash-set! table (quote seven) #t) (hash-set! table (quote eight) #t) (hash-set! table (quote nine) 9) (hash-set! table (quote ten) #t) (hash-set! table (quote eleven) #t) (hash-set! table (quote twelve) #t) (hash-set! table (quote thirteen) #t) (hash-set! table (quote fourteen) #t) (hash-set! table (quote fifteen) #t) (hash-set! table (quote sixteen) #t) (hash-set! table (quote seventeen) #t) (hash-set! table 18 #t) (hash-set! table 19 #t) (hash-set! table 20 #t) (hash-set! table 21 #t) (hash-set! table 22 #t) (hash-set! table 23 #t) (hash-set! table 24 #t) (hash-set! table 25 #t) (hash-set! table 26 #t) (hash-set! table 27 #t) (hash-set! table 28 #t) (hash-set! table 29 #t) (hash-set! table 30 (quote thirty)) (hash-set! table 31 #t) (hash-set! table 32 #t) (hash-set! table 33 (quote thirty-three)) (hash-set! table 34 #t) (hash-set! table 35 #t) (hash-set! table (quote foo) (quote bar)) (and (equal? 1 (hash-ref table (quote one))) (equal? 9 (hash-ref table (quote nine))) (equal? (quote thirty) (hash-ref table 30)) (equal? (quote thirty-three) (hash-ref table 33)) (equal? (quote bar) (hash-ref table (quote foo))) (string-suffix?  36/61> (with-output-to-string (lambda () (write table))))))
-PASS: hash.test: make-hash-table, hash-table?: (string-suffix?  0/113> (with-output-to-string (lambda () (write (make-hash-table 100)))))
-PASS: hash.test: make-hash-table, hash-table?: make-hash-table -1
-PASS: match.test: doesn't match: records: too many slots
-PASS: poe.test: pure-funcq: 1 arg: called first x
-PASS: poe.test: pure-funcq: 1 arg: called first y
-PASS: poe.test: pure-funcq: 1 arg: not called second x
-PASS: poe.test: pure-funcq: 1 arg: not called second y
-PASS: poe.test: pure-funcq: 1 arg: not called third x
-PASS: poe.test: pure-funcq: no args: called first
-PASS: poe.test: pure-funcq: no args: not called second
-PASS: srfi-10.test: hash-comma read extension: basic feature
-PASS: srfi-171.test: transducers: tdelete-duplicates with predicate
-PASS: srfi-43.test: vector-fill!: 3 args
-PASS: srfi-43.test: vector-fill!: 4 args
-PASS: srfi-43.test: vector-fill!: 4 args, empty range
-PASS: srfi-43.test: vector-fill!: 4 args, entire vector
-PASS: srfi-60.test: list->integer: (eqv? 0 (booleans->integer))
-PASS: srfi-60.test: list->integer: (eqv? 6 (booleans->integer #t #t #f))
-PASS: srfi-69.test: SRFI-69: string-ci=? tables work by default
-PASS: srfi-71.test: too few values
-PASS: structs.test: low-level struct procedures: struct-ref out-of-range
-PASS: structs.test: low-level struct procedures: struct-set!
-PASS: structs.test: low-level struct procedures: struct-set! out-of-range
-PASS: weaks.test: weak-hash: assoc can do anything
-
 ## fluids, parameters and dynamic states (M8)
 # dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers
 # 22 lines
@@ -561,6 +458,13 @@ PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if n
 PASS: srfi-19.test: SRFI date/time library: #<procedure> respects local DST if no TZ-OFFSET given
 PASS: srfi-19.test: SRFI date/time library: string->date respects local DST if no time zone is read
 
+## records, structs and hash tables (M8)
+# error cases and printing of structs, hash tables, alists; assorted library procedures
+# 3 lines
+PASS: hash.test: auto-resizing hashx: (string-suffix?  33/61> (with-output-to-string (lambda () (write table))))
+PASS: srfi-10.test: hash-comma read extension: basic feature
+PASS: srfi-71.test: too few values
+
 ## FFI pointers (M8)
 # pointer finalizers and equality
 # 2 lines
@@ -574,15 +478,9 @@ PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer
 PASS: time.test: strftime: C99 %z format: strftime fr_FR.iso88591
 PASS: time.test: strptime: GNU %s format: strftime fr_FR.iso88591
 
-## guardians and GC hooks (M8)
-# guarding an object twice; after-gc-hook
-# 2 lines
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in one guardian
-PASS: guardians.test: standard guardian functionality: guarding objects more than once: guarding twice in two guardians
-
 ## frames, stacks and procedure introspection (M10)
 # make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# 40 lines
+# 34 lines
 PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
 PASS: compiler.test: program-sources: source info associated with IP 0: lambda
@@ -595,15 +493,9 @@ PASS: eval.test: stacks: arguments of a primitive stack frame
 PASS: eval.test: stacks: inner trim with prompt tag
 PASS: eval.test: stacks: outer trim with prompt tag
 PASS: eval.test: stacks: stack involving a primitive
-PASS: hooks.test: hooks: add-hook!: illegal proc
 PASS: hooks.test: hooks: run-hook: destructive procs
-PASS: hooks.test: hooks: run-hook: too many args
-PASS: optargs.test: case-lambda*: docstring (compile -O0)
-PASS: optargs.test: case-lambda*: docstring (compile -O2)
 PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O0)
 PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O2)
-PASS: optargs.test: case-lambda: docstring (compile -O0)
-PASS: optargs.test: case-lambda: docstring (compile -O2)
 PASS: optargs.test: define*: invalid keyword (compile -O0)
 PASS: optargs.test: define*: invalid keyword (compile -O2)
 PASS: optargs.test: define*: missing argument (compile -O0)

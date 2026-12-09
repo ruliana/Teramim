@@ -1070,7 +1070,9 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(
             files.iter().any(|f| Path::new(f) == canon)
                 && !files.iter().any(|f| EVALUATOR.iter().any(|e| f.ends_with(e)))
-                && self_hosted(),
+                && self_hosted()
+                // (A restage re-exports files whose compiled form exists.)
+                && ["guile", "guile-user"].iter().all(|env| cached_cps_body(Path::new(&path), env).is_none()),
         ))
     });
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {

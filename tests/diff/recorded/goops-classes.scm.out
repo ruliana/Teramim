@@ -1,0 +1,31 @@
+0
+#t
+<promise>
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+<<parameter>>
+<module>
+<fluid>
+(<file-output-port> <file-port> <output-port> <port> <top>)
+(<string-input-port> <string-port> <input-port> <port> <top>)
+(<soft-input-port> <soft-port> <input-port> <port> <top>)
+(<void-output-port> <void-port> <output-port> <port> <top>)
+#t
+<<foo>>
+<record-type>
+<>
+<procedure>
+<procedure>
+<fluid>
+promise
+<procedure>
+<stack>
+#f((#f . #f) (#f . #f) #f)
+#f((#f . #f) (#f . #f))
+#t

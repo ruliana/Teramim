@@ -275,7 +275,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
             }
-            let i = index_arg(y, o::len_of(x) - 1, "struct-ref", 2)?;
+            let i = crate::runtime::structs::index(y, o::len_of(x) - 1, "struct-ref")?;
             o::get(x, 1 + i).0
         }
     })
@@ -312,6 +312,9 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::StructRefImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
+            }
+            if imm as usize + 1 >= o::len_of(x) {
+                return Err(Error::out_of_range("struct-ref", 2, Value::fix(imm)));
             }
             o::get(x, 1 + imm as usize).0
         }
@@ -420,7 +423,7 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-set!", 1, "struct", x));
             }
-            let i = index_arg(y, o::len_of(x) - 1, "struct-set!", 2)?;
+            let i = crate::runtime::structs::index(y, o::len_of(x) - 1, "struct-set!")?;
             o::set(x, 1 + i, z);
         }
     }
@@ -442,6 +445,9 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
         OISet::StructSetImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-set!", 1, "struct", x));
+            }
+            if i + 1 >= o::len_of(x) {
+                return Err(Error::out_of_range("struct-set!", 2, Value::fix(imm)));
             }
             o::set(x, 1 + i, y)
         }
