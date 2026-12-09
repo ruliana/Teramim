@@ -5,7 +5,7 @@
 # result line. R7RS=checkout of ecraven/r7rs-benchmarks, OUT=scratch dir.
 # Run all: echo $NAMES | tr ' ' '\n' | xargs -P 2 -I{} bench/r7rs.sh {}
 B=$1; R=${R7RS:-/tmp/src/r7rs-benchmarks}; D=${OUT:-/tmp/r7}; mkdir -p $D
-RVM=${RVM:-$(cd "$(dirname "$0")/.." && pwd)/rvm/target/release/rvm}
+RVM=${RVM:-$(cd "$(dirname "$0")/.." && pwd)/rvm/target/release/tera}
 cat $R/src/Guile3-prelude.scm $R/src/$B.scm $R/src/common.scm $R/src/common-postlude.scm > $D/$B.scm
 export LANG=C.UTF-8
 cd $R && mkdir -p outputs

@@ -1499,8 +1499,37 @@ Deviations:
 
 **M8 status (runtime completeness, in progress).** Recorded as the work
 lands; the fidelity check comes when the milestone ends.
-- **Suite:** 42,680 of 42,948 reference pass lines (99.4%), 145 of 173
-  files fully. Known differences: 268 (excluded 209, M8 27, M10 32).
+- **Suite:** known differences 247 of 42,948 reference pass lines
+  (excluded 206, M10 41); the M8 bucket is empty.
+- **Command line.** The binary is `tera` (the crate stays `rvm`).
+  `tera FILE ARG...` exports FILE while the VM boots. Every other
+  command line, and FILE itself when auto-compilation is off, runs
+  `runtime/shell.scm`: guile's `scm_shell`, which hands the arguments to
+  Guile's own `(ice-9 command-line)` and evaluates the form it returns,
+  after the meta switch (`\` and the script's second line). So every
+  guile option exists and means what Guile's parser says. `--version`
+  and `--help` name Teramim through Guile's packager fields.
+  `--no-auto-compile` and `GUILE_AUTO_COMPILE=0` make `load` evaluate a
+  file form by form (`%rvm-auto-compile?` in the kernel); modules found
+  on the load path are compiled either way, and `%load-should-auto-compile`
+  stays `#f` so that boot-9's `load` never writes Guile bytecode.
+  `--cps`, `--dump`, `--cache` and `--image` are tera's own tools.
+  `tools/tera-guild` (module `(rvm guild)`): `compile` fills the code
+  cache, `disassemble` prints rvm code, `list`, `help`; there are no
+  `.go` files, so `compile -o` is refused.
+- **check-guile.** `tests/guile-suite/check-guile.sh` runs Guile's own
+  `guile-test` driver on `tera` the way `check-guile` does: one process,
+  the evaluator. 172 of 176 files (the four in `check-guile-skip.txt`
+  cannot run their top level here), about 70 s, 42,883 passes, 55
+  failures, 59 errors; CI requires the totals and a floor of passes
+  (`check-guile-passes.txt`). The harness (`check.sh`) stays the
+  ratchet: one process per file, test files compiled.
+- **`(ice-9 readline)` is not in M8** (Claude, for Ronie, 2026-12-09):
+  Guile's module is GPL (guile-readline) and cannot ship, so it needs a
+  module of our own over a Rust line editor; it moves to M10 with the
+  REPL and debugger work.
+- **`equal?`** compares a GOOPS instance by identity, as libguile's
+  default method does (classes point at each other in cycles).
 - **CI:** `guile-suite` and `bootstrap` are required checks; the suite
   job stops at the first test file with a regression. The local loop
   runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).

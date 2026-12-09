@@ -3,9 +3,9 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    204 lines
+# EXCLUDED    206 lines
 # M10          41 lines
-# total       245 lines
+# total       247 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -231,6 +231,12 @@ PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer
 PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword
+
+## Guile bugs fixed here (EXCLUDED)
+# expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)
+# 2 lines
+PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message") (const 42))
+PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message"))
 
 ## Guile VM stack accounting (EXCLUDED)
 # a stack overflow handler that returns a number of words of Guile's VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)

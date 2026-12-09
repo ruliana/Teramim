@@ -244,12 +244,19 @@
               result
               (lp (primitive-eval x))))))))
 
+;; Whether `load' compiles the file (`tera --no-auto-compile' and
+;; GUILE_AUTO_COMPILE=0 turn it off: the evaluator runs it, as in Guile).
+;; Modules found on the load path are compiled either way.
+(define %rvm-auto-compile? #t)
+(define (%rvm-auto-compile! on?) (set! %rvm-auto-compile? on?))
+
 (define (primitive-load path)
   (let ((hook (and (defined? '%load-hook) %load-hook)))
     (if hook (hook path)))
   ;; Guile's compiler resolves the names of a file that defines more
   ;; than one module in the wrong one (docs/guile-bugs.md, G20).
-  (let ((env (and (%rvm-one-module-file? path)
+  (let ((env (and %rvm-auto-compile?
+                  (%rvm-one-module-file? path)
                   (%rvm-load-env path "guile-user"))))
     (if env
         ((%compile-file path env))
@@ -265,6 +272,21 @@
   (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
         ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
         ((string=? name "ice-9/eval-string") (resolve-interface '(rvm eval-string))))
+  ;; G4: Guile's compiler folds a literal message of `error' into the
+  ;; format string, so the throw arguments differ from the evaluator's.
+  ;; With a literal message the call is left alone, to boot-9's `error'.
+  (if (string=? name "language/tree-il/primitives")
+      (let* ((table (module-ref (resolve-module '(language tree-il primitives))
+                                '*primitive-expand-table*))
+             (tree-il (resolve-interface '(language tree-il)))
+             (const? (module-ref tree-il 'const?))
+             (const-exp (module-ref tree-il 'const-exp))
+             (expand (hashq-ref table 'error)))
+        (hashq-set! table 'error
+                    (lambda (src . args)
+                      (if (and (pair? args) (const? (car args)) (string? (const-exp (car args))))
+                          #f
+                          (apply expand src args))))))
   ;; G13: Guile's `join-thread' returns when the thunk's values are
   ;; stored, which is before the thread has exited.  Wait for the exit.
   (if (string=? name "ice-9/threads")

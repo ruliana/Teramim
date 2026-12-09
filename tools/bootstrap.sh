@@ -13,7 +13,7 @@
 #   STAGE0=FILE tools/bootstrap.sh OUTDIR   later stages from an image
 set -e
 cd "$(dirname "$0")/.."
-RVM=${RVM:-$PWD/rvm/target/release/rvm}
+RVM=${RVM:-$PWD/rvm/target/release/tera}
 out=${1:?usage: tools/bootstrap.sh OUTDIR}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)

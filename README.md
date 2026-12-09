@@ -9,10 +9,13 @@ runs it. See [docs/architecture.md](docs/architecture.md) and
 make the special case the normal case.
 
     cd rvm && cargo build --release
-    rvm/target/release/rvm tests/diff/fib.scm
+    rvm/target/release/tera tests/diff/fib.scm
     tests/run-diff.sh      # differential tests against stock Guile
     RVM_OPT_LEVEL=2 tests/run-diff.sh   # same, at Guile -O2 (default is -O3)
     bench/run.sh           # speed vs Guile
+
+The command is `tera` and takes `guile`'s options (`tera --help`);
+`tools/tera-guild` has the `guild` commands that make sense here.
 
 Needs Guile 3.0.x on PATH (tested with 3.0.9).
 

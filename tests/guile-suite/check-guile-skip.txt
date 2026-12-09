@@ -1,0 +1,9 @@
+# Test files check-guile.sh leaves out: their top level cannot run on
+# tera and would end the one process.  One name per line.
+# Loads Guile bytecode at top level, then names what it defined:
+dwarf.test
+rtl.test
+# Reads libguile's object layout through raw pointers (segfault):
+types.test
+# Needs the fdes-finalizers extension:
+fdes-finalizers.test

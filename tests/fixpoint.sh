@@ -6,7 +6,7 @@
 # Usage: tests/fixpoint.sh [CACHE]   (CACHE: an rvm code cache that has
 # run export.scm once; made fresh when absent)
 cd "$(dirname "$0")/.." || exit 2
-RVM=${RVM:-rvm/target/release/rvm}
+RVM=${RVM:-rvm/target/release/tera}
 cache=${1:-$(mktemp -d /tmp/fixpoint-XXXXXX)}
 out=$(mktemp -d /tmp/fixpoint-out-XXXXXX)
 echo '#t' >"$out/empty.scm"

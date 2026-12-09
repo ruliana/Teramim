@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2024"
 license = "LGPL-3.0-or-later"
 
+# The command is `tera`: `guile` stays stock Guile's, and `rvm` is Ruby
+# Version Manager's.
+[[bin]]
+name = "tera"
+path = "src/main.rs"
+
 [features]
 # Extra run-time checks for tests (max stack depth tracking).
 check = []

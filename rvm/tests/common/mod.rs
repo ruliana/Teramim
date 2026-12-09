@@ -427,7 +427,7 @@ pub fn guile_compiled(src: &str) -> Outcome {
 
 pub fn rvm(src: &str, env: &[(&str, &str)]) -> Outcome {
     let f = write_temp(src);
-    let mut c = Command::new(env!("CARGO_BIN_EXE_rvm"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tera"));
     c.arg(&f.0);
     for (k, v) in env {
         c.env(k, v);
@@ -454,7 +454,7 @@ pub fn guile_timeout(src: &str, secs: u32) -> Outcome {
 pub fn rvm_timeout(src: &str, env: &[(&str, &str)], secs: u32) -> Outcome {
     let f = write_temp(src);
     let mut c = Command::new("timeout");
-    c.arg("-s").arg("KILL").arg(secs.to_string()).arg(env!("CARGO_BIN_EXE_rvm")).arg(&f.0);
+    c.arg("-s").arg("KILL").arg(secs.to_string()).arg(env!("CARGO_BIN_EXE_tera")).arg(&f.0);
     for (k, v) in env {
         c.env(k, v);
     }

@@ -3,7 +3,7 @@
 # against it; the cache stays under RVM_CACHE_LIMIT; `rvm --cache`.
 # Usage: tests/cache.sh   (uses RVM_CACHE if set, else a fresh one)
 cd "$(dirname "$0")/.." || exit 2
-RVM=${RVM:-$PWD/rvm/target/release/rvm}
+RVM=${RVM:-$PWD/rvm/target/release/tera}
 export RVM_CACHE=${RVM_CACHE:-$(mktemp -d /tmp/rvm-cache-test-XXXXXX)}
 d=$(mktemp -d /tmp/rvm-cache-src-XXXXXX)
 fail=0

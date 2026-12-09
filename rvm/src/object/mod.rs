@@ -1013,8 +1013,12 @@ pub fn equal(a: Value, b: Value) -> bool {
         // Same vtable and equal fields (scm_i_struct_equalp); unboxed
         // fields hold fixnums, so `equal` on them is `eqv`. A field that
         // points at its own struct is skipped (R6RS enums).
+        // A GOOPS instance is equal to itself only (eq.c leaves instances
+        // to the generic, whose default method is `eqv?`): classes point
+        // at each other in cycles.
         T_STRUCT => {
             get(a, 0) == get(b, 0)
+                && !crate::runtime::goops::is_instance(a)
                 && len_of(a) == len_of(b)
                 && (1..len_of(a)).all(|i| {
                     let (x, y) = (get(a, i), get(b, i));

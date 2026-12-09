@@ -43,7 +43,7 @@ Status values:
   - Interpreted (`guile --no-auto-compile file.scm`): `(#f "~A ~S" ("bad" 1) #f)`, from boot-9's `error`.
   - Compiled (`guild compile -O2`, then `load-compiled`): `(#f "bad ~S" (1) #f)`. The compiler folds a literal message into the format string.
 - **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
-- **rvm:** fixed: the evaluator's arguments. (rvm lower) removes the compiler's `error` expander, so compiled code calls boot-9's `error`. Test: tests/diff/guile-bugs.scm.
+- **rvm:** fixed: the evaluator's arguments. When (language tree-il primitives) is loaded, the kernel wraps the `error` expander so that a call with a literal message is left to boot-9's `error` (`%after-load` in runtime/kernel.scm). Two tree-il.test lines assert the folding and are excluded. Test: tests/diff/guile-bugs.scm.
 
 ## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed)
 
