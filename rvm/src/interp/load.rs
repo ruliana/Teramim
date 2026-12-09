@@ -1063,7 +1063,15 @@ pub fn register(b: &mut Builder) {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-export-cycle?", 1, "string", a[0]))?;
         let Ok(chain) = std::env::var("RVM_EXPORT_CHAIN") else { return Ok(o::FALSE) };
         let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
-        Ok(Value::bool(chain.split('\n').any(|f| Path::new(f) == canon) && self_hosted()))
+        // Not while a file the evaluator is made of is being compiled
+        // (a stale cache): evaluating would need that file.
+        const EVALUATOR: [&str; 3] = ["/ice-9/ports.scm", "/ice-9/eval.scm", "/rvm/memoize.scm"];
+        let files: Vec<&str> = chain.split('\n').collect();
+        Ok(Value::bool(
+            files.iter().any(|f| Path::new(f) == canon)
+                && !files.iter().any(|f| EVALUATOR.iter().any(|e| f.ends_with(e)))
+                && self_hosted(),
+        ))
     });
     prim!(b, "%compile-file", 2, 2, 0, |_c, a| {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%compile-file", 1, "string", a[0]))?;
