@@ -149,6 +149,14 @@ impl Jit {
         self.module.get_finalized_function(id) as usize
     }
 
+    /// Give back what compiling a large function left in the reusable
+    /// buffers (tens of megabytes for a function of thousands of
+    /// instructions).
+    pub fn trim(&mut self) {
+        self.ctx = self.module.make_context();
+        self.fctx = FunctionBuilderContext::new();
+    }
+
     /// Compile `f`; returns its host-callable wrapper and its body.
     pub fn compile(&mut self, f: &'static Func) -> Result<(*const u8, *const u8), String> {
         let cc = self.module.isa().default_call_conv();
@@ -1279,6 +1287,56 @@ impl<'a> Gen<'a> {
         None
     }
 
+    /// The value of primitive `id` applied to the `nargs` arguments above
+    /// the frame at address `base`, when the arguments are the common
+    /// kind (characters for a comparison, a port with a buffered
+    /// character for a read), else 0 (no value is 0): the caller then
+    /// makes the call. None: this primitive has no short form.
+    fn fast_prim(&mut self, id: u16, base: CV, nargs: u16) -> Option<CV> {
+        let name = crate::runtime::registry().prims[id as usize].name;
+        let arg = |g: &mut Self, i: i32| g.b.ins().load(I64, mf(), base, 8 * (i + 1));
+        let cc = match (name, nargs) {
+            ("char=?", 2) => IntCC::Equal,
+            ("char<?", 2) => IntCC::UnsignedLessThan,
+            ("char>?", 2) => IntCC::UnsignedGreaterThan,
+            ("char<=?", 2) => IntCC::UnsignedLessThanOrEqual,
+            ("char>=?", 2) => IntCC::UnsignedGreaterThanOrEqual,
+            ("read-char", 1) | ("peek-char", 1) | ("char-whitespace?", 1) | ("char-alphabetic?", 1) | ("char-numeric?", 1) => {
+                let x = arg(self, 0);
+                let f = match name {
+                    "read-char" => h::read_char_fast as usize,
+                    "peek-char" => h::peek_char_fast as usize,
+                    "char-whitespace?" => h::char_whitespace_fast as usize,
+                    "char-alphabetic?" => h::char_alphabetic_fast as usize,
+                    _ => h::char_numeric_fast as usize,
+                };
+                return self.call(f, &[I64], Some(I64), &[x]);
+            }
+            ("write-char", 2) => {
+                let (x, y) = (arg(self, 0), arg(self, 1));
+                return self.call(h::write_char_fast as usize, &[I64, I64], Some(I64), &[x, y]);
+            }
+            ("eof-object?", 1) => {
+                let x = arg(self, 0);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::EOF.0 as i64);
+                let (tv, fv) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, FALSE.0 as i64));
+                return Some(self.b.ins().select(c, tv, fv));
+            }
+            _ => return None,
+        };
+        // Two characters: their words order as their code points do.
+        let (a, b) = (arg(self, 0), arg(self, 1));
+        let tag = Value::chr('\0').0 as i64;
+        let (ta, tb) = (self.b.ins().bxor_imm_s(a, tag), self.b.ins().bxor_imm_s(b, tag));
+        let both = self.b.ins().bor(ta, tb);
+        let low = self.b.ins().band_imm_s(both, 7);
+        let chars = self.b.ins().icmp_imm_s(IntCC::Equal, low, 0);
+        let c = self.b.ins().icmp(cc, a, b);
+        let (tv, fv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, FALSE.0 as i64), self.iconst(I64, 0));
+        let v = self.b.ins().select(c, tv, fv);
+        Some(self.b.ins().select(chars, v, zero))
+    }
+
     /// Call primitive `id` with the frame at address `base` (`h::prim`).
     fn prim_call(&mut self, base: CV, nargs: u16, id: u16, tail: bool) -> CV {
         let na = self.iconst(I64, nargs as i64);
@@ -2209,7 +2267,7 @@ impl<'a> Gen<'a> {
     fn set_inline(&mut self, pc: usize, ins: I) -> bool {
         let has = matches!(
             ins,
-            I::Set2 { op: O2Set::SetCar | O2Set::SetCdr, .. } | I::Set3 { .. } | I::SetI { .. }
+            I::Set2 { op: O2Set::SetCar | O2Set::SetCdr | O2Set::VarSet, .. } | I::Set3 { .. } | I::SetI { .. }
         );
         if !has {
             return false;
@@ -2223,6 +2281,14 @@ impl<'a> Gen<'a> {
                 let i = (op == O2Set::SetCdr) as i64;
                 let iv = self.iconst(I64, i);
                 let addr = self.b.ins().iadd_imm_s(x, 8 * (1 + i));
+                self.barrier_store(x, iv, addr, y);
+                true
+            }
+            I::Set2 { op: O2Set::VarSet, a, b } => {
+                let (x, y) = (self.ld(a), self.ld(b));
+                self.type_guard(x, o::T_VARIABLE, false, slow);
+                let iv = self.iconst(I64, 0);
+                let addr = self.b.ins().iadd_imm_s(x, 8);
                 self.barrier_store(x, iv, addr, y);
                 true
             }
@@ -2812,6 +2878,18 @@ impl<'a> Gen<'a> {
                     match callee {
                         Callee::Func(target) => self.known_call(fs, nargs, target, ends),
                         Callee::Prim(id) => {
+                            if let Some(v) = self.fast_prim(id, nfpp, nargs) {
+                                let fast = self.blk();
+                                let general = self.blk();
+                                self.b.ins().brif(v, fast, &[], general, &[]);
+                                self.sw(fast);
+                                self.mem_st(fs, v);
+                                let one = self.iconst(I64, 1);
+                                self.b.def_var(self.nret, one);
+                                self.b.def_var(self.rv, v);
+                                self.b.ins().jump(ends.0, &[]);
+                                self.sw(general);
+                            }
                             let r = self.prim_call(nfpp, nargs, id, false);
                             self.returned(fs);
                             self.status(r, ends);
@@ -2821,6 +2899,7 @@ impl<'a> Gen<'a> {
                 }
                 // Unknown callee: a compiled closure is called directly
                 // (as `CallK` does); anything else goes through `dispatch`.
+                let primb = self.blk();
                 let slow = self.blk();
                 let nb = self.native_callee(x, nfpp, slow);
                 let sr = self.b.import_signature(body_sig());
@@ -2828,7 +2907,19 @@ impl<'a> Gen<'a> {
                 let call = self.b.ins().call_indirect(sr, nb, &[nfpp, na, zero]);
                 let r = self.called(call, fs);
                 self.status(r, ends);
+                // A primitive (`(sort l <)`, `(map car l)`): called
+                // without the dispatcher.
+                self.sw(primb);
+                let r = self.call(h::prim_object as usize, &[I64, I64, I64], Some(I32), &[self.t, nfpp, na]).unwrap();
+                self.returned(fs);
+                self.status(r, ends);
                 self.sw(slow);
+                let other = self.blk();
+                let callee = self.b.ins().load(I64, mf(), nfpp, 0);
+                self.heap_guard(callee, other);
+                let is_prim = self.has_type(callee, o::T_PRIM, false);
+                self.b.ins().brif(is_prim, primb, &[], other, &[]);
+                self.sw(other);
                 let nfp = self.nfpi(fs);
                 let k = self.iconst(I32, u32::MAX as i64);
                 let zero = self.iconst(I32, 0);
@@ -2899,6 +2990,15 @@ impl<'a> Gen<'a> {
                                 let fu = self.iconst(I32, fid as i64);
                                 self.tstore(fu, T_FUNC);
                                 let fp = self.fpp();
+                                if let Some(v) = self.fast_prim(id, fp, nargs) {
+                                    let fast = self.blk();
+                                    let general = self.blk();
+                                    self.b.ins().brif(v, fast, &[], general, &[]);
+                                    self.sw(fast);
+                                    let (ok, one) = (self.iconst(I32, 0), self.iconst(I64, 1));
+                                    self.ret_with(ok, one, v);
+                                    self.sw(general);
+                                }
                                 let r = self.prim_call(fp, nargs, id, true);
                                 self.ret(r);
                             }

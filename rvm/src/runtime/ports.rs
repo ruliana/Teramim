@@ -949,20 +949,69 @@ fn peek_codepoint(c: &mut Ctx, p: Value) -> R<(Option<char>, usize)> {
     }
 }
 
-/// libguile's scm_getc (or scm_peek_char).
-fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
-    // An ASCII character of a UTF-8 or ISO-8859-1 stream, already read.
+/// The next character of `p` when `p` is an open input port and the
+/// character is an ASCII one of a UTF-8 or ISO-8859-1 stream, already
+/// read: no fill, no decoding, no error. Native code calls this directly.
+pub fn buffered_char(p: Value, peek: bool) -> Option<Value> {
+    if !is_port(p) || flags(p) & (F_IN | F_CLOSED | F_BOM_READ | E_ICONV) != F_IN {
+        return None;
+    }
     let b = rbuf(p);
     let cur = bcur(b);
-    if cur < bend(b) && flags(p) & (F_BOM_READ | E_ICONV) == 0 {
-        let x = bv::bytes(bbv(b))[cur];
-        if x < 0x80 || flags(p) & E_MASK == E_LATIN1 {
-            if !peek {
-                set_fx(b, B_CUR, cur + 1);
-                track(p, std::iter::once(x as char));
-            }
-            return Ok(Value::chr(x as char));
-        }
+    if cur >= bend(b) {
+        return None;
+    }
+    let x = bv::bytes(bbv(b))[cur];
+    if x >= 0x80 && flags(p) & E_MASK != E_LATIN1 {
+        return None;
+    }
+    if !peek {
+        set_fx(b, B_CUR, cur + 1);
+        track(p, std::iter::once(x as char));
+    }
+    Some(Value::chr(x as char))
+}
+
+/// `write-char` of `ch` to `p` when that is one byte stored in the
+/// buffer: an ASCII character, an open output port of a native kind in
+/// UTF-8 or ISO-8859-1, room for it with a byte to spare (a full buffer
+/// is flushed), no pending input, byte order mark or line flush. Native
+/// code calls this directly; false means `put_str` has to run.
+pub fn buffered_put(p: Value, ch: Value) -> bool {
+    if !ch.is_char() || ch.0 >> 3 >= 0x80 || !is_port(p) {
+        return false;
+    }
+    let f = flags(p);
+    let x = (ch.0 >> 3) as u8;
+    if f & (F_OUT | F_CLOSED | F_BOM_WRITE | E_ICONV) != F_OUT
+        || f & K_MASK == K_SCHEME
+        || (f & F_LINEBUF != 0 && x == b'\n')
+    {
+        return false;
+    }
+    // Buffered input of a random-access port is given back first.
+    let r = rbuf(p);
+    if f & F_RANDOM != 0 && bend(r) != bcur(r) {
+        return false;
+    }
+    let b = wbuf(p);
+    if bend(b) == bcur(b) {
+        breset(b);
+    }
+    let end = bend(b);
+    if end + 1 >= bsize(b) {
+        return false;
+    }
+    bv::bytes(bbv(b))[end] = x;
+    set_fx(b, B_END, end + 1);
+    track(p, std::iter::once(x as char));
+    true
+}
+
+/// libguile's scm_getc (or scm_peek_char).
+fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
+    if let Some(v) = buffered_char(p, peek) {
+        return Ok(v);
     }
     let (ch, n) = peek_codepoint(c, p)?;
     if peek {

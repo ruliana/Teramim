@@ -12,7 +12,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "keyword?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_keyword(a[0]))));
     prim!(b, "symbol->string", 1, 1, ALLOCATES, |_c, a| match o::symbol_name(a[0]) {
         // Read-only, as in libguile (symbols.c).
-        Some(s) => Ok(o::read_only_string(&s.chars().collect::<Vec<_>>())),
+        Some(s) => Ok(o::read_only_string_of(s)),
         None => Err(Error::wrong_type("symbol->string", 1, "symbol", a[0])),
     });
     prim!(b, "string->symbol", 1, 1, ALLOCATES, |_c, a| {

@@ -97,14 +97,16 @@ pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &
     }
     let r = (pd.f)(ctx, args);
     let redirect = match &r {
-        Ok(v) => *v == FALSE && pd.name == "equal?" && args.len() == 2 && inst0 && is_instance(args[1]),
+        Ok(v) => inst0 && *v == FALSE && args.len() == 2 && is_instance(args[1]) && pd.name == "equal?",
         Err(Error::Throw { key: "wrong-type-arg", .. }) => true,
         Err(_) => false,
     };
-    match generic_of(p) {
-        Some((_, t)) if redirect => Err(Error::Redirect(t)),
-        _ => r,
+    if redirect {
+        if let Some((_, t)) = generic_of(p) {
+            return Err(Error::Redirect(t));
+        }
     }
+    r
 }
 
 static SLOW: Mutex<Option<&'static o::Root>> = Mutex::new(None);

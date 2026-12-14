@@ -89,65 +89,102 @@ pub fn stats() -> String {
     format!("{} functions, {} ms compiling", compiled(), JIT_NS.load(Relaxed) / 1_000_000)
 }
 
+/// The compiler of `RVM_JIT_SYNC=1` (the calling thread compiles).
 static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
 
-/// Request compilation of function `id`. By default the request goes to a
-/// background compiler thread and the caller keeps interpreting; the
-/// native entry is published when ready (calls and loop heads pick it
-/// up). `RVM_JIT_SYNC=1` compiles on the calling thread. The compiler
+/// Request compilation of function `id`. By default the request goes to
+/// the background compiler threads and the caller keeps interpreting;
+/// the native entry is published when ready (calls and loop heads pick
+/// it up). `RVM_JIT_SYNC=1` compiles on the calling thread. A compiler
 /// reads only the immutable `Func` and the constants it embeds (which
 /// never move), so it needs no mutator.
 pub fn compile(id: u32) {
     static SYNC: OnceLock<bool> = OnceLock::new();
     if *SYNC.get_or_init(|| std::env::var_os("RVM_JIT_SYNC").is_some()) {
-        return compile_now(id);
+        let jit = JIT.get_or_init(|| Mutex::new(codegen::Jit::new()));
+        return compile_now(&mut jit.lock().unwrap(), id);
     }
     let mut q = QUEUE.lock().unwrap();
-    let tx = q.get_or_insert_with(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<u32>();
-        std::thread::Builder::new()
-            .name("jit".into())
-            .spawn(move || {
-                while let Ok(id) = rx.recv() {
-                    compile_now(id);
-                }
-            })
-            .expect("jit thread");
-        tx
-    });
-    let _ = tx.send(id);
+    q.pending.push(id);
+    if q.idle == 0 && q.workers < workers() {
+        q.workers += 1;
+        std::thread::Builder::new().name("jit".into()).spawn(worker).expect("jit thread");
+    } else {
+        QUEUE_CV.notify_one();
+    }
 }
 
-/// The requests the compiler thread takes; the thread starts with the
-/// first one.
-static QUEUE: Mutex<Option<std::sync::mpsc::Sender<u32>>> = Mutex::new(None);
+/// Compiler threads: a second one starts when a request finds the first
+/// busy. One function of thousands of instructions takes a third of a
+/// second, and everything that got hot meanwhile waited behind it.
+fn workers() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("RVM_JIT_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(2).max(1))
+}
 
-/// Hold the compiler still (across `fork`: the child gets it between
+struct Queue {
+    pending: Vec<u32>,
+    workers: usize,
+    idle: usize,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { pending: Vec::new(), workers: 0, idle: 0 });
+static QUEUE_CV: std::sync::Condvar = std::sync::Condvar::new();
+/// Held (shared) while a function is compiled.
+static COMPILING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// A compiler thread, with a compiler of its own: takes the hottest
+/// pending function each time.
+fn worker() {
+    let mut jit = codegen::Jit::new();
+    loop {
+        let id = {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            while q.pending.is_empty() {
+                q.idle += 1;
+                q = QUEUE_CV.wait(q).unwrap_or_else(|e| e.into_inner());
+                q.idle -= 1;
+            }
+            let heat = |&id: &u32| code::get(id).counter.load(Relaxed);
+            let i = (0..q.pending.len()).max_by_key(|&i| heat(&q.pending[i])).unwrap();
+            q.pending.swap_remove(i)
+        };
+        let _busy = COMPILING.read().unwrap_or_else(|e| e.into_inner());
+        compile_now(&mut jit, id);
+    }
+}
+
+/// Hold the compilers still (across `fork`: the child gets them between
 /// two functions).
-pub fn pause() -> Option<std::sync::MutexGuard<'static, codegen::Jit>> {
-    JIT.get().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+pub fn pause() -> impl Drop {
+    struct Paused(#[allow(dead_code)] std::sync::MutexGuard<'static, Queue>, #[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+    impl Drop for Paused {
+        fn drop(&mut self) {}
+    }
+    let still = COMPILING.write().unwrap_or_else(|e| e.into_inner());
+    Paused(QUEUE.lock().unwrap_or_else(|e| e.into_inner()), still)
 }
 
-/// In a forked child the compiler thread is gone: the next request
+/// In a forked child the compiler threads are gone: the next request
 /// starts one.
 pub fn after_fork() {
-    *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.workers = 0;
+    q.idle = 0;
 }
 
 /// Compile function `id` and publish its entry point. Functions the JIT
 /// cannot compile stay interpreted.
-fn compile_now(id: u32) {
+fn compile_now(j: &mut codegen::Jit, id: u32) {
     let f = code::get(id);
-    if !f.native.load(Relaxed).is_null() {
-        return;
-    }
-    let jit = JIT.get_or_init(|| Mutex::new(codegen::Jit::new()));
-    let mut j = jit.lock().unwrap();
     if !f.native.load(Relaxed).is_null() {
         return;
     }
     let t0 = std::time::Instant::now();
     let r = j.compile(f);
+    if f.code.len() > 500 {
+        j.trim();
+    }
     let dt = t0.elapsed().as_nanos() as u64;
     JIT_NS.fetch_add(dt, Relaxed);
     if std::env::var_os("RVM_JIT_TIMES").is_some() {
