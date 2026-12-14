@@ -229,9 +229,9 @@ static TABLE: std::sync::OnceLock<CodeTable> = std::sync::OnceLock::new();
 
 pub fn table() -> &'static CodeTable {
     TABLE.get_or_init(|| CodeTable {
-        slots: (0..MAX_FUNCS)
-            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
-            .collect(),
+        // Zeroed pages straight from the system: writing the nulls would
+        // touch all 8 MiB at start-up.
+        slots: unsafe { Box::<[AtomicPtr<Func>]>::new_zeroed_slice(MAX_FUNCS).assume_init() },
         len: AtomicUsize::new(0),
         append: std::sync::Mutex::new(()),
     })

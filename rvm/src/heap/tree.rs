@@ -466,7 +466,9 @@ static TOTAL_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// Bytes found live by the last global collection.
 static LAST_LIVE: AtomicUsize = AtomicUsize::new(0);
 static GLOBAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
-const MIN_HEAP: usize = 32 << 20;
+/// Below 8 MiB the fixed cost of a collection shows (deriv, diviter:
+/// +25% at 4 MiB); above it only RSS grows.
+const MIN_HEAP: usize = 8 << 20;
 
 /// Account `bytes` of fresh allocation area; ask for a collection at the
 /// next poll when a budget is spent (never collect here: section 4).
@@ -1150,7 +1152,7 @@ fn env_f64(name: &str, default: f64, min: f64) -> f64 {
 
 fn heap_factor() -> f64 {
     static F: OnceLock<f64> = OnceLock::new();
-    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 3.0, 1.1))
+    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 2.0, 1.1))
 }
 
 fn max_boost() -> f64 {

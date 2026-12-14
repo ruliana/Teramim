@@ -228,6 +228,14 @@ Status values:
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
 
+## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define (f a) (- (logand a 1) 0.0)) (write (f 0))` in a file, run compiled. Also `(- a b)` with `a` an exact integer that may be zero and `b` a flonum.
+- **Result:** `0.0`. The evaluator prints `-0.0`: libguile's subtraction treats an exact zero minus a flonum as the flonum's negation (the compiler itself turns `(- x)` into `(- 0 x)`). `specialize-numbers` rewrites the subtraction to `fsub` or `fadd/immediate` on unboxed operands, which answers `0.0`; the type folder also turns a flonum result of range [0, 0] into the constant `0.0` (G17).
+- **Expected:** `-0.0` in both.
+- **rvm:** the subtraction stays generic when the minuend may be an exact zero and the subtrahend may be zero (runtime/modules/language/cps/specialize-numbers.scm; tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

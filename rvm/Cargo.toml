@@ -22,7 +22,8 @@ cranelift-frontend = "0.138"
 cranelift-jit = "0.138"
 cranelift-module = "0.138"
 cranelift-native = "0.138"
-mimalloc = { version = "0.1", default-features = false }
+# no_thp: with transparent huge pages a 10 MB live set costs 80 MB of RSS.
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 rustc-hash = "2"
 dashu-int = "0.4"
 dashu-ratio = "0.4"
