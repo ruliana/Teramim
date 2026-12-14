@@ -292,10 +292,11 @@ impl Lower {
         let items = |p: &Sexp| p.items().map(|x| x.to_vec()).unwrap_or_default();
         let kont = |_: &mut Self, v: Var| Term::Continue { k, exp: Exp::Values(vec![v]) };
         Some(match name {
-            // GOOPS's `class-of` may need Scheme (classes made on demand):
-            // call the primitive, which can redirect to its slow path.
+            // GOOPS's `class-of`: `%class-of` answers from Rust; for a
+            // class Scheme makes on demand it gives #f, and the primitive
+            // is called, which redirects to its slow path.
             "class-of" if args.len() == 1 => {
-                let (p, r) = (self.var(), self.var());
+                let (c, p, r) = (self.var(), self.var(), self.var());
                 let after = kont(self, r);
                 let body = self.add(Cont::Kargs { vars: vec![r], term: after });
                 let krecv = self.add(Cont::Kreceive { req: 1, rest: false, k: body });
@@ -303,7 +304,18 @@ impl Lower {
                     vars: vec![p],
                     term: Term::Continue { k: krecv, exp: Exp::Call { proc: p, args: vec![args[0]] } },
                 });
-                self.module_prim(&["oop", "goops"], "class-of", kcall)
+                let slow_term = self.module_prim(&["oop", "goops"], "class-of", kcall);
+                let slow = self.add(Cont::Kargs { vars: vec![], term: slow_term });
+                let fast_term = kont(self, c);
+                let fast = self.add(Cont::Kargs { vars: vec![], term: fast_term });
+                let test = self.add(Cont::Kargs {
+                    vars: vec![c],
+                    term: Term::Branch { kf: slow, kt: fast, op: "heap-object?".into(), param: Sexp::Bool(false), args: vec![c] },
+                });
+                Term::Continue {
+                    k: test,
+                    exp: Exp::Primcall { name: "%class-of".into(), param: Sexp::Bool(false), args: vec![args[0]] },
+                }
             }
             "cached-toplevel-box" => {
                 let p = items(param);

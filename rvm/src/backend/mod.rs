@@ -1422,6 +1422,7 @@ impl<'a> FnC<'a> {
 
             // --- structs, fluids ---
             "struct-vtable" => op1!(StructVtable),
+            "%class-of" => op1!(ClassOf),
             "struct-ref/immediate" => opi!(StructRefImm),
             "allocate-struct" => opi!(AllocStruct),
             "struct-init!" => {

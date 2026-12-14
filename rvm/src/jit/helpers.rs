@@ -281,7 +281,7 @@ pub unsafe extern "C" fn error(t: *mut Thread, kind: u32, v: u64) {
         E_OVERFLOW => Error::stack_overflow(),
         E_VALUES => Error::misc(
             None,
-            &format!("Wrong number of values returned to continuation (expected 1, got {})", v),
+            &format!("Wrong number of values returned to continuation (expected {}, got {})", v >> 32, v as u32),
             vec![],
         ),
         _ => Error::misc(None, "unreachable code reached", vec![]),

@@ -162,6 +162,8 @@ pub enum O1 {
     FAsin,
     FAcos,
     FAtan,
+    /// GOOPS class of a value, or #f when Scheme must make it.
+    ClassOf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
