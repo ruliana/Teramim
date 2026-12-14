@@ -78,7 +78,25 @@ Swift one per 64 UTF-16 units. Space, bytes per character: ASCII 1
 A string costs 40 bytes plus its text (was 16 plus 4 per character), so
 strings under 8 characters grew.
 
-In the runtime: `string` 1.25 s to 0.36 s (Guile 0.95 s).
+In the runtime, against the M9 baseline (`bench/baselines`, 3
+alternating runs, all of set B and the string-heavy programs of set A
+except slatex, whose run was cut off):
+
+| Program | Before | After | Guile | Peak RSS before | After |
+| --- | --- | --- | --- | --- | --- |
+| string | 1.27 s | 0.44 s | 1.04 s | 66 MB | 60 MB |
+| tail | 1.91 s | 1.25 s | 4.81 s | 98 MB | 53 MB |
+| io-write-lines | 0.83 s | 0.70 s | 1.11 s | 32 MB | 32 MB |
+| json | 0.66 s | 0.68 s | 0.99 s | 304 MB | 238 MB |
+| regex | 2.39 s | 2.38 s | 4.17 s | 259 MB | 228 MB |
+| string-ports | 0.64 s | 0.61 s | 0.70 s | 244 MB | 230 MB |
+| parsing | 3.61 s | 3.56 s | 4.26 s | 88 MB | 91 MB |
+
+No program of the 33 measured is slower beyond the noise of the
+machine (the largest drop is `match`, 0.06 s to 0.07 s). `parsing`
+is the one that reads and writes strings by index in a loop: the
+ASCII test and the extra load cost it up to 5% in alternating runs
+against the binary before the change.
 
 ## Tests
 
