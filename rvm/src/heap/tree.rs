@@ -265,9 +265,13 @@ impl Pool {
 
     fn free_huge(&mut self, addr: usize, n: usize) {
         let ci = (chunk_of(addr) - BASE) / CHUNK;
-        // The payload covered the later chunks' metadata areas: give the
-        // pages back so they read as zero again.
-        unsafe { libc::madvise((BASE + ci * CHUNK) as *mut libc::c_void, n * CHUNK, libc::MADV_DONTNEED) };
+        // The payload covered the later chunks' metadata areas: they
+        // must read as zero again. Only they are cleared; the pages stay
+        // (giving them back made the next large object fault every page
+        // in again, 30% of array1).
+        for k in ci..ci + n {
+            unsafe { std::ptr::write_bytes((BASE + k * CHUNK) as *mut u8, 0, META_BLOCKS * BLOCK) };
+        }
         for k in ci..ci + n {
             self.chunks[k] = ALL_FREE;
             self.avail.push(k as u32);
