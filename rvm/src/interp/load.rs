@@ -631,14 +631,45 @@ fn file_key(st: &Stamp, kernel: bool) -> String {
 }
 
 /// Decoded compiled units of `file`, if a valid cache entry exists.
+/// A cache file mapped read-only for the time it is decoded (cache files
+/// are replaced by rename, never rewritten in place). Reading it into a
+/// buffer copied every byte through fresh anonymous pages.
+struct Mapped(&'static [u8]);
+
+impl Mapped {
+    fn open(path: &Path) -> Option<Mapped> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(path).ok()?;
+        let len = f.metadata().ok()?.len() as usize;
+        if len == 0 {
+            return Some(Mapped(&[]));
+        }
+        let p = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0)
+        };
+        if p == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Mapped(unsafe { std::slice::from_raw_parts(p as *const u8, len) }))
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            unsafe { libc::munmap(self.0.as_ptr() as *mut libc::c_void, self.0.len()) };
+        }
+    }
+}
+
 fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::cache::Unit>> {
     if !code_cache_on() {
         return None;
     }
     let (_, st) = stamp(file, env).ok()?;
     let (path, header) = code_cache_path(&st, kernel);
-    let bytes = std::fs::read(&path).ok()?;
-    let mut body = bytes.strip_prefix(header.as_slice())?;
+    let bytes = Mapped::open(&path)?;
+    let mut body = bytes.0.strip_prefix(header.as_slice())?;
     // The files the expansion depended on (copied from the CPS entry).
     if let Some(rest) = body.strip_prefix(b"; rvm-deps") {
         let end = rest.iter().position(|&b| b == b'\n')?;

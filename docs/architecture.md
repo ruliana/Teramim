@@ -275,7 +275,10 @@ that finish; `alloc-stats` build, `RVM_GC_STATS=1`):
 
 Heap sizing (M4): after a full collection the limit is the pages in use
 plus traced live bytes (MMTk `count_live_bytes_in_gc`) times
-(`RVM_HEAP_FACTOR` - 1, default 2), at least 32 MiB of headroom. When
+(`RVM_HEAP_FACTOR` - 1, default 1; M9: factor 3 cost 13 to 44% of
+RSS on the GC-heavy programs for 10 to 18% of their time), at least
+8 MiB of headroom (M9: below that the fixed cost of a collection
+shows, above it only RSS grows). When
 the last pause took more than 20% of the mutator time since the previous
 one, the headroom grows in proportion up to `RVM_HEAP_BOOST` (default
 2x), a cheap form of MemBalancer's rule. Pages in use include fragmented

@@ -168,7 +168,6 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
     interp::load::start_prefetch(Some(&file));
-    jit::warm();
     // Leaked: other threads (workers, the collector) may look at this
     // thread's stack until the process exits.
     let mut t: &'static mut interp::thread::Thread = Box::leak(interp::thread::Thread::new());
