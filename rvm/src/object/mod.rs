@@ -14,6 +14,7 @@
 //! the type's `Scan` entry.
 
 pub mod hashtab;
+pub mod utf8;
 pub mod weak;
 pub mod value;
 
@@ -640,108 +641,171 @@ pub fn vector_items(v: Value) -> Vec<Value> {
 // ---------------------------------------------------------------- strings
 
 /// Strings: one payload word, the buffer that holds the characters.
+///
 /// A buffer (`T_STRBUF`) is word 0 = byte length (low half) and
-/// character count (high half), then the characters; a wide buffer
-/// (`F_WIDE`) holds UTF-32 code points. The lengths live in the buffer
-/// so that a reader who loads the buffer once sees a length that
-/// matches the characters.
+/// character count (high half), then the characters. The lengths live
+/// in the buffer so that a reader who loads the buffer once sees
+/// lengths that match the characters.
+///
+/// A buffer is UTF-8 unless it is wide (`F_WIDE`: UTF-32 code points).
+/// A UTF-8 buffer whose two lengths are equal is ASCII: index = offset.
+/// A UTF-8 buffer that is not ASCII and longer than `TABLE_MIN` bytes
+/// ends with its index table (`utf8`): one 12-byte entry per 64
+/// characters, built with the buffer and never changed, because a
+/// write in place keeps every character's width. A write that would
+/// change a width makes the string wide (`widen`), as Guile widens a
+/// narrow string.
 pub const T_STRBUF: u16 = 16;
 pub const F_WIDE: u64 = 1 << 25;
+/// Up to this many bytes a lookup counts from the start.
+const TABLE_MIN: usize = 64;
 
-fn alloc_string(flags: u64, n: usize, immortal: bool) -> Value {
-    let (bw, bf) = (1 + n.div_ceil(2), F_WIDE | flags);
-    let buf = if immortal { new_immortal(T_STRBUF, bf, bw) } else { new_obj(T_STRBUF, bf, bw) };
-    set_raw(buf, 0, (n as u64) << 32 | 4 * n as u64);
+#[inline(always)]
+fn buf_lens(buf: Value) -> (usize, usize) {
+    let w = get_raw(buf, 0);
+    ((w & 0xffff_ffff) as usize, (w >> 32) as usize)
+}
+#[inline(always)]
+fn buf_data(buf: Value) -> *mut u8 {
+    unsafe { ptr(buf).add(2) as *mut u8 }
+}
+#[inline(always)]
+fn buf_table(buf: Value, blen: usize) -> *const utf8::Entry {
+    unsafe { buf_data(buf).add(blen.div_ceil(8) * 8) as *const utf8::Entry }
+}
+fn table_words(blen: usize, clen: usize) -> usize {
+    if blen == clen || blen <= TABLE_MIN { 0 } else { (utf8::entries(clen) * 12).div_ceil(8) }
+}
+fn check_len(n: usize) {
+    assert!(n < u32::MAX as usize, "string too long");
+}
+
+/// A string over a new UTF-8 buffer of `blen` bytes and `clen`
+/// characters; `fill` writes the bytes.
+fn new_utf8(flags: u64, immortal: bool, blen: usize, clen: usize, fill: impl FnOnce(&mut [u8])) -> Value {
+    check_len(blen);
+    let dw = blen.div_ceil(8);
+    let words = 1 + dw + table_words(blen, clen);
+    let buf = if immortal { new_immortal(T_STRBUF, flags, words) } else { new_obj(T_STRBUF, flags, words) };
+    set_raw(buf, 0, (clen as u64) << 32 | blen as u64);
+    let bytes = unsafe {
+        if dw > 0 {
+            (ptr(buf).add(1 + dw) as *mut u64).write(0);
+        }
+        std::slice::from_raw_parts_mut(buf_data(buf), blen)
+    };
+    fill(bytes);
+    if words > 1 + dw {
+        let t = unsafe { std::slice::from_raw_parts_mut(buf_table(buf, blen) as *mut utf8::Entry, utf8::entries(clen)) };
+        utf8::build(bytes, t);
+    }
+    wrap(buf, flags, immortal)
+}
+fn new_wide(flags: u64, clen: usize) -> Value {
+    check_len(4 * clen);
+    let buf = new_obj(T_STRBUF, F_WIDE | flags, 1 + clen.div_ceil(2));
+    set_raw(buf, 0, (clen as u64) << 32 | 4 * clen as u64);
+    buf
+}
+fn wrap(buf: Value, flags: u64, immortal: bool) -> Value {
     let v = if immortal { new_immortal(T_STRING, flags, 1) } else { new_obj(T_STRING, flags, 1) };
     init(v, 0, buf);
     v
 }
+fn utf8_of(flags: u64, immortal: bool, s: &str) -> Value {
+    new_utf8(flags, immortal, s.len(), s.chars().count(), |b| b.copy_from_slice(s.as_bytes()))
+}
+fn utf8_of_chars(flags: u64, cs: &[char]) -> Value {
+    let blen = cs.iter().map(|c| c.len_utf8()).sum();
+    new_utf8(flags, false, blen, cs.len(), |b| {
+        let mut at = 0;
+        for c in cs {
+            at += c.encode_utf8(&mut b[at..]).len();
+        }
+    })
+}
+
 pub fn make_string(n: usize, fill: char) -> Value {
-    let v = alloc_string(0, n, false);
-    for i in 0..n {
-        string_set(v, i, fill);
-    }
-    if n % 2 == 1 {
-        unsafe { string_ptr(v).add(n).write(0) };
-    }
-    v
+    let w = fill.len_utf8();
+    let mut e = [0u8; 4];
+    fill.encode_utf8(&mut e);
+    new_utf8(0, false, n * w, n, |b| {
+        if w == 1 {
+            b.fill(e[0]);
+        } else {
+            for ch in b.chunks_exact_mut(w) {
+                ch.copy_from_slice(&e[..w]);
+            }
+        }
+    })
 }
 pub fn string(s: &str) -> Value {
-    let cs: Vec<char> = s.chars().collect();
-    string_from_chars(&cs)
+    utf8_of(0, false, s)
 }
 /// A new string made of the pieces `(string, start, end)`, copied as
 /// blocks (string-append, substring, string-copy). Indices are trusted.
 pub fn string_concat(parts: &[(Value, usize, usize)]) -> Value {
-    let n: usize = parts.iter().map(|p| p.2 - p.1).sum();
-    let v = alloc_string(0, n, false);
-    let dst = string_ptr(v);
-    let mut at = 0;
-    for &(s, a, b) in parts {
-        unsafe { std::ptr::copy_nonoverlapping(string_ptr(s).add(a), dst.add(at), b - a) };
-        at += b - a;
-    }
-    if n % 2 == 1 {
-        unsafe { dst.add(n).write(0) };
-    }
-    v
+    // (view, first byte, end byte) of each piece; a wide piece is
+    // encoded, its byte count found first.
+    let mut clen = 0;
+    let mut blen = 0;
+    let views: Vec<(View, usize, usize)> = parts
+        .iter()
+        .map(|&(s, a, b)| {
+            let v = view(s);
+            clen += b - a;
+            let (x, y) = if v.wide {
+                let n: usize = (a..b).map(|i| v.wide_ref(i).len_utf8()).sum();
+                (a, n)
+            } else {
+                let x = v.locate(a);
+                let y = v.locate(b);
+                (x, y - x)
+            };
+            blen += y;
+            (v, x, y)
+        })
+        .collect();
+    new_utf8(0, false, blen, clen, |out| {
+        let mut at = 0;
+        for (i, &(v, x, n)) in views.iter().enumerate() {
+            if v.wide {
+                for j in parts[i].1..parts[i].2 {
+                    at += v.wide_ref(j).encode_utf8(&mut out[at..]).len();
+                }
+            } else {
+                out[at..at + n].copy_from_slice(unsafe { std::slice::from_raw_parts(v.data.add(x), n) });
+                at += n;
+            }
+        }
+    })
 }
 pub fn string_from_chars(cs: &[char]) -> Value {
-    let v = make_string(cs.len(), '\0');
-    for (i, &c) in cs.iter().enumerate() {
-        string_set(v, i, c);
-    }
-    v
+    utf8_of_chars(0, cs)
 }
 /// A string that string-set! refuses (substring/read-only, symbol->string).
 pub fn read_only_string(cs: &[char]) -> Value {
-    let n = cs.len();
-    let v = alloc_string(F_RO | F_DEEP, n, false);
-    unsafe {
-        std::ptr::copy_nonoverlapping(cs.as_ptr() as *const u32, string_ptr(v), n);
-        if n % 2 == 1 {
-            string_ptr(v).add(n).write(0);
-        }
-    }
-    v
+    utf8_of_chars(F_RO | F_DEEP, cs)
 }
 /// `read_only_string` of the characters of `s`.
 pub fn read_only_string_of(s: &str) -> Value {
-    let n = s.chars().count();
-    let v = alloc_string(F_RO | F_DEEP, n, false);
-    unsafe {
-        let p = string_ptr(v);
-        for (i, c) in s.chars().enumerate() {
-            p.add(i).write(c as u32);
-        }
-        if n % 2 == 1 {
-            p.add(n).write(0);
-        }
-    }
-    v
+    utf8_of(F_RO | F_DEEP, false, s)
 }
 fn immortal_string(s: &str) -> Value {
-    let cs: Vec<char> = s.chars().collect();
-    let n = cs.len();
-    let v = alloc_string(F_RO | F_DEEP, n, true);
-    for (i, &c) in cs.iter().enumerate() {
-        unsafe { string_ptr(v).add(i).write(c as u32) };
-    }
-    if n % 2 == 1 {
-        unsafe { string_ptr(v).add(n).write(0) };
-    }
-    v
+    utf8_of(F_RO | F_DEEP, true, s)
 }
 #[inline(always)]
 pub fn is_string(v: Value) -> bool {
     is(v, T_STRING)
 }
+
 /// A string made by `substring/shared`: its characters are a range of
 /// another string's, so writes through either show in both.
 pub const F_SHARED: u64 = 1 << 24;
 
 /// Payload of a shared substring: length, the string that owns the
-/// characters (never itself shared), start.
+/// characters (never itself shared), start. Both count characters:
+/// they stay true when the owner's buffer changes.
 pub fn shared_substring(s: Value, start: usize, end: usize) -> Value {
     let (owner, base) = if header(s) & F_SHARED != 0 { (get(s, 1), get_raw(s, 2) as usize) } else { (s, 0) };
     let v = new_obj(T_STRING, F_SHARED | header(s) & (F_RO | F_DEEP), 3);
@@ -754,15 +818,75 @@ fn scan_string(v: Value, f: &mut dyn FnMut(*mut u64)) {
     // The buffer, or the owner of a shared substring.
     f(unsafe { ptr(v).add(if header(v) & F_SHARED != 0 { 2 } else { 1 }) });
 }
-#[inline(always)]
-fn string_ptr(v: Value) -> *mut u32 {
-    // The one place that tells the two layouts apart: every other
-    // string operation goes through this pointer and `string_len`.
-    if header(v) & F_SHARED != 0 {
-        return unsafe { (ptr(get(get(v, 1), 0)).add(2) as *mut u32).add(get_raw(v, 2) as usize) };
-    }
-    unsafe { ptr(get(v, 0)).add(2) as *mut u32 }
+
+/// The characters of a string as they are at one moment: the owner's
+/// buffer, loaded once, and the range of it the string covers.
+#[derive(Clone, Copy)]
+struct View {
+    owner: Value,
+    buf: Value,
+    data: *mut u8,
+    wide: bool,
+    /// Byte length and character count of the whole buffer.
+    blen: usize,
+    clen: usize,
+    /// First character of the string in the buffer, and its length.
+    base: usize,
+    len: usize,
 }
+#[inline(always)]
+fn view(v: Value) -> View {
+    let (owner, base, len) = if header(v) & F_SHARED != 0 { (get(v, 1), get_raw(v, 2) as usize, Some(get_raw(v, 0) as usize)) } else { (v, 0, None) };
+    let buf = get(owner, 0);
+    let (blen, clen) = buf_lens(buf);
+    View { owner, buf, data: buf_data(buf), wide: header(buf) & F_WIDE != 0, blen, clen, base, len: len.unwrap_or(clen) }
+}
+impl View {
+    #[inline(always)]
+    fn wide_ref(&self, i: usize) -> char {
+        let c = unsafe { (*(self.data as *const AtomicU32).add(self.base + i)).load(Relaxed) };
+        char::from_u32(c).unwrap_or('\u{fffd}')
+    }
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.data, self.blen) }
+    }
+    /// Byte offset of character `i` of the string (`i` = length gives
+    /// the end). UTF-8 buffers only.
+    #[inline(always)]
+    fn locate(&self, i: usize) -> usize {
+        let i = self.base + i;
+        if self.blen == self.clen {
+            return i;
+        }
+        if i >= self.clen {
+            return self.blen;
+        }
+        if self.blen <= TABLE_MIN {
+            return utf8::skip(self.bytes(), 0, i);
+        }
+        let t = unsafe { std::slice::from_raw_parts(buf_table(self.buf, self.blen), utf8::entries(self.clen)) };
+        utf8::locate(self.bytes(), t, i)
+    }
+    #[inline(always)]
+    fn get(&self, i: usize) -> char {
+        if self.wide {
+            return self.wide_ref(i);
+        }
+        if self.blen == self.clen {
+            return unsafe { *self.data.add(self.base + i) } as char;
+        }
+        utf8::decode(self.bytes(), self.locate(i)).0
+    }
+    /// The bytes of the string when it is UTF-8.
+    fn utf8(&self) -> Option<&[u8]> {
+        if self.wide {
+            return None;
+        }
+        let (a, b) = (self.locate(0), self.locate(self.len));
+        Some(&self.bytes()[a..b])
+    }
+}
+
 #[inline(always)]
 pub fn string_len(v: Value) -> usize {
     if header(v) & F_SHARED != 0 {
@@ -772,18 +896,103 @@ pub fn string_len(v: Value) -> usize {
 }
 #[inline(always)]
 pub fn string_ref(v: Value, i: usize) -> char {
-    let c = unsafe { (*(string_ptr(v).add(i) as *const AtomicU32)).load(Relaxed) };
-    char::from_u32(c).unwrap_or('\u{fffd}')
+    view(v).get(i)
 }
-#[inline(always)]
 pub fn string_set(v: Value, i: usize, c: char) {
-    unsafe { (*(string_ptr(v).add(i) as *const AtomicU32)).store(c as u32, Relaxed) };
+    let w = view(v);
+    let i = w.base + i;
+    if !w.wide {
+        let mut e = [0u8; 4];
+        let n = c.encode_utf8(&mut e).len();
+        let p = View { base: 0, ..w }.locate(i);
+        if utf8::width(unsafe { *w.data.add(p) }) == n && p + n <= w.blen {
+            // Same width: in place. A reader racing this sees old or
+            // new bytes, or a mix that decodes to U+FFFD.
+            for k in 0..n {
+                unsafe { (*(w.data.add(p + k) as *const std::sync::atomic::AtomicU8)).store(e[k], Relaxed) };
+            }
+            return;
+        }
+        widen(w);
+        return string_set_wide(get(w.owner, 0), i, c);
+    }
+    string_set_wide(w.buf, i, c)
+}
+fn string_set_wide(buf: Value, i: usize, c: char) {
+    unsafe { (*(buf_data(buf) as *const AtomicU32).add(i)).store(c as u32, Relaxed) };
+}
+/// Give the owner a UTF-32 copy of its characters. Two threads that
+/// widen one string at once each install a full copy; the write of
+/// one of them may be lost, like any unsynchronized pair of writes.
+#[cold]
+fn widen(w: View) {
+    let all = View { base: 0, len: w.clen, ..w };
+    let buf = new_wide(header(w.owner) & (F_RO | F_DEEP), w.clen);
+    let dst = buf_data(buf) as *mut u32;
+    let mut k = 0;
+    all.for_each(|c| {
+        unsafe { dst.add(k).write(c as u32) };
+        k += 1;
+    });
+    if w.clen % 2 == 1 {
+        unsafe { dst.add(w.clen).write(0) };
+    }
+    set(w.owner, 0, buf);
+}
+impl View {
+    fn for_each(&self, mut f: impl FnMut(char)) {
+        if self.wide {
+            for i in 0..self.len {
+                f(self.wide_ref(i));
+            }
+        } else {
+            let b = self.utf8().unwrap();
+            let mut p = 0;
+            while p < b.len() {
+                let (c, n) = utf8::decode(b, p);
+                f(c);
+                p += n;
+            }
+        }
+    }
+}
+/// Call `f` with each character in order (no index lookups).
+pub fn string_for_each(v: Value, f: impl FnMut(char)) {
+    view(v).for_each(f)
 }
 pub fn string_chars(v: Value) -> Vec<char> {
-    (0..string_len(v)).map(|i| string_ref(v, i)).collect()
+    let w = view(v);
+    let mut out = Vec::with_capacity(w.len);
+    w.for_each(|c| out.push(c));
+    out
 }
 pub fn string_to_rust(v: Value) -> String {
-    (0..string_len(v)).map(|i| string_ref(v, i)).collect()
+    let w = view(v);
+    match w.utf8() {
+        Some(b) => String::from_utf8_lossy(b).into_owned(),
+        None => {
+            let mut out = String::with_capacity(w.len);
+            w.for_each(|c| out.push(c));
+            out
+        }
+    }
+}
+/// Characters `a..b` of a string as Rust text.
+pub fn substring_to_rust(v: Value, a: usize, b: usize) -> String {
+    let w = view(v);
+    if w.wide {
+        return (a..b).map(|i| w.wide_ref(i)).collect();
+    }
+    String::from_utf8_lossy(&w.bytes()[w.locate(a)..w.locate(b)]).into_owned()
+}
+/// The UTF-8 bytes of a string, for hashing and comparing: `f` gets
+/// them without a copy when the string is stored that way.
+pub fn with_utf8<R>(v: Value, f: impl FnOnce(&[u8]) -> R) -> R {
+    let w = view(v);
+    match w.utf8() {
+        Some(b) => f(b),
+        None => f(string_to_rust(v).as_bytes()),
+    }
 }
 
 // ---------------------------------------------------------------- variables
@@ -1043,7 +1252,7 @@ pub fn equal(a: Value, b: Value) -> bool {
     }
     match ta {
         T_PAIR => equal(get(a, 0), get(b, 0)) && equal(get(a, 1), get(b, 1)),
-        T_STRING => string_len(a) == string_len(b) && (0..string_len(a)).all(|i| string_ref(a, i) == string_ref(b, i)),
+        T_STRING => string_len(a) == string_len(b) && with_utf8(a, |x| with_utf8(b, |y| x == y)),
         T_VECTOR => {
             len_of(a) == len_of(b) && (0..len_of(a)).all(|i| equal(get(a, i), get(b, i)))
         }

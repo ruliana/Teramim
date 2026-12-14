@@ -1967,10 +1967,10 @@ impl<'a> Gen<'a> {
             }
             O2::StringRef => {
                 let (buf, len) = self.string_guard(x, false, slow);
+                self.ascii_guard(buf, len, slow);
                 let i = self.index_guard(len, y, slow);
-                let off = self.b.ins().ishl_imm_s(i, 2);
-                let a = self.b.ins().iadd(buf, off);
-                let c = self.b.ins().uload32(mf(), a, 16);
+                let a = self.b.ins().iadd(buf, i);
+                let c = self.b.ins().uload8(I64, mf(), a, 16);
                 let t = self.b.ins().ishl_imm_s(c, 3);
                 self.b.ins().bor_imm_s(t, 4)
             }
@@ -2105,6 +2105,14 @@ impl<'a> Gen<'a> {
         let buf = self.load_field(x, 8);
         let len = self.b.ins().uload32(mf(), buf, 12);
         (buf, len)
+    }
+
+    /// Guard that a string buffer is ASCII: UTF-8 with as many bytes as
+    /// characters (a wide buffer has four times as many).
+    fn ascii_guard(&mut self, buf: CV, len: CV, slow: Block) {
+        let blen = self.b.ins().uload32(mf(), buf, 8);
+        let c = self.b.ins().icmp(IntCC::Equal, blen, len);
+        self.guard(c, slow);
     }
 
     /// Guard that `x` is a bytevector (mutable if `mutable`) whose host
@@ -2342,13 +2350,16 @@ impl<'a> Gen<'a> {
             }
             I::Set3 { op: O3Set::StringSet, a, b, c } => {
                 let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
+                // An ASCII character into an ASCII string: one byte.
                 let (buf, len) = self.string_guard(x, true, slow);
+                self.ascii_guard(buf, len, slow);
                 let i = self.index_guard(len, y, slow);
                 self.char_guard(z, slow);
                 let ch = self.b.ins().ushr_imm_s(z, 3);
-                let off = self.b.ins().ishl_imm_s(i, 2);
-                let addr = self.b.ins().iadd(buf, off);
-                self.b.ins().istore32(mf(), ch, addr, 16);
+                let c = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, ch, 128);
+                self.guard(c, slow);
+                let addr = self.b.ins().iadd(buf, i);
+                self.b.ins().istore8(mf(), ch, addr, 16);
                 true
             }
             I::Set3 { op, a, b, c } => {

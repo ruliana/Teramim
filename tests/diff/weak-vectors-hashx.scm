@@ -16,7 +16,7 @@
 
 (newline)
 (define table (make-hash-table 1))
-(define (size) (let ((s (with-output-to-string (lambda () (write table))))) (substring s (- (string-length s) 7))))
+(define (size) (let ((s (with-output-to-string (lambda () (write table))))) (substring s (string-rindex s #\space))))
 (let lp ((i 0))
   (when (< i 33)
     (hashx-set! hash assoc table (/ 1 (+ i 2)) 'equal)
