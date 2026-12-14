@@ -212,6 +212,22 @@ Status values:
 - **Expected:** every marked async runs.
 - **rvm:** the runner takes one async at a time, and when one leaves non-locally it announces the rest for the next poll (`runtime/kernel.scm`, `%rvm-run-asyncs`; `spec/Asyncs.tla`). Found by the model, then checked on Guile.
 
+## G23. Compiled code that writes to a literal bytevector crashes (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define (f b) (bytevector-u8-set! b 0 1) b) (display (f #vu8(1 2 3)))` in a file, run compiled.
+- **Result:** segmentation fault: the literal lives in the read-only data of the `.go` file and the inlined store writes to it. The evaluator prints `#vu8(1 2 3)` with the first byte changed.
+- **Expected:** an error, as for a literal string (`string-set!` on a literal raises).
+- **rvm:** `wrong-type-arg`, "expecting mutable bytevector". Literal bytevectors are read-only in compiled code and in the evaluator.
+
+## G24. The evaluator's `bytevector-s64-native-set!` accepts 2^63 (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(bytevector-s64-native-set! (make-bytevector 8 0) 0 9223372036854775808)` under `--no-auto-compile`.
+- **Result:** stores `#x8000000000000000` (the value read back is -2^63). Compiled code raises `out-of-range`. Same family as G19.
+- **Expected:** `out-of-range` in both.
+- **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
