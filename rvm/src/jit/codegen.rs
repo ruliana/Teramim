@@ -263,6 +263,11 @@ struct Gen<'a> {
     /// Body slots kept in Cranelift variables; the others are read and
     /// written in the frame.
     in_reg: Vec<bool>,
+    /// What is known of each body slot at the instruction being
+    /// compiled (`type_facts`), and of the operands of the operation.
+    facts: Vec<u8>,
+    kx: u8,
+    ky: u8,
 }
 
 /// Instructions that may run with unsaved slots: their code reaches the
@@ -317,6 +322,176 @@ fn lazy_def(in_reg: &[bool], ins: I) -> Option<S> {
         _ => return None,
     };
     in_reg.get(d as usize).copied().unwrap_or(false).then_some(d)
+}
+
+// What is known of the value in a slot (`type_facts`).
+const K_FIX: u8 = 1;
+const K_HEAP: u8 = 2;
+const K_PAIR: u8 = 4;
+/// A pair that is not read-only.
+const K_MPAIR: u8 = 8;
+const K_VEC: u8 = 16;
+/// A vector that is not read-only.
+const K_MVEC: u8 = 32;
+const K_STRUCT: u8 = 64;
+
+/// For each pc and body slot (`nslots` bytes per pc), what every path to
+/// that pc has established about the slot's value: a type test that
+/// branched this way, an operation that would have raised otherwise, or
+/// the operation that made the value. The JIT leaves out the checks
+/// these facts cover (`(if (pair? x) (car x))` tests once).
+///
+/// A forward must-analysis: the meet is AND, and a pc that control
+/// reaches other than along the bytecode's own edges (the function's
+/// entry, prompt handlers, the next arity clause) starts with nothing
+/// known. A fact is about a value, whose type and read-only bit
+/// never change; a slot changes only through the instructions below, and
+/// one whose writes are not listed forgets every slot.
+fn type_facts(f: &Func) -> Vec<u8> {
+    let n = f.code.len();
+    let ns = f.nslots as usize;
+    let mut st = vec![0xffu8; n * ns];
+    let mut entry = vec![false; n];
+    // A loop head the interpreter tiers up at is not such a pc: the
+    // interpreter came to it along the same bytecode paths, where the
+    // same tests and checks hold.
+    entry[0] = true;
+    for ins in f.code.iter() {
+        match *ins {
+            I::Prompt { handler, .. } => entry[handler as usize] = true,
+            I::Arity { alt, .. } | I::ArityKw { alt, .. } if (alt as usize) < n => entry[alt as usize] = true,
+            _ => {}
+        }
+    }
+    for pc in (0..n).filter(|&pc| entry[pc]) {
+        st[pc * ns..(pc + 1) * ns].fill(0);
+    }
+    let mut out = vec![0u8; ns];
+    let mut succs: Vec<usize> = Vec::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in 0..n {
+            out.copy_from_slice(&st[pc * ns..(pc + 1) * ns]);
+            let learn = |out: &mut [u8], s: S, k: u8| {
+                if (s as usize) < ns {
+                    out[s as usize] |= k;
+                }
+            };
+            let set = |out: &mut [u8], s: S, k: u8| {
+                if (s as usize) < ns {
+                    out[s as usize] = k;
+                }
+            };
+            // The edge a true test takes, and what it shows.
+            let mut on_true: Option<(usize, S, u8)> = None;
+            match f.code[pc] {
+                I::Mov(d, a) => {
+                    let k = if (a as usize) < ns { out[a as usize] } else { 0 };
+                    set(&mut out, d, k);
+                }
+                I::Const(d, v) => set(&mut out, d, if v.is_fix() { K_FIX } else { 0 }),
+                I::Raw(d, _) | I::Code(d, _) => set(&mut out, d, 0),
+                I::Jmp(_) | I::Loop(_) | I::Enter | I::Switch { .. } => {}
+                I::BrFalse { .. } | I::Br2 { .. } | I::BrEq { .. } | I::BrLt { .. } | I::BrNumEq { .. } => {}
+                I::BrConst { .. } | I::BrImm { .. } | I::BrCmpI { .. } => {}
+                I::Call { .. } | I::CallK { .. } | I::SetCode { .. } => {}
+                I::Br1 { op, neg, a, t } => {
+                    let k = match op {
+                        B1::HeapObject => K_HEAP,
+                        B1::Pair => K_HEAP | K_PAIR,
+                        B1::Vector => K_HEAP | K_VEC,
+                        B1::Struct => K_HEAP | K_STRUCT,
+                        B1::Fixnum => K_FIX,
+                        _ => 0,
+                    };
+                    on_true = Some((if neg { pc + 1 } else { t as usize }, a, k));
+                }
+                I::Add { d, .. } | I::Sub { d, .. } | I::AddImm { d, .. } | I::SubImm { d, .. } => set(&mut out, d, 0),
+                I::Op1 { op, d, a } => {
+                    let (ka, kd) = match op {
+                        O1::Car | O1::Cdr => (K_HEAP | K_PAIR, 0),
+                        O1::VectorLength => (K_HEAP | K_VEC, K_FIX),
+                        O1::StructVtable => (K_HEAP | K_STRUCT, 0),
+                        O1::TagFixnum | O1::StringLength | O1::CharToInteger => (0, K_FIX),
+                        O1::AllocVector => (0, K_HEAP | K_VEC | K_MVEC),
+                        _ => (0, 0),
+                    };
+                    learn(&mut out, a, ka);
+                    set(&mut out, d, kd);
+                }
+                I::Op2 { op, d, a, b } => {
+                    let (ka, kb, kd) = match op {
+                        O2::VectorRef => (K_HEAP | K_VEC, K_FIX, 0),
+                        O2::Cons => (0, 0, K_HEAP | K_PAIR | K_MPAIR),
+                        O2::MakeVector => (0, 0, K_HEAP | K_VEC | K_MVEC),
+                        _ => (0, 0, 0),
+                    };
+                    learn(&mut out, a, ka);
+                    learn(&mut out, b, kb);
+                    set(&mut out, d, kd);
+                }
+                I::OpI { op, d, a, .. } => {
+                    let (ka, kd) = match op {
+                        OI::VectorRefImm => (K_HEAP | K_VEC, 0),
+                        OI::StructRefImm => (K_HEAP | K_STRUCT, 0),
+                        OI::MakeVectorImm => (0, K_HEAP | K_VEC | K_MVEC),
+                        _ => (0, 0),
+                    };
+                    learn(&mut out, a, ka);
+                    set(&mut out, d, kd);
+                }
+                I::Set2 { op, a, .. } => {
+                    if matches!(op, O2Set::SetCar | O2Set::SetCdr) {
+                        learn(&mut out, a, K_HEAP | K_PAIR | K_MPAIR);
+                    }
+                }
+                I::Set3 { op, a, b, .. } => match op {
+                    O3Set::VectorSet => {
+                        learn(&mut out, a, K_HEAP | K_VEC | K_MVEC);
+                        learn(&mut out, b, K_FIX);
+                    }
+                    O3Set::StructSet => learn(&mut out, a, K_HEAP | K_STRUCT),
+                    _ => {}
+                },
+                I::SetI { op, a, .. } => match op {
+                    OISet::VectorSetImm => learn(&mut out, a, K_HEAP | K_VEC | K_MVEC),
+                    OISet::StructSetImm => learn(&mut out, a, K_HEAP | K_STRUCT),
+                    OISet::FreeSet | OISet::PairSet => {}
+                },
+                I::MakeClosure { d, .. } => set(&mut out, d, K_HEAP),
+                I::MakePairEnv { d } => set(&mut out, d, K_HEAP | K_PAIR | K_MPAIR),
+                _ => out.fill(0),
+            }
+            successors(f, pc, &mut succs);
+            for &t in &succs {
+                if entry[t] {
+                    continue;
+                }
+                for s in 0..ns {
+                    let mut k = out[s];
+                    if let Some((tt, a, ka)) = on_true {
+                        if tt == t && a as usize == s {
+                            k |= ka;
+                        }
+                    }
+                    let old = st[t * ns + s];
+                    if old & k != old {
+                        st[t * ns + s] = old & k;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    // A pc no listed edge reaches keeps nothing.
+    for pc in 0..n {
+        let row = &mut st[pc * ns..(pc + 1) * ns];
+        if ns > 0 && row.iter().all(|&k| k == 0xff) {
+            row.fill(0);
+        }
+    }
+    st
 }
 
 /// The body slots to keep in registers: every slot of a function without
@@ -463,9 +638,16 @@ impl<'a> Gen<'a> {
             lazy_def: None,
             tramp,
             in_reg: Vec::new(),
+            facts: Vec::new(),
+            kx: 0,
+            ky: 0,
         }
     }
 
+    /// What is known of slot `s` here.
+    fn fact(&self, s: S) -> u8 {
+        self.facts.get(s as usize).copied().unwrap_or(0)
+    }
     /// Whether slot `s` lives in a Cranelift variable (`reg_slots`).
     fn is_var(&self, s: S) -> bool {
         self.in_reg.get(s as usize).copied().unwrap_or(false)
@@ -1074,6 +1256,19 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `type_guard` unless the facts `k` already say so (`has`: the
+    /// fact that covers the whole test).
+    fn type_guard_k(&mut self, k: u8, has: u8, x: CV, ty: u16, mutable: bool, slow: Block) {
+        if k & has != 0 {
+            return;
+        }
+        if k & K_HEAP == 0 {
+            self.heap_guard(x, slow);
+        }
+        let c = self.has_type(x, ty, mutable);
+        self.guard(c, slow);
+    }
+
     /// Guard that `x` is a heap object of type `ty` (and mutable if
     /// `mutable`).
     fn type_guard(&mut self, x: CV, ty: u16, mutable: bool, slow: Block) {
@@ -1096,7 +1291,15 @@ impl<'a> Gen<'a> {
     /// Guard `0 <= idx < len` for a fixnum `y`; returns the untagged
     /// index.
     fn index_guard(&mut self, len: CV, y: CV, slow: Block) -> CV {
-        self.fix_guard(y, slow);
+        self.index_guard_k(0, len, y, slow)
+    }
+    fn index_guard_k(&mut self, ky: u8, len: CV, y: CV, slow: Block) -> CV {
+        if ky & K_FIX == 0 {
+            self.fix_guard(y, slow);
+        }
+        self.index_only(len, y, slow)
+    }
+    fn index_only(&mut self, len: CV, y: CV, slow: Block) -> CV {
         let i = self.b.ins().sshr_imm_s(y, 2);
         let c = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
         self.guard(c, slow);
@@ -1191,7 +1394,7 @@ impl<'a> Gen<'a> {
     fn fast_op1(&mut self, op: O1, x: CV, slow: Block) -> Option<CV> {
         Some(match op {
             O1::Car | O1::Cdr => {
-                self.type_guard(x, o::T_PAIR, false, slow);
+                self.type_guard_k(self.kx, K_PAIR, x, o::T_PAIR, false, slow);
                 let off = if op == O1::Car { 8 } else { 16 };
                 self.load_field(x, off)
             }
@@ -1205,7 +1408,8 @@ impl<'a> Gen<'a> {
                 v
             }
             O1::VectorLength => {
-                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
+                self.type_guard_k(self.kx, K_VEC, x, o::T_VECTOR, false, slow);
+                let len = self.b.ins().uload32(mf(), x, 4);
                 let t = self.b.ins().ishl_imm_s(len, 2);
                 self.b.ins().bor_imm_s(t, 1)
             }
@@ -1410,8 +1614,9 @@ impl<'a> Gen<'a> {
                 self.b.block_params(merge)[0]
             }
             O2::VectorRef => {
-                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
-                let i = self.index_guard(len, y, slow);
+                self.type_guard_k(self.kx, K_VEC, x, o::T_VECTOR, false, slow);
+                let len = self.b.ins().uload32(mf(), x, 4);
+                let i = self.index_guard_k(self.ky, len, y, slow);
                 let a = self.payload_addr(x, i);
                 self.load_field(a, 0)
             }
@@ -1499,13 +1704,15 @@ impl<'a> Gen<'a> {
             OI::PairRef => self.load_field(x, (8 * (1 + imm)) as i32),
             OI::StructRefImm => {
                 // The header length counts the vtable word.
-                let len = self.type_guard_len(x, o::T_STRUCT, false, slow);
+                self.type_guard_k(self.kx, K_STRUCT, x, o::T_STRUCT, false, slow);
+                let len = self.b.ins().uload32(mf(), x, 4);
                 let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm + 1);
                 self.guard(c, slow);
                 self.load_field(x, (8 * (2 + imm)) as i32)
             }
             OI::VectorRefImm => {
-                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
+                self.type_guard_k(self.kx, K_VEC, x, o::T_VECTOR, false, slow);
+                let len = self.b.ins().uload32(mf(), x, 4);
                 let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                 self.guard(c, slow);
                 self.load_field(x, (8 * (1 + imm)) as i32)
@@ -1698,14 +1905,17 @@ impl<'a> Gen<'a> {
         let v = match ins {
             I::Op1 { op, a, .. } => {
                 let x = self.ld(a);
+                self.kx = self.fact(a);
                 self.fast_op1(op, x, slow)
             }
             I::Op2 { op, a, b, .. } => {
                 let (x, y) = (self.ld(a), self.ld(b));
+                (self.kx, self.ky) = (self.fact(a), self.fact(b));
                 self.fast_op2(op, x, y, slow)
             }
             I::OpI { op, a, imm, .. } => {
                 let x = self.ld(a);
+                self.kx = self.fact(a);
                 self.fast_opi(op, x, imm, slow)
             }
             _ => None,
@@ -1762,7 +1972,7 @@ impl<'a> Gen<'a> {
         let ok = match ins {
             I::Set2 { op: op @ (O2Set::SetCar | O2Set::SetCdr), a, b } => {
                 let (x, y) = (self.ld(a), self.ld(b));
-                self.type_guard(x, o::T_PAIR, true, slow);
+                self.type_guard_k(self.fact(a), K_MPAIR, x, o::T_PAIR, true, slow);
                 let i = (op == O2Set::SetCdr) as i64;
                 let iv = self.iconst(I64, i);
                 let addr = self.b.ins().iadd_imm_s(x, 8 * (1 + i));
@@ -1771,8 +1981,9 @@ impl<'a> Gen<'a> {
             }
             I::Set3 { op: O3Set::VectorSet, a, b, c } => {
                 let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
-                let len = self.type_guard_len(x, o::T_VECTOR, true, slow);
-                let i = self.index_guard(len, y, slow);
+                self.type_guard_k(self.fact(a), K_MVEC, x, o::T_VECTOR, true, slow);
+                let len = self.b.ins().uload32(mf(), x, 4);
+                let i = self.index_guard_k(self.fact(b), len, y, slow);
                 let addr = self.payload_addr(x, i);
                 self.barrier_store(x, i, addr, z);
                 true
@@ -1831,7 +2042,8 @@ impl<'a> Gen<'a> {
                         Some(1 + imm)
                     }
                     OISet::VectorSetImm => {
-                        let len = self.type_guard_len(x, o::T_VECTOR, true, slow);
+                        self.type_guard_k(self.fact(a), K_MVEC, x, o::T_VECTOR, true, slow);
+                        let len = self.b.ins().uload32(mf(), x, 4);
                         let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                         self.guard(c, slow);
                         Some(imm)
@@ -1930,7 +2142,9 @@ impl<'a> Gen<'a> {
                 return true;
             }
         };
-        self.heap_guard(x, no);
+        if self.kx & K_HEAP == 0 || op == B1::Flonum {
+            self.heap_guard(x, no);
+        }
         let c = self.has_type(x, ty, false);
         self.b.ins().brif(c, yes, &[], no, &[]);
         true
@@ -2023,9 +2237,16 @@ impl<'a> Gen<'a> {
         let lazy = self.regs && std::env::var_os("RVM_JIT_EAGER").is_none();
         let dirty_in = if lazy { dirty_sets(f, &self.in_reg) } else { Vec::new() };
         let words = (f.nslots as usize).div_ceil(64);
+        // RVM_JIT_NOFACTS=1: every check stays (to tell a wrong fact
+        // from another bug).
+        let facts = if std::env::var_os("RVM_JIT_NOFACTS").is_none() { type_facts(f) } else { Vec::new() };
+        let ns = f.nslots as usize;
         for pc in 0..n {
             self.b.switch_to_block(self.blocks[pc]);
             let ins = f.code[pc];
+            if !facts.is_empty() {
+                self.facts = facts[pc * ns..(pc + 1) * ns].to_vec();
+            }
             if lazy {
                 self.dirty = dirty_in[pc * words..(pc + 1) * words].to_vec();
                 if lazy_ins(ins) {
@@ -2115,6 +2336,23 @@ impl<'a> Gen<'a> {
                 let x = self.ld(a);
                 let (taken, fall) = (self.blocks[t as usize], self.blocks[next]);
                 let (yes, no) = if neg { (fall, taken) } else { (taken, fall) };
+                // A test the facts already answer is a jump.
+                let k = self.fact(a);
+                let known = match op {
+                    B1::HeapObject if k & K_HEAP != 0 => Some(true),
+                    B1::Pair if k & K_PAIR != 0 => Some(true),
+                    B1::Vector if k & K_VEC != 0 => Some(true),
+                    B1::Struct if k & K_STRUCT != 0 => Some(true),
+                    B1::Fixnum if k & K_FIX != 0 => Some(true),
+                    B1::HeapObject | B1::Pair | B1::Vector | B1::Struct if k & K_FIX != 0 => Some(false),
+                    B1::Fixnum | B1::Null | B1::Nil | B1::Char if k & K_HEAP != 0 => Some(false),
+                    _ => None,
+                };
+                if let Some(v) = known {
+                    self.b.ins().jump(if v { yes } else { no }, &[]);
+                    return Ok(());
+                }
+                self.kx = k;
                 if self.br1(op, x, yes, no) {
                     return Ok(());
                 }

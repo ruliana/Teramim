@@ -1,0 +1,17 @@
+0
+sum-list (3 . 3) (0) (0 . 5) (0 . #(1 2)) (error wrong-type-arg)
+two-cars (a . a) (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg)
+walk 13 30 (other 5 1) (other a 10)
+fill #(y 0 y) (error out-of-range) (error out-of-range) (error wrong-type-arg) (error out-of-range) (error wrong-type-arg)
+vsum 0 (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg)
+read-then-write #(a) (error out-of-range) (error wrong-type-arg)
+car-then-set (b . a) (error wrong-type-arg) (error wrong-type-arg)
+via-handler (handler not-a-pair) (handler not-a-pair) (handler not-a-pair)
+(one a (two (a)) b 2)
+pick (error out-of-range) (error out-of-range) (not-integer 1.0) (error wrong-type-arg) (error wrong-type-arg)
+unbox z (no-box #<crate a: 1 b: 2>) (no-box 5) (no-box #(1))
+box-v (error wrong-type-arg) (error wrong-type-arg)
+crate-b (error wrong-type-arg) (error wrong-type-arg)
+199999
+(error wrong-type-arg)
+(error numerical-overflow)
