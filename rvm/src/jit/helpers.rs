@@ -25,6 +25,116 @@ fn fail(t: &mut Thread, e: Error) -> u32 {
     1
 }
 
+/// Run primitive `p` (row `pd`) on the `nargs` arguments above `nfp`.
+#[inline(always)]
+fn call_prim_at(t: &mut Thread, pd: &runtime::PrimDef, p: Value, nfp: usize, nargs: usize) -> runtime::R<Value> {
+    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.stack.add(nfp + 1) as *const Value, nargs) };
+    if pd.flags & runtime::BLOCKS == 0 {
+        return runtime::call_prim(&mut t.ctx, pd, p, args);
+    }
+    // Publish the frame: the primitive may enter native code
+    // (thread::blocking).
+    let (sfp, sfunc) = (t.fp, t.func);
+    t.fp = nfp;
+    t.func = crate::interp::thread::NATIVE_TOP;
+    t.native_nargs = nargs;
+    t.can_native = true;
+    let r = runtime::call_prim(&mut t.ctx, pd, p, args);
+    t.can_native = false;
+    t.fp = sfp;
+    t.func = sfunc;
+    r
+}
+
+/// Act on the result of primitive `p`, called with the frame at `nfp`.
+/// True: its value is at `nfp` (one value). False: the frame now holds
+/// another call to dispatch (a Scheme slow path), with `nargs` updated.
+#[inline(always)]
+fn prim_result(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runtime::R<Value>) -> runtime::R<bool> {
+    match r {
+        Ok(v) => {
+            if t.ctx.drain != FALSE {
+                // Hand buffered output to Scheme, which returns `v`.
+                let port = std::mem::replace(&mut t.ctx.drain, FALSE);
+                if let Some(d) = crate::runtime::ports::drain_proc() {
+                    t.set_word(nfp, d.0);
+                    t.set_word(nfp + 1, port.0);
+                    t.set_word(nfp + 2, v.0);
+                    *nargs = 2;
+                    return Ok(false);
+                }
+            }
+            t.set_word(nfp, v.0);
+            t.nret = 1;
+            Ok(true)
+        }
+        Err(Error::Redirect(f)) => {
+            if nfp + *nargs + 66 > t.stack_words {
+                return Err(Error::stack_overflow());
+            }
+            for i in (1..=*nargs).rev() {
+                let w = t.word(nfp + i);
+                t.set_word(nfp + i + 1, w);
+            }
+            t.set_word(nfp + 1, p.0);
+            t.set_word(nfp, f.0);
+            *nargs += 1;
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Call primitive `id` (not a control primitive; arity checked by the
+/// compiler) with the frame at address `base`: what `dispatch` does for
+/// it, without the dispatch. `tail` as there.
+pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: u32, tail: u32) -> u32 {
+    let t = th(t);
+    let reg = runtime::registry();
+    let pd = &reg.prims[id as usize];
+    let nfp = unsafe { base.offset_from(t.stack) } as usize;
+    let p = reg.objects[id as usize];
+    let r = call_prim_at(t, pd, p, nfp, nargs);
+    if let Ok(v) = r {
+        if t.ctx.drain == FALSE {
+            unsafe { *base = v.0 };
+            t.nret = 1;
+            return RETURN;
+        }
+    }
+    prim_slow(t, nfp, nargs, p, r, tail)
+}
+
+#[cold]
+#[inline(never)]
+fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime::R<Value>, tail: u32) -> u32 {
+    match prim_result(t, nfp, &mut nargs, p, r) {
+        Ok(true) => RETURN,
+        Ok(false) => unsafe { dispatch(t, nfp, nargs, u32::MAX, tail) },
+        Err(e) => {
+            raise_at_call(t, nfp, tail != 0);
+            t.err = Some(e);
+            ERROR
+        }
+    }
+}
+
+/// Publish where a failed call raises: in the caller's frame at the
+/// call, or (a tail call, whose frame is gone) in the callee's frame.
+#[inline(always)]
+fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) {
+    if tail {
+        t.fp = nfp;
+        t.pc = RA_PC_MASK as u32;
+    } else {
+        let delta = t.word(nfp - 2) as usize;
+        let ra_ = t.word(nfp - 1);
+        t.fp = nfp - delta;
+        t.func = (ra_ >> 32) as u32;
+        t.pc = ((ra_ & RA_PC_MASK) - 1) as u32;
+    }
+}
+
 /// Call or tail-call the procedure in the frame at `nfp` with `nargs`
 /// arguments (`known`: function id when the callee is known, else
 /// u32::MAX). `tail`: the frame replaced its caller's frame, whose
@@ -37,16 +147,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
         macro_rules! raise {
             ($e:expr) => {{
                 let e = $e;
-                if tail {
-                    t.fp = nfp;
-                    t.pc = RA_PC_MASK as u32;
-                } else {
-                    let delta = t.word(nfp - 2) as usize;
-                    let ra_ = t.word(nfp - 1);
-                    t.fp = nfp - delta;
-                    t.func = (ra_ >> 32) as u32;
-                    t.pc = ((ra_ & RA_PC_MASK) - 1) as u32;
-                }
+                raise_at_call(t, nfp, tail);
                 t.err = Some(e);
                 return ERROR;
             }};
@@ -94,58 +195,10 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                             Ctl::Err(e) => raise!(e),
                         }
                     }
-                    let args: &[Value] =
-                        unsafe { std::slice::from_raw_parts(t.stack.add(nfp + 1) as *const Value, nargs) };
-                    let (sfp, sfunc) = (t.fp, t.func);
-                    if pd.flags & runtime::BLOCKS != 0 {
-                        t.fp = nfp;
-                        t.func = crate::interp::thread::NATIVE_TOP;
-                        t.native_nargs = nargs;
-                        t.can_native = true;
-                    }
-                    let r = match crate::runtime::goops::before_prim(p, args) {
-                                    Some(g) => Err(Error::Redirect(g)),
-                                    None => {
-                                        let r = (pd.f)(&mut t.ctx, args);
-                                        if r.is_ok() && !(args.len() == 2 && r.as_ref().is_ok_and(|v| *v == crate::object::FALSE)) {
-                                            r
-                                        } else {
-                                            crate::runtime::goops::after_prim(p, args, r)
-                                        }
-                                    }
-                                };
-                    t.can_native = false;
-                    t.fp = sfp;
-                    t.func = sfunc;
-                    match r {
-                        Ok(v) => {
-                            if t.ctx.drain != FALSE {
-                                let port = std::mem::replace(&mut t.ctx.drain, FALSE);
-                                if let Some(d) = crate::runtime::ports::drain_proc() {
-                                    t.set_word(nfp, d.0);
-                                    t.set_word(nfp + 1, port.0);
-                                    t.set_word(nfp + 2, v.0);
-                                    nargs = 2;
-                                    continue;
-                                }
-                            }
-                            t.set_word(nfp, v.0);
-                            t.nret = 1;
-                            return RETURN;
-                        }
-                        Err(Error::Redirect(f)) => {
-                            if nfp + nargs + 66 > t.stack_words {
-                                raise!(Error::stack_overflow());
-                            }
-                            for i in (1..=nargs).rev() {
-                                let w = t.word(nfp + i);
-                                t.set_word(nfp + i + 1, w);
-                            }
-                            t.set_word(nfp + 1, p.0);
-                            t.set_word(nfp, f.0);
-                            nargs += 1;
-                            continue;
-                        }
+                    let r = call_prim_at(t, pd, p, nfp, nargs);
+                    match prim_result(t, nfp, &mut nargs, p, r) {
+                        Ok(true) => return RETURN,
+                        Ok(false) => continue,
                         Err(e) => raise!(e),
                     }
                 }
@@ -321,14 +374,9 @@ pub unsafe extern "C" fn seti(t: *mut Thread, op: u32, a: u64, imm: i64, b: u64)
     unit_result!(th(t), ops::seti(op, Value(a), imm, Value(b)))
 }
 
-pub extern "C" fn make_closure(nfree: u64) -> u64 {
-    o::closure(u32::MAX, nfree as usize).0
-}
-pub extern "C" fn set_code(c: u64, raw: u64) {
-    o::set_raw(Value(c), 0, raw);
-}
-pub extern "C" fn make_pair_env() -> u64 {
-    o::cons(crate::object::FALSE, crate::object::FALSE).0
+/// The allocation slow path (the inline bump found the hole full).
+pub extern "C" fn alloc(words: u64) -> *mut u64 {
+    crate::heap::alloc_words(words as usize)
 }
 
 /// Optional and rest arguments after a successful arity check.
@@ -484,8 +532,3 @@ pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
 pub extern "C" fn barrier(obj: u64, i: u64, x: u64) {
     crate::heap::write_barrier(Value(obj), i as usize, Value(x));
 }
-
-pub extern "C" fn cons(a: u64, b: u64) -> u64 {
-    o::cons(Value(a), Value(b)).0
-}
-

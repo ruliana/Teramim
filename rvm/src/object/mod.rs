@@ -335,23 +335,32 @@ pub fn list(items: &[Value]) -> Value {
 pub fn list_with_tail(items: &[Value], tail: Value) -> Value {
     items.iter().rev().fold(tail, |acc, &x| cons(x, acc))
 }
-/// Proper list to Vec; None if improper or cyclic.
-pub fn list_to_vec(mut v: Value) -> Option<Vec<Value>> {
-    let mut out = Vec::new();
+/// Length of a proper list; None if improper or cyclic.
+pub fn list_len(mut v: Value) -> Option<usize> {
+    let mut n = 0usize;
     let mut slow = v;
     // #nil ends a list too, as in Guile (Elisp lists).
     while v != NIL && v != ELISP_NIL {
         if !is_pair(v) {
             return None;
         }
-        out.push(get(v, 0));
+        n += 1;
         v = get(v, 1);
-        if out.len() % 2 == 0 {
+        if n % 2 == 0 {
             slow = get(slow, 1);
             if slow == v && v != NIL {
                 return None;
             }
         }
+    }
+    Some(n)
+}
+/// Proper list to Vec; None if improper or cyclic.
+pub fn list_to_vec(mut v: Value) -> Option<Vec<Value>> {
+    let mut out = Vec::with_capacity(list_len(v)?);
+    while is_pair(v) {
+        out.push(get(v, 0));
+        v = get(v, 1);
     }
     Some(out)
 }

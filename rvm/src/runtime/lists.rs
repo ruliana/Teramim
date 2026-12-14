@@ -76,7 +76,9 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "list", 0, VARIADIC, ALLOCATES, |_c, a| Ok(list(a)));
     prim!(b, "cons*", 1, VARIADIC, ALLOCATES, |_c, a| Ok(list_with_tail(&a[..a.len() - 1], a[a.len() - 1])));
-    prim!(b, "length", 1, 1, PURE, |_c, a| Ok(Value::fix(proper_list(a[0], "length", 1)?.len() as i64)));
+    prim!(b, "length", 1, 1, PURE, |_c, a| {
+        o::list_len(a[0]).map(|n| Value::fix(n as i64)).ok_or_else(|| Error::wrong_type("length", 1, "list", a[0]))
+    });
     prim!(b, "append", 0, VARIADIC, ALLOCATES, |_c, a| {
         if a.is_empty() {
             return Ok(NIL);
@@ -134,14 +136,16 @@ pub fn register(b: &mut Builder) {
         Ok(ret.unwrap())
     });
     prim!(b, "reverse", 1, 1, ALLOCATES, |_c, a| {
-        let mut acc = NIL;
-        for x in proper_list(a[0], "reverse", 1)? {
-            acc = cons(x, acc);
+        o::list_len(a[0]).ok_or_else(|| Error::wrong_type("reverse", 1, "list", a[0]))?;
+        let (mut acc, mut l) = (NIL, a[0]);
+        while is_pair(l) {
+            acc = cons(get(l, 0), acc);
+            l = get(l, 1);
         }
         Ok(acc)
     });
     prim!(b, "reverse!", 1, 2, 0, |_c, a| {
-        proper_list(a[0], "reverse!", 1)?;
+        o::list_len(a[0]).ok_or_else(|| Error::wrong_type("reverse!", 1, "list", a[0]))?;
         let mut acc = a.get(1).copied().unwrap_or(NIL);
         let mut l = a[0];
         while is_pair(l) {
@@ -181,7 +185,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "not", 1, 1, PURE, |_c, a| Ok(Value::bool(!a[0].is_true())));
     prim!(b, "null?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == NIL || a[0] == o::ELISP_NIL)));
     prim!(b, "pair?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_pair(a[0]))));
-    prim!(b, "list?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::list_to_vec(a[0]).is_some())));
+    prim!(b, "list?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::list_len(a[0]).is_some())));
     prim!(b, "boolean?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == TRUE || a[0] == FALSE || a[0] == o::ELISP_NIL)));
     prim!(b, "procedure?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_procedure(a[0]))));
 

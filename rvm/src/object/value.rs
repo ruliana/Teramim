@@ -26,17 +26,24 @@ pub const FIX_MIN: i64 = -(1 << 61);
 pub const FIX_MAX: i64 = (1 << 61) - 1;
 
 const SPECIAL: u64 = 2;
+// The three values Scheme and Elisp take for false or for the empty
+// list are numbered so that each test is one OR and one compare, as in
+// Guile: #f = 0, #nil = 1, () = 3, and 2 is not a value.
 pub const FALSE: Value = Value(SPECIAL);
-pub const TRUE: Value = Value(SPECIAL | (1 << 3));
-pub const NIL: Value = Value(SPECIAL | (2 << 3));
-pub const UNSPECIFIED: Value = Value(SPECIAL | (3 << 3));
-pub const EOF: Value = Value(SPECIAL | (6 << 3));
-pub const UNDEFINED: Value = Value(SPECIAL | (5 << 3));
-/// Guile's #nil (Elisp nil).  It differs from #f in one bit only, so a
-/// truth test is one OR and one compare (`FALSE_MASK`).
-pub const ELISP_NIL: Value = Value(SPECIAL | (4 << 3));
+/// Guile's #nil (Elisp nil): false like #f, an empty list like ().
+pub const ELISP_NIL: Value = Value(SPECIAL | (1 << 3));
+pub const NIL: Value = Value(SPECIAL | (3 << 3));
+pub const TRUE: Value = Value(SPECIAL | (4 << 3));
+pub const UNSPECIFIED: Value = Value(SPECIAL | (5 << 3));
+pub const UNDEFINED: Value = Value(SPECIAL | (6 << 3));
+pub const EOF: Value = Value(SPECIAL | (7 << 3));
 /// `v | FALSE_MASK == FALSE.0 | FALSE_MASK` exactly for #f and #nil.
 pub const FALSE_MASK: u64 = FALSE.0 ^ ELISP_NIL.0;
+/// `v | NULL_MASK == NIL.0 | NULL_MASK` exactly for () and #nil.
+pub const NULL_MASK: u64 = NIL.0 ^ ELISP_NIL.0;
+/// `v | LISP_FALSE_MASK == NIL.0 | LISP_FALSE_MASK` exactly for #f, #nil
+/// and () (what Elisp takes for false).
+pub const LISP_FALSE_MASK: u64 = FALSE_MASK | NULL_MASK;
 
 const FLO_ROT: u32 = 5;
 const FLO_BIAS: u64 = 7;
@@ -145,8 +152,13 @@ mod tests {
 
     #[test]
     fn tags_are_disjoint() {
-        for v in [FALSE, TRUE, NIL, UNSPECIFIED, EOF, UNDEFINED, ELISP_NIL] {
+        let all = [FALSE, TRUE, NIL, UNSPECIFIED, EOF, UNDEFINED, ELISP_NIL];
+        for v in all {
             assert!(!v.is_imm_flonum() && !v.is_fix() && !v.is_char() && !v.is_heap());
+            // The one-compare tests hold for exactly the values they name.
+            assert_eq!(v.0 | FALSE_MASK == FALSE.0 | FALSE_MASK, v == FALSE || v == ELISP_NIL);
+            assert_eq!(v.0 | NULL_MASK == NIL.0 | NULL_MASK, v == NIL || v == ELISP_NIL);
+            assert_eq!(v.0 | LISP_FALSE_MASK == NIL.0 | LISP_FALSE_MASK, v == FALSE || v == NIL || v == ELISP_NIL);
         }
         assert!(!Value::fix(-5).is_imm_flonum());
         assert!(!Value::chr('x').is_imm_flonum());

@@ -20,8 +20,7 @@ use std::cell::Cell;
 /// code can inline the fast path.
 #[repr(C)]
 pub struct Mutator {
-    /// The bump pointer: `[cursor, limit]`. Points at `local`.
-    pub bp: *mut [usize; 2],
+    /// The bump pointer: `[cursor, limit]` of the hole being filled.
     pub local: [usize; 2],
     /// Collector state of this thread.
     pub backend: *mut u8,
@@ -34,7 +33,6 @@ pub struct Mutator {
 impl Mutator {
     pub const fn empty() -> Mutator {
         Mutator {
-            bp: std::ptr::null_mut(),
             local: [0, 0],
             backend: std::ptr::null_mut(),
             allocated: 0,
@@ -70,7 +68,7 @@ pub fn alloc_words(words: usize) -> *mut u64 {
     debug_assert!(!m.is_null(), "allocation outside a VM thread");
     let m = unsafe { &mut *m };
     let bytes = words * 8;
-    let bp = unsafe { &mut *m.bp };
+    let bp = &mut m.local;
     let new = bp[0] + bytes;
     if new <= bp[1] && bytes <= MAX_FAST_BYTES {
         let p = bp[0] as *mut u64;
@@ -150,7 +148,6 @@ pub fn init() {
 /// `parked` and `init`: see `tree::bind_mutator`. The caller makes the
 /// mutator current on the thread that runs it (`set_current`).
 pub fn bind_mutator(m: &mut Mutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
-    m.bp = &mut m.local;
     backend::bind_mutator(m, tls, parked, init);
 }
 

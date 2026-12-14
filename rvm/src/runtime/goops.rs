@@ -48,7 +48,7 @@ const C_ARRAY: usize = 25;
 const C_BITVECTOR: usize = 26;
 
 /// Guile's primitive generics (SCM_GPROC / SCM_PRIMITIVE_GENERIC).
-const GENERIC_CAPABLE: &[&str] = &[
+pub const GENERIC_CAPABLE: &[&str] = &[
     "equal?", "setter", "write", "display", "exact?", "inexact?", "odd?", "even?", "finite?", "inf?", "nan?",
     "abs", "quotient", "remainder", "modulo", "floor-quotient", "floor-remainder", "floor/", "ceiling-quotient",
     "ceiling-remainder", "ceiling/", "truncate-quotient", "truncate-remainder", "truncate/", "centered-quotient",
@@ -85,42 +85,25 @@ fn generic_of(p: Value) -> Option<(Value, Value)> {
     g.iter().find(|e| e.0 == p).map(|e| (e.1.get(), e.2.get()))
 }
 
-/// After a primitive call through the general call path: a primitive
-/// generic whose arguments it cannot handle dispatches to its generic.
-#[inline]
-pub fn after_prim(p: Value, args: &[Value], r: R<Value>) -> R<Value> {
-    match &r {
-        Ok(v) if *v == FALSE && args.len() == 2 && is_instance(args[0]) && is_instance(args[1]) => {
-            // equal? on two GOOPS instances goes to the generic.
-            match generic_of(p) {
-                Some((_, t)) if prim_name(p) == Some("equal?") => Err(Error::Redirect(t)),
-                _ => r,
-            }
+/// Call a primitive generic through the general call path: `write` and
+/// `display` of a GOOPS instance (print.c), `equal?` on two instances
+/// and arguments the primitive rejects go to its generic.
+pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &[Value]) -> R<Value> {
+    let inst0 = !args.is_empty() && is_instance(args[0]);
+    if inst0 && matches!(pd.name, "write" | "display") {
+        if let Some((_, t)) = generic_of(p) {
+            return Err(Error::Redirect(t));
         }
-        Ok(_) => {
-            if !args.is_empty() && is_instance(args[0]) && matches!(prim_name(p), Some("write" | "display")) {
-                // Handled before the call (below); never reached.
-            }
-            r
-        }
-        Err(Error::Throw { key: "wrong-type-arg", .. }) => match generic_of(p) {
-            Some((_, t)) => Err(Error::Redirect(t)),
-            None => r,
-        },
+    }
+    let r = (pd.f)(ctx, args);
+    let redirect = match &r {
+        Ok(v) => *v == FALSE && pd.name == "equal?" && args.len() == 2 && inst0 && is_instance(args[1]),
+        Err(Error::Throw { key: "wrong-type-arg", .. }) => true,
+        Err(_) => false,
+    };
+    match generic_of(p) {
+        Some((_, t)) if redirect => Err(Error::Redirect(t)),
         _ => r,
-    }
-}
-
-/// Before a primitive call: write and display of a GOOPS instance go to
-/// the generic (print.c).
-#[inline]
-pub fn before_prim(p: Value, args: &[Value]) -> Option<Value> {
-    if args.is_empty() || !is_instance(args[0]) {
-        return None;
-    }
-    match prim_name(p) {
-        Some("write" | "display") => generic_of(p).map(|(_, t)| t),
-        _ => None,
     }
 }
 

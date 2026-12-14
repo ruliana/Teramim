@@ -500,7 +500,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
     // A medium object that does not fit the hole goes to a fresh block,
     // so the hole is not wasted.
     if bytes > LINE {
-        let bp = unsafe { &mut *m.bp };
+        let bp = &mut m.local;
         if bp[0] + bytes <= bp[1] {
             let p = bp[0];
             bp[0] += bytes;
@@ -674,7 +674,6 @@ fn collapse(m: &mut VmMutator) {
 /// Register thread `tls`. A new thread (`parked`) is made by its parent
 /// thread: its heap is a child of the parent's, which becomes internal.
 pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
-    m.bp = &mut m.local;
     let parent = super::current();
     let h = if parked && DETACH_NEXT.with(|d| d.replace(false)) {
         new_heap_at(std::ptr::null_mut(), DETACHED)
