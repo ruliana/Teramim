@@ -53,6 +53,10 @@ pub struct Thread {
     pub pc: u32,
     /// Number of values returned by the last return.
     pub nret: usize,
+    /// Result of a helper called through a JIT trampoline.
+    pub ret: u64,
+    /// The helper and its arguments, for the same call.
+    pub targ: [u64; 5],
     pub ctx: Ctx,
     pub dynstack: Vec<Entry>,
     pub next_id: u64,
@@ -331,6 +335,8 @@ impl Thread {
             func: u32::MAX,
             pc: 0,
             nret: 0,
+            ret: 0,
+            targ: [0; 5],
             ctx: Ctx::new(),
             dynstack: Vec::new(),
             next_id: 1,

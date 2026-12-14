@@ -6,9 +6,10 @@ use super::{RETURN, TAILCALL};
 use crate::code::{self, Func, bytecode::*};
 use crate::interp::thread::Thread;
 use crate::object::{self as o, FALSE, Value};
+use crate::runtime::bytevectors as bv;
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F64, I8, I16, I32, I64};
+use cranelift_codegen::ir::types::{F32, F64, I8, I16, I32, I64};
 use cranelift_codegen::ir::{AbiParam, Block, FuncRef, InstBuilder, MemFlagsData as MemFlags, SigRef, Signature, Type, Value as CV};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -23,10 +24,20 @@ pub struct Jit {
     ctx: Context,
     fctx: FunctionBuilderContext,
     count: usize,
+    /// Trampolines for helper calls on cold paths: [without, with] the
+    /// thread as the helper's first argument.
+    tramp: [usize; 2],
 }
 
 // The JIT lives behind a mutex; its raw pointers are to its own memory.
 unsafe impl Send for Jit {}
+
+/// A trampoline's signature: the thread; no register is clobbered.
+fn tramp_sig() -> Signature {
+    let mut s = Signature::new(CallConv::PreserveAll);
+    s.params.push(AbiParam::new(I64));
+    s
+}
 
 fn entry_sig(cc: CallConv) -> Signature {
     let mut s = Signature::new(cc);
@@ -57,12 +68,59 @@ impl Jit {
             .expect("Cranelift ISA");
         let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
         let ctx = module.make_context();
-        Jit {
+        let mut jit = Jit {
             module,
             ctx,
             fctx: FunctionBuilderContext::new(),
             count: 0,
+            tramp: [0; 2],
+        };
+        jit.tramp = [jit.trampoline(false), jit.trampoline(true)];
+        jit
+    }
+
+    /// With the helper's address and four arguments in `Thread::targ`:
+    /// call `helper(thread, a1..a4)` (or `helper(a1..a4)`) with the
+    /// host convention, leave its result in `Thread::ret`, and return
+    /// with every register as it was.
+    fn trampoline(&mut self, with_t: bool) -> usize {
+        let host = self.module.isa().default_call_conv();
+        let fcfg = self.module.isa().frontend_config();
+        let sig = tramp_sig();
+        self.module.clear_context(&mut self.ctx);
+        self.ctx.func.signature = sig.clone();
+        let id = self
+            .module
+            .declare_function(&format!("rvm_tramp{}", with_t as u8), Linkage::Local, &sig)
+            .expect("trampoline");
+        {
+            let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
+            let blk = b.create_block();
+            b.append_block_params_for_function_params(blk);
+            b.switch_to_block(blk);
+            let t = b.block_params(blk)[0];
+            let helper = b.ins().load(I64, mf(), t, T_TARG);
+            let mut args: Vec<CV> = if with_t { vec![t] } else { Vec::new() };
+            for i in 1..5 {
+                args.push(b.ins().load(I64, mf(), t, T_TARG + 8 * i));
+            }
+            let mut hs = Signature::new(host);
+            for _ in &args {
+                hs.params.push(AbiParam::new(I64));
+            }
+            hs.returns.push(AbiParam::new(I64));
+            let sr = b.import_signature(hs);
+            let call = b.ins().call_indirect(sr, helper, &args);
+            let r = b.inst_results(call)[0];
+            b.ins().store(mf(), r, t, T_RET);
+            b.ins().return_(&[]);
+            b.seal_all_blocks();
+            b.finalize(fcfg);
         }
+        self.module.define_function(id, &mut self.ctx).expect("trampoline");
+        self.module.clear_context(&mut self.ctx);
+        self.module.finalize_definitions().expect("trampoline");
+        self.module.get_finalized_function(id) as usize
     }
 
     /// Compile `f`; returns its host-callable wrapper and its body.
@@ -82,7 +140,7 @@ impl Jit {
         let me = self.module.declare_func_in_func(id, &mut self.ctx.func);
         {
             let b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
-            let mut g = Gen::new(b, f, cc, me);
+            let mut g = Gen::new(b, f, cc, me, self.tramp);
             g.translate()?;
             g.b.seal_all_blocks();
             g.b.finalize(fcfg);
@@ -164,6 +222,8 @@ const T_FP: i32 = offset_of!(Thread, fp) as i32;
 const T_FUNC: i32 = offset_of!(Thread, func) as i32;
 const T_PC: i32 = offset_of!(Thread, pc) as i32;
 const T_NRET: i32 = offset_of!(Thread, nret) as i32;
+const T_RET: i32 = offset_of!(Thread, ret) as i32;
+const T_TARG: i32 = offset_of!(Thread, targ) as i32;
 const T_NARGS: i32 = offset_of!(Thread, nargs) as i32;
 const T_TAIL_FUNC: i32 = offset_of!(Thread, tail_func) as i32;
 const T_NATIVE_LIMIT: i32 = offset_of!(Thread, native_limit) as i32;
@@ -193,6 +253,184 @@ struct Gen<'a> {
     vars: Vec<Variable>,
     regs: bool,
     cold: bool,
+    /// Lazy saves: the body slots whose frame copy may be behind their
+    /// variable at the instruction being compiled (`Gen::flush`).
+    dirty: Vec<u64>,
+    /// The slot the instruction being compiled may leave unsaved.
+    lazy_def: Option<S>,
+    /// The two register-preserving trampolines (`Jit::trampoline`).
+    tramp: [usize; 2],
+    /// Body slots kept in Cranelift variables; the others are read and
+    /// written in the frame.
+    in_reg: Vec<bool>,
+}
+
+/// Instructions that may run with unsaved slots: their code reaches the
+/// frame only through `Gen::call` and `Gen::raise_at`, which flush. The
+/// rest (calls, returns of lists, arity, prompts, winds) read or hand out
+/// the frame directly and start from a saved frame.
+fn lazy_ins(ins: I) -> bool {
+    matches!(
+        ins,
+        I::Mov(..)
+            | I::Const(..)
+            | I::Raw(..)
+            | I::Code(..)
+            | I::Jmp(_)
+            | I::Loop(_)
+            | I::Enter
+            | I::Br1 { .. }
+            | I::BrFalse { .. }
+            | I::Br2 { .. }
+            | I::BrEq { .. }
+            | I::BrLt { .. }
+            | I::BrNumEq { .. }
+            | I::BrConst { .. }
+            | I::BrImm { .. }
+            | I::BrCmpI { .. }
+            | I::Switch { .. }
+            | I::Add { .. }
+            | I::Sub { .. }
+            | I::AddImm { .. }
+            | I::SubImm { .. }
+            | I::Op1 { .. }
+            | I::Op2 { .. }
+            | I::OpI { .. }
+            | I::Set2 { .. }
+            | I::Set3 { .. }
+            | I::SetI { .. }
+            | I::MakeClosure { .. }
+            | I::SetCode { .. }
+            | I::MakePairEnv { .. }
+            | I::Ret1(_)
+    )
+}
+
+/// The slot a lazy instruction writes, if it is kept in a variable
+/// (`in_reg`).
+fn lazy_def(in_reg: &[bool], ins: I) -> Option<S> {
+    let d = match ins {
+        I::Mov(d, _) | I::Const(d, _) | I::Raw(d, _) | I::Code(d, _) => d,
+        I::Add { d, .. } | I::Sub { d, .. } | I::AddImm { d, .. } | I::SubImm { d, .. } => d,
+        I::Op1 { d, .. } | I::Op2 { d, .. } | I::OpI { d, .. } => d,
+        I::MakeClosure { d, .. } | I::MakePairEnv { d } => d,
+        _ => return None,
+    };
+    in_reg.get(d as usize).copied().unwrap_or(false).then_some(d)
+}
+
+/// The body slots to keep in registers: every slot of a function without
+/// loops; in a function with loops, the slots its loops read or write.
+/// A slot that is only live through a loop would compete for a register
+/// with the loop's own values over the whole loop, and the allocator
+/// does not know which of them is hot.
+fn reg_slots(f: &Func) -> Vec<bool> {
+    let ns = f.nslots as usize;
+    let mut in_loop = vec![false; f.code.len()];
+    let mut any = false;
+    for (pc, ins) in f.code.iter().enumerate() {
+        if let I::Loop(t) = *ins {
+            if (t as usize) <= pc {
+                any = true;
+                in_loop[t as usize..=pc].fill(true);
+            }
+        }
+    }
+    if !any {
+        return vec![true; ns];
+    }
+    let mut reg = vec![false; ns];
+    for (pc, ins) in f.code.iter().enumerate() {
+        if !in_loop[pc] {
+            continue;
+        }
+        let slots: [S; 3] = match *ins {
+            I::Mov(d, a) => [d, a, S::MAX],
+            I::Const(d, _) | I::Raw(d, _) | I::Code(d, _) => [d, S::MAX, S::MAX],
+            I::Br1 { a, .. } | I::BrFalse { a, .. } | I::BrConst { a, .. } | I::BrImm { a, .. } | I::BrCmpI { a, .. } => {
+                [a, S::MAX, S::MAX]
+            }
+            I::Br2 { a, b, .. } | I::BrEq { a, b, .. } | I::BrLt { a, b, .. } | I::BrNumEq { a, b, .. } => {
+                [a, b, S::MAX]
+            }
+            I::Switch { a, .. } => [a, S::MAX, S::MAX],
+            I::Add { d, a, b } | I::Sub { d, a, b } | I::Op2 { d, a, b, .. } => [d, a, b],
+            I::AddImm { d, a, .. } | I::SubImm { d, a, .. } | I::Op1 { d, a, .. } | I::OpI { d, a, .. } => {
+                [d, a, S::MAX]
+            }
+            I::Set2 { a, b, .. } | I::SetI { a, b, .. } => [a, b, S::MAX],
+            I::Set3 { a, b, c, .. } => [a, b, c],
+            _ => continue,
+        };
+        for s in slots {
+            if (s as usize) < ns {
+                reg[s as usize] = true;
+            }
+        }
+    }
+    reg
+}
+
+/// Where control can go after the instruction at `pc` (a pc past the end
+/// is left out).
+fn successors(f: &Func, pc: usize, out: &mut Vec<usize>) {
+    out.clear();
+    match f.code[pc] {
+        I::Jmp(t) | I::Loop(t) => out.push(t as usize),
+        I::Br1 { t, .. }
+        | I::BrFalse { t, .. }
+        | I::Br2 { t, .. }
+        | I::BrEq { t, .. }
+        | I::BrLt { t, .. }
+        | I::BrNumEq { t, .. }
+        | I::BrConst { t, .. }
+        | I::BrImm { t, .. }
+        | I::BrCmpI { t, .. } => out.extend([t as usize, pc + 1]),
+        I::Switch { table, .. } => out.extend(f.tables[table as usize].iter().map(|&t| t as usize)),
+        I::Ret1(_) | I::Ret { .. } | I::TailCall { .. } | I::TailCallK { .. } | I::Unreachable => {}
+        _ => out.push(pc + 1),
+    }
+    out.retain(|&t| t < f.code.len());
+}
+
+/// For each pc, the slots that may be unsaved when it starts: a forward
+/// union over the paths of lazy instructions (an instruction that is not
+/// lazy saves everything first). `nslots.div_ceil(64)` words per pc.
+fn dirty_sets(f: &Func, in_reg: &[bool]) -> Vec<u64> {
+    let n = f.code.len();
+    let words = (f.nslots as usize).div_ceil(64);
+    let mut sets = vec![0u64; n * words];
+    let mut out = vec![0u64; words];
+    let mut succs: Vec<usize> = Vec::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in 0..n {
+            let ins = f.code[pc];
+            if !lazy_ins(ins) {
+                continue;
+            }
+            out.copy_from_slice(&sets[pc * words..(pc + 1) * words]);
+            if let Some(d) = lazy_def(in_reg, ins) {
+                out[d as usize / 64] |= 1 << (d % 64);
+            }
+            successors(f, pc, &mut succs);
+            for &t in &succs {
+                if t >= n {
+                    continue;
+                }
+                for w in 0..words {
+                    let old = sets[t * words + w];
+                    let new = old | out[w];
+                    if new != old {
+                        sets[t * words + w] = new;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    sets
 }
 
 fn mf() -> MemFlags {
@@ -200,7 +438,7 @@ fn mf() -> MemFlags {
 }
 
 impl<'a> Gen<'a> {
-    fn new(b: FunctionBuilder<'a>, f: &'static Func, cc: CallConv, me: FuncRef) -> Gen<'a> {
+    fn new(b: FunctionBuilder<'a>, f: &'static Func, cc: CallConv, me: FuncRef, tramp: [usize; 2]) -> Gen<'a> {
         let mut b = b;
         let nargs = b.declare_var(I64);
         let nret = b.declare_var(I64);
@@ -221,29 +459,59 @@ impl<'a> Gen<'a> {
             vars,
             cold: false,
             regs: std::env::var("RVM_JIT_NOREGS").is_err(),
+            dirty: Vec::new(),
+            lazy_def: None,
+            tramp,
+            in_reg: Vec::new(),
         }
     }
 
+    /// Whether slot `s` lives in a Cranelift variable (`reg_slots`).
+    fn is_var(&self, s: S) -> bool {
+        self.in_reg.get(s as usize).copied().unwrap_or(false)
+    }
     fn iconst(&mut self, ty: Type, v: i64) -> CV {
         self.b.ins().iconst(ty, v)
     }
     /// Read slot `s`: body slots live in Cranelift variables (registers),
     /// the outgoing call area in memory.
     fn ld(&mut self, s: S) -> CV {
-        if self.regs && (s as u32) < self.f.nslots {
+        if self.is_var(s) {
             self.b.use_var(self.vars[s as usize])
         } else {
             self.mem_ld(s)
         }
     }
-    /// Write slot `s`. Body slots are written through: the variable and
-    /// the frame both get the value, so the frame is always current for
-    /// the GC, the interpreter and helpers, and only reads are saved.
+    /// Write slot `s`. A body slot's value goes to its variable; the
+    /// frame gets it now (write-through), or, for the slot an
+    /// instruction may leave unsaved, at the next `flush`.
     fn st(&mut self, s: S, v: CV) {
-        if self.regs && (s as u32) < self.f.nslots {
+        if self.is_var(s) {
             self.b.def_var(self.vars[s as usize], v);
+            if self.lazy_def == Some(s) {
+                self.dirty[s as usize / 64] |= 1 << (s % 64);
+                return;
+            }
         }
         self.mem_st(s, v);
+    }
+    /// Lazy saves. Everything that looks at the frame (the collector,
+    /// the interpreter, a handler, a helper) does so after a helper call
+    /// or an exit from this code, or in an instruction that is not lazy
+    /// (`lazy_ins`). `flush` runs before each of them and writes the
+    /// slots that may be unsaved, so the frame they see is the one
+    /// write-through would have left. A slot that is in the set but was
+    /// saved on the path taken is written again with the same value.
+    fn flush(&mut self) {
+        for w in 0..self.dirty.len() {
+            let mut bits = self.dirty[w];
+            while bits != 0 {
+                let s = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let v = self.b.use_var(self.vars[s]);
+                self.mem_st(s as S, v);
+            }
+        }
     }
     fn mem_ld(&mut self, s: S) -> CV {
         self.b.ins().load(I64, mf(), self.fpp, 8 * s as i32)
@@ -254,16 +522,12 @@ impl<'a> Gen<'a> {
     /// Write body slots back to the frame.
     /// Re-read body slots from the frame (after the GC or a helper).
     fn reload(&mut self, slots: &[usize]) {
-        if !self.regs {
-            return;
-        }
         for &s in slots {
-            let v = self.mem_ld(s as S);
-            self.b.def_var(self.vars[s], v);
+            self.reload_slot(s as S);
         }
     }
     fn reload_slot(&mut self, s: S) {
-        if self.regs && (s as u32) < self.f.nslots {
+        if self.is_var(s) {
             let v = self.mem_ld(s);
             self.b.def_var(self.vars[s as usize], v);
         }
@@ -277,13 +541,6 @@ impl<'a> Gen<'a> {
     }
     fn call_live(&self, pc: usize) -> Vec<usize> {
         self.body_slots(self.f.maps.at_call((pc + 1) as u32))
-    }
-    /// After a call on a cold path: take every slot from the frame again
-    /// (write-through keeps it current), so no slot value has to survive
-    /// the call in a register.
-    fn cold_reload(&mut self) {
-        let all = self.all_slots();
-        self.reload(&all);
     }
     fn all_slots(&self) -> Vec<usize> {
         (0..self.f.nslots as usize).collect()
@@ -337,9 +594,53 @@ impl<'a> Gen<'a> {
                 sr
             }
         };
+        self.flush();
+        if self.cold {
+            return self.tramp_call(addr, params, ret, args);
+        }
         let callee = self.iconst(I64, addr as i64);
         let inst = self.b.ins().call_indirect(sr, callee, args);
         self.b.inst_results(inst).first().copied()
+    }
+
+    /// `call` on a cold path.
+    fn cold_call(&mut self, addr: usize, params: &[Type], ret: Option<Type>, args: &[CV]) -> Option<CV> {
+        let was = std::mem::replace(&mut self.cold, true);
+        let r = self.call(addr, params, ret, args);
+        self.cold = was;
+        r
+    }
+
+    /// A helper call that clobbers no register: through a trampoline
+    /// that saves them all (`Jit::trampoline`). The paths of a loop that
+    /// are never taken then cost the loop's values nothing: none of them
+    /// has to leave its register. The result comes back in `Thread::ret`.
+    fn tramp_call(&mut self, addr: usize, params: &[Type], ret: Option<Type>, args: &[CV]) -> Option<CV> {
+        let with_t = args.first() == Some(&self.t);
+        let rest = if with_t { &args[1..] } else { args };
+        let rest_tys = if with_t { &params[1..] } else { params };
+        assert!(rest.len() <= 4, "too many arguments for a trampoline call");
+        // The arguments go through `Thread::targ`: an argument register
+        // would be a fixed register at this call, and a loop's values
+        // would be split around it.
+        let av = self.iconst(I64, addr as i64);
+        self.tstore(av, T_TARG);
+        for (i, (&v, &ty)) in rest.iter().zip(rest_tys).enumerate() {
+            let v = if ty == I64 { v } else { self.b.ins().uextend(I64, v) };
+            self.tstore(v, T_TARG + 8 * (1 + i as i32));
+        }
+        let key = (vec![I8], None);
+        let sr = match self.sigs.get(&key) {
+            Some(s) => *s,
+            None => {
+                let sr = self.b.import_signature(tramp_sig());
+                self.sigs.insert(key, sr);
+                sr
+            }
+        };
+        let callee = self.iconst(I64, self.tramp[with_t as usize] as i64);
+        self.b.ins().call_indirect(sr, callee, &[self.t]);
+        ret.map(|ty| self.tload(ty, T_RET))
     }
 
     /// Jump to the error exit: the error was raised in frame `efp`, in
@@ -350,6 +651,7 @@ impl<'a> Gen<'a> {
         self.raise_at(i, efunc, epc);
     }
     fn raise_at(&mut self, efp: CV, efunc: u32, epc: u64) {
+        self.flush();
         let fu = self.iconst(I32, efunc as i64);
         let pc = self.iconst(I32, epc as i64);
         self.b.ins().jump(self.err, &[efp.into(), fu.into(), pc.into()]);
@@ -447,7 +749,7 @@ impl<'a> Gen<'a> {
         let fu = self.iconst(I32, self.f.id as i64);
         let pcv = self.iconst(I32, pc as i64);
         let fi = self.fpi();
-        let r = self.call(h::poll as usize, &[I64, I64, I32, I32], Some(I32), &[self.t, fi, fu, pcv]).unwrap();
+        let r = self.cold_call(h::poll as usize, &[I64, I64, I32, I32], Some(I32), &[self.t, fi, fu, pcv]).unwrap();
         // Asyncs to run: leave through the error exit; the interpreter
         // runs them and takes this poll again.
         let leave = self.b.create_block();
@@ -458,14 +760,13 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(leave);
         self.raise_at_fp(self.f.id, pc as u64);
         self.b.switch_to_block(stay);
-        self.cold_reload();
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
     }
 
     /// Fixnum fast path for `d = x OP y` (`yt` the tagged y), with the
     /// generic helper on overflow or non-fixnum input.
-    fn arith(&mut self, pc: usize, d: S, x: CV, y: CV, notfix_c: CV, sub: bool) {
+    fn arith(&mut self, pc: usize, d: S, x: CV, y: CV, imm: Option<i64>, notfix_c: CV, sub: bool) {
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
@@ -483,7 +784,10 @@ impl<'a> Gen<'a> {
         self.st(d, r);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(fast);
-        let y1 = self.b.ins().iadd_imm_s(y, -1);
+        let y1 = match imm {
+            Some(i) => self.iconst(I64, i << 2),
+            None => self.b.ins().iadd_imm_s(y, -1),
+        };
         let (r, of) = if sub {
             self.b.ins().ssub_overflow(x, y1)
         } else {
@@ -497,9 +801,9 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(slow);
         let out = self.slot_addr(d);
         let helper = if sub { h::sub as usize } else { h::add as usize };
-        let st = self.call(helper, &[I64, I64, I64, I64], Some(I32), &[self.t, x, y, out]).unwrap();
+        let st = self.cold_call(helper, &[I64, I64, I64, I64], Some(I32), &[self.t, x, y, out]).unwrap();
         self.check(st, pc);
-        self.cold_reload();
+        self.reload_slot(d);
         self.b.ins().jump(done, &[]);
     }
 
@@ -715,7 +1019,7 @@ impl<'a> Gen<'a> {
         self.tstore(new, T_ALLOC);
         self.b.ins().jump(done, &[cur.into()]);
         self.b.switch_to_block(slow);
-        let p = self.call(h::alloc as usize, &[I64], Some(I64), &[wv]).unwrap();
+        let p = self.cold_call(h::alloc as usize, &[I64], Some(I64), &[wv]).unwrap();
         self.b.ins().jump(done, &[p.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
@@ -822,7 +1126,7 @@ impl<'a> Gen<'a> {
         let done = self.b.create_block();
         self.b.ins().brif(flag, slow, &[], done, &[]);
         self.b.switch_to_block(slow);
-        self.call(h::barrier as usize, &[I64, I64, I64], None, &[obj, idx, v]);
+        self.cold_call(h::barrier as usize, &[I64, I64, I64], None, &[obj, idx, v]);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.b.ins().store(mf(), v, addr, 0);
@@ -973,6 +1277,57 @@ impl<'a> Gen<'a> {
                 let f = self.b.ins().fcvt_from_uint(F64, x);
                 self.bits_of(f)
             }
+            O1::StringLength => {
+                self.type_guard(x, o::T_STRING, false, slow);
+                let n = self.load_field(x, 8);
+                self.tag_fix(n)
+            }
+            O1::BvLength => {
+                self.type_guard(x, bv::ty(), false, slow);
+                self.load_field(x, 8)
+            }
+            O1::SymbolHash => {
+                self.type_guard(x, o::T_SYMBOL, false, slow);
+                self.load_field(x, 8)
+            }
+            O1::StructVtable => {
+                self.type_guard(x, o::T_STRUCT, false, slow);
+                self.load_field(x, 8)
+            }
+            O1::CharToInteger => {
+                self.char_guard(x, slow);
+                // (c << 3 | 4) to (c << 2 | 1).
+                let h = self.b.ins().ushr_imm_s(x, 1);
+                self.b.ins().bxor_imm_s(h, 3)
+            }
+            O1::IntegerToChar => {
+                // A fixnum that is a Unicode scalar value.
+                self.fix_guard(x, slow);
+                let i = self.b.ins().sshr_imm_s(x, 2);
+                let low = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, i, 0xd800);
+                let t = self.b.ins().iadd_imm_s(i, -0xe000);
+                let high = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, t, 0x110000 - 0xe000);
+                let c = self.b.ins().bor(low, high);
+                self.guard(c, slow);
+                let t = self.b.ins().ishl_imm_s(i, 3);
+                self.b.ins().bor_imm_s(t, 4)
+            }
+            O1::Lognot => {
+                self.fix_guard(x, slow);
+                self.b.ins().bxor_imm_s(x, !3)
+            }
+            O1::S64ToScm => {
+                let t = self.b.ins().ishl_imm_s(x, 2);
+                let back = self.b.ins().sshr_imm_s(t, 2);
+                let fits = self.b.ins().icmp(IntCC::Equal, back, x);
+                self.guard(fits, slow);
+                self.b.ins().bor_imm_s(t, 1)
+            }
+            O1::U64ToScm => {
+                let top = self.b.ins().ushr_imm_s(x, 61);
+                self.guard_zero(top, slow);
+                self.tag_fix(x)
+            }
             _ => return None,
         })
     }
@@ -1061,6 +1416,79 @@ impl<'a> Gen<'a> {
                 self.load_field(a, 0)
             }
             O2::Cons => self.new_obj(o::T_PAIR, 0, &[x, y]),
+            O2::Logand | O2::Logior | O2::Logxor | O2::Logsub => {
+                let g = self.not_both_fix(x, y);
+                self.guard_zero(g, slow);
+                match op {
+                    O2::Logand => self.b.ins().band(x, y),
+                    O2::Logior => self.b.ins().bor(x, y),
+                    O2::Logxor => {
+                        let r = self.b.ins().bxor(x, y);
+                        self.b.ins().bor_imm_s(r, 1)
+                    }
+                    _ => {
+                        let r = self.b.ins().band_not(x, y);
+                        self.b.ins().bor_imm_s(r, 1)
+                    }
+                }
+            }
+            O2::Rsh => {
+                // A fixnum by an unboxed count: an arithmetic shift,
+                // the count held at 63.
+                self.fix_guard(x, slow);
+                let k63 = self.iconst(I64, 63);
+                let k = self.b.ins().umin(y, k63);
+                let r = self.b.ins().sshr(x, k);
+                let r = self.b.ins().band_imm_s(r, !3);
+                self.b.ins().bor_imm_s(r, 1)
+            }
+            O2::URsh | O2::ULsh => {
+                let r = if op == O2::URsh { self.b.ins().ushr(x, y) } else { self.b.ins().ishl(x, y) };
+                let zero = self.iconst(I64, 0);
+                let c = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, y, 64);
+                self.b.ins().select(c, r, zero)
+            }
+            O2::SRsh => {
+                let k63 = self.iconst(I64, 63);
+                let k = self.b.ins().umin(y, k63);
+                self.b.ins().sshr(x, k)
+            }
+            O2::StringRef => {
+                let len = self.string_guard(x, false, slow);
+                let i = self.index_guard(len, y, slow);
+                let off = self.b.ins().ishl_imm_s(i, 2);
+                let a = self.b.ins().iadd(x, off);
+                let c = self.b.ins().uload32(mf(), a, 16);
+                let t = self.b.ins().ishl_imm_s(c, 3);
+                self.b.ins().bor_imm_s(t, 4)
+            }
+            O2::StructRef => {
+                // The header length counts the vtable word.
+                let len = self.type_guard_len(x, o::T_STRUCT, false, slow);
+                let n = self.b.ins().iadd_imm_s(len, -1);
+                let i = self.index_guard(n, y, slow);
+                let a = self.payload_addr(x, i);
+                self.load_field(a, 8)
+            }
+            O2::BvU8Ref | O2::BvS8Ref | O2::BvU16Ref | O2::BvS16Ref | O2::BvU32Ref | O2::BvS32Ref | O2::BvU64Ref
+            | O2::BvS64Ref | O2::BvF32Ref | O2::BvF64Ref => {
+                let k = op as u8 - O2::BvU8Ref as u8;
+                let a = self.bv_addr(x, y, crate::interp::ops::bv_size(k) as i64, false, slow);
+                match op {
+                    O2::BvU8Ref => self.b.ins().uload8(I64, mf(), a, 0),
+                    O2::BvS8Ref => self.b.ins().sload8(I64, mf(), a, 0),
+                    O2::BvU16Ref => self.b.ins().uload16(I64, mf(), a, 0),
+                    O2::BvS16Ref => self.b.ins().sload16(I64, mf(), a, 0),
+                    O2::BvU32Ref => self.b.ins().uload32(mf(), a, 0),
+                    O2::BvS32Ref => self.b.ins().sload32(mf(), a, 0),
+                    O2::BvF32Ref => {
+                        let f = self.b.ins().load(F32, mf(), a, 0);
+                        let d = self.b.ins().fpromote(F64, f);
+                        self.bits_of(d)
+                    }
+                    _ => self.b.ins().load(I64, mf(), a, 0),
+                }
+            }
             _ => return None,
         })
     }
@@ -1094,8 +1522,72 @@ impl<'a> Gen<'a> {
                 let r = self.b.ins().band_imm_s(r, !3);
                 self.b.ins().bor_imm_s(r, 1)
             }
+            OI::MulImm => {
+                // (n << 2) * imm overflows exactly when n * imm is no fixnum.
+                self.fix_guard(x, slow);
+                let a = self.b.ins().iadd_imm_s(x, -1);
+                let k = self.iconst(I64, imm);
+                let (r, of) = self.b.ins().smul_overflow(a, k);
+                self.guard_zero(of, slow);
+                self.b.ins().bor_imm_s(r, 1)
+            }
+            OI::LshImm => {
+                self.fix_guard(x, slow);
+                let a = self.b.ins().iadd_imm_s(x, -1);
+                let t = self.b.ins().ishl_imm_s(a, imm);
+                let back = self.b.ins().sshr_imm_s(t, imm);
+                let fits = self.b.ins().icmp(IntCC::Equal, back, a);
+                self.guard(fits, slow);
+                self.b.ins().bor_imm_s(t, 1)
+            }
             _ => return None,
         })
+    }
+
+    /// `x << 2 | 1`.
+    fn tag_fix(&mut self, x: CV) -> CV {
+        let t = self.b.ins().ishl_imm_s(x, 2);
+        self.b.ins().bor_imm_s(t, 1)
+    }
+
+    fn char_guard(&mut self, x: CV, slow: Block) {
+        let t = self.b.ins().band_imm_s(x, 7);
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, t, 4);
+        self.guard(c, slow);
+    }
+
+    /// Guard that `x` is a string that holds its own characters (and
+    /// is mutable if `mutable`); returns its length.
+    fn string_guard(&mut self, x: CV, mutable: bool, slow: Block) -> CV {
+        self.heap_guard(x, slow);
+        let hd = self.b.ins().load(I32, mf(), x, 0);
+        let mask = o::TYPE_MASK | o::F_SHARED | if mutable { o::F_RO } else { 0 };
+        let tyb = self.b.ins().band_imm_s(hd, mask as i64);
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, tyb, o::T_STRING as i64);
+        self.guard(c, slow);
+        self.load_field(x, 8)
+    }
+
+    /// Guard that `x` is a bytevector (mutable if `mutable`) whose host
+    /// copy is current and that the `size` bytes at the unboxed index
+    /// `i` are inside it; returns their address.
+    fn bv_addr(&mut self, x: CV, i: CV, size: i64, mutable: bool, slow: Block) -> CV {
+        self.type_guard(x, bv::ty(), mutable, slow);
+        let res = self.load_field(x, 8 * (1 + bv::W_RES as i32));
+        let host = self.b.ins().icmp_imm_s(IntCC::Equal, res, bv::HOST as i64);
+        self.guard(host, slow);
+        let len = self.load_field(x, 8);
+        let c = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        self.guard(c, slow);
+        if size > 1 {
+            let e = self.b.ins().iadd_imm_s(i, size);
+            let c = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, e, len);
+            self.guard(c, slow);
+        }
+        let p = self.load_field(x, 8 * (1 + bv::W_PTR as i32));
+        let inl = self.b.ins().iadd_imm_s(x, 8 * (1 + bv::HEADER_WORDS as i64));
+        let base = self.b.ins().select(p, p, inl);
+        self.b.ins().iadd(base, i)
     }
 
     /// Inline `Op1`/`Op2`/`OpI`: fast path, else the generic helper.
@@ -1124,6 +1616,15 @@ impl<'a> Gen<'a> {
                     | O1::FCeiling
                     | O1::S64ToF64
                     | O1::U64ToF64
+                    | O1::StringLength
+                    | O1::BvLength
+                    | O1::SymbolHash
+                    | O1::StructVtable
+                    | O1::CharToInteger
+                    | O1::IntegerToChar
+                    | O1::Lognot
+                    | O1::S64ToScm
+                    | O1::U64ToScm
             ),
             I::Op2 { op, .. } => matches!(
                 op,
@@ -1148,8 +1649,28 @@ impl<'a> Gen<'a> {
                     | O2::Mod
                     | O2::VectorRef
                     | O2::Cons
+                    | O2::Logand
+                    | O2::Logior
+                    | O2::Logxor
+                    | O2::Logsub
+                    | O2::Rsh
+                    | O2::URsh
+                    | O2::ULsh
+                    | O2::SRsh
+                    | O2::StringRef
+                    | O2::StructRef
+                    | O2::BvU8Ref
+                    | O2::BvS8Ref
+                    | O2::BvU16Ref
+                    | O2::BvS16Ref
+                    | O2::BvU32Ref
+                    | O2::BvS32Ref
+                    | O2::BvU64Ref
+                    | O2::BvS64Ref
+                    | O2::BvF32Ref
+                    | O2::BvF64Ref
             ),
-            I::OpI { op, .. } => matches!(
+            I::OpI { op, imm, .. } => matches!(
                 op,
                 OI::FreeRef
                     | OI::PairRef
@@ -1165,7 +1686,8 @@ impl<'a> Gen<'a> {
                     | OI::ULshImm
                     | OI::SRshImm
                     | OI::RshImm
-            ),
+                    | OI::MulImm
+            ) || (op == OI::LshImm && (0..62).contains(&imm)),
             _ => false,
         };
         if !has {
@@ -1222,11 +1744,7 @@ impl<'a> Gen<'a> {
         }
         .unwrap();
         self.check(st, pc);
-        if self.cold {
-            self.cold_reload();
-        } else {
-            self.reload_slot(d);
-        }
+        self.reload_slot(d);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
     }
 
@@ -1234,7 +1752,7 @@ impl<'a> Gen<'a> {
     fn set_inline(&mut self, pc: usize, ins: I) -> bool {
         let has = matches!(
             ins,
-            I::Set2 { op: O2Set::SetCar | O2Set::SetCdr, .. } | I::Set3 { op: O3Set::VectorSet, .. } | I::SetI { .. }
+            I::Set2 { op: O2Set::SetCar | O2Set::SetCdr, .. } | I::Set3 { .. } | I::SetI { .. }
         );
         if !has {
             return false;
@@ -1257,6 +1775,45 @@ impl<'a> Gen<'a> {
                 let i = self.index_guard(len, y, slow);
                 let addr = self.payload_addr(x, i);
                 self.barrier_store(x, i, addr, z);
+                true
+            }
+            I::Set3 { op: O3Set::StructSet, a, b, c } => {
+                let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
+                let len = self.type_guard_len(x, o::T_STRUCT, false, slow);
+                let n = self.b.ins().iadd_imm_s(len, -1);
+                let i = self.index_guard(n, y, slow);
+                let w = self.b.ins().iadd_imm_s(i, 1);
+                let addr = self.payload_addr(x, w);
+                self.barrier_store(x, w, addr, z);
+                true
+            }
+            I::Set3 { op: O3Set::StringSet, a, b, c } => {
+                let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
+                let len = self.string_guard(x, true, slow);
+                let i = self.index_guard(len, y, slow);
+                self.char_guard(z, slow);
+                let ch = self.b.ins().ushr_imm_s(z, 3);
+                let off = self.b.ins().ishl_imm_s(i, 2);
+                let addr = self.b.ins().iadd(x, off);
+                self.b.ins().istore32(mf(), ch, addr, 16);
+                true
+            }
+            I::Set3 { op, a, b, c } => {
+                // The bytevector stores: unboxed index and value.
+                let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
+                let k = op as u8 - O3Set::BvU8Set as u8;
+                let addr = self.bv_addr(x, y, crate::interp::ops::bv_size(k) as i64, true, slow);
+                match op {
+                    O3Set::BvU8Set | O3Set::BvS8Set => self.b.ins().istore8(mf(), z, addr, 0),
+                    O3Set::BvU16Set | O3Set::BvS16Set => self.b.ins().istore16(mf(), z, addr, 0),
+                    O3Set::BvU32Set | O3Set::BvS32Set => self.b.ins().istore32(mf(), z, addr, 0),
+                    O3Set::BvF32Set => {
+                        let d = self.f64_of(z);
+                        let f = self.b.ins().fdemote(F32, d);
+                        self.b.ins().store(mf(), f, addr, 0)
+                    }
+                    _ => self.b.ins().store(mf(), z, addr, 0),
+                };
                 true
             }
             I::SetI { op, a, b, imm } => {
@@ -1319,9 +1876,6 @@ impl<'a> Gen<'a> {
         }
         .unwrap();
         self.check(st, pc);
-        if self.cold {
-            self.cold_reload();
-        }
         self.b.ins().jump(self.blocks[pc + 1], &[]);
     }
 
@@ -1418,6 +1972,9 @@ impl<'a> Gen<'a> {
         let entry_pc = ps[3];
         let nr = self.tload(I64, T_NRET);
         self.b.def_var(self.nret, nr);
+        if self.regs {
+            self.in_reg = reg_slots(f);
+        }
         let all = self.all_slots();
         self.reload(&all);
 
@@ -1461,9 +2018,25 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(self.blocks[n]);
         self.b.ins().trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
 
+        // RVM_JIT_EAGER=1: write every slot through (to tell a lazy-save
+        // bug from another one).
+        let lazy = self.regs && std::env::var_os("RVM_JIT_EAGER").is_none();
+        let dirty_in = if lazy { dirty_sets(f, &self.in_reg) } else { Vec::new() };
+        let words = (f.nslots as usize).div_ceil(64);
         for pc in 0..n {
             self.b.switch_to_block(self.blocks[pc]);
-            self.ins(pc, f.code[pc])?;
+            let ins = f.code[pc];
+            if lazy {
+                self.dirty = dirty_in[pc * words..(pc + 1) * words].to_vec();
+                if lazy_ins(ins) {
+                    self.lazy_def = lazy_def(&self.in_reg, ins);
+                } else {
+                    self.flush();
+                    self.dirty.fill(0);
+                    self.lazy_def = None;
+                }
+            }
+            self.ins(pc, ins)?;
         }
         Ok(())
     }
@@ -1585,8 +2158,7 @@ impl<'a> Gen<'a> {
                 self.branch(c, neg, t, next);
                 self.b.switch_to_block(slow);
                 let helper = if lt { h::lt as usize } else { h::num_eq as usize };
-                let r = self.call(helper, &[I64, I64, I64], Some(I32), &[self.t, x, y]).unwrap();
-                self.cold_reload();
+                let r = self.cold_call(helper, &[I64, I64, I64], Some(I32), &[self.t, x, y]).unwrap();
                 self.branch_result(r, pc, neg, t);
             }
             I::BrCmpI { op, neg, a, t, imm } => {
@@ -1610,9 +2182,8 @@ impl<'a> Gen<'a> {
                 let o = self.iconst(I32, op as i64);
                 let iv = self.iconst(I64, imm as i64);
                 let r = self
-                    .call(h::cmpi as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, iv])
+                    .cold_call(h::cmpi as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, iv])
                     .unwrap();
-                self.cold_reload();
                 self.branch_result(r, pc, neg, t);
             }
             I::Switch { a, table } => {
@@ -1928,14 +2499,14 @@ impl<'a> Gen<'a> {
                 let sub = matches!(ins, I::Sub { .. });
                 let (x, y) = (self.ld(a), self.ld(b));
                 let g = self.not_both_fix(x, y);
-                self.arith(pc, d, x, y, g, sub);
+                self.arith(pc, d, x, y, None, g, sub);
             }
             I::AddImm { d, a, imm } | I::SubImm { d, a, imm } => {
                 let sub = matches!(ins, I::SubImm { .. });
                 let x = self.ld(a);
                 let y = self.iconst(I64, Value::fix(imm).0 as i64);
                 let g = self.not_fix(x);
-                self.arith(pc, d, x, y, g, sub);
+                self.arith(pc, d, x, y, Some(imm), g, sub);
             }
             I::Op1 { d, .. } | I::Op2 { d, .. } | I::OpI { d, .. } => {
                 if !self.op_inline(pc, d, ins) {

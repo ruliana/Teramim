@@ -137,7 +137,10 @@ fn set_access_fields(vt: Value) {
 /// Allocate an instance of `vt` with default field values.
 pub fn alloc(vt: Value, n: usize) -> Value {
     let applicable = o::is_struct(vt) && vtable_flags(vt) & F_APPLICABLE != 0;
-    let s = o::make_struct(vt, &vec![FALSE; n], applicable);
+    let s = o::new_obj(o::T_STRUCT, if applicable { o::F_APPLICABLE } else { 0 }, 1 + n);
+    o::init(s, 0, vt);
+    // Fresh and unpublished: a plain fill.
+    unsafe { std::slice::from_raw_parts_mut((s.0 as *mut u64).add(2), n).fill(FALSE.0) };
     if o::is_struct(vt) {
         let bits = ifield(vt, I_UNBOXED);
         if bits != 0 {

@@ -176,6 +176,11 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             Value::fix(x.char_val() as i64).0
         }
         O1::IntegerToChar => {
+            // An exact integer beyond the fixnums is out of range, not
+            // of the wrong type.
+            if !x.is_fix() && crate::runtime::numbers::is_exact_integer(x) {
+                return Err(Error::out_of_range("integer->char", 1, x));
+            }
             let i = int_arg(x, "integer->char", 1)?;
             Value::chr(char::from_u32(i as u32).ok_or_else(|| Error::out_of_range("integer->char", 1, x))?).0
         }
@@ -364,7 +369,7 @@ pub fn set2(op: O2Set, x: Value, y: Value) -> R<()> {
 }
 
 #[inline(always)]
-fn bv_size(n: u8) -> usize {
+pub fn bv_size(n: u8) -> usize {
     match n {
         0 | 1 => 1,
         2 | 3 => 2,

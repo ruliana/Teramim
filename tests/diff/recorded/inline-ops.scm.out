@@ -1,0 +1,43 @@
+0
+logand 5 2305843009213693951 0 0 (error wrong-type-arg) (error wrong-type-arg)
+logior -1 -2305843009213693951 2305843009213693955 0 (error wrong-type-arg)
+logxor -6 -1 0 0 (error wrong-type-arg)
+lognot -1 0 -2305843009213693952 2305843009213693951 -2305843009213693953 (error wrong-type-arg)
+mul-imm -93 71481133285624512481 -71481133285624512512 2305843009213693950 2305843009213693981 46.5 31/3 (error wrong-type-arg)
+ash-left -96 73786976294838206432 -73786976294838206464 2305843009213693920 2305843009213693952 0 (error wrong-type-arg)
+ash-right -1 -1 288230376151711743 -288230376151711744 288230376151711744 0
+ash-var 1152921504606846976 2305843009213693952 -2305843009213693952 2 -3 -1 0 2 1267650600228229401496703205376
+quotient -3 2305843009213693952 (error numerical-overflow) 768614336404564650
+char->integer 0 1114111 955 (error wrong-type-arg) (error wrong-type-arg)
+integer->char #\nul #\153777 (error out-of-range) (error out-of-range) #\160000 #\4177777 (error out-of-range) (error out-of-range) (error wrong-type-arg)
+string-length 0 5 5 (error wrong-type-arg) (error wrong-type-arg)
+string-ref #\a #\c (error out-of-range) (error out-of-range) #\λ #\o (error wrong-type-arg) (error wrong-type-arg)
+string-set! "λbaa" "λbaz" (error out-of-range) (error wrong-type-arg) (error misc-error)
+string-set!-shared "λqrz" (error out-of-range)
+struct-ref 2 (error out-of-range) (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+struct-set! v (error out-of-range) (error wrong-type-arg)
+struct-vtable #t (error wrong-type-arg) (error wrong-type-arg)
+u8 241 248 252 253 254 255 (error out-of-range) (error out-of-range) 255 255 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+s8 -15 -8 -4 -3 -2 -1 (error out-of-range) (error out-of-range) -1 -1 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+u16 62193 63992 65020 65277 65534 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) 65535 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+s16 -3343 -1544 -516 -259 -2 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) -1 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+u32 4109628145 4227529208 4294901244 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) 4294967295 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+s32 -185339151 -67438088 -66052 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) -1 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+u64 17940079176890708721 18446460386757245432 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) 18446744073709551615 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+s64 -506664896818842895 -283686952306184 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) -1 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+f32 -1.5462104171572421e32 -2.6062883664186394e36 +nan.0 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) +nan.0 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+f64 -5.185705956736366e274 +nan.0 (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) +nan.0 (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+bv-length 2000 0 (error wrong-type-arg) (error wrong-type-arg)
+u8! #vu8(1 0 0 255 0 0 0 0 0 0 0 0 0 0 0 0) (error out-of-range) (error out-of-range) #vu8(1 0 0 255 0 0 0 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+s8! #vu8(1 0 0 128 0 0 0 0 0 0 0 0 0 0 0 1) #vu8(1 0 0 127 0 0 0 0 0 0 0 0 0 0 0 1) (error out-of-range) #vu8(1 0 0 127 0 0 0 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+u16! #vu8(1 0 0 255 255 0 0 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+s16! #vu8(1 0 0 0 128 0 0 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+u32! #vu8(1 0 0 255 255 255 255 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+s32! #vu8(1 0 0 0 0 0 128 0 0 0 0 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+u64! #vu8(1 0 0 255 255 255 255 255 255 255 255 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+s64! #vu8(1 0 0 0 0 0 0 0 0 0 128 0 0 0 0 1) (error out-of-range) (error out-of-range) (error out-of-range) (error out-of-range) (error wrong-type-arg)
+f32! #vu8(0 0 192 63 0 0 0 128 0 0 128 0 0 0 0 1) #vu8(0 0 192 63 0 0 0 128 0 0 128 0 0 0 128 127) (error out-of-range) #vu8(0 0 128 63 0 0 0 128 0 0 128 0 0 0 128 127)
+f64! #vu8(0 0 0 0 0 0 248 63 0 0 0 0 0 0 0 128) (error out-of-range) (error wrong-type-arg)
+16256250
+263377501
+5000C
