@@ -146,7 +146,11 @@ impl Jit {
             g.b.finalize(fcfg);
         }
         if std::env::var("RVM_JIT_DUMP").is_ok() {
-            eprintln!("{}", self.ctx.func.display());
+            eprintln!("; function {} {} hints {:?}", f.id, crate::printer::to_string(f.name, true), f.call_hints.iter().map(|h| (h.0, crate::printer::to_string(h.1, true))).collect::<Vec<_>>());
+            for (pc, i) in f.code.iter().enumerate() {
+                eprintln!(";   {} {:?}", pc, i);
+            }
+            if std::env::var("RVM_JIT_DUMP").map_or(false, |v| v == "2") { eprintln!("{}", self.ctx.func.display()); }
         }
         let disasm = std::env::var("RVM_JIT_DISASM").is_ok();
         self.ctx.set_disasm(disasm);
@@ -1358,6 +1362,31 @@ impl<'a> Gen<'a> {
         nb
     }
 
+    /// `native_closure` for a callee `x` in slot 0 of the frame at `nfp`,
+    /// after replacing an applicable struct by its procedure (as
+    /// `h::dispatch` does).
+    fn native_callee(&mut self, x: CV, nfp: CV, slow: Block) -> CV {
+        let (tryb, hot, miss) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(tryb, I64);
+        self.b.append_block_param(hot, I64);
+        self.b.ins().jump(tryb, &[x.into()]);
+        self.b.switch_to_block(tryb);
+        let xp = self.b.block_params(tryb)[0];
+        let nb = self.native_closure(xp, nfp, miss);
+        self.b.ins().jump(hot, &[nb.into()]);
+        self.b.switch_to_block(miss);
+        self.heap_guard(xp, slow);
+        let hd = self.b.ins().load(I32, mf(), xp, 0);
+        let m = self.b.ins().band_imm_s(hd, (o::TYPE_MASK | o::F_APPLICABLE) as i64);
+        let ok = self.b.ins().icmp_imm_s(IntCC::Equal, m, (o::T_STRUCT as u64 | o::F_APPLICABLE) as i64);
+        self.guard(ok, slow);
+        let proc_ = self.load_field(xp, 16);
+        self.b.ins().store(mf(), proc_, nfp, 0);
+        self.b.ins().jump(tryb, &[proc_.into()]);
+        self.b.switch_to_block(hot);
+        self.b.block_params(hot)[0]
+    }
+
     /// G1, `object::closure_init_free`: clear the closure `x`'s deep bit
     /// unless the capture `y` keeps it deep.
     fn capture_deep(&mut self, x: CV, y: CV) {
@@ -1497,6 +1526,17 @@ impl<'a> Gen<'a> {
             O1::StructVtable => {
                 self.type_guard(x, o::T_STRUCT, false, slow);
                 self.load_field(x, 8)
+            }
+            O1::ClassOf => {
+                // An instance of a GOOPS class (direct slots): its vtable.
+                use crate::runtime::goops::{F_GOOPS_CLASS, F_GOOPS_INDIRECT};
+                self.type_guard(x, o::T_STRUCT, false, slow);
+                let vt = self.load_field(x, 8);
+                let fl = self.load_field(vt, 8 * (2 + crate::runtime::structs::I_FLAGS as i32));
+                let m = self.b.ins().band_imm_s(fl, (F_GOOPS_CLASS | F_GOOPS_INDIRECT) << 2);
+                let ok = self.b.ins().icmp_imm_s(IntCC::Equal, m, F_GOOPS_CLASS << 2);
+                self.guard(ok, slow);
+                vt
             }
             O1::CharToInteger => {
                 self.char_guard(x, slow);
@@ -1827,6 +1867,7 @@ impl<'a> Gen<'a> {
                     | O1::BvLength
                     | O1::SymbolHash
                     | O1::StructVtable
+                    | O1::ClassOf
                     | O1::CharToInteger
                     | O1::IntegerToChar
                     | O1::Lognot
@@ -2544,7 +2585,7 @@ impl<'a> Gen<'a> {
                 // Unknown callee: a compiled closure is called directly
                 // (as `CallK` does); anything else goes through `dispatch`.
                 let slow = self.b.create_block();
-                let nb = self.native_closure(x, nfpp, slow);
+                let nb = self.native_callee(x, nfpp, slow);
                 let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                 let zero = self.iconst(I32, 0);
                 let call = self.b.ins().call_indirect(sr, nb, &[self.t, nfpp, na, zero]);
@@ -2618,7 +2659,7 @@ impl<'a> Gen<'a> {
                         // closure that fits (constant native stack).
                         let x = self.mem_ld(0);
                         let slow = self.b.create_block();
-                        let nb = self.native_closure(x, self.fpp, slow);
+                        let nb = self.native_callee(x, self.fpp, slow);
                         let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                         let na = self.iconst(I64, nargs as i64);
                         let zero = self.iconst(I32, 0);
@@ -2672,22 +2713,31 @@ impl<'a> Gen<'a> {
                 self.st(d, v);
                 fallthrough!();
             }
-            I::Recv { f: fs, rest: DROP_REST, list } if f.lists[list as usize].len() == 1 => {
-                // One value, extra ones dropped: inline unless none came.
-                let d = f.lists[list as usize][0];
+            I::Recv { f: fs, rest, list } if rest >= DROP_REST => {
+                // No rest list: count check, then the values move inline
+                // (`h::recv` makes the error).
+                let ds: Vec<S> = f.lists[list as usize].to_vec();
                 let n = self.b.use_var(self.nret);
-                let bad = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, n, 1);
+                let cc = if rest == NO_REST { IntCC::Equal } else { IntCC::SignedGreaterThanOrEqual };
+                let good = self.b.ins().icmp_imm_s(cc, n, ds.len() as i64);
                 let badb = self.b.create_block();
                 let ok = self.b.create_block();
                 self.b.set_cold_block(badb);
-                self.b.ins().brif(bad, badb, &[], ok, &[]);
+                self.b.ins().brif(good, ok, &[], badb, &[]);
                 self.b.switch_to_block(badb);
-                let k = self.iconst(I32, h::E_VALUES as i64);
-                self.call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, n]);
-                self.raise_here(pc);
+                let fu = self.iconst(I32, fid as i64);
+                let (a, r, l) = (self.iconst(I32, fs as i64), self.iconst(I32, rest as i64), self.iconst(I32, list as i64));
+                let fpi_v = self.fpi();
+                let st = self
+                    .call(h::recv as usize, &[I64, I64, I32, I32, I32, I32, I64], Some(I32), &[self.t, fpi_v, fu, a, r, l, n])
+                    .unwrap();
+                self.check(st, pc);
+                self.b.ins().jump(ok, &[]);
                 self.b.switch_to_block(ok);
-                let v = self.ld(fs);
-                self.st(d, v);
+                for (i, d) in ds.into_iter().enumerate() {
+                    let v = self.ld(fs + i as S);
+                    self.st(d, v);
+                }
                 fallthrough!();
             }
             I::Recv { f: fs, rest, list } => {

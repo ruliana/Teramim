@@ -209,6 +209,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
             }
             v.0
         }
+        O1::ClassOf => crate::runtime::goops::class_of(x).0,
         O1::StructVtable => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-vtable", 1, "struct", x));

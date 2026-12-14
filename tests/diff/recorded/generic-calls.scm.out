@@ -1,0 +1,10 @@
+0
+call1 (r b a 2) (r int 5) (error goops-error) (r get 7) (r get 8) (r . 1) (error wrong-type-arg) (r . 1) (error misc-error)
+tail1 (b a 2) (int 5) (error goops-error) (get 7) (get 8) 1 (error wrong-type-arg)
+call2 (error goops-error) (error goops-error) (error wrong-number-of-args)
+class-of <b> <integer> <real> <integer> <fraction> <char> <string> <symbol> <null> <pair> <boolean> <vector> <procedure> <generic> <class> <point> <record-type> <file-output-port> <hashtable> <keyword> <>
+same-class #f #t #t #f #f
+two (error misc-error) (error misc-error) (error misc-error) (a b)
+three (error misc-error) (error misc-error) #(3.5 y "x")
+first-of 6 (error misc-error) 2
+none done done
