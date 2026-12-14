@@ -280,6 +280,10 @@ A target that is missed after two optimization passes is reported with
 the profile that explains it, and the milestone closes; it is not
 quietly lowered.
 
+Done 2026-12-14: results, misses and their profiles are in
+[architecture.md](architecture.md), "M9 status". Steps 7 (boot heap
+snapshot) and 9 (compiler speed) were not done.
+
 ### M10: debugging and introspection
 
 After M9, because calls-as-jumps and lazy saves change what a frame is.

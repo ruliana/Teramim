@@ -786,6 +786,72 @@ Benchmarks, 2026-12-07, best of 3, seconds, same machine:
 | fpsum | 1.49 | 0.21 | 0.37 | 1.19 |
 | sieve | 1.94 | 1.01 | 1.33 | 3.82 |
 
+**As built (M9, 2026-12-14).** What changed since the M2.4 text above;
+where the two differ, this is current.
+- **Lazy saves replace write-through.** A slot written by an inline
+  instruction lives in its Cranelift variable and is marked dirty; dirty
+  slots are stored to the frame only before something that can observe
+  the frame (a call, an allocation slow path, a poll, a raise). `Gen::call`
+  and `raise_at` flush; an instruction outside `lazy_ins` flushes before
+  it starts. The stack maps list the slots the GC scans, not liveness:
+  a raw loop counter is in no map, so a call flushes every dirty slot,
+  not only the mapped ones (property P10 hangs otherwise). `dirty0` is
+  the dirty set at the start of the instruction: a slow path must not
+  save the instruction's own destination. `RVM_JIT_EAGER=1` turns lazy
+  saves off.
+- **Cold paths call through a trampoline.** A helper called from a cold
+  block (error, cache miss, barrier) goes through one of two
+  `preserve_all` trampolines: arguments in `Thread::targ`, result in
+  `Thread::ret`, no register clobbered. Hot code then keeps its values in
+  caller-saved registers and a function saves no callee-saved register
+  on entry. Coldness is a property of the block (`Gen::sw`, `mark_cold`,
+  `blk`), and `Gen::call` picks the trampoline by it.
+- **Call protocol between compiled functions.** The thread pointer is in
+  Cranelift's pinned register (r15). A body takes (frame address, nargs,
+  entry pc) and returns (status, frame address, number of values, first
+  value), all in registers; the caller computes its own frame address
+  from the one the callee returns, so nothing has to survive a call. The
+  host-callable wrapper saves and restores r15 and writes the value count
+  and first value where the interpreter expects them.
+- **Known callees.** A call whose callee comes from a top-level binding
+  (`Func::call_hints`) is compiled against the procedure the binding
+  holds now, behind one compare: a direct call for a closure, `h::prim`
+  for a primitive, and for a few primitives the answer itself
+  (`fast_prim`: char comparisons and `eof-object?` inline; `read-char`,
+  `peek-char`, `write-char` and char predicates through the first step
+  of the primitive, which declines when the buffer or the arguments are
+  not the common kind). An unknown callee that is a primitive is called
+  through `h::prim_object`, an applicable struct (a GOOPS generic) is
+  replaced by its procedure, both without the dispatcher.
+- **Type facts.** A forward pass over the bytecode records what each slot
+  is known to be at each pc (fixnum, flonum, pair, mutable vector, ...)
+  and the inline paths drop the guards the facts make redundant
+  (`RVM_JIT_NOFACTS=1` turns it off).
+- **Inline allocation and more inline operations.** Pairs, closures,
+  boxes and plain records (`allocate-struct` on a vtable whose
+  instances are not applicable and have no unboxed fields)
+  bump-allocate inline; strings, bytevectors, structs,
+  `class-of`, `variable-set!` and multiple-value receive have inline
+  paths.
+- **Two compiler threads** (`RVM_JIT_THREADS`), each with its own
+  Cranelift module, take the hottest pending function. Compiling costs
+  25 to 50 us per bytecode instruction (register allocation dominates);
+  a 7,000-instruction function takes a third of a second, during which
+  it runs interpreted. Not solved. Compiling is also the peak of
+  memory on programs with large functions: one bytecode instruction
+  becomes 33 Cranelift instructions and 4 blocks on average, and
+  Cranelift with its register allocator needs about 650 bytes per IR
+  instruction, so a 12,891-instruction function takes 470 MB for a
+  second and a half. Not solved either.
+- **Knobs:** `RVM_JIT_DUMP=1` prints bytecode and call hints of each
+  compiled function (`=2` adds the Cranelift IR), `RVM_JIT_DISASM=1` the
+  machine code, `RVM_JIT_TIMES=1` the time, the IR size and the
+  process RSS per function,
+  `RVM_PERF_MAP=1` writes a perf map.
+- **Tried and dropped:** `opt_level=speed` (no gain), the `fastalloc`
+  register allocator (crashes), frame pointers off (crashes), a warm-up
+  compile at start (1 ms saved, 3 MB and a compile on every start).
+
 **Costs and unknowns**
 - Cranelift is a large dependency and adds compile latency per function. A
   template JIT compiles faster and produces slower code; that trade was
@@ -1501,8 +1567,7 @@ Deviations:
     threads.test run.
   - Program speed and memory are M9.
 
-**M8 status (runtime completeness, in progress).** Recorded as the work
-lands; the fidelity check comes when the milestone ends.
+**M8 status (runtime completeness, done 2026-12-09).**
 - **Suite:** known differences 247 of 42,948 reference pass lines
   (excluded 206, M10 41); the M8 bucket is empty.
 - **Command line.** The binary is `tera` (the crate stays `rvm`).
@@ -1657,6 +1722,64 @@ lands; the fidelity check comes when the milestone ends.
   larger; start-up is M9 work. The benchmark harness runs under
   Python, which sets a UTF-8 locale for its children, so sets A and B
   never measure the C locale.
+
+**M9 status (single-thread speed and memory, done 2026-12-14).** PRs 54
+to 60. Measured on the 4-vCPU cloud VM against Guile 3.0.9 compiled at
+`-O3`, 3 alternating runs per program (the criteria say 5; one run of
+both sets takes two hours), results in
+`bench/baselines/m9-cloud-vm-4.json`. The record-allocation change of
+PR 60 came after that run.
+
+| Criterion | Target | Result |
+|---|---|---|
+| Set A faster | 50 of 56 | 48 (ack and sboyer are at 0.98x) |
+| Set A, none below | 0.9x | 5 below: array1 0.48, chudnovsky 0.67, pi 0.73, string 0.75, gcbench 0.81 |
+| Set A geometric mean | 1.8x | 2.05x |
+| Set B faster | all but bignums | 20 of 23: hello 0.52, repl 0.50, bytevectors 0.70 |
+| Start-up (hello) | at or below Guile | 13 ms against 6.5 ms |
+| Peak RSS, geometric mean | 1.25x | 3.5x (set A 4.1x, set B 2.5x); 70 of 79 programs above 2x |
+| Test-suite ratchet | unchanged | unchanged (247 known differences) |
+
+The misses, each with what explains it:
+- **array1 (0.48x).** Guile at `-O3` deletes the vectors the program
+  never reads (0.8 s, 9 MB; at `-O2` Guile needs 2.5 to 4.6 s, Teramim
+  3.0 s). Teramim keeps `make-vector` and `vector-set!` as high-level
+  primcalls that carry their type check, so dead-code elimination
+  cannot drop them. Candidate: split the checks from the operations in
+  the primcalls `(rvm lower)` keeps.
+- **string (0.75x).** 35% of the time is `memmove`: strings are flat
+  UTF-32, four times Guile's bytes for Latin-1 text. Candidate: narrow
+  storage (the string representation decision of M8, postponed again).
+- **gcbench (0.81x; 0.88x after PR 60).** Marking is 1.0 s of 2.1 s, 41
+  collections. The heap grows to 2 times the live size, not 3 as before
+  M9: that choice costs 10 to 18% on programs that allocate a lot and
+  saves 13 to 44% of their RSS. With 3 the program runs in 1.8 s
+  against Guile's 1.86 s.
+- **pi, chudnovsky, hello, repl, bytevectors.** All run under 0.3 s.
+  Start-up is 13 ms (1.4 ms process start, 5 ms code and constants from
+  the cache, 6.5 ms running the boot files; flat profile), and code
+  that runs for a tenth of a second is interpreted while it is being
+  compiled (pi: the interpreter and Cranelift are the top of the
+  profile). Candidates: a boot heap snapshot or a code image that
+  needs no relocation (plan step 7, not built), cheaper compiles (plan
+  step 9, not done).
+- **slatex (0.90x).** Inside the noise of the machine: 4.3 to 4.7 s
+  for Teramim and 3.9 to 5.4 s for Guile across the day.
+- **Peak RSS.** A program that does nothing needs 23 MB (Guile 16):
+  the Rust allocator holds 18 MB after boot, the first heap is 8 MiB.
+  The JIT adds 7 MB and more with the size of the code, and on
+  programs with large functions the compile is the peak (`compiler`:
+  39 MB without the JIT, 680 MB with it; see section 9). A limit on the
+  size of compiled functions was tried: `compiler` 316 MB and 10%
+  slower at 8,000 instructions, and not adopted, because the functions
+  it leaves interpreted are hot ones. Pairs are 24 bytes against
+  Guile's 16. 1.25x needs headerless pairs, a smaller allocator base
+  and a JIT that makes less IR; none of it is in M9.
+
+Decided during M9 (Claude, for Ronie): no boot heap snapshot in M9;
+heap growth factor 2 and first heap 8 MiB; two compiler threads (speed
+over RSS); array1 and narrow strings left as candidates; G21 (loop
+hoisting of box reads) stays open for M11.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in

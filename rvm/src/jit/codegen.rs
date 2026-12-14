@@ -186,6 +186,9 @@ impl Jit {
             }
             if std::env::var("RVM_JIT_DUMP").map_or(false, |v| v == "2") { eprintln!("{}", self.ctx.func.display()); }
         }
+        if std::env::var_os("RVM_JIT_TIMES").is_some() {
+            eprintln!("[jit-ir] {} {} instrs {} slots: {} insts {} blocks {} values", crate::printer::to_string(f.name, true), f.code.len(), f.frame_len, self.ctx.func.dfg.num_insts(), self.ctx.func.dfg.num_blocks(), self.ctx.func.dfg.num_values());
+        }
         let disasm = std::env::var("RVM_JIT_DISASM").is_ok();
         self.ctx.set_disasm(disasm);
         self.module
@@ -570,6 +573,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                         OI::VectorRefImm => (K_HEAP | K_VEC, 0),
                         OI::StructRefImm => (K_HEAP | K_STRUCT, 0),
                         OI::MakeVectorImm => (0, K_HEAP | K_VEC | K_MVEC),
+                        OI::AllocStruct => (0, K_HEAP | K_STRUCT),
                         _ => (0, 0),
                     };
                     learn(&mut out, a, ka);
@@ -2014,6 +2018,29 @@ impl<'a> Gen<'a> {
                 self.guard(c, slow);
                 self.load_field(x, (8 * (2 + imm)) as i32)
             }
+            OI::AllocStruct => {
+                // `structs::alloc` for a vtable whose instances are plain:
+                // not applicable, no unboxed fields. Everything else is
+                // the helper's.
+                use crate::runtime::structs as st;
+                self.type_guard(x, o::T_STRUCT, false, slow);
+                let vv = self.load_field(x, 8);
+                self.type_guard(vv, o::T_STRUCT, false, slow);
+                let vf = self.load_field(vv, 8 * (2 + st::I_FLAGS as i32));
+                let is_vt = self.b.ins().band_imm_s(vf, (st::F_VTABLE << 2) | 3);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, is_vt, (st::F_VTABLE << 2) | 1);
+                self.guard(c, slow);
+                let xf = self.load_field(x, 8 * (2 + st::I_FLAGS as i32));
+                let app = self.b.ins().band_imm_s(xf, st::F_APPLICABLE << 2);
+                self.guard_zero(app, slow);
+                let ub = self.load_field(x, 8 * (2 + st::I_UNBOXED as i32));
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, ub, Value::fix(0).0 as i64);
+                self.guard(c, slow);
+                let f = self.iconst(I64, FALSE.0 as i64);
+                let mut fields = vec![x];
+                fields.resize(1 + imm as usize, f);
+                self.new_obj(o::T_STRUCT, 0, &fields)
+            }
             OI::VectorRefImm => {
                 self.type_guard_k(self.kx, K_VEC, x, o::T_VECTOR, false, slow);
                 let len = self.b.ins().uload32(mf(), x, 4);
@@ -2199,7 +2226,8 @@ impl<'a> Gen<'a> {
                     | OI::SRshImm
                     | OI::RshImm
                     | OI::MulImm
-            ) || (op == OI::LshImm && (0..62).contains(&imm)),
+            ) || (op == OI::LshImm && (0..62).contains(&imm))
+                || (op == OI::AllocStruct && (0..=16).contains(&imm)),
             _ => false,
         };
         if !has {
