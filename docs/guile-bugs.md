@@ -236,7 +236,15 @@ Status values:
 - **Expected:** `-0.0` in both.
 - **rvm:** the subtraction stays generic when the minuend may be an exact zero and the subtrahend may be zero (runtime/modules/language/cps/specialize-numbers.scm; tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
 
-## G26. `stack-id` rejects a stack (confirmed)
+## G26. A wide character written into a narrow string with a shared substring aborts (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(define s (make-string 5 #\a)) (define t (substring/shared s 1 3)) (string-set! s 1 #\b) (string-set! s 2 #\λ)` under `--no-auto-compile`.
+- **Result:** the process aborts. In longer sequences of writes through a string and its shared substring the two stop sharing instead: a write through one no longer shows in the other (the widening gives one of them a new buffer).
+- **Expected:** `s` is `"abλaa"`, `t` is `"bλ"`, and later writes through either show in both.
+- **rvm:** a shared substring keeps character positions in its owner and reads the owner's current buffer, so a change of representation keeps the sharing (tests/diff/string-model.scm, which has its own expected output for this reason). Found by that test.
+
+## G27. `stack-id` rejects a stack (confirmed)
 
 - **Guile version:** 3.0.9
 - **Repro:** `(stack-id (make-stack #t))`
