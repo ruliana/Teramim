@@ -37,7 +37,10 @@ pub const RA_RAISE: u64 = 1 << 30;
 /// Without RA_RAISE: the frame was interrupted at a safepoint poll to
 /// run asyncs and takes the poll again when they return.
 pub const RA_GENERIC: u64 = 1 << 29;
-pub const RA_PC_MASK: u64 = (1 << 29) - 1;
+/// With RA_GENERIC: the frame was stopped to run VM hooks (the debug
+/// engine); the callee returns the trace level to put back.
+pub const RA_HOOKED: u64 = 1 << 28;
+pub const RA_PC_MASK: u64 = (1 << 28) - 1;
 
 #[inline(always)]
 pub fn ra(func: u32, pc: u32) -> u64 {

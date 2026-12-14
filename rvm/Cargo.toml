@@ -30,6 +30,8 @@ dashu-ratio = "0.4"
 dashu-base = "0.4"
 libc = "0.2"
 flate2 = "1"
+# The line editor of (ice-9 readline).
+rustyline = { version = "19.0.0", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }

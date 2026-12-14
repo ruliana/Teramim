@@ -149,6 +149,44 @@ pub enum Start {
     /// Return the `t.nret` values at `t.fp` to the frame below (a fiber
     /// resumes where it suspended).
     Resume,
+    /// Go on in the frame at `t.fp`, function `t.func`, at `t.pc` (the
+    /// other engine stopped there).
+    Goto,
+}
+
+/// How one engine stops.
+enum Step {
+    Exit(Exit),
+    /// The other engine goes on (`Start::Goto`).
+    Switch,
+}
+
+/// Run until the frame at `fp0` returns to its caller (the host or native
+/// code). The procedure is at `stack[fp0]` with `nargs0` arguments after
+/// it; the frame header at `fp0-2`, `fp0-1` is already written. Returns the
+/// frame pointer where the values are (`t.nret` of them).
+///
+/// There are two engines, as in Guile: the regular one, and the debug
+/// engine, which calls the VM hooks and never enters native code. A
+/// thread is in the debug engine while its trace level is positive or
+/// a hook runs; an engine notices at a safepoint poll that the other
+/// one is due, and hands over there.
+pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Exit, Error> {
+    let (mut nargs, mut start) = (nargs0, start);
+    loop {
+        let step = if t.trace_level > 0 || !t.hook_runs.is_empty() {
+            engine::<true>(t, fp0, nargs, start)?
+        } else {
+            engine::<false>(t, fp0, nargs, start)?
+        };
+        match step {
+            Step::Exit(e) => return Ok(e),
+            Step::Switch => {
+                start = Start::Goto;
+                nargs = t.sw_nargs;
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -196,11 +234,8 @@ fn setup_prim_raise(t: &mut Thread, p: usize, nargs: usize, e: &Error) -> Result
     place_raise(t, p + delta, delta, ra(super::thread::NATIVE_TOP, nargs as u32) | RA_RAISE, e)
 }
 
-/// Run until the frame at `fp0` returns to its caller (the host or native
-/// code). The procedure is at `stack[fp0]` with `nargs0` arguments after
-/// it; the frame header at `fp0-2`, `fp0-1` is already written. Returns the
-/// frame pointer where the values are (`t.nret` of them).
-pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Exit, Error> {
+/// One engine of `run`. DEBUG: call the VM hooks, stay out of native code.
+fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Step, Error> {
     let reg = runtime::registry();
     let fslots = code::slots();
     let st: *mut u64 = t.stack;
@@ -257,12 +292,40 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
     let mut tail = true;
     // The initial procedure is dispatched like a tail call into fp0.
     let mut resume = matches!(start, Start::Resume);
-    let mut pending_dispatch = !resume;
+    let mut pending_dispatch = matches!(start, Start::Dispatch | Start::Func(_));
     // A known callee (CallK-like) for the next dispatch, or u32::MAX.
     let mut pending_known: u32 = match start {
-        Start::Dispatch | Start::Resume => u32::MAX,
+        Start::Dispatch | Start::Resume | Start::Goto => u32::MAX,
         Start::Func(f) => f,
     };
+    if let Start::Goto = start {
+        fp = t.fp;
+        nret = t.nret;
+        func = t.func;
+        fun = code::get_in(fslots, func);
+        code = &fun.code;
+        pc = t.pc as usize;
+    }
+    // The debug engine: the events (HOOK_* bits) the hook runner is
+    // called for, the instruction (frame pointer, pc) that has had its
+    // hooks (the runner has just returned to it), and an abort to
+    // announce.
+    const NOWHERE: (usize, usize) = (0, usize::MAX);
+    let kernel_end = code::KERNEL_END.load(Relaxed);
+    let mut hook_ev: u8 = 0;
+    let mut hooked = NOWHERE;
+    let mut abort_ev: u8 = 0;
+    // Hand over to the other engine at the instruction at `$at`.
+    macro_rules! switch_at {
+        ($at:expr) => {{
+            t.fp = fp;
+            t.func = func;
+            t.pc = $at as u32;
+            t.nret = nret;
+            t.sw_nargs = nargs;
+            return Ok(Step::Switch);
+        }};
+    }
     loop {
         let e: Error = 'run: loop {
             // Return from the frame at `fp` with `nret` values at fp.
@@ -272,11 +335,24 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                     let ra_ = w!(fp - 1);
                     if delta == 0 || fp == fp0 {
                         t.nret = nret;
-                        return Ok(Exit::Ret(fp));
+                        return Ok(Step::Exit(Exit::Ret(fp)));
                     }
                     let rv = if nret > 0 { Value(w!(fp)) } else { crate::object::UNSPECIFIED };
                     fp -= delta;
                     func = ra_func(ra_);
+                    if DEBUG && ra_ & RA_HOOKED != 0 {
+                        // The hook runner returned.
+                        t.end_hook_runs(fp);
+                        hooked = (fp, (ra_ & RA_PC_MASK) as usize);
+                    }
+                    if DEBUG && func == super::thread::RETURN_TOP {
+                        // A return hook ran: the frame goes on returning.
+                        t.fp = fp;
+                        t.nret = (ra_ & RA_PC_MASK) as usize;
+                        hooked = NOWHERE;
+                        resume = true;
+                        continue 'run;
+                    }
                     if ra_ & (RA_GENERIC | RA_RAISE) == RA_GENERIC {
                         // Asyncs ran at a safepoint poll: take the poll again.
                         fun = code::get_in(fslots, func);
@@ -312,10 +388,17 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             macro_rules! unwind {
                 () => {{
                     if t.unwind_kind == UNWIND_SUSPEND || t.unwind_base + 2 < fp0 {
-                        return Ok(Exit::Unwind);
+                        return Ok(Step::Exit(Exit::Unwind));
                     }
                     fp = t.fp;
                     nret = t.nret;
+                    // A hook that leaves non-locally ends its run (Guile
+                    // leaves the trace level at 0 then: tracing stops
+                    // without a word).
+                    t.end_hook_runs(fp);
+                    if DEBUG && t.unwind_kind != UNWIND_RETURN && t.trace_level > 0 {
+                        abort_ev = t.hooks & HOOK_ABORT;
+                    }
                     if t.overflow_limit != 0 {
                         super::thread::leave_overflow(t, fp);
                     }
@@ -370,6 +453,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             // `tail`: the callee frame replaces the frame at `fp`.
             if resume {
                 resume = false;
+                pending_dispatch = false;
                 fp = t.fp;
                 nret = t.nret;
                 ret_from!();
@@ -396,7 +480,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 break 'run Error::stack_overflow();
                             }
                             let n = fun.native.load(Relaxed);
-                            if !n.is_null() {
+                            if !DEBUG && !n.is_null() {
                                 let st = crate::jit::enter(n, t, fp, nargs, 0);
                                 native_done!(fp, st);
                             }
@@ -532,6 +616,33 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             // --- instruction loop ----------------------------------------
             loop {
                 let ins: &I = unsafe { code.get_unchecked(pc) };
+                if DEBUG {
+                    // Hooks run before the instruction, once: apply at a
+                    // function's entry poll, next and abort at the first
+                    // instruction of a label (where the stack map is
+                    // exact), unless it takes the values of a call or
+                    // the arguments.
+                    if hooked != (fp, pc) {
+                        hooked = NOWHERE;
+                    }
+                    if t.trace_level > 0 && hooked == NOWHERE && func >= kernel_end {
+                        let mut ev = 0;
+                        if let I::Enter = ins {
+                            ev = t.hooks & HOOK_APPLY;
+                        }
+                        if (t.hooks & HOOK_NEXT) | abort_ev != 0
+                            && !matches!(ins, I::Arity { .. } | I::ArityKw { .. } | I::Recv { .. } | I::Recv1 { .. })
+                            && (matches!(ins, I::Enter) || fun.maps.at_label(pc as u32).is_some())
+                        {
+                            ev |= (t.hooks & HOOK_NEXT) | std::mem::take(&mut abort_ev);
+                        }
+                        if ev != 0 {
+                            hook_ev = ev;
+                            err_pc = pc as u64;
+                            break 'run Error::Interrupt;
+                        }
+                    }
+                }
                 pc += 1;
                 macro_rules! fail {
                     ($e:expr) => {{
@@ -549,6 +660,11 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                 }
                 macro_rules! do_return {
                     () => {{
+                        if DEBUG && t.trace_level > 0 && t.hooks & HOOK_RETURN != 0 && func >= kernel_end {
+                            hook_ev = HOOK_RETURN;
+                            err_pc = pc as u64 - 1;
+                            break 'run Error::Interrupt;
+                        }
                         ret_from!();
                     }};
                 }
@@ -568,14 +684,17 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             t.fp = fp;
                             t.func = func;
                             t.pc = loop_pc as u32;
-                            if safepoint::poll_slow(t) {
+                            if safepoint::poll_slow(t) || (!DEBUG && t.trace_level > 0) {
                                 err_pc = loop_pc as u64;
                                 break 'run Error::Interrupt;
+                            }
+                            if DEBUG && t.trace_level == 0 && t.hook_runs.is_empty() {
+                                switch_at!(loop_pc);
                             }
                         }
                         // On-stack replacement at the loop head.
                         let n = fun.native.load(Relaxed);
-                        if !n.is_null() {
+                        if !DEBUG && !n.is_null() {
                             t.nret = nret;
                             let st = crate::jit::enter(n, t, fp, nargs, tg);
                             native_done!(fp, st);
@@ -593,9 +712,12 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             t.fp = fp;
                             t.func = func;
                             t.pc = (pc - 1) as u32;
-                            if safepoint::poll_slow(t) {
+                            if safepoint::poll_slow(t) || (!DEBUG && t.trace_level > 0) {
                                 err_pc = pc as u64 - 1;
                                 break 'run Error::Interrupt;
+                            }
+                            if DEBUG && t.trace_level == 0 && t.hook_runs.is_empty() {
+                                switch_at!(pc - 1);
                             }
                         }
                     }
@@ -747,7 +869,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             break 'run Error::stack_overflow();
                         }
                         let nat = fun.native.load(Relaxed);
-                        if !nat.is_null() {
+                        if !DEBUG && !nat.is_null() {
                             let st = crate::jit::enter(nat, t, fp, nargs, 0);
                             native_done!(fp, st);
                         }
@@ -776,7 +898,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             break 'run Error::stack_overflow();
                         }
                         let nat = fun.native.load(Relaxed);
-                        if !nat.is_null() {
+                        if !DEBUG && !nat.is_null() {
                             let st = crate::jit::enter(nat, t, fp, nargs, 0);
                             native_done!(fp, st);
                         }
@@ -1003,17 +1125,39 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             return Err(e);
         }
         if let Error::Interrupt = e {
+            if !DEBUG && t.trace_level > 0 && err_pc != RA_PC_MASK {
+                switch_at!(err_pc);
+            }
             // Call the kernel's async runner above the interrupted frame;
-            // its return resumes the frame at the poll.
+            // its return resumes the frame at the poll.  In the debug
+            // engine the runner is the hook runner: it gets the events
+            // and runs with the trace level at 0; the instruction it
+            // returns to has had its hooks (so does one that polls again
+            // after its hooks).
+            let ev = std::mem::take(&mut hook_ev);
+            let hooks = DEBUG && (ev != 0 || hooked == (fp, err_pc as usize));
             let f = code::get(func);
-            let callee = fp + f.frame_len as usize + 2;
-            match globals().lookup("%rvm-run-asyncs") {
+            let mut callee = fp + f.frame_len as usize + 2;
+            let mut ra_ = ra(func, err_pc as u32) | RA_GENERIC;
+            if ev == HOOK_RETURN {
+                // The frame is now its values.
+                callee = callee.max(fp + nret + 2);
+                ra_ = ra(super::thread::RETURN_TOP, nret as u32) | RA_GENERIC;
+            }
+            match globals().lookup(if hooks { "%rvm-run-hooks" } else { "%rvm-run-asyncs" }) {
                 Some(run) if o::is_procedure(run) && callee + 64 <= t.stack_words && err_pc != RA_PC_MASK => {
                     t.set_word(callee - 2, (callee - fp) as u64);
-                    t.set_word(callee - 1, ra(func, err_pc as u32) | RA_GENERIC);
                     t.set_word(callee, run.0);
                     nfp = callee;
                     nargs = 0;
+                    if hooks {
+                        ra_ |= RA_HOOKED;
+                        t.set_word(callee + 1, Value::fix(ev as i64).0);
+                        nargs = 1;
+                        t.hook_runs.push(HookRun { fp: callee, level: t.trace_level, ret: (func, err_pc as u32) });
+                        t.trace_level = 0;
+                    }
+                    t.set_word(callee - 1, ra_);
                     tail = false;
                     pending_dispatch = true;
                     let _ = (&mut pc, &mut code);

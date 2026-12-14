@@ -24,6 +24,7 @@ pub mod sockets;
 pub mod asyncs;
 pub mod foreign;
 pub mod random;
+pub mod readline;
 pub mod regex;
 pub mod strings;
 pub mod structs;

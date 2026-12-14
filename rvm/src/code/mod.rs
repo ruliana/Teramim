@@ -46,6 +46,11 @@ impl StackMaps {
             .ok()
             .map(|i| self.get(self.polls[i].1))
     }
+    /// Map for a frame stopped before the first instruction of the
+    /// label that starts at `pc`.
+    pub fn at_label(&self, pc: u32) -> Option<&[u64]> {
+        self.labels.binary_search_by_key(&pc, |&(p, _)| p).ok().map(|i| self.get(self.labels[i].1))
+    }
     /// Map for a frame that raised at `pc` (label granularity).
     pub fn at_pc(&self, pc: u32) -> Option<&[u64]> {
         let i = match self.labels.binary_search_by_key(&pc, |&(p, _)| p) {
@@ -258,6 +263,10 @@ impl CodeTable {
         self.len.load(Ordering::Acquire)
     }
 }
+
+/// Function ids below this are the kernel's (`runtime/kernel.scm`): what
+/// is C in Guile. VM hooks do not see them, as they see no primitive.
+pub static KERNEL_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Base of the function table, for loops that look functions up often.
 pub fn slots() -> *const AtomicPtr<Func> {
