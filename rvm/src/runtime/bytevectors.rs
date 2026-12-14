@@ -57,9 +57,9 @@ pub fn etype(v: Value) -> usize {
     o::get_raw(v, 1) as usize
 }
 
-const W_PTR: usize = 2;
-const W_RES: usize = 3;
-const HEADER_WORDS: usize = 4;
+pub const W_PTR: usize = 2;
+pub const W_RES: usize = 3;
+pub const HEADER_WORDS: usize = 4;
 pub const HOST: u64 = 1;
 /// Larger buffers live off the GC heap.
 const INLINE_MAX: usize = 512;

@@ -364,7 +364,7 @@ pub fn set2(op: O2Set, x: Value, y: Value) -> R<()> {
 }
 
 #[inline(always)]
-fn bv_size(n: u8) -> usize {
+pub fn bv_size(n: u8) -> usize {
     match n {
         0 | 1 => 1,
         2 | 3 => 2,
