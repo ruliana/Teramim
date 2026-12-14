@@ -8,8 +8,8 @@ use crate::interp::thread::Thread;
 use crate::object::{self as o, FALSE, Value};
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F64, I8, I32, I64};
-use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, MemFlagsData as MemFlags, SigRef, Signature, Type, Value as CV};
+use cranelift_codegen::ir::types::{F64, I8, I16, I32, I64};
+use cranelift_codegen::ir::{AbiParam, Block, FuncRef, InstBuilder, MemFlagsData as MemFlags, SigRef, Signature, Type, Value as CV};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -72,9 +72,17 @@ impl Jit {
         let fcfg = self.module.isa().frontend_config();
         self.module.clear_context(&mut self.ctx);
         self.ctx.func.signature = sig.clone();
+        let name = format!("rvm_f{}_{}", f.id, self.count);
+        self.count += 1;
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &sig)
+            .map_err(|e| e.to_string())?;
+        // The function itself, for self calls.
+        let me = self.module.declare_func_in_func(id, &mut self.ctx.func);
         {
             let b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
-            let mut g = Gen::new(b, f, cc);
+            let mut g = Gen::new(b, f, cc, me);
             g.translate()?;
             g.b.seal_all_blocks();
             g.b.finalize(fcfg);
@@ -82,12 +90,6 @@ impl Jit {
         if std::env::var("RVM_JIT_DUMP").is_ok() {
             eprintln!("{}", self.ctx.func.display());
         }
-        let name = format!("rvm_f{}_{}", f.id, self.count);
-        self.count += 1;
-        let id = self
-            .module
-            .declare_function(&name, Linkage::Local, &sig)
-            .map_err(|e| e.to_string())?;
         let disasm = std::env::var("RVM_JIT_DISASM").is_ok();
         self.ctx.set_disasm(disasm);
         self.module
@@ -155,6 +157,8 @@ impl Jit {
 }
 
 const T_POLL: i32 = offset_of!(Thread, poll) as i32;
+/// The allocation buffer's cursor; its limit is the next word.
+const T_ALLOC: i32 = (offset_of!(Thread, mutator) + offset_of!(crate::heap::Mutator, local)) as i32;
 const T_STACK: i32 = offset_of!(Thread, stack) as i32;
 const T_FP: i32 = offset_of!(Thread, fp) as i32;
 const T_FUNC: i32 = offset_of!(Thread, func) as i32;
@@ -167,10 +171,18 @@ const T_LIMIT_PTR: i32 = offset_of!(Thread, limit_ptr) as i32;
 const OFF_NATIVE_BODY: i32 = offset_of!(code::Func, native_body) as i32;
 const OFF_FRAME_LEN: i32 = offset_of!(code::Func, frame_len) as i32;
 
+/// What a hinted call site calls (`Gen::hint_target`).
+enum Callee {
+    Func(u32),
+    Prim(u16),
+}
+
 struct Gen<'a> {
     b: FunctionBuilder<'a>,
     f: &'static Func,
     cc: CallConv,
+    /// This function (self calls are direct).
+    me: FuncRef,
     t: CV,
     fpp: CV,
     nargs: Variable,
@@ -188,7 +200,7 @@ fn mf() -> MemFlags {
 }
 
 impl<'a> Gen<'a> {
-    fn new(b: FunctionBuilder<'a>, f: &'static Func, cc: CallConv) -> Gen<'a> {
+    fn new(b: FunctionBuilder<'a>, f: &'static Func, cc: CallConv, me: FuncRef) -> Gen<'a> {
         let mut b = b;
         let nargs = b.declare_var(I64);
         let nret = b.declare_var(I64);
@@ -198,6 +210,7 @@ impl<'a> Gen<'a> {
             b,
             f,
             cc,
+            me,
             t: dummy,
             fpp: dummy,
             nargs,
@@ -370,12 +383,19 @@ impl<'a> Gen<'a> {
         self.branch(r, neg, tg, pc + 1);
     }
 
-    fn both_fix(&mut self, x: CV, y: CV) -> CV {
-        let a = self.b.ins().band_imm_s(x, 3);
-        let a = self.b.ins().icmp_imm_s(IntCC::Equal, a, 1);
-        let c = self.b.ins().band_imm_s(y, 3);
-        let c = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
-        self.b.ins().band(a, c)
+    /// Nonzero unless both are fixnums (tag `01`: taking one off clears
+    /// the low two bits of a fixnum and of nothing else).
+    fn not_both_fix(&mut self, x: CV, y: CV) -> CV {
+        let a = self.b.ins().iadd_imm_s(x, -1);
+        let c = self.b.ins().iadd_imm_s(y, -1);
+        let u = self.b.ins().bor(a, c);
+        self.b.ins().band_imm_s(u, 3)
+    }
+
+    /// Nonzero unless `x` is a fixnum.
+    fn not_fix(&mut self, x: CV) -> CV {
+        let a = self.b.ins().iadd_imm_s(x, -1);
+        self.b.ins().band_imm_s(a, 3)
     }
 
     /// Both are immediate (self-tagged) flonums.
@@ -417,11 +437,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn is_fix(&mut self, x: CV) -> CV {
-        let a = self.b.ins().band_imm_s(x, 3);
-        self.b.ins().icmp_imm_s(IntCC::Equal, a, 1)
-    }
-
     fn poll(&mut self, pc: usize) {
         let p = self.tload(I32, T_POLL);
         let slow = self.b.create_block();
@@ -450,13 +465,13 @@ impl<'a> Gen<'a> {
 
     /// Fixnum fast path for `d = x OP y` (`yt` the tagged y), with the
     /// generic helper on overflow or non-fixnum input.
-    fn arith(&mut self, pc: usize, d: S, x: CV, y: CV, guard: CV, sub: bool) {
+    fn arith(&mut self, pc: usize, d: S, x: CV, y: CV, notfix_c: CV, sub: bool) {
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
         let done = self.blocks[pc + 1];
         let notfix = self.b.create_block();
-        self.b.ins().brif(guard, fast, &[], notfix, &[]);
+        self.b.ins().brif(notfix_c, notfix, &[], fast, &[]);
         // Two immediate flonums: inline double arithmetic.
         self.b.switch_to_block(notfix);
         let g = self.both_flo(x, y);
@@ -488,17 +503,49 @@ impl<'a> Gen<'a> {
         self.b.ins().jump(done, &[]);
     }
 
-    /// After a call returned status `r` in the frame at `nfp`: pass on
-    /// anything but RETURN, else pick up `t.nret` and go on at `pc + 1`.
-    fn after_call(&mut self, r: CV, pc: usize) {
+    /// The two ends of a call: `ok` continues after status RETURN, `bad`
+    /// (cold) takes any other status as its parameter.
+    fn call_ends(&mut self) -> (Block, Block) {
         let ok = self.b.create_block();
+        let bad = self.b.create_block();
+        self.b.set_cold_block(bad);
+        self.b.append_block_param(bad, I32);
+        (ok, bad)
+    }
+
+    /// A callee returned status `r`: one branch on the hot path.
+    fn status(&mut self, r: CV, (ok, bad): (Block, Block)) {
+        self.b.ins().brif(r, bad, &[r.into()], ok, &[]);
+    }
+
+    /// Close a call to the frame `fs` slots up, made at `pc`. RETURN:
+    /// pick up `t.nret` and go on at `pc + 1`. TAILCALL (the callee was
+    /// replaced by a call it could not jump to): dispatch it here, so
+    /// tail calls keep the native stack constant. Anything else is
+    /// passed on to our caller.
+    fn after_call(&mut self, fs: S, pc: usize, (ok, bad): (Block, Block)) {
+        self.b.switch_to_block(bad);
+        let r = self.b.block_params(bad)[0];
+        let tailb = self.b.create_block();
         let out = self.b.create_block();
-        self.b.ins().brif(r, out, &[], ok, &[]);
+        self.b.append_block_param(out, I32);
+        let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
+        self.b.ins().brif(is_tail, tailb, &[], out, &[r.into()]);
+        self.b.switch_to_block(tailb);
+        let nfp = self.nfpi(fs);
+        let tn = self.tload(I64, T_NARGS);
+        let tk = self.tload(I32, T_TAIL_FUNC);
+        let one = self.iconst(I32, 1);
+        let r2 = self
+            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
+            .unwrap();
+        self.b.ins().brif(r2, out, &[r2.into()], ok, &[]);
         self.b.switch_to_block(out);
+        let r = self.b.block_params(out)[0];
         self.b.ins().return_(&[r]);
         self.b.switch_to_block(ok);
-        // The GC may have moved what the frame holds: take the live slots
-        // from the frame again.
+        // The live slots come back from the frame: no value has to
+        // survive the call in a register.
         let live = self.call_live(pc);
         self.reload(&live);
         let n = self.tload(I64, T_NRET);
@@ -507,9 +554,10 @@ impl<'a> Gen<'a> {
     }
 
     /// The procedure a hinted call site's top-level binding holds now, if
-    /// it is an immortal closure (never moves, so its address can be
-    /// compiled in): (closure, function id).
-    fn hint_target(&self, pc: usize) -> Option<(Value, u32)> {
+    /// it is immortal (never moves or dies, so its address can be
+    /// compiled in) and `nargs` arguments can be passed to it without the
+    /// dispatcher: a closure, or a primitive that takes that many.
+    fn hint_target(&self, pc: usize, nargs: u16) -> Option<(Value, Callee)> {
         if std::env::var_os("RVM_NO_HINTS").is_some() { return None; }
         let hs = &self.f.call_hints;
         let i = hs.binary_search_by_key(&(pc as u32), |&(p, _)| p).ok()?;
@@ -519,17 +567,36 @@ impl<'a> Gen<'a> {
             return None;
         }
         let c = o::get(var, 0);
-        if !o::is_closure(c) || o::header(c) & o::F_RO == 0 {
+        if !c.is_heap() || o::header(c) & o::F_RO == 0 {
             return None;
         }
-        let id = o::closure_code(c);
-        code::try_get(id)?;
-        Some((c, id))
+        if o::is_closure(c) {
+            let id = o::closure_code(c);
+            code::try_get(id)?;
+            return Some((c, Callee::Func(id)));
+        }
+        if o::is(c, o::T_PRIM) {
+            let id = o::prim_id(c);
+            let pd = &crate::runtime::registry().prims[id as usize];
+            let n = nargs as usize;
+            if pd.flags & crate::runtime::CONTROL == 0 && n >= pd.min && n <= pd.max {
+                return Some((c, Callee::Prim(id)));
+            }
+        }
+        None
     }
 
-    /// Call function `target` with the frame at `nfp` (arguments already
-    /// in place); returns the callee's status.
-    fn known_call(&mut self, fs: S, nargs: u16, target: u32) -> CV {
+    /// Call primitive `id` with the frame at address `base` (`h::prim`).
+    fn prim_call(&mut self, base: CV, nargs: u16, id: u16, tail: bool) -> CV {
+        let na = self.iconst(I64, nargs as i64);
+        let iv = self.iconst(I32, id as i64);
+        let tl = self.iconst(I32, tail as i64);
+        self.call(h::prim as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, base, na, iv, tl]).unwrap()
+    }
+
+    /// Call function `target` with the frame `fs` slots up (arguments
+    /// already in place); its status goes to `ends`.
+    fn known_call(&mut self, fs: S, nargs: u16, target: u32, ends: (Block, Block)) {
         let tf = code::get(target);
         let nfpp = self.nfpp(fs);
         // Stack overflow check for the callee frame.
@@ -549,42 +616,40 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(go);
 
         let na = self.iconst(I64, nargs as i64);
+        let zero = self.iconst(I32, 0);
+        let args = [self.t, nfpp, na, zero];
+        // Native code is never replaced or freed: a callee compiled
+        // before this function is called at its address.
+        let body = tf.native_body.load(std::sync::atomic::Ordering::Acquire);
+        if target == self.f.id {
+            let call = self.b.ins().call(self.me, &args);
+            let r = self.b.inst_results(call)[0];
+            return self.status(r, ends);
+        }
+        let sr = self.b.import_signature(entry_sig(CallConv::Tail));
+        if !body.is_null() {
+            let p = self.iconst(I64, body as i64);
+            let call = self.b.ins().call_indirect(sr, p, &args);
+            let r = self.b.inst_results(call)[0];
+            return self.status(r, ends);
+        }
         let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
         let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
         let nat = self.b.create_block();
         let interp = self.b.create_block();
-        let tailb = self.b.create_block();
-        let merge = self.b.create_block();
-        self.b.append_block_param(merge, I32);
         self.b.ins().brif(p, nat, &[], interp, &[]);
-        // Native callee.
         self.b.switch_to_block(nat);
-        let sr = self.b.import_signature(entry_sig(CallConv::Tail));
-        let zero = self.iconst(I32, 0);
-        let call = self.b.ins().call_indirect(sr, p, &[self.t, nfpp, na, zero]);
+        let call = self.b.ins().call_indirect(sr, p, &args);
         let r = self.b.inst_results(call)[0];
-        let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
-        self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
-        self.b.switch_to_block(tailb);
-        let nfp = self.nfpi(fs);
-        let tn = self.tload(I64, T_NARGS);
-        let tk = self.tload(I32, T_TAIL_FUNC);
-        let one = self.iconst(I32, 1);
-        let r2 = self
-            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
-            .unwrap();
-        self.b.ins().jump(merge, &[r2.into()]);
+        self.status(r, ends);
         // Interpreted callee.
         self.b.switch_to_block(interp);
         let nfp = self.nfpi(fs);
         let kk = self.iconst(I32, target as i64);
-        let tl = self.iconst(I32, 0);
         let r3 = self
-            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, kk, tl])
+            .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, kk, zero])
             .unwrap();
-        self.b.ins().jump(merge, &[r3.into()]);
-        self.b.switch_to_block(merge);
-        self.b.block_params(merge)[0]
+        self.status(r3, ends);
     }
 
     /// Tail call to function `target` (arguments already moved to the
@@ -627,6 +692,47 @@ impl<'a> Gen<'a> {
     }
 
 
+    /// Allocate `words` words: bump the thread's allocation buffer; the
+    /// refill is a helper call (`heap::alloc_words` is the same code).
+    fn alloc(&mut self, words: usize) -> CV {
+        let wv = self.iconst(I64, words as i64);
+        // The alloc-stats build counts every allocation in the helper;
+        // large objects are the collector's to place.
+        if cfg!(feature = "alloc-stats") || 8 * words > crate::heap::MAX_FAST_BYTES {
+            return self.call(h::alloc as usize, &[I64], Some(I64), &[wv]).unwrap();
+        }
+        let cur = self.tload(I64, T_ALLOC);
+        let new = self.b.ins().iadd_imm_s(cur, 8 * words as i64);
+        let lim = self.tload(I64, T_ALLOC + 8);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, new, lim);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        self.b.ins().brif(fits, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        self.tstore(new, T_ALLOC);
+        self.b.ins().jump(done, &[cur.into()]);
+        self.b.switch_to_block(slow);
+        let p = self.call(h::alloc as usize, &[I64], Some(I64), &[wv]).unwrap();
+        self.b.ins().jump(done, &[p.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// A new object of type `ty` whose payload is `fields` (as the
+    /// constructors in `object` build it).
+    fn new_obj(&mut self, ty: u16, flags: u64, fields: &[CV]) -> CV {
+        let p = self.alloc(1 + fields.len());
+        let hd = self.iconst(I64, o::make_header(ty, flags, fields.len() as u32) as i64);
+        self.b.ins().store(mf(), hd, p, 0);
+        for (i, &f) in fields.iter().enumerate() {
+            self.b.ins().store(mf(), f, p, 8 * (1 + i as i32));
+        }
+        p
+    }
+
     // ---- inline fast paths (optimization pass 1) ----
 
     /// Continue in a new block when `c` holds, else go to `slow`.
@@ -636,33 +742,58 @@ impl<'a> Gen<'a> {
         self.b.switch_to_block(ok);
     }
 
-    /// Guard that `x` is a heap object of type `ty` (and mutable if
-    /// `mutable`); returns its header.
-    fn type_guard(&mut self, x: CV, ty: u16, mutable: bool, slow: Block) -> CV {
+    /// Continue in a new block when `c` is zero, else go to `slow`.
+    fn guard_zero(&mut self, c: CV, slow: Block) {
+        let ok = self.b.create_block();
+        self.b.ins().brif(c, slow, &[], ok, &[]);
+        self.b.switch_to_block(ok);
+    }
+
+    /// Guard that `x` is a heap pointer: two test-and-branch pairs.
+    fn heap_guard(&mut self, x: CV, slow: Block) {
         let lo = self.b.ins().band_imm_s(x, 7);
-        let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
-        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
-        let heap = self.b.ins().band(lo0, nz);
-        self.guard(heap, slow);
-        let hd = self.b.ins().load(I64, mf(), x, 0);
-        let mask = if mutable { o::TYPE_MASK | o::F_RO } else { o::TYPE_MASK };
-        let tyb = self.b.ins().band_imm_s(hd, mask as i64);
-        let c = self.b.ins().icmp_imm_s(IntCC::Equal, tyb, ty as i64);
+        self.guard_zero(lo, slow);
+        self.guard(x, slow);
+    }
+
+    /// `x` (a heap pointer) has type `ty` (and is mutable if `mutable`):
+    /// one compare against the header in memory.
+    fn has_type(&mut self, x: CV, ty: u16, mutable: bool) -> CV {
+        if mutable {
+            // Type and the read-only flag: header bits 0 to 16.
+            let hd = self.b.ins().load(I32, mf(), x, 0);
+            let tyb = self.b.ins().band_imm_s(hd, (o::TYPE_MASK | o::F_RO) as i64);
+            self.b.ins().icmp_imm_s(IntCC::Equal, tyb, ty as i64)
+        } else {
+            let hd = self.b.ins().load(I16, mf(), x, 0);
+            self.b.ins().icmp_imm_s(IntCC::Equal, hd, ty as i64)
+        }
+    }
+
+    /// Guard that `x` is a heap object of type `ty` (and mutable if
+    /// `mutable`).
+    fn type_guard(&mut self, x: CV, ty: u16, mutable: bool, slow: Block) {
+        self.heap_guard(x, slow);
+        let c = self.has_type(x, ty, mutable);
         self.guard(c, slow);
-        hd
+    }
+
+    /// `type_guard`, returning the object's length (payload words).
+    fn type_guard_len(&mut self, x: CV, ty: u16, mutable: bool, slow: Block) -> CV {
+        self.type_guard(x, ty, mutable, slow);
+        self.b.ins().uload32(mf(), x, 4)
     }
 
     fn fix_guard(&mut self, x: CV, slow: Block) {
-        let c = self.is_fix(x);
-        self.guard(c, slow);
+        let c = self.not_fix(x);
+        self.guard_zero(c, slow);
     }
 
-    /// Guard `0 <= idx < len(header)` for a fixnum `y`; returns the
-    /// untagged index.
-    fn index_guard(&mut self, hd: CV, y: CV, slow: Block) -> CV {
+    /// Guard `0 <= idx < len` for a fixnum `y`; returns the untagged
+    /// index.
+    fn index_guard(&mut self, len: CV, y: CV, slow: Block) -> CV {
         self.fix_guard(y, slow);
         let i = self.b.ins().sshr_imm_s(y, 2);
-        let len = self.b.ins().ushr_imm_s(hd, 32);
         let c = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
         self.guard(c, slow);
         i
@@ -702,15 +833,7 @@ impl<'a> Gen<'a> {
     /// otherwise jump to `slow` (marked cold).
     fn native_closure(&mut self, x: CV, nfp: CV, slow: Block) -> CV {
         self.b.set_cold_block(slow);
-        let lo = self.b.ins().band_imm_s(x, 7);
-        let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
-        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
-        let heap = self.b.ins().band(lo0, nz);
-        self.guard(heap, slow);
-        let hd = self.b.ins().load(I64, mf(), x, 0);
-        let ty = self.b.ins().band_imm_s(hd, o::TYPE_MASK as i64);
-        let clo = self.b.ins().icmp_imm_s(IntCC::Equal, ty, o::T_CLOSURE as i64);
-        self.guard(clo, slow);
+        self.type_guard(x, o::T_CLOSURE, false, slow);
         let id = self.b.ins().uload32(mf(), x, 8);
         let id = self.b.ins().ishl_imm_s(id, 3);
         let base = self.iconst(I64, code::slots() as i64);
@@ -731,15 +854,9 @@ impl<'a> Gen<'a> {
     /// G1, `object::closure_init_free`: clear the closure `x`'s deep bit
     /// unless the capture `y` keeps it deep.
     fn capture_deep(&mut self, x: CV, y: CV) {
-        let lo = self.b.ins().band_imm_s(y, 7);
-        let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
-        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, y, 0);
-        let heap = self.b.ins().band(lo0, nz);
-        let chk = self.b.create_block();
         let clear = self.b.create_block();
         let done = self.b.create_block();
-        self.b.ins().brif(heap, chk, &[], done, &[]);
-        self.b.switch_to_block(chk);
+        self.heap_guard(y, done);
         let hy = self.b.ins().load(I64, mf(), y, 0);
         let d = self.b.ins().band_imm_s(hy, o::F_DEEP as i64);
         let deep = self.b.ins().icmp_imm_s(IntCC::NotEqual, d, 0);
@@ -784,19 +901,18 @@ impl<'a> Gen<'a> {
                 v
             }
             O1::VectorLength => {
-                let hd = self.type_guard(x, o::T_VECTOR, false, slow);
-                let len = self.b.ins().ushr_imm_s(hd, 32);
+                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
                 let t = self.b.ins().ishl_imm_s(len, 2);
                 self.b.ins().bor_imm_s(t, 1)
             }
             O1::ScmToF64 => {
                 // Fixnum, or immediate flonum; boxed flonums go slow.
-                let isfix = self.is_fix(x);
+                let notfix = self.not_fix(x);
                 let fixb = self.b.create_block();
                 let other = self.b.create_block();
                 let done = self.b.create_block();
                 self.b.append_block_param(done, I64);
-                self.b.ins().brif(isfix, fixb, &[], other, &[]);
+                self.b.ins().brif(notfix, other, &[], fixb, &[]);
                 self.b.switch_to_block(fixb);
                 let i = self.b.ins().sshr_imm_s(x, 2);
                 let f = self.b.ins().fcvt_from_sint(F64, i);
@@ -819,6 +935,10 @@ impl<'a> Gen<'a> {
                 let c = self.b.ins().icmp_imm_s(IntCC::Equal, t, 6);
                 self.guard(c, slow);
                 r
+            }
+            O1::BoxNew => {
+                let fv = self.iconst(I64, FALSE.0 as i64);
+                self.new_obj(o::T_VARIABLE, 0, &[x, fv])
             }
             O1::UntagFixnum => self.b.ins().sshr_imm_s(x, 2),
             O1::TagFixnum => {
@@ -879,8 +999,8 @@ impl<'a> Gen<'a> {
             O2::Quo | O2::Rem | O2::Mod => {
                 // Fixnums with a non-zero divisor; the rest (and a
                 // quotient that leaves the fixnum range) in the runtime.
-                let g = self.both_fix(x, y);
-                self.guard(g, slow);
+                let g = self.not_both_fix(x, y);
+                self.guard_zero(g, slow);
                 let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, y, Value::fix(0).0 as i64);
                 self.guard(nz, slow);
                 let a = self.b.ins().sshr_imm_s(x, 2);
@@ -911,9 +1031,9 @@ impl<'a> Gen<'a> {
                 self.b.append_block_param(merge, I64);
                 let notfix = self.b.create_block();
                 if op == O2::Mul {
-                    let g = self.both_fix(x, y);
+                    let g = self.not_both_fix(x, y);
                     let fixb = self.b.create_block();
-                    self.b.ins().brif(g, fixb, &[], notfix, &[]);
+                    self.b.ins().brif(g, notfix, &[], fixb, &[]);
                     self.b.switch_to_block(fixb);
                     let a = self.b.ins().iadd_imm_s(x, -1);
                     let j = self.b.ins().sshr_imm_s(y, 2);
@@ -935,12 +1055,12 @@ impl<'a> Gen<'a> {
                 self.b.block_params(merge)[0]
             }
             O2::VectorRef => {
-                let hd = self.type_guard(x, o::T_VECTOR, false, slow);
-                let i = self.index_guard(hd, y, slow);
+                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
+                let i = self.index_guard(len, y, slow);
                 let a = self.payload_addr(x, i);
                 self.load_field(a, 0)
             }
-            O2::Cons => self.call(h::cons as usize, &[I64, I64], Some(I64), &[x, y]).unwrap(),
+            O2::Cons => self.new_obj(o::T_PAIR, 0, &[x, y]),
             _ => return None,
         })
     }
@@ -951,15 +1071,13 @@ impl<'a> Gen<'a> {
             OI::PairRef => self.load_field(x, (8 * (1 + imm)) as i32),
             OI::StructRefImm => {
                 // The header length counts the vtable word.
-                let hd = self.type_guard(x, o::T_STRUCT, false, slow);
-                let len = self.b.ins().ushr_imm_s(hd, 32);
+                let len = self.type_guard_len(x, o::T_STRUCT, false, slow);
                 let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm + 1);
                 self.guard(c, slow);
                 self.load_field(x, (8 * (2 + imm)) as i32)
             }
             OI::VectorRefImm => {
-                let hd = self.type_guard(x, o::T_VECTOR, false, slow);
-                let len = self.b.ins().ushr_imm_s(hd, 32);
+                let len = self.type_guard_len(x, o::T_VECTOR, false, slow);
                 let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                 self.guard(c, slow);
                 self.load_field(x, (8 * (1 + imm)) as i32)
@@ -990,6 +1108,7 @@ impl<'a> Gen<'a> {
                     | O1::VarRef
                     | O1::VarRefChecked
                     | O1::VectorLength
+                    | O1::BoxNew
                     | O1::ScmToF64
                     | O1::F64ToScm
                     | O1::UntagFixnum
@@ -1134,8 +1253,8 @@ impl<'a> Gen<'a> {
             }
             I::Set3 { op: O3Set::VectorSet, a, b, c } => {
                 let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
-                let hd = self.type_guard(x, o::T_VECTOR, true, slow);
-                let i = self.index_guard(hd, y, slow);
+                let len = self.type_guard_len(x, o::T_VECTOR, true, slow);
+                let i = self.index_guard(len, y, slow);
                 let addr = self.payload_addr(x, i);
                 self.barrier_store(x, i, addr, z);
                 true
@@ -1149,15 +1268,13 @@ impl<'a> Gen<'a> {
                     }
                     OISet::PairSet => Some(imm),
                     OISet::StructSetImm => {
-                        let hd = self.type_guard(x, o::T_STRUCT, false, slow);
-                        let len = self.b.ins().ushr_imm_s(hd, 32);
+                        let len = self.type_guard_len(x, o::T_STRUCT, false, slow);
                         let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm + 1);
                         self.guard(c, slow);
                         Some(1 + imm)
                     }
                     OISet::VectorSetImm => {
-                        let hd = self.type_guard(x, o::T_VECTOR, true, slow);
-                        let len = self.b.ins().ushr_imm_s(hd, 32);
+                        let len = self.type_guard_len(x, o::T_VECTOR, true, slow);
                         let c = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, imm);
                         self.guard(c, slow);
                         Some(imm)
@@ -1208,68 +1325,61 @@ impl<'a> Gen<'a> {
         self.b.ins().jump(self.blocks[pc + 1], &[]);
     }
 
-    /// Inline type tests for `Br1`; None when there is none.
-    fn fast_br1(&mut self, op: B1, x: CV) -> Option<CV> {
-        let heap_ty = |g: &mut Self, ty: u16| -> CV {
-            // (x is heap) && type == ty, without loading a non-pointer.
-            let lo = g.b.ins().band_imm_s(x, 7);
-            let lo0 = g.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
-            let nz = g.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
-            let heap = g.b.ins().band(lo0, nz);
-            let chk = g.b.create_block();
-            let done = g.b.create_block();
-            g.b.append_block_param(done, I8);
-            let f = g.iconst(I8, 0);
-            g.b.ins().brif(heap, chk, &[], done, &[f.into()]);
-            g.b.switch_to_block(chk);
-            let hd = g.b.ins().load(I64, mf(), x, 0);
-            let t = g.b.ins().band_imm_s(hd, o::TYPE_MASK as i64);
-            let c = g.b.ins().icmp_imm_s(IntCC::Equal, t, ty as i64);
-            g.b.ins().jump(done, &[c.into()]);
-            g.b.switch_to_block(done);
-            g.b.block_params(done)[0]
+    /// Inline type tests for `Br1`: branch to `yes` or `no`. False when
+    /// the test has no inline form (nothing is emitted).
+    fn br1(&mut self, op: B1, x: CV, yes: Block, no: Block) -> bool {
+        // One OR and one compare (`object::value`).
+        let masked = |g: &mut Self, mask: u64, v: Value| -> CV {
+            let m = g.b.ins().bor_imm_s(x, mask as i64);
+            g.b.ins().icmp_imm_s(IntCC::Equal, m, (v.0 | mask) as i64)
         };
-        Some(match op {
-            B1::Null => {
-                let a = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::NIL.0 as i64);
-                let b = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::ELISP_NIL.0 as i64);
-                self.b.ins().bor(a, b)
-            }
-            B1::Undefined => self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::UNDEFINED.0 as i64),
-            B1::Nil => {
-                let a = self.b.ins().icmp_imm_s(IntCC::Equal, x, FALSE.0 as i64);
-                let b = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::NIL.0 as i64);
-                let c = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::ELISP_NIL.0 as i64);
-                let ab = self.b.ins().bor(a, b);
-                self.b.ins().bor(ab, c)
-            }
-            B1::HeapObject => {
-                let lo = self.b.ins().band_imm_s(x, 7);
-                let lo0 = self.b.ins().icmp_imm_s(IntCC::Equal, lo, 0);
-                let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0);
-                self.b.ins().band(lo0, nz)
-            }
-            B1::Fixnum => self.is_fix(x),
-            B1::Char => {
-                let lo = self.b.ins().band_imm_s(x, 7);
-                self.b.ins().icmp_imm_s(IntCC::Equal, lo, 4)
-            }
-            B1::Never => self.iconst(I8, 0),
-            B1::Pair => heap_ty(self, o::T_PAIR),
-            B1::Vector => heap_ty(self, o::T_VECTOR),
-            B1::Struct => heap_ty(self, o::T_STRUCT),
-            B1::Variable => heap_ty(self, o::T_VARIABLE),
-            B1::String => heap_ty(self, o::T_STRING),
-            B1::Symbol => heap_ty(self, o::T_SYMBOL),
-            B1::Bignum => heap_ty(self, o::T_BIGNUM),
+        let ty = match op {
+            B1::Pair => o::T_PAIR,
+            B1::Vector => o::T_VECTOR,
+            B1::Struct => o::T_STRUCT,
+            B1::Variable => o::T_VARIABLE,
+            B1::String => o::T_STRING,
+            B1::Symbol => o::T_SYMBOL,
+            B1::Bignum => o::T_BIGNUM,
             B1::Flonum => {
+                // Immediate, or boxed.
                 let t = self.b.ins().band_imm_s(x, 6);
                 let imm = self.b.ins().icmp_imm_s(IntCC::Equal, t, 6);
-                let boxed = heap_ty(self, o::T_FLONUM);
-                self.b.ins().bor(imm, boxed)
+                let boxed = self.b.create_block();
+                self.b.ins().brif(imm, yes, &[], boxed, &[]);
+                self.b.switch_to_block(boxed);
+                o::T_FLONUM
             }
-            _ => return None,
-        })
+            _ => {
+                let c = match op {
+                    B1::Null => masked(self, o::NULL_MASK, o::NIL),
+                    B1::Nil => masked(self, o::LISP_FALSE_MASK, o::NIL),
+                    B1::Undefined => self.b.ins().icmp_imm_s(IntCC::Equal, x, o::UNDEFINED.0 as i64),
+                    B1::HeapObject => {
+                        self.heap_guard(x, no);
+                        self.b.ins().jump(yes, &[]);
+                        return true;
+                    }
+                    B1::Fixnum => {
+                        let c = self.not_fix(x);
+                        self.b.ins().brif(c, no, &[], yes, &[]);
+                        return true;
+                    }
+                    B1::Char => {
+                        let lo = self.b.ins().band_imm_s(x, 7);
+                        self.b.ins().icmp_imm_s(IntCC::Equal, lo, 4)
+                    }
+                    B1::Never => self.iconst(I8, 0),
+                    _ => return false,
+                };
+                self.b.ins().brif(c, yes, &[], no, &[]);
+                return true;
+            }
+        };
+        self.heap_guard(x, no);
+        let c = self.has_type(x, ty, false);
+        self.b.ins().brif(c, yes, &[], no, &[]);
+        true
     }
 
     fn fast_br2(&mut self, op: B2, x: CV, y: CV) -> Option<CV> {
@@ -1430,8 +1540,9 @@ impl<'a> Gen<'a> {
             }
             I::Br1 { op, neg, a, t } => {
                 let x = self.ld(a);
-                if let Some(c) = self.fast_br1(op, x) {
-                    self.branch(c, neg, t, next);
+                let (taken, fall) = (self.blocks[t as usize], self.blocks[next]);
+                let (yes, no) = if neg { (fall, taken) } else { (taken, fall) };
+                if self.br1(op, x, yes, no) {
                     return Ok(());
                 }
                 let o = self.iconst(I32, op as i64);
@@ -1453,12 +1564,12 @@ impl<'a> Gen<'a> {
             I::BrLt { neg, a, b, t } | I::BrNumEq { neg, a, b, t } => {
                 let lt = matches!(ins, I::BrLt { .. });
                 let (x, y) = (self.ld(a), self.ld(b));
-                let g = self.both_fix(x, y);
+                let g = self.not_both_fix(x, y);
                 let fast = self.b.create_block();
                 let slow = self.b.create_block();
                 self.b.set_cold_block(slow);
                 let notfix = self.b.create_block();
-                self.b.ins().brif(g, fast, &[], notfix, &[]);
+                self.b.ins().brif(g, notfix, &[], fast, &[]);
                 self.b.switch_to_block(notfix);
                 let gf = self.both_flo(x, y);
                 let flo = self.b.create_block();
@@ -1480,11 +1591,11 @@ impl<'a> Gen<'a> {
             }
             I::BrCmpI { op, neg, a, t, imm } => {
                 let x = self.ld(a);
-                let g = self.is_fix(x);
+                let g = self.not_fix(x);
                 let fast = self.b.create_block();
                 let slow = self.b.create_block();
-        self.b.set_cold_block(slow);
-                self.b.ins().brif(g, fast, &[], slow, &[]);
+                self.b.set_cold_block(slow);
+                self.b.ins().brif(g, slow, &[], fast, &[]);
                 self.b.switch_to_block(fast);
                 let cc = match op {
                     CmpI::Lt => IntCC::SignedLessThan,
@@ -1600,58 +1711,51 @@ impl<'a> Gen<'a> {
                 self.header(fs, pc);
                 let nfpp = self.nfpp(fs);
                 let na = self.iconst(I64, nargs as i64);
-                let merge = self.b.create_block();
-                self.b.append_block_param(merge, I32);
-                // Unknown callee: a compiled closure is called directly
-                // (as `CallK` does); anything else goes through `dispatch`.
+                let ends = self.call_ends();
                 let x = self.mem_ld(fs);
-                if let Some((c, target)) = self.hint_target(pc) {
+                if let Some((c, callee)) = self.hint_target(pc, nargs) {
                     // Callee read from a top-level binding: while it still
                     // holds the procedure it held when this was compiled,
-                    // call that function directly.
+                    // call that function or primitive directly.
                     let same = self.b.ins().icmp_imm_s(IntCC::Equal, x, c.0 as i64);
                     let known = self.b.create_block();
                     let other = self.b.create_block();
+                    self.b.set_cold_block(other);
                     self.b.ins().brif(same, known, &[], other, &[]);
                     self.b.switch_to_block(known);
-                    let r = self.known_call(fs, nargs, target);
-                    self.b.ins().jump(merge, &[r.into()]);
+                    match callee {
+                        Callee::Func(target) => self.known_call(fs, nargs, target, ends),
+                        Callee::Prim(id) => {
+                            let r = self.prim_call(nfpp, nargs, id, false);
+                            self.status(r, ends);
+                        }
+                    }
                     self.b.switch_to_block(other);
                 }
+                // Unknown callee: a compiled closure is called directly
+                // (as `CallK` does); anything else goes through `dispatch`.
                 let slow = self.b.create_block();
                 let nb = self.native_closure(x, nfpp, slow);
                 let sr = self.b.import_signature(entry_sig(CallConv::Tail));
                 let zero = self.iconst(I32, 0);
                 let call = self.b.ins().call_indirect(sr, nb, &[self.t, nfpp, na, zero]);
                 let r = self.b.inst_results(call)[0];
-                let tailb = self.b.create_block();
-                let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
-                self.b.ins().brif(is_tail, tailb, &[], merge, &[r.into()]);
-                self.b.switch_to_block(tailb);
-                let nfp = self.nfpi(fs);
-                let tn = self.tload(I64, T_NARGS);
-                let tk = self.tload(I32, T_TAIL_FUNC);
-                let one = self.iconst(I32, 1);
-                let r2 = self
-                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
-                    .unwrap();
-                self.b.ins().jump(merge, &[r2.into()]);
+                self.status(r, ends);
                 self.b.switch_to_block(slow);
                 let nfp = self.nfpi(fs);
                 let k = self.iconst(I32, u32::MAX as i64);
-                let tl = self.iconst(I32, 0);
+                let zero = self.iconst(I32, 0);
                 let r3 = self
-                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, k, tl])
+                    .call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, k, zero])
                     .unwrap();
-                self.b.ins().jump(merge, &[r3.into()]);
-                self.b.switch_to_block(merge);
-                let r = self.b.block_params(merge)[0];
-                self.after_call(r, pc);
+                self.status(r3, ends);
+                self.after_call(fs, pc, ends);
             }
             I::CallK { f: fs, nargs, func: target } => {
                 self.header(fs, pc);
-                let r = self.known_call(fs, nargs, target);
-                self.after_call(r, pc);
+                let ends = self.call_ends();
+                self.known_call(fs, nargs, target, ends);
+                self.after_call(fs, pc, ends);
             }
             I::TailCall { f: fs, nargs } | I::TailCallK { f: fs, nargs, .. } => {
                 // Outgoing area (memory) to the frame base, in memory and
@@ -1672,22 +1776,31 @@ impl<'a> Gen<'a> {
                     self.b.def_var(self.nargs, na);
                     self.b.ins().jump(self.blocks[0], &[]);
                 } else {
-                    let hinted = if target == u32::MAX { self.hint_target(pc) } else { None };
-                    if let Some((c, ht)) = hinted {
+                    let hinted = if target == u32::MAX { self.hint_target(pc, nargs) } else { None };
+                    if let Some((c, callee)) = hinted {
                         // Callee from a top-level binding still holding
                         // the procedure seen at compile time: jump to it.
                         let x = self.mem_ld(0);
                         let same = self.b.ins().icmp_imm_s(IntCC::Equal, x, c.0 as i64);
                         let known = self.b.create_block();
                         let other = self.b.create_block();
+                        self.b.set_cold_block(other);
                         self.b.ins().brif(same, known, &[], other, &[]);
                         self.b.switch_to_block(known);
-                        if ht == fid {
-                            let na = self.iconst(I64, nargs as i64);
-                            self.b.def_var(self.nargs, na);
-                            self.b.ins().jump(self.blocks[0], &[]);
-                        } else {
-                            self.known_tail(ht, nargs);
+                        match callee {
+                            Callee::Func(ht) if ht == fid => {
+                                let na = self.iconst(I64, nargs as i64);
+                                self.b.def_var(self.nargs, na);
+                                self.b.ins().jump(self.blocks[0], &[]);
+                            }
+                            Callee::Func(ht) => self.known_tail(ht, nargs),
+                            Callee::Prim(id) => {
+                                // Its value is this frame's return value.
+                                let fu = self.iconst(I32, fid as i64);
+                                self.tstore(fu, T_FUNC);
+                                let r = self.prim_call(self.fpp, nargs, id, true);
+                                self.b.ins().return_(&[r]);
+                            }
                         }
                         self.b.switch_to_block(other);
                     }
@@ -1814,14 +1927,14 @@ impl<'a> Gen<'a> {
             I::Add { d, a, b } | I::Sub { d, a, b } => {
                 let sub = matches!(ins, I::Sub { .. });
                 let (x, y) = (self.ld(a), self.ld(b));
-                let g = self.both_fix(x, y);
+                let g = self.not_both_fix(x, y);
                 self.arith(pc, d, x, y, g, sub);
             }
             I::AddImm { d, a, imm } | I::SubImm { d, a, imm } => {
                 let sub = matches!(ins, I::SubImm { .. });
                 let x = self.ld(a);
                 let y = self.iconst(I64, Value::fix(imm).0 as i64);
-                let g = self.is_fix(x);
+                let g = self.not_fix(x);
                 self.arith(pc, d, x, y, g, sub);
             }
             I::Op1 { d, .. } | I::Op2 { d, .. } | I::OpI { d, .. } => {
@@ -1835,18 +1948,23 @@ impl<'a> Gen<'a> {
                 }
             }
             I::MakeClosure { d, nfree } => {
-                let n = self.iconst(I64, nfree as i64);
-                let v = self.call(h::make_closure as usize, &[I64], Some(I64), &[n]).unwrap();
+                // `object::closure`: no code yet, free variables #f.
+                let code = self.iconst(I64, u32::MAX as i64);
+                let fv = self.iconst(I64, FALSE.0 as i64);
+                let mut fields = vec![code];
+                fields.resize(1 + nfree as usize, fv);
+                let v = self.new_obj(o::T_CLOSURE, o::F_DEEP, &fields);
                 self.st(d, v);
                 fallthrough!();
             }
             I::SetCode { c, code: cs } => {
                 let (x, y) = (self.ld(c), self.ld(cs));
-                self.call(h::set_code as usize, &[I64, I64], None, &[x, y]);
+                self.b.ins().store(mf(), y, x, 8);
                 fallthrough!();
             }
             I::MakePairEnv { d } => {
-                let v = self.call(h::make_pair_env as usize, &[], Some(I64), &[]).unwrap();
+                let fv = self.iconst(I64, FALSE.0 as i64);
+                let v = self.new_obj(o::T_PAIR, 0, &[fv, fv]);
                 self.st(d, v);
                 fallthrough!();
             }

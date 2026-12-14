@@ -84,6 +84,18 @@ pub const ALLOCATES: u8 = 2;
 pub const BLOCKS: u8 = 4;
 /// Handled by the interpreter's call path (apply, values, continuations).
 pub const CONTROL: u8 = 8;
+/// A primitive generic (`goops::GENERIC_CAPABLE`): GOOPS may extend it,
+/// so its calls go through `goops::call_generic`. Set by the registry.
+pub const GENERIC: u8 = 16;
+
+/// Call primitive `p` (row `pd`) through the general call path.
+#[inline(always)]
+pub fn call_prim(ctx: &mut Ctx, pd: &PrimDef, p: Value, args: &[Value]) -> R<Value> {
+    if pd.flags & GENERIC != 0 {
+        return goops::call_generic(ctx, pd, p, args);
+    }
+    (pd.f)(ctx, args)
+}
 
 pub const VARIADIC: usize = usize::MAX;
 
@@ -169,6 +181,7 @@ impl Builder {
         Builder { prims: Vec::new(), extension: None }
     }
     pub fn add(&mut self, name: &'static str, min: usize, max: usize, flags: u8, f: PrimFn) -> u16 {
+        let flags = if goops::GENERIC_CAPABLE.contains(&name) { flags | GENERIC } else { flags };
         self.prims.push(PrimDef {
             name,
             min,

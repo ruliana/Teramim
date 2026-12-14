@@ -1,0 +1,11 @@
+0
+15000
+4
+wrong-type-arg
+wrong-type-arg
+1
+2
+(closure (1 . 2))
+5000
+wrong-number-of-args
+((f #f #f #t) (t #f #f #f) (t #t #f #f) (f #t #f #t) (t #f #f #f) (t #f #t #f) (t #f #f #f))

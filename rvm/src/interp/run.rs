@@ -446,18 +446,8 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                 }
                                 #[cfg(feature = "check")]
                                 fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
-                                let r = match crate::runtime::goops::before_prim(p, args) {
-                                    Some(g) => Err(Error::Redirect(g)),
-                                    None => {
-                                        let r = (pd.f)(&mut t.ctx, args);
-                                        if r.is_ok() && !(args.len() == 2 && r.as_ref().is_ok_and(|v| *v == crate::object::FALSE)) {
-                                            r
-                                        } else {
-                                            crate::runtime::goops::after_prim(p, args, r)
-                                        }
-                                    }
-                                };
-                                t.can_native = false;
+                                let r = runtime::call_prim(&mut t.ctx, pd, p, args);
+                    t.can_native = false;
                                 t.fp = sfp;
                                 t.func = sfunc;
                                 match r {
