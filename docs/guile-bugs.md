@@ -244,6 +244,14 @@ Status values:
 - **Expected:** `s` is `"abλaa"`, `t` is `"bλ"`, and later writes through either show in both.
 - **rvm:** a shared substring keeps character positions in its owner and reads the owner's current buffer, so a change of representation keeps the sharing (tests/diff/string-model.scm, which has its own expected output for this reason). Found by that test.
 
+## G27. `stack-id` rejects a stack (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(stack-id (make-stack #t))`
+- **Result:** `Wrong type argument in position 1: #<stack ...>`. `scm_stack_id` takes `#t`, a continuation or a frame, and has no branch for the stack objects `make-stack` returns, although the manual documents "Return the identifier given to stack by start-stack".
+- **Expected:** the stack's identifier.
+- **rvm:** returns the identifier (`#f` when the stack has none).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

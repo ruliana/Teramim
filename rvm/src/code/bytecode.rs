@@ -28,8 +28,6 @@ pub const NO_REST: S = S::MAX;
 /// single-value receive binds a rest list that nothing reads).
 pub const DROP_REST: S = S::MAX - 1;
 
-/// Return-address flag: the caller is native code waiting on the Rust stack.
-pub const RA_NATIVE: u64 = 1 << 31;
 /// Return-address flag: the frame raised an exception at this pc and can
 /// never be resumed; the GC scans it with the pc's label map.
 pub const RA_RAISE: u64 = 1 << 30;

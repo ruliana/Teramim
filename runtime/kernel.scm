@@ -1359,7 +1359,10 @@
 ;; time, so that the others stay queued when one leaves non-locally.
 ;; An async that leaves non-locally never comes back here: on the way
 ;; out, the ones still queued are announced again for the next poll
-;; (spec/Asyncs.tla, BodyEscape).
+;; (spec/Asyncs.tla, BodyEscape).  The compiler inlines the guard and
+;; `%rvm-run-async', so a handler is called from the runner's own frame,
+;; the one frame between it and the code it interrupted (Guile has one
+;; too, and (statprof) cuts it).
 (define (%rvm-run-async next)
   (cond ((procedure? next) (next))
         ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
@@ -1641,16 +1644,21 @@
        (cons 'find-mapped-elf-image (lambda (addr) #f))
        (cons 'all-mapped-elf-images (lambda () '()))))
 
-;; (system vm program) (programs.c).  rvm procedures have no ELF debug
-;; info: `program-code' is 0, which no mapped image contains, so the
-;; debug lookups of (system vm debug) answer #f.
+;; (system vm program) (programs.c).  The code of a procedure is known
+;; by its address (see `%function-address' below); (system vm debug)
+;; answers questions about addresses.
 (%register-extension!
  "scm_init_programs"
  (list (cons 'program? (lambda (x) (and (procedure? x) (not (struct? x)))))
-       (cons 'program-code (lambda (x) 0))
-       (cons 'primitive-code? (lambda (x) #f))
-       (cons 'primitive-call-ip (lambda (x) #f))
-       (cons 'primitive-code-name (lambda (x) #f))
+       (cons 'program-code (lambda (x) (%procedure-address x)))
+       (cons 'primitive-code? (lambda (addr) (>= addr %primitive-base)))
+       (cons 'primitive-call-ip (lambda (x) (%procedure-address x)))
+       (cons 'primitive-code-name
+             (lambda (addr)
+               (let ((prim (and (>= addr %primitive-base)
+                                (%primitive-ref (- addr %primitive-base)))))
+                 (and prim (procedure-name prim)))))
+       ;; Free variables are not exposed: a closure may hold raw words.
        (cons 'program-num-free-variables (lambda (x) 0))
        (cons 'program-free-variable-ref
              (lambda (x i)
@@ -1763,27 +1771,161 @@
               (sigaction i #f))
           (lp (+ i 1))))))
 
-;; Stacks and frames (stacks.c, frames.c).  rvm does not reify VM frames
-;; (no debugger): a stack is one opaque frame that knows nothing, enough
-;; for the code of Guile's REPL and backtraces that expects a stack.
-(define %frame-vtable (make-vtable "pw"))
+;; Stacks and frames (stacks.c, frames.c).  A stack is a continuation,
+;; that is a copy of the stack words, and the frames picked from it.  A
+;; frame is that continuation, the index of the header its callee wrote
+;; (the return address there says where the frame stopped) and what
+;; `%frame-data' says of it: #(kind function pc fp nlocals)
+;; (rvm/src/interp/frames.rs).  Frames of both tiers look the same.
+(define %frame-vtable (make-vtable "pwpwpw"))
 (define %stack-vtable (make-vtable "pwpw"))
-(define (%make-frame) (make-struct/no-tail %frame-vtable #f))
 (define (frame? x) (and (struct? x) (eq? (struct-vtable x) %frame-vtable)))
 (define (stack? x) (and (struct? x) (eq? (struct-vtable x) %stack-vtable)))
-(define (make-stack obj . args)
-  (make-struct/no-tail %stack-vtable (vector (%make-frame)) #t))
+(define (%frame k h)
+  (let ((data (%frame-data k h)))
+    (and data (make-struct/no-tail %frame-vtable k h data))))
 (define (%check-stack who s)
   (if (not (stack? s))
       (scm-error 'wrong-type-arg who
                  "Wrong type argument in position ~A (expecting ~A): ~S"
                  (list 1 "stack" s) (list s))))
-(define (%check-frame who f)
+(define (%frame-field who f i)
   (if (not (frame? f))
       (scm-error 'wrong-type-arg who
                  "Wrong type argument in position ~A (expecting ~A): ~S"
-                 (list 1 "frame" f) (list f))))
-(define (stack-id s) (%check-stack "stack-id" s) (struct-ref s 1))
+                 (list 1 "frame" f) (list f)))
+  (vector-ref (struct-ref f 2) i))
+(define (%frame-primitive? f) (eq? (%frame-field "frame-procedure-name" f 0) 'primitive))
+;; Code addresses, as the debug tools know them: a function's code
+;; starts at its id times 2^24, and its instructions count from there;
+;; a primitive is one address above every function.
+(define %primitive-base (ash 1 56))
+(define (%function-address id pc) (+ (* id 16777216) pc))
+(define (%procedure-address proc)
+  (let ((id (%procedure-function proc)))
+    (cond (id (%function-address id 0))
+          ((%primitive-index proc) => (lambda (i) (+ %primitive-base i)))
+          (else 0))))
+(define (frame-instruction-pointer f)
+  (let ((fn (%frame-field "frame-instruction-pointer" f 1)))
+    (if (%frame-primitive? f)
+        (%procedure-address fn)
+        (%function-address fn (or (%frame-field "frame-instruction-pointer" f 2) 0)))))
+(define (frame-address f) (%frame-field "frame-address" f 3))
+(define (frame-stack-pointer f)
+  (+ (%frame-field "frame-stack-pointer" f 3) (%frame-field "frame-stack-pointer" f 4)))
+(define (frame-previous f)
+  (%frame (struct-ref f 0) (%frame-field "frame-previous" f 3)))
+(define (frame-dynamic-link f)
+  (let ((p (frame-previous f))) (if p (frame-address p) 0)))
+(define (frame-return-address f)
+  (let ((p (frame-previous f))) (if p (frame-instruction-pointer p) 0)))
+(define (frame-procedure-name f)
+  (let ((fn (%frame-field "frame-procedure-name" f 1)))
+    (if (%frame-primitive? f)
+        (and (procedure? fn) (procedure-name fn))
+        (%function-name fn))))
+(define (frame-arguments f)
+  (cdr ((module-ref (resolve-interface '(system vm frame)) 'frame-call-representation) f)))
+;; (ADDRESS FILE LINE . COLUMN), or #f.
+(define (frame-source f)
+  (if (%frame-primitive? f)
+      #f
+      ((module-ref (resolve-module '(system vm program)) 'source-for-addr)
+       (frame-instruction-pointer f))))
+(define (%frame-num-locals f) (%frame-field "frame-num-locals" f 4))
+(define (%frame-local-ref f i representation)
+  (if (not (and (exact-integer? i) (<= 0 i) (< i (%frame-num-locals f))))
+      (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
+                 (list 2 i) (list i)))
+  ;; A slot the stack map does not list holds nothing known: `_'.
+  (if (memv i (%frame-live-slots (struct-ref f 0) (struct-ref f 1)))
+      (%frame-local (struct-ref f 0) (struct-ref f 1) i)
+      '_))
+(%register-extension!
+ "scm_init_frames_builtins"
+ (list (cons 'frame-num-locals %frame-num-locals)
+       (cons 'frame-local-ref %frame-local-ref)
+       (cons 'frame-local-set!
+             (lambda (f i v r)
+               (scm-error 'misc-error "frame-local-set!"
+                          "a frame is a copy of the stack: its locals cannot be set" '() #f)))
+       (cons 'frame-return-values (lambda (f) '()))))
+
+;; (make-stack OBJ INNER-CUT OUTER-CUT ...): the frames of the calling
+;; stack (OBJ is #t), of a continuation or from a frame outward, narrowed
+;; by each pair of cuts (stacks.c, narrow_stack): an integer cuts that
+;; many frames, a procedure up to its frame, a prompt tag up to the
+;; frame that installed the prompt.
+(define (make-stack obj . args)
+  (let* ((k (cond ((eq? obj #t) (%capture-full))
+                  ((frame? obj) (struct-ref obj 0))
+                  ((%continuation? obj) obj)
+                  (else (scm-error 'wrong-type-arg "make-stack"
+                                   "Wrong type argument in position ~A: ~S"
+                                   (list 1 obj) (list obj)))))
+         (hs (%stack-frames k))
+         (frames (map (lambda (h) (%frame k h))
+                      (if (frame? obj) (or (memv (struct-ref obj 1) hs) '()) hs))))
+    (define (prompt-fp tag)
+      (or (%stack-prompt-fp k tag)
+          (scm-error 'misc-error "make-stack"
+                     "Prompt tag not found while narrowing stack" (list tag) #f)))
+    ;; A cut that names code: a procedure, or a pair of addresses
+    ;; (`program-address-range').
+    (define (code-cut? cut)
+      (or (procedure? cut)
+          (and (pair? cut) (exact-integer? (car cut)) (exact-integer? (cdr cut)))))
+    (define (in-code? f cut)
+      (cond ((pair? cut)
+             (let ((ip (frame-instruction-pointer f)))
+               (and (<= (car cut) ip) (< ip (cdr cut)))))
+            ((%frame-primitive? f) (eq? (vector-ref (struct-ref f 2) 1) cut))
+            (else (eqv? (vector-ref (struct-ref f 2) 1) (%procedure-function cut)))))
+    (define (cut-inner frames cut)
+      (cond ((code-cut? cut)
+             (let lp ((l frames))
+               (cond ((null? l) l)
+                     ((in-code? (car l) cut) (cdr l))
+                     (else (lp (cdr l))))))
+            ((exact-integer? cut)
+             (list-tail frames (min (max cut 0) (length frames))))
+            (else
+             (let ((fp (prompt-fp cut)))
+               (let lp ((l frames))
+                 (if (or (null? l) (eqv? (frame-address (car l)) fp))
+                     l
+                     (lp (cdr l))))))))
+    (define (cut-outer frames cut)
+      (cond ((code-cut? cut)
+             ;; Keep the frames inside the outermost frame of that code.
+             (let lp ((l frames) (n 0) (keep 0))
+               (cond ((null? l) (list-head frames keep))
+                     ((in-code? (car l) cut) (lp (cdr l) (+ n 1) n))
+                     (else (lp (cdr l) (+ n 1) keep)))))
+            ((exact-integer? cut)
+             (list-head frames (max 0 (- (length frames) (max cut 0)))))
+            (else
+             (let ((fp (prompt-fp cut)))
+               (let lp ((l frames) (n 0))
+                 (if (or (null? l) (eqv? (frame-address (car l)) fp))
+                     (list-head frames n)
+                     (lp (cdr l) (+ n 1))))))))
+    (let lp ((frames frames) (args args))
+      (if (or (null? frames) (null? args))
+          (if (null? frames)
+              #f
+              (make-struct/no-tail %stack-vtable (list->vector frames) (stack-id obj)))
+          (lp (cut-outer (cut-inner frames (car args))
+                         (if (null? (cdr args)) 0 (cadr args)))
+              (if (null? (cdr args)) '() (cddr args)))))))
+(define (stack-id s)
+  (cond ((eq? s #t)
+         ;; (ID . PROMPT-TAG), as `%start-stack' binds it.
+         (let ((stacks (fluid-ref %stacks)))
+           (if (pair? stacks) (car stacks) #f)))
+        ((or (%continuation? s) (frame? s)) #f)
+        (else (%check-stack "stack-id" s) (struct-ref s 1))))
 (define (stack-length s) (%check-stack "stack-length" s) (vector-length (struct-ref s 0)))
 (define (stack-ref s i)
   (%check-stack "stack-ref" s)
@@ -1791,28 +1933,34 @@
       (scm-error 'out-of-range "stack-ref" "Argument ~A out of range: ~S"
                  (list 2 i) (list i)))
   (vector-ref (struct-ref s 0) i))
-(define (frame-arguments f) (%check-frame "frame-arguments" f) '())
-(define (frame-address f) (%check-frame "frame-address" f) 0)
-(define (frame-stack-pointer f) (%check-frame "frame-stack-pointer" f) 0)
-(define (frame-instruction-pointer f) (%check-frame "frame-instruction-pointer" f) 0)
-(define (frame-return-address f) (%check-frame "frame-return-address" f) 0)
-(define (frame-dynamic-link f) (%check-frame "frame-dynamic-link" f) #f)
-(define (frame-previous f) (%check-frame "frame-previous" f) #f)
-(%register-extension!
- "scm_init_frames_builtins"
- ;; One local, the procedure, which rvm does not record: shown as `_'.
- (list (cons 'frame-num-locals (lambda (f) (%check-frame "frame-num-locals" f) 1))
-       (cons 'frame-local-ref
-             (lambda (f i r)
-               (if (eqv? i 0)
-                   '_
-                   (scm-error 'out-of-range "frame-local-ref" "Argument ~A out of range: ~S"
-                              (list 2 i) (list i)))))
-       (cons 'frame-local-set!
-             (lambda (f i v r)
-               (scm-error 'out-of-range "frame-local-set!" "Argument ~A out of range: ~S"
-                          (list 2 i) (list i))))
-       (cons 'frame-return-values (lambda (f) '()))))
+
+;; backtrace.c: the frames are printed by (system repl debug).
+(define* (display-backtrace stack port #:optional first depth highlights)
+  (%check-stack "display-backtrace" stack)
+  (let* ((frames (struct-ref stack 0))
+         (first (or first 0))
+         (depth (or depth (cadr (memq 'depth (debug-options)))))
+         (end (min (vector-length frames) (+ first depth))))
+    ((module-ref (resolve-module '(system repl debug)) 'print-frames)
+     (list->vector (list-tail (list-head (vector->list frames) end) (min first end)))
+     port)))
+(define* (backtrace #:optional highlights)
+  (let ((port (current-output-port))
+        (stack (make-stack #t 1)))
+    (if stack
+        (begin
+          (display "Backtrace:\n" port)
+          (display-backtrace stack port #f #f highlights)
+          (newline port)))))
+(define (display-application frame . rest)
+  (let ((port (if (pair? rest) (car rest) (current-output-port))))
+    (if (frame? frame)
+        (begin
+          (display "[" port)
+          (write (cons (frame-procedure-name frame) (frame-arguments frame)) port)
+          (display "]" port)
+          #t)
+        #f)))
 
 ;; GOOPS builtins (goops.c).  The primitives are in rvm/src/runtime/goops.rs;
 ;; class-of falls back to Scheme for classes made on demand.
@@ -2610,7 +2758,26 @@
       (primitive-exit (if (eq? key 'quit) (%rvm-quit-status args) 1)))
     (lambda (key . args)
       (if (not (eq? key 'quit))
-          (print-exception (current-error-port) #f key args)))))
+          (%rvm-print-error (current-error-port) key args)))))
+
+;; What an error nobody caught prints, as continuations.c does it: the
+;; backtrace, then the message with the place of the innermost frame.
+;; Called where the error was raised (a pre-unwind handler).  The frames
+;; from here to `raise-exception' are the raise itself: cut.
+(define (%rvm-print-error port key args)
+  (let ((stack (catch #t
+                 (lambda () (make-stack #t raise-exception))
+                 (lambda _ #f))))
+    (if stack
+        (catch #t
+          (lambda ()
+            (display "Backtrace:\n" port)
+            (display-backtrace stack port)
+            (newline port))
+          (lambda (key . args)
+            (display "Exception thrown while printing backtrace:\n" port)
+            (print-exception port #f key args))))
+    (print-exception port (and stack (stack-ref stack 0)) key args)))
 
 ;;; ------------------------------------------------------------------
 ;;; Two-valued integer division (libguile/numbers.c).

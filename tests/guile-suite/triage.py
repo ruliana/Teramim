@@ -24,6 +24,10 @@ RULES = [
      'loads a Guile ELF image'),
     ('Guile bytecode and ELF', 'EXCLUDED', r'compiler', r'read-and-compile tree-il',
      'writes and reads Guile bytecode'),
+    ('Guile bytecode and ELF', 'EXCLUDED', r'compiler', r'current-reader: compile-time changes',
+     'runs the bytevector of read-and-compile with load-thunk-from-memory'),
+    ('Guile object layout', 'EXCLUDED', r'srcprop', r'read properties: floats',
+     'a flonum is an immediate here: it has no identity to hang source properties on'),
     ('Guile bytecode and ELF', 'EXCLUDED', r'cross-compilation', None,
      'checks the target triple in Guile ELF headers'),
     ('Guile bytecode and ELF', 'EXCLUDED', r'peval', r'\(eqv?\? \(quote \(a b\)\) \(quote \(a b\)\)\)',
@@ -86,14 +90,8 @@ RULES = [
      'system* exit codes, pipe2 O_CLOEXEC, ttyname, affinity'),
     ('records, structs and hash tables', 'M8', r'records|structs|hash|alist|srfi-69|weaks|srfi-43|srfi-60|common-list|poe|srfi-171|srfi-10|srfi-71|match', None,
      'error cases and printing of structs, hash tables, alists; assorted library procedures'),
-    ('frames, stacks and procedure introspection', 'M10', r'continuations', r'stack ID',
-     'make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof'),
     ('fluids, parameters and dynamic states', 'M8', r'fluids|parameters|srfi-39|control|continuations', None,
      'dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers'),
-    ('frames, stacks and procedure introspection', 'M10', r'r4rs', None,
-     'test names that print procedures with their name and arity'),
-    ('frames, stacks and procedure introspection', 'M10', r'tree-il', r'arity mismatch',
-     'the arity warning asks a keyword procedure and an applicable struct for their arities'),
     ('Guile bugs fixed here', 'EXCLUDED', r'tree-il', r'primitives: error: primitives-resolved',
      'expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)'),
     ('syntax and expansion', 'M8', r'syntax|syncase|srfi-17|tree-il|ecmascript|elisp|modules|interp|load|options|r5rs_pitfall|r4rs', None,
@@ -104,11 +102,6 @@ RULES = [
      'guarding an object twice; after-gc-hook'),
     ('FFI pointers', 'M8', r'foreign', None,
      'pointer finalizers and equality'),
-
-    # ---- M10: frames, stacks, debugging
-    ('frames, stacks and procedure introspection', 'M10',
-     r'eval|session|procprop|optargs|srcprop|hooks|compiler|coverage|statprof|vm', None,
-     'make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof'),
 ]
 
 COMPILED = [(b, o, re.compile(r'^(%s)\.test$' % f), re.compile(n) if n else None, why)

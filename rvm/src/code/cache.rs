@@ -340,7 +340,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode3";
+const MAGIC: &[u8; 8] = b"rvmcode4";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -577,6 +577,8 @@ fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
         w.uv(pc as u64);
         u.put_val(w, c)?;
     }
+    w.uv(f.dbg.len() as u64);
+    w.b.extend_from_slice(&f.dbg);
     let m = &f.maps;
     for v in [&m.calls, &m.polls, &m.labels] {
         w.uv(v.len() as u64);
@@ -636,6 +638,7 @@ struct FuncD {
     throws: Vec<(u64, u64)>,
     consts: Vec<u64>,
     hints: Vec<(u32, u64)>,
+    dbg: Box<[u8]>,
     maps: StackMaps,
     entries: Box<[u32]>,
     local: u8,
@@ -829,6 +832,8 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         }
         hints.push((pc, check_ref(get_val(r)?, nr)?));
     }
+    let n = r.len()?;
+    let dbg: Box<[u8]> = r.bytes(n)?.into();
     let mut pairs = || -> R<Vec<(u32, u32)>> {
         let n = r.len()?;
         let mut v = Vec::with_capacity(n);
@@ -885,6 +890,7 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         throws,
         consts,
         hints,
+        dbg,
         maps,
         entries: entries.into(),
         local,
@@ -968,6 +974,7 @@ pub fn instantiate(u: Unit) -> Result<Value, String> {
             throws: f.throws.into_iter().map(|(a, b)| (val(a), val(b))).collect(),
             consts: f.consts.into_iter().map(val).collect(),
             call_hints: f.hints.into_iter().map(|(pc, c)| (pc, val(c))).collect(),
+            dbg: f.dbg,
             maps: f.maps,
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),

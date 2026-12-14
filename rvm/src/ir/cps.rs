@@ -22,10 +22,15 @@ pub enum Cont {
         /// unknown keywords are allowed.
         kws: Vec<(String, Var)>,
         allow_other_keys: bool,
+        /// Parameter names (`Program::strs`): required, optional, then
+        /// the rest parameter if there is one.
+        names: Box<[u32]>,
         kbody: Label,
         kalt: Option<Label>,
     },
     Kargs {
+        /// Source names of `vars` (`Program::strs`).
+        names: Box<[u32]>,
         vars: Vec<Var>,
         term: Term,
     },
@@ -101,6 +106,41 @@ pub struct Program {
     /// binding, with the binding's cache key (`passes::toplevel`): call
     /// hints for the JIT.
     pub top_procs: rustc_hash::FxHashMap<Var, String>,
+    /// Names and file names the debug tables refer to.
+    pub strs: Vec<std::sync::Arc<str>>,
+    /// Source location of a label's term (or of a `kfun`): (label, file
+    /// in `strs`, line, column), sorted by label. Lines count from 0.
+    pub srcs: Vec<(Label, u32, u32, u32)>,
+}
+
+impl Program {
+    pub fn src(&self, l: Label) -> Option<(u32, u32, u32)> {
+        let i = self.srcs.binary_search_by_key(&l, |s| s.0).ok()?;
+        let s = self.srcs[i];
+        Some((s.1, s.2, s.3))
+    }
+}
+
+/// Interner for `Program::strs` while parsing.
+#[derive(Default)]
+struct Strs {
+    list: Vec<std::sync::Arc<str>>,
+    index: rustc_hash::FxHashMap<std::sync::Arc<str>, u32>,
+}
+impl Strs {
+    fn id(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.index.get(s) {
+            return i;
+        }
+        let a: std::sync::Arc<str> = s.into();
+        self.list.push(a.clone());
+        self.index.insert(a, self.list.len() as u32 - 1);
+        self.list.len() as u32 - 1
+    }
+    /// Names of a parameter list; `#f` and other non-symbols are "_".
+    fn names(&mut self, vs: &[Sexp]) -> Box<[u32]> {
+        vs.iter().map(|v| self.id(v.sym().unwrap_or("_"))).collect()
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -133,10 +173,26 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         return Err("expected (program ...)".into());
     }
     let mut conts: Vec<Option<Cont>> = Vec::new();
+    let mut strs = Strs::default();
+    let mut srcs = Vec::new();
     for entry in &parts[1..] {
         let e = items(entry)?;
+        if e[0].sym() == Some("sources") {
+            // (sources "file" (label line column) ... "file" ...)
+            let mut file = 0;
+            for x in &e[1..] {
+                match x {
+                    Sexp::Str(f) => file = strs.id(f),
+                    _ => {
+                        let x = items(x)?;
+                        srcs.push((int(&x[0])?, file, int(&x[1])?, int(&x[2])?));
+                    }
+                }
+            }
+            continue;
+        }
         let label = int(&e[0])? as usize;
-        let cont = parse_cont(&e[1..])?;
+        let cont = parse_cont(&e[1..], &mut strs)?;
         if conts.len() <= label {
             conts.resize_with(label + 1, || None);
         }
@@ -147,10 +203,11 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         .enumerate()
         .map(|(i, c)| c.ok_or_else(|| format!("missing label {}", i)))
         .collect::<R<Vec<_>>>()?;
-    Ok(Program { conts, top_procs: Default::default() })
+    srcs.sort();
+    Ok(Program { conts, top_procs: Default::default(), strs: strs.list, srcs })
 }
 
-fn parse_cont(p: &[Sexp]) -> R<Cont> {
+fn parse_cont(p: &[Sexp], strs: &mut Strs) -> R<Cont> {
     let head = sym(&p[0])?;
     Ok(match head.as_str() {
         "kfun" => {
@@ -191,11 +248,20 @@ fn parse_cont(p: &[Sexp]) -> R<Cont> {
                     })
                     .collect::<R<Vec<_>>>()?,
                 allow_other_keys: !a[4].is_false(),
+                names: {
+                    let mut n = items(&a[0])?.to_vec();
+                    n.extend_from_slice(items(&a[1])?);
+                    if !a[2].is_false() {
+                        n.push(a[2].clone());
+                    }
+                    strs.names(&n)
+                },
                 kbody: int(&p[2])?,
                 kalt: if p.len() > 3 { Some(int(&p[3])?) } else { None },
             }
         }
         "kargs" => Cont::Kargs {
+            names: strs.names(items(&p[1])?),
             vars: vars(items(&p[2])?)?,
             term: parse_term(&p[3])?,
         },

@@ -3,18 +3,19 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    206 lines
-# M10          41 lines
-# total       247 lines
+# EXCLUDED    208 lines
+# total       208 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
 # loads a Guile ELF image
 # writes and reads Guile bytecode
+# runs the bytevector of read-and-compile with load-thunk-from-memory
 # checks the target triple in Guile ELF headers
 # folds eq? of two equal quoted lists to #t because Guile's assembler makes them one object; here they stay two, as in its evaluator
 # compiles a file to Guile bytecode and loads the .go
-# 106 lines
+# 107 lines
+PASS: compiler.test: current-reader: compile-time changes are honored and isolated
 PASS: compiler.test: read-and-compile tree-il: bytecode can be read
 PASS: compiler.test: read-and-compile tree-il: proc executes
 PASS: dwarf.test: ((load-thunk-from-memory bv))
@@ -123,11 +124,12 @@ PASS: vm.test: load-thunk-from-memory: wrong OS ABI
 PASS: vm.test: load-thunk-from-memory: wrong byte order
 
 ## Guile object layout (EXCLUDED)
+# a flonum is an immediate here: it has no identity to hang source properties on
 # reads Guile heap objects through the FFI
 # reads %string-dump and %symbol-dump: stringbuf sharing, copy-on-write, Latin-1/UCS-4 storage and hashes of libguile strings
 # classes of smob types that exist only inside libguile
 # classes that exist because of what ran before the test: record types of the compiler modules the evaluator loads while expanding (test-suite lib), and one nameless vtable of libguile
-# 82 lines
+# 83 lines
 PASS: goops.test: basic classes: class-precedence-list: #{<finalized smob>}#
 PASS: goops.test: basic classes: class-precedence-list: <<language>>
 PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
@@ -141,6 +143,7 @@ PASS: goops.test: basic classes: class-precedence-list: <malloc>
 PASS: goops.test: basic classes: class-precedence-list: <print-state>
 PASS: goops.test: basic classes: class-precedence-list: <srcprops>
 PASS: goops.test: basic classes: class-precedence-list: <thunk>
+PASS: srcprop.test: source-properties: read properties: floats
 PASS: strings.test: string internals: ASCII base string still immutable after copy-on-write
 PASS: strings.test: string internals: ASCII shared substrings are shared
 PASS: strings.test: string internals: ASCII substrings mutable after shared mutation
@@ -242,50 +245,3 @@ PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (c
 # a stack overflow handler that returns a number of words of Guile's VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)
 # 1 lines
 PASS: eval.test: stack overflow handlers: overflow handler can allow recursion to continue
-
-## frames, stacks and procedure introspection (M10)
-# make-stack frames, procedure-arguments, docstrings and arity, source properties, coverage and statprof
-# test names that print procedures with their name and arity
-# the arity warning asks a keyword procedure and an applicable struct for their arities
-# 41 lines
-PASS: compiler.test: current-reader: compile-time changes are honored and isolated
-PASS: compiler.test: program-sources: source info associated with IP 0: case-lambda
-PASS: compiler.test: program-sources: source info associated with IP 0: lambda
-PASS: compiler.test: program-sources: source info associated with IP 0: lambda*
-PASS: continuations.test: continuations: get a continuation's stack ID
-PASS: coverage.test: instrumented-source-files: source files are listed as expected
-PASS: coverage.test: instrumented/executed-lines: instr >= exec
-PASS: eval.test: promises: extended promise behaviour: unmemoizing a promise
-PASS: eval.test: stacks: arguments of a primitive stack frame
-PASS: eval.test: stacks: inner trim with prompt tag
-PASS: eval.test: stacks: outer trim with prompt tag
-PASS: eval.test: stacks: stack involving a primitive
-PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O0)
-PASS: optargs.test: case-lambda*: keywords (too many positionals) (compile -O2)
-PASS: optargs.test: define*: invalid keyword (compile -O0)
-PASS: optargs.test: define*: invalid keyword (compile -O2)
-PASS: optargs.test: define*: missing argument (compile -O0)
-PASS: optargs.test: define*: missing argument (compile -O2)
-PASS: optargs.test: define*: unrecognized keyword (compile -O0)
-PASS: optargs.test: define*: unrecognized keyword (compile -O2)
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> ())
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> (3 4))
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure> 10 (3 4))
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ((a b) (d e) (g h)))
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> ())
-PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure> (1 2 3) (4 5 6))
-PASS: session.test: procedure-arguments: aok? is preserved
-PASS: session.test: procedure-arguments: interpreted procedures (simple)
-PASS: session.test: procedure-arguments: lambda
-PASS: session.test: procedure-arguments: lambda with rest
-PASS: session.test: procedure-arguments: lambda* with keywords
-PASS: session.test: procedure-arguments: lambda* with keywords and a-o-k
-PASS: session.test: procedure-arguments: lambda* with optionals
-PASS: session.test: procedure-arguments: lambda* with optionals, keys, and rest
-PASS: srcprop.test: source-properties: read properties: bignums
-PASS: srcprop.test: source-properties: read properties: complex numbers
-PASS: srcprop.test: source-properties: read properties: floats
-PASS: srcprop.test: source-properties: read properties: fractions
-PASS: tree-il.test: warnings: arity mismatch: keyword passed to global and quiet
-PASS: tree-il.test: warnings: arity mismatch: top-level applicable struct

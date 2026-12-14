@@ -3,6 +3,7 @@
 
 pub mod control;
 pub mod fiber;
+pub mod frames;
 pub mod globals;
 pub mod image;
 pub mod load;

@@ -11,6 +11,7 @@
 pub mod check;
 
 use crate::code::bytecode::*;
+use crate::code::debug::{Arity, Dbg};
 use crate::code::{Func, KwSpec, StackMaps};
 use crate::ir::cps::*;
 use crate::ir::sexp::Sexp;
@@ -144,6 +145,9 @@ struct FnC<'a> {
     /// cell), for the JIT (`Func::call_hints`).
     hints: Vec<(u32, Value)>,
     pending_hint: Option<String>,
+    dbg: Dbg,
+    /// `Program::strs` index -> `dbg.strs` index.
+    dbg_strs: HashMap<u32, u32>,
 }
 
 /// Variables of this function bound to small fixnum constants.
@@ -250,6 +254,8 @@ impl<'a> FnC<'a> {
             check_err: None,
             hints: Vec::new(),
             pending_hint: None,
+            dbg: Dbg::default(),
+            dbg_strs: HashMap::default(),
         }
     }
 
@@ -418,8 +424,10 @@ impl<'a> FnC<'a> {
             if let Some(map) = self.label_map(l) {
                 self.label_maps.push((pc, map));
             }
+            self.debug_label(l, pc);
             self.emit_cont(l)?;
         }
+        self.debug_arities();
         // Back-edge stubs.
         let mut stub_pc = Vec::new();
         for i in 0..self.stubs.len() {
@@ -486,6 +494,7 @@ impl<'a> FnC<'a> {
             kwargs: std::mem::take(&mut self.kwargs).into(),
             consts: std::mem::take(&mut self.consts).into(),
             call_hints: std::mem::take(&mut self.hints).into(),
+            dbg: std::mem::take(&mut self.dbg).encode(),
             maps,
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             native_body: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -654,6 +663,95 @@ impl<'a> FnC<'a> {
         self.call_maps.push((ret_pc, b));
     }
 
+    fn dbg_str(&mut self, i: u32) -> u32 {
+        if let Some(&x) = self.dbg_strs.get(&i) {
+            return x;
+        }
+        let x = self.dbg.strs.len() as u32;
+        self.dbg.strs.push(self.prog.strs[i as usize].to_string());
+        self.dbg_strs.insert(i, x);
+        x
+    }
+
+    /// Debug tables for label `l`, whose code starts at `pc`: its source
+    /// location and the variables it binds.
+    fn debug_label(&mut self, l: Label, pc: u32) {
+        if let Some((file, line, col)) = self.prog.src(l) {
+            let e = (pc, self.dbg_str(file), line, col);
+            match self.dbg.srcs.last_mut() {
+                // The label before this one emitted nothing.
+                Some(last) if last.0 == pc => *last = e,
+                Some(last) if (last.1, last.2, last.3) == (e.1, e.2, e.3) => {}
+                _ => self.dbg.srcs.push(e),
+            }
+        }
+        if let Cont::Kargs { names, vars, .. } = self.cont(l) {
+            for (&n, &v) in names.iter().zip(vars) {
+                let s = self.slot[self.info.vi(v)];
+                if s != S::MAX {
+                    let n = self.dbg_str(n);
+                    self.dbg.binds.push((pc, s as u32, n));
+                }
+            }
+        }
+    }
+
+    /// The function's clauses, and which code belongs to which: a label
+    /// belongs to the first clause that reaches it.
+    fn debug_arities(&mut self) {
+        let Cont::Kfun { kentry: Some(ke), .. } = self.cont(self.info.kfun) else { return };
+        let mut clause: HashMap<Label, u32> = HashMap::default();
+        let mut next = Some(*ke);
+        while let Some(l) = next {
+            let i = self.dbg.arities.len() as u32;
+            let mut a = Arity::default();
+            let body = match self.cont(l) {
+                Cont::Kclause { req, opt, rest, kws, allow_other_keys, names, kbody, kalt } => {
+                    let Cont::Kargs { vars, .. } = self.cont(*kbody) else { return };
+                    let ns: Vec<u32> = names.iter().map(|&n| self.dbg_str(n)).collect();
+                    a.req = ns[..*req].to_vec();
+                    a.opt = ns[*req..req + opt].to_vec();
+                    a.rest = rest.then(|| ns[req + opt]);
+                    for (k, v) in kws {
+                        let at = vars.iter().position(|x| x == v).map_or(0, |p| p as u32 + 1);
+                        self.dbg.strs.push(k.clone());
+                        a.kws.push((self.dbg.strs.len() as u32 - 1, at));
+                    }
+                    a.allow_other_keys = *allow_other_keys;
+                    clause.insert(l, i);
+                    next = *kalt;
+                    *kbody
+                }
+                // A function that is only called directly: no clause.
+                Cont::Kargs { names, .. } => {
+                    a.req = names.iter().map(|&n| self.dbg_str(n)).collect();
+                    next = None;
+                    l
+                }
+                _ => return,
+            };
+            self.dbg.arities.push(a);
+            let mut work = vec![body];
+            let mut succs = Vec::new();
+            while let Some(k) = work.pop() {
+                if clause.contains_key(&k) || !self.pos.contains_key(&k) {
+                    continue;
+                }
+                clause.insert(k, i);
+                succs.clear();
+                self.cont(k).succs(&mut succs);
+                work.extend(succs.iter().copied());
+            }
+        }
+        for &l in &self.order {
+            if let (Some(&c), Some(&pc)) = (clause.get(&l), self.label_pc.get(&l)) {
+                if self.dbg.clauses.last().is_none_or(|last| last.1 != c) {
+                    self.dbg.clauses.push((pc, c));
+                }
+            }
+        }
+    }
+
     fn emit_cont(&mut self, l: Label) -> R<()> {
         match self.cont(l) {
             Cont::Kfun { kentry, .. } => {
@@ -677,6 +775,8 @@ impl<'a> FnC<'a> {
                 kalt,
                 kws,
                 allow_other_keys,
+                ..
+
             } => {
                 if kws.is_empty() {
                     self.emit(I::Arity {
