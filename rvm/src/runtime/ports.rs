@@ -1634,9 +1634,8 @@ fn substring_arg(a: &[Value], si: usize, who: &str) -> R<String> {
     if !o::is_string(a[si]) {
         return Err(Error::wrong_type(who, si + 1, "string", a[si]));
     }
-    let s = o::string_chars(a[si]);
-    let (start, count) = bv_range(a, si + 1, s.len(), who)?;
-    Ok(s[start..start + count].iter().collect())
+    let (start, count) = bv_range(a, si + 1, o::string_len(a[si]), who)?;
+    Ok(o::substring_to_rust(a[si], start, start + count))
 }
 
 fn print_port(v: Value, out: &mut String) {

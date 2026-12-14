@@ -259,12 +259,10 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         T_STRING => {
             if write {
                 out.push('"');
-                for c in o::string_chars(v) {
-                    write_string_char(c, out);
-                }
+                o::string_for_each(v, |c| write_string_char(c, out));
                 out.push('"');
             } else {
-                out.extend(o::string_chars(v));
+                o::with_utf8(v, |b| out.push_str(&String::from_utf8_lossy(b)));
             }
         }
         T_VECTOR => {

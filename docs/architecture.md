@@ -1812,6 +1812,10 @@ This plan only guarantees they need no change to the core.
   one-byte storage. That costs every string an indirection and a second
   object; revisit in M9 with memory numbers. Until then `substring`
   copies and all strings are UTF-32.
+- **Strings are UTF-8 with a sampled index,** 2026-12-14 (Ronie).
+  Replaces the entry above: a string points to a buffer, and the
+  buffer is UTF-8. Design, measurements and what was rejected:
+  [utf8-strings.md](utf8-strings.md).
 - **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06. See section 9.
   Template JIT, copy-and-patch and a speculative optimizing JIT were the
   alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.

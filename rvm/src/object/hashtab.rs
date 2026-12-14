@@ -255,10 +255,10 @@ pub fn hash_equal(v: Value) -> u64 {
             }
             T_STRING => {
                 let mut h: u64 = 0xcbf29ce484222325;
-                for i in 0..string_len(v) {
-                    h ^= string_ref(v, i) as u64;
+                string_for_each(v, |c| {
+                    h ^= c as u64;
                     h = h.wrapping_mul(0x100000001b3);
-                }
+                });
                 h
             }
             _ if crate::runtime::foreign::is_pointer(v) => mix(crate::runtime::foreign::address(v)),
