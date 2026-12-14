@@ -54,18 +54,13 @@ fn char_arg(v: Value, who: &str, pos: usize) -> R<char> {
 }
 
 fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) -> bool) -> R<Value> {
-    let mut prev: Option<Vec<char>> = None;
+    let fold = |c: char| if ci { unicode::fold(c) } else { c };
+    let units = |s: Value| (0..o::string_len(s)).map(move |k| fold(o::string_ref(s, k)));
     for (i, &s) in a.iter().enumerate() {
-        let mut cs = chars(s, who, i + 1)?;
-        if ci {
-            cs = cs.iter().map(|&c| unicode::fold(c)).collect();
+        str_arg(s, who, i + 1)?;
+        if i > 0 && !ok(units(a[i - 1]).cmp(units(s))) {
+            return Ok(FALSE);
         }
-        if let Some(p) = &prev {
-            if !ok(p.cmp(&cs)) {
-                return Ok(FALSE);
-            }
-        }
-        prev = Some(cs);
     }
     Ok(TRUE)
 }

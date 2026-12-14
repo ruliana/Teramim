@@ -693,6 +693,22 @@ pub fn read_only_string(cs: &[char]) -> Value {
     }
     v
 }
+/// `read_only_string` of the characters of `s`.
+pub fn read_only_string_of(s: &str) -> Value {
+    let n = s.chars().count();
+    let v = new_obj(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
+    set_raw(v, 0, n as u64);
+    unsafe {
+        let p = string_ptr(v);
+        for (i, c) in s.chars().enumerate() {
+            p.add(i).write(c as u32);
+        }
+        if n % 2 == 1 {
+            p.add(n).write(0);
+        }
+    }
+    v
+}
 fn immortal_string(s: &str) -> Value {
     let cs: Vec<char> = s.chars().collect();
     let n = cs.len();
@@ -1015,7 +1031,7 @@ pub fn equal(a: Value, b: Value) -> bool {
     }
     match ta {
         T_PAIR => equal(get(a, 0), get(b, 0)) && equal(get(a, 1), get(b, 1)),
-        T_STRING => string_chars(a) == string_chars(b),
+        T_STRING => string_len(a) == string_len(b) && (0..string_len(a)).all(|i| string_ref(a, i) == string_ref(b, i)),
         T_VECTOR => {
             len_of(a) == len_of(b) && (0..len_of(a)).all(|i| equal(get(a, i), get(b, i)))
         }

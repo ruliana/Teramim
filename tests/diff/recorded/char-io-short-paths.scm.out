@@ -1,0 +1,16 @@
+0
+((#f #t #f #t #f) (#f #f #t #f #t) (#t #f #f #t #t) (#f #t #f #t #f) (#f #f #t #f #t))
+((#f #t #f #f) (#t #f #f #f) (#f #f #t #f) (#f #t #f #f) (#t #f #f #f) (#f #f #t #f))
+((error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) #t #f)
+(800 2000 10400 #t)
+(800 0 #<eof> #<eof>)
+(#t 800 0 800)
+(800 2000 10400 #t)
+(800 2000 11600 #t)
+"ab\n""ab\ncd"
+(#\a #\b)#\c"aXYcd"
+((error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) (error wrong-type-arg) #<unspecified> 3001)
+(error wrong-type-arg)
+(1 3 13 #t)
+(5001 . end)
+(2999 (error wrong-type-arg))

@@ -13,12 +13,23 @@ pub(crate) fn ch(v: Value, who: &str, pos: usize) -> R<char> {
 }
 
 fn chain(a: &[Value], who: &str, ci: bool, ok: fn(char, char) -> bool) -> R<Value> {
-    let mut cs = Vec::new();
-    for (i, &c) in a.iter().enumerate() {
-        let c = ch(c, who, i + 1)?;
-        cs.push(if ci { unicode::fold(c) } else { c });
+    let get = |i: usize| -> R<char> {
+        let c = ch(a[i], who, i + 1)?;
+        Ok(if ci { unicode::fold(c) } else { c })
+    };
+    // libguile checks the arguments pair by pair, also after the answer
+    // is known: one argument alone is not looked at.
+    if a.len() == 1 {
+        return Ok(Value::bool(true));
     }
-    Ok(Value::bool(cs.windows(2).all(|w| ok(w[0], w[1]))))
+    let mut all = true;
+    let mut prev = get(0)?;
+    for i in 1..a.len() {
+        let c = get(i)?;
+        all &= ok(prev, c);
+        prev = c;
+    }
+    Ok(Value::bool(all))
 }
 
 pub fn register(b: &mut Builder) {

@@ -1981,14 +1981,22 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
 }
 
 fn compare_chain(args: &[Value], ok: fn(Ordering) -> bool, who: &str) -> R<Value> {
-    let ns: Vec<Num> = args.iter().enumerate().map(|(i, &a)| real(a, who, i + 1)).collect::<R<_>>()?;
-    for w in ns.windows(2) {
-        match cmp_num(&w[0], &w[1]) {
-            Some(o) if ok(o) => {}
-            _ => return Ok(FALSE),
+    let Some(&first) = args.first() else { return Ok(TRUE) };
+    // Every argument is checked, also after the answer is known.
+    let mut all = true;
+    if args.iter().all(|a| a.is_fix()) {
+        for w in args.windows(2) {
+            all &= ok(w[0].fix_val().cmp(&w[1].fix_val()));
         }
+        return Ok(Value::bool(all));
     }
-    Ok(TRUE)
+    let mut prev = real(first, who, 1)?;
+    for (i, &a) in args.iter().enumerate().skip(1) {
+        let n = real(a, who, i + 1)?;
+        all &= matches!(cmp_num(&prev, &n), Some(o) if ok(o));
+        prev = n;
+    }
+    Ok(Value::bool(all))
 }
 
 fn num_eq_chain(args: &[Value]) -> R<Value> {

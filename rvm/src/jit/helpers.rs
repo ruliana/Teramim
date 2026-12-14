@@ -105,6 +105,47 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
     prim_slow(t, nfp, nargs, p, r, tail)
 }
 
+/// Call the primitive object in the callee slot of the frame at `base`
+/// (a callee that turned out to be a primitive: `(sort l <)`). What
+/// `prim` cannot do itself (a wrong argument count, a control
+/// primitive) goes to `dispatch`.
+pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usize) -> u32 {
+    let id = o::prim_id(Value(unsafe { *base }));
+    let pd = &runtime::registry().prims[id as usize];
+    if pd.flags & runtime::CONTROL != 0 || nargs < pd.min || nargs > pd.max {
+        let nfp = unsafe { base.offset_from(th(t).stack) } as usize;
+        return unsafe { dispatch(t, nfp, nargs, u32::MAX, 0) };
+    }
+    unsafe { prim(t, base, nargs, id as u32, 0) }
+}
+
+/// `read-char` and `peek-char` on a character already buffered; 0 (no
+/// value is 0) when the primitive itself has to run.
+pub extern "C" fn read_char_fast(p: u64) -> u64 {
+    runtime::ports::buffered_char(Value(p), false).map_or(0, |v| v.0)
+}
+pub extern "C" fn peek_char_fast(p: u64) -> u64 {
+    runtime::ports::buffered_char(Value(p), true).map_or(0, |v| v.0)
+}
+
+/// `write-char` of an ASCII character into room left in the buffer.
+pub extern "C" fn write_char_fast(ch: u64, p: u64) -> u64 {
+    if runtime::ports::buffered_put(Value(p), Value(ch)) { crate::object::UNSPECIFIED.0 } else { 0 }
+}
+fn char_test(x: u64, f: fn(char) -> bool) -> u64 {
+    let v = Value(x);
+    if v.is_char() { Value::bool(f(v.char_val())).0 } else { 0 }
+}
+pub extern "C" fn char_whitespace_fast(x: u64) -> u64 {
+    char_test(x, runtime::charsets::is_whitespace)
+}
+pub extern "C" fn char_alphabetic_fast(x: u64) -> u64 {
+    char_test(x, runtime::charsets::is_alphabetic)
+}
+pub extern "C" fn char_numeric_fast(x: u64) -> u64 {
+    char_test(x, runtime::charsets::is_numeric)
+}
+
 #[cold]
 #[inline(never)]
 fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime::R<Value>, tail: u32) -> u32 {

@@ -293,14 +293,25 @@ pub fn register(b: &mut Builder) {
     prim!(b, "cdddar", 1, 1, PURE, |_c, a| cxr(a[0], "ddda", "cdddar"));
     prim!(b, "cddddr", 1, 1, PURE, |_c, a| cxr(a[0], "dddd", "cddddr"));
     prim!(b, "list-head", 2, 2, ALLOCATES, |_c, a| {
-        let mut out = Vec::new();
+        // Checked first (an error leaves no garbage), then copied pair
+        // by pair.
+        let n = crate::runtime::to_ulong(a[1])?;
         let mut l = a[0];
-        for _ in 0..crate::runtime::to_ulong(a[1])? {
-            let (h, t) = pair_parts(l, "list-head")?;
-            out.push(h);
-            l = t;
+        for _ in 0..n {
+            l = pair_parts(l, "list-head")?.1;
         }
-        Ok(list(&out))
+        let (mut l, mut first, mut last) = (a[0], NIL, NIL);
+        for _ in 0..n {
+            let p = cons(get(l, 0), NIL);
+            if first == NIL {
+                first = p;
+            } else {
+                o::set(last, 1, p);
+            }
+            last = p;
+            l = get(l, 1);
+        }
+        Ok(first)
     });
     /// Guile's list-ref walk: the k-th pair, or out-of-range / wrong-type.
     fn kth_pair(l0: Value, k: Value, who: &str) -> R<Value> {
