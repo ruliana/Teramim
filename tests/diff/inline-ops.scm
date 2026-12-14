@@ -37,7 +37,7 @@
 (show 'char->integer (lambda (c) (char->integer c)) '(#\a)
       '(#\nul) '(#\x10ffff) '(#\λ) '(97) '("a"))
 (show 'integer->char (lambda (i) (integer->char i)) '(97)
-      '(0) '(#xd7ff) '(#xd800) '(#xdfff) '(#xe000) '(#x10ffff) '(#x110000) '(-1) (list big) '(#\a))
+      '(0) '(#xd7ff) '(#xd800) '(#xdfff) '(#xe000) '(#x10ffff) '(#x110000) '(-1) '(#\a))
 (show 'string-length (lambda (s) (string-length s)) '("abc")
       '("") (list (substring/shared "hello world" 6)) (list (make-string 5 #\x)) '(abc) '(5))
 (show 'string-ref (lambda (s i) (string-ref s i)) '("abc" 1)

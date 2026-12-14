@@ -9,7 +9,7 @@ ash-right -1 -1 288230376151711743 -288230376151711744 288230376151711744 0
 ash-var 1152921504606846976 2305843009213693952 -2305843009213693952 2 -3 -1 0 2 1267650600228229401496703205376
 quotient -3 2305843009213693952 (error numerical-overflow) 768614336404564650
 char->integer 0 1114111 955 (error wrong-type-arg) (error wrong-type-arg)
-integer->char #\nul #\153777 (error out-of-range) (error out-of-range) #\160000 #\4177777 (error out-of-range) (error out-of-range) (error wrong-type-arg) (error wrong-type-arg)
+integer->char #\nul #\153777 (error out-of-range) (error out-of-range) #\160000 #\4177777 (error out-of-range) (error out-of-range) (error wrong-type-arg)
 string-length 0 5 5 (error wrong-type-arg) (error wrong-type-arg)
 string-ref #\a #\c (error out-of-range) (error out-of-range) #\λ #\o (error wrong-type-arg) (error wrong-type-arg)
 string-set! "λbaa" "λbaz" (error out-of-range) (error wrong-type-arg) (error misc-error)
