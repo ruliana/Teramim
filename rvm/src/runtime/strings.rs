@@ -54,12 +54,16 @@ fn char_arg(v: Value, who: &str, pos: usize) -> R<char> {
 }
 
 fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) -> bool) -> R<Value> {
-    let fold = |c: char| if ci { unicode::fold(c) } else { c };
-    let units = |s: Value| (0..o::string_len(s)).map(move |k| fold(o::string_ref(s, k)));
+    // UTF-8 bytes order as code points do, so the plain comparison is
+    // one of bytes.
+    let folded = |s: Value| o::string_chars(s).into_iter().map(unicode::fold);
     for (i, &s) in a.iter().enumerate() {
         str_arg(s, who, i + 1)?;
-        if i > 0 && !ok(units(a[i - 1]).cmp(units(s))) {
-            return Ok(FALSE);
+        if i > 0 {
+            let ord = if ci { folded(a[i - 1]).cmp(folded(s)) } else { o::with_utf8(a[i - 1], |x| o::with_utf8(s, |y| x.cmp(y))) };
+            if !ok(ord) {
+                return Ok(FALSE);
+            }
         }
     }
     Ok(TRUE)
