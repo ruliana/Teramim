@@ -669,6 +669,29 @@ pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
             let r = a as i128 - q as i128 * b as i128;
             return Ok((val(norm_i128(q as i128)), val(norm_i128(r))));
         }
+        // Two integers: one truncating division, then the mode's
+        // adjustment. (The rational path below reduces x/y with a gcd,
+        // which was 60% of a bignum spigot.)
+        if x.rank() == 0 && y.rank() == 0 && !matches!(mode, Round::Round | Round::Centered) {
+            let d = y.ibig();
+            let (q0, r0) = x.ibig().div_rem(d.clone());
+            let same = r0.signum() == d.signum();
+            let step: i8 = match mode {
+                _ if r0.is_zero() => 0,
+                Round::Truncate => 0,
+                Round::Floor => if same { 0 } else { -1 },
+                Round::Ceiling => if same { 1 } else { 0 },
+                // Euclidean: floor for a positive divisor, ceiling otherwise.
+                _ if d.is_positive() => if same { 0 } else { -1 },
+                _ => if same { 1 } else { 0 },
+            };
+            let (q, r) = match step {
+                0 => (q0, r0),
+                1 => (q0 + IBig::ONE, r0 - d),
+                _ => (q0 - IBig::ONE, r0 + d),
+            };
+            return Ok((val(norm_int(q)), val(norm_int(r))));
+        }
         let (xr, yr) = (x.rbig(), y.rbig());
         let q = exact_quotient(&xr, &yr, mode);
         let r = xr - RBig::from(q.clone()) * yr;
