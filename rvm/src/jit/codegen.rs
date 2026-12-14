@@ -1779,8 +1779,7 @@ impl<'a> Gen<'a> {
                 self.bits_of(f)
             }
             O1::StringLength => {
-                self.type_guard(x, o::T_STRING, false, slow);
-                let n = self.load_field(x, 8);
+                let (_, n) = self.string_guard(x, false, slow);
                 self.tag_fix(n)
             }
             O1::BvLength => {
@@ -1967,10 +1966,10 @@ impl<'a> Gen<'a> {
                 self.b.ins().sshr(x, k)
             }
             O2::StringRef => {
-                let len = self.string_guard(x, false, slow);
+                let (buf, len) = self.string_guard(x, false, slow);
                 let i = self.index_guard(len, y, slow);
                 let off = self.b.ins().ishl_imm_s(i, 2);
-                let a = self.b.ins().iadd(x, off);
+                let a = self.b.ins().iadd(buf, off);
                 let c = self.b.ins().uload32(mf(), a, 16);
                 let t = self.b.ins().ishl_imm_s(c, 3);
                 self.b.ins().bor_imm_s(t, 4)
@@ -2095,15 +2094,17 @@ impl<'a> Gen<'a> {
     }
 
     /// Guard that `x` is a string that holds its own characters (and
-    /// is mutable if `mutable`); returns its length.
-    fn string_guard(&mut self, x: CV, mutable: bool, slow: Block) -> CV {
+    /// is mutable if `mutable`); returns its buffer and its length.
+    fn string_guard(&mut self, x: CV, mutable: bool, slow: Block) -> (CV, CV) {
         self.heap_guard(x, slow);
         let hd = self.b.ins().load(I32, mf(), x, 0);
         let mask = o::TYPE_MASK | o::F_SHARED | if mutable { o::F_RO } else { 0 };
         let tyb = self.b.ins().band_imm_s(hd, mask as i64);
         let c = self.b.ins().icmp_imm_s(IntCC::Equal, tyb, o::T_STRING as i64);
         self.guard(c, slow);
-        self.load_field(x, 8)
+        let buf = self.load_field(x, 8);
+        let len = self.b.ins().uload32(mf(), buf, 12);
+        (buf, len)
     }
 
     /// Guard that `x` is a bytevector (mutable if `mutable`) whose host
@@ -2341,12 +2342,12 @@ impl<'a> Gen<'a> {
             }
             I::Set3 { op: O3Set::StringSet, a, b, c } => {
                 let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
-                let len = self.string_guard(x, true, slow);
+                let (buf, len) = self.string_guard(x, true, slow);
                 let i = self.index_guard(len, y, slow);
                 self.char_guard(z, slow);
                 let ch = self.b.ins().ushr_imm_s(z, 3);
                 let off = self.b.ins().ishl_imm_s(i, 2);
-                let addr = self.b.ins().iadd(x, off);
+                let addr = self.b.ins().iadd(buf, off);
                 self.b.ins().istore32(mf(), ch, addr, 16);
                 true
             }

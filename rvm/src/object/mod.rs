@@ -259,6 +259,7 @@ pub fn register_kernel_types() {
     register_kernel_type(T_STRUCT, k("struct", Scan::From(0)));
     register_kernel_type(T_FLUID, k("fluid", Scan::From(0)));
     register_kernel_type(T_STRING, k("string", Scan::Custom(scan_string)));
+    register_kernel_type(T_STRBUF, k("string-buffer", Scan::None));
     // T_CONT is registered by `interp`, which owns the stack layout.
 }
 
@@ -638,12 +639,25 @@ pub fn vector_items(v: Value) -> Vec<Value> {
 
 // ---------------------------------------------------------------- strings
 
-/// Strings: payload word 0 is the character count, then UTF-32 code
-/// points packed two per word. Fixed length, mutable in place.
+/// Strings: one payload word, the buffer that holds the characters.
+/// A buffer (`T_STRBUF`) is word 0 = byte length (low half) and
+/// character count (high half), then the characters; a wide buffer
+/// (`F_WIDE`) holds UTF-32 code points. The lengths live in the buffer
+/// so that a reader who loads the buffer once sees a length that
+/// matches the characters.
+pub const T_STRBUF: u16 = 16;
+pub const F_WIDE: u64 = 1 << 25;
+
+fn alloc_string(flags: u64, n: usize, immortal: bool) -> Value {
+    let (bw, bf) = (1 + n.div_ceil(2), F_WIDE | flags);
+    let buf = if immortal { new_immortal(T_STRBUF, bf, bw) } else { new_obj(T_STRBUF, bf, bw) };
+    set_raw(buf, 0, (n as u64) << 32 | 4 * n as u64);
+    let v = if immortal { new_immortal(T_STRING, flags, 1) } else { new_obj(T_STRING, flags, 1) };
+    init(v, 0, buf);
+    v
+}
 pub fn make_string(n: usize, fill: char) -> Value {
-    let words = 1 + n.div_ceil(2);
-    let v = new_obj(T_STRING, 0, words);
-    set_raw(v, 0, n as u64);
+    let v = alloc_string(0, n, false);
     for i in 0..n {
         string_set(v, i, fill);
     }
@@ -660,8 +674,7 @@ pub fn string(s: &str) -> Value {
 /// blocks (string-append, substring, string-copy). Indices are trusted.
 pub fn string_concat(parts: &[(Value, usize, usize)]) -> Value {
     let n: usize = parts.iter().map(|p| p.2 - p.1).sum();
-    let v = new_obj(T_STRING, 0, 1 + n.div_ceil(2));
-    set_raw(v, 0, n as u64);
+    let v = alloc_string(0, n, false);
     let dst = string_ptr(v);
     let mut at = 0;
     for &(s, a, b) in parts {
@@ -683,8 +696,7 @@ pub fn string_from_chars(cs: &[char]) -> Value {
 /// A string that string-set! refuses (substring/read-only, symbol->string).
 pub fn read_only_string(cs: &[char]) -> Value {
     let n = cs.len();
-    let v = new_obj(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
-    set_raw(v, 0, n as u64);
+    let v = alloc_string(F_RO | F_DEEP, n, false);
     unsafe {
         std::ptr::copy_nonoverlapping(cs.as_ptr() as *const u32, string_ptr(v), n);
         if n % 2 == 1 {
@@ -696,8 +708,7 @@ pub fn read_only_string(cs: &[char]) -> Value {
 /// `read_only_string` of the characters of `s`.
 pub fn read_only_string_of(s: &str) -> Value {
     let n = s.chars().count();
-    let v = new_obj(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
-    set_raw(v, 0, n as u64);
+    let v = alloc_string(F_RO | F_DEEP, n, false);
     unsafe {
         let p = string_ptr(v);
         for (i, c) in s.chars().enumerate() {
@@ -712,8 +723,7 @@ pub fn read_only_string_of(s: &str) -> Value {
 fn immortal_string(s: &str) -> Value {
     let cs: Vec<char> = s.chars().collect();
     let n = cs.len();
-    let v = new_immortal(T_STRING, F_RO | F_DEEP, 1 + n.div_ceil(2));
-    set_raw(v, 0, n as u64);
+    let v = alloc_string(F_RO | F_DEEP, n, true);
     for (i, &c) in cs.iter().enumerate() {
         unsafe { string_ptr(v).add(i).write(c as u32) };
     }
@@ -741,22 +751,24 @@ pub fn shared_substring(s: Value, start: usize, end: usize) -> Value {
     v
 }
 fn scan_string(v: Value, f: &mut dyn FnMut(*mut u64)) {
-    if header(v) & F_SHARED != 0 {
-        f(unsafe { ptr(v).add(2) });
-    }
+    // The buffer, or the owner of a shared substring.
+    f(unsafe { ptr(v).add(if header(v) & F_SHARED != 0 { 2 } else { 1 }) });
 }
 #[inline(always)]
 fn string_ptr(v: Value) -> *mut u32 {
     // The one place that tells the two layouts apart: every other
     // string operation goes through this pointer and `string_len`.
     if header(v) & F_SHARED != 0 {
-        return unsafe { (ptr(get(v, 1)).add(2) as *mut u32).add(get_raw(v, 2) as usize) };
+        return unsafe { (ptr(get(get(v, 1), 0)).add(2) as *mut u32).add(get_raw(v, 2) as usize) };
     }
-    unsafe { ptr(v).add(2) as *mut u32 }
+    unsafe { ptr(get(v, 0)).add(2) as *mut u32 }
 }
 #[inline(always)]
 pub fn string_len(v: Value) -> usize {
-    get_raw(v, 0) as usize
+    if header(v) & F_SHARED != 0 {
+        return get_raw(v, 0) as usize;
+    }
+    (get_raw(get(v, 0), 0) >> 32) as usize
 }
 #[inline(always)]
 pub fn string_ref(v: Value, i: usize) -> char {
