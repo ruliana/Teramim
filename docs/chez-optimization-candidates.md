@@ -36,9 +36,9 @@ of the change, not from a run. Treat them as reasons to measure.
 
 | # | Candidate | Layer | Already in rvm? | Expected gain | Cost | Risk | Priority |
 |---|-----------|-------|-----------------|---------------|------|------|----------|
-| 1 | Inline bump allocation in JIT code | JIT, GC | No: `cons` and friends call a helper | Medium on allocation-heavy code | Low | Low | **P1** |
-| 2 | Lazy saves instead of write-through | JIT | No: every slot write goes to the frame | Small to medium | Medium | Medium | **P1** |
-| 3 | Calls as jumps, returns through the frame | JIT | No: native recursion plus a status check per call | Medium on call-heavy code | High | High | P2 |
+| 1 | Inline bump allocation in JIT code | JIT, GC | Yes since M9 (pairs, closures, boxes) | Medium on allocation-heavy code | Low | Low | **P1** |
+| 2 | Lazy saves instead of write-through | JIT | Yes since M9 (architecture.md section 9, "As built (M9)") | Small to medium | Medium | Medium | **P1** |
+| 3 | Calls as jumps, returns through the frame | JIT | No: native recursion plus a status check per call. M9 took the cheaper half: arguments, results and the frame address travel in registers and nothing is saved across a call | Medium on call-heavy code | High | High | P2 |
 | 4 | Segmented stack, O(1) capture, bounded underflow copy | Interpreter, JIT, GC | No: capture and reinstate copy the slice (as Guile does) | Large for call/cc, generators, fibers; none for exceptions | High | High | P2 |
 | 5 | Boot heap snapshot plus a static generation | Runtime, GC | Partly: compiled-code cache, immortal constants | Start-up 45 ms toward a few ms; less full-GC tracing | Medium-high | Medium | P2 |
 | 6 | Check placement for stack overflow and polls | Bytecode compiler, JIT | No: check at every entry, back-edge and known call | Small | Low | Low | P3 |
