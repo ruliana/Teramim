@@ -87,6 +87,11 @@ pub struct Thread {
     pub err: Option<crate::runtime::Error>,
     /// Argument count of the raise call `setup_raise` placed.
     pub nargs_raise: usize,
+    /// The frame of the primitive whose call just failed (the primitive
+    /// and `prim_nargs` arguments), or 0: the raise keeps it on the
+    /// stack as a frame of its own, for backtraces.
+    pub prim_frame: usize,
+    pub prim_nargs: usize,
     /// Dynamic state: this thread's fluid values (object::fluid_ref).
     pub fluids: Vec<u64>,
     /// Set while a blocking primitive called through the general call path
@@ -352,6 +357,8 @@ impl Thread {
             unwind_kind: 0,
             err: None,
             nargs_raise: 1,
+            prim_frame: 0,
+            prim_nargs: 0,
             fluids: Vec::new(),
             can_native: false,
             native_nargs: 0,

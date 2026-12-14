@@ -2861,7 +2861,8 @@ impl<'a> Gen<'a> {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
                 }
                 self.sw(okb);
-                let packed = (req as u32) | ((opt as u32) << 16) | ((rest as u32) << 31);
+                let packed =
+                    (req as u32) | ((opt as u32) << 16) | (((alt != NO_ALT) as u32) << 30) | ((rest as u32) << 31);
                 let (fu, kwv, pk) = (
                     self.iconst(I32, fid as i64),
                     self.iconst(I32, kw as i64),
@@ -2881,7 +2882,15 @@ impl<'a> Gen<'a> {
                 self.mark_cold(err);
                 self.b.ins().brif(st, err, &[], good, &[]);
                 self.sw(err);
-                self.raise_at_fp(fid, RA_PC_MASK);
+                if alt == NO_ALT {
+                    self.raise_at_fp(fid, RA_PC_MASK);
+                } else {
+                    let raised = self.blk();
+                    let no_match = self.b.ins().icmp_imm_s(IntCC::Equal, st, 2);
+                    self.b.ins().brif(no_match, self.blocks[alt as usize], &[], raised, &[]);
+                    self.sw(raised);
+                    self.raise_at_fp(fid, RA_PC_MASK);
+                }
                 self.sw(good);
                 let all = self.all_slots();
                 self.reload(&all);

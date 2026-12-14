@@ -282,7 +282,7 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             print(o::get(v, 0), true, out);
             out.push('>');
         }
-        T_CLOSURE | T_PRIM => out.push_str("#<procedure>"),
+        T_CLOSURE | T_PRIM => print_procedure(v, out),
         T_CONT => out.push_str(&format!("#<continuation {} @ {:x}>", o::get_raw(v, 1), v.0)),
         T_FLUID => out.push_str("#<fluid>"),
         T_STRUCT => {
@@ -440,3 +440,83 @@ fn symbol_needs_braces(n: &str, r7: bool) -> bool {
 /// The read option `r6rs-hex-escapes`, which the printer follows too.
 pub static R6RS_ESCAPES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static R7RS_SYMBOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A procedure as Guile's `print-program` writes it: its name, or its
+/// address and where it was written, then the lambda list of each
+/// clause. A primitive's parameters have no names: `_`.
+fn print_procedure(v: Value, out: &mut String) {
+    use crate::code::debug::Dbg;
+    out.push_str("#<procedure ");
+    let name = crate::runtime::system::procedure_name(v);
+    let dbg = match o::is(v, T_CLOSURE) {
+        true => Dbg::decode(&crate::code::get(o::closure_code(v)).dbg),
+        false => Dbg::default(),
+    };
+    if name != o::FALSE {
+        print(name, false, out);
+    } else {
+        out.push_str(&format!("{:x}", v.0));
+        if let Some(&(_, file, line, col)) = dbg.srcs.first() {
+            let file = dbg.strs.get(file as usize).filter(|f| !f.is_empty()).map_or("<unknown port>", |f| f);
+            out.push_str(&format!(" at {}:{}:{}", file, line + 1, col));
+        }
+    }
+    let mut lists: Vec<String> = Vec::new();
+    let sym = |i: u32, out: &mut String| print(o::intern(dbg.strs.get(i as usize).map_or("_", |s| s)), true, out);
+    for a in &dbg.arities {
+        let mut items: Vec<String> = Vec::new();
+        let mut item = |f: &dyn Fn(&mut String)| {
+            let mut s = String::new();
+            f(&mut s);
+            items.push(s);
+        };
+        for &n in &a.req {
+            item(&|s| sym(n, s));
+        }
+        if !a.opt.is_empty() {
+            item(&|s| s.push_str("#:optional"));
+        }
+        for &n in &a.opt {
+            item(&|s| sym(n, s));
+        }
+        if !a.kws.is_empty() {
+            item(&|s| s.push_str("#:key"));
+        }
+        for &(k, _) in &a.kws {
+            item(&|s| sym(k, s));
+        }
+        let mut l = String::new();
+        match (items.is_empty(), a.rest) {
+            (true, Some(r)) => sym(r, &mut l),
+            (_, rest) => {
+                l.push('(');
+                l.push_str(&items.join(" "));
+                if let Some(r) = rest {
+                    l.push_str(" . ");
+                    sym(r, &mut l);
+                }
+                l.push(')');
+            }
+        }
+        lists.push(l);
+    }
+    if o::is(v, T_PRIM) {
+        if let Some((req, opt, rest)) = crate::runtime::system::minimum_arity(v) {
+            let mut items = vec!["_"; req];
+            if opt > 0 {
+                items.push("#:optional");
+                items.extend(vec!["_"; opt]);
+            }
+            lists.push(match (items.is_empty(), rest) {
+                (true, true) => "_".into(),
+                (_, true) => format!("({} . _)", items.join(" ")),
+                (_, false) => format!("({})", items.join(" ")),
+            });
+        }
+    }
+    if !lists.is_empty() {
+        out.push(' ');
+        out.push_str(&lists.join(" | "));
+    }
+    out.push('>');
+}

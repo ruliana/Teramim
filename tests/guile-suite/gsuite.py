@@ -25,7 +25,11 @@ RESULT = re.compile(r'^(PASS|FAIL|XFAIL|XPASS|UPASS|UNRESOLVED|UNSUPPORTED|UNTES
 NORMALIZE = [
     # Procedures print differently on rvm (no source, different names).
     # (names may contain '>': string->symbol; an argument list ends it)
-    (re.compile(r'#<procedure [^()]*? \([^()]*\)>'), '#<procedure>'),
+    # (Names may contain '>', as `string>?' and `>' itself, but a '>'
+    # before a space ends a procedure without an argument list,
+    # `#<procedure list _>'.)
+    (re.compile(r'#<procedure (?:> )?(?:[^()>]|>(?! ))*? \([^()]*\)>'), '#<procedure>'),
+    (re.compile(r'#<procedure \S+ [^()<>\s]+>'), '#<procedure>'),
     (re.compile(r'#<procedure [^()<>]*>'), '#<procedure>'),
     (re.compile(r'#<program [^<>]*>'), '#<procedure>'),
     # Where the Guile source was unpacked (differs per checkout).

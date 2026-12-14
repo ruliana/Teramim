@@ -1,0 +1,26 @@
+0
+(wrong-type-arg (inner middle outer))
+(wrong-type-arg (inner middle outer))
+(_)
+#f
+(1 . 2)
+#t
+#t
+(plain (2 0 #f) ((required a b) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) (((required a b) (optional) (keyword) (allow-other-keys? . #f) (rest . #f))))
+#<procedure plain (a b)>
+(opt (1 1 #t) ((required a) (optional b) (keyword (#:c . 4) (#:d . 5)) (allow-other-keys? . #f) (rest . r)) (((required a) (optional b) (keyword (#:c . 4) (#:d . 5)) (allow-other-keys? . #f) (rest . r))))
+#<procedure opt (a #:optional b #:key c d . r)>
+(cl (1 0 #t) ((required a) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) (((required a) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) ((required a b) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) ((required a) (optional) (keyword) (allow-other-keys? . #f) (rest . rest))))
+#<procedure cl (a) | (a b) | (a . rest)>
+(cl* (1 0 #t) ((required a) (optional) (keyword (#:x . 2)) (allow-other-keys? . #f) (rest . #f)) (((required a) (optional) (keyword (#:x . 2)) (allow-other-keys? . #f) (rest . #f)) ((required a b c) (optional) (keyword) (allow-other-keys? . #f) (rest . #f))))
+#<procedure cl* (a #:key x) | (a b c)>
+(car (1 0 #f) ((required _) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) (((required _) (optional) (keyword) (allow-other-keys? . #f) (rest . #f))))
+#<procedure car (_)>
+"doc"
+plain
+(a #:optional b #:key c d . r)
+(keyword-argument-error "Unrecognized keyword" (#:e))
+(keyword-argument-error "Keyword argument has no value" (#:c))
+(keyword-argument-error "Invalid keyword" (2))
+(key three)
+wrong-number-of-args

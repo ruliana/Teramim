@@ -236,6 +236,14 @@ Status values:
 - **Expected:** `-0.0` in both.
 - **rvm:** the subtraction stays generic when the minuend may be an exact zero and the subtrahend may be zero (runtime/modules/language/cps/specialize-numbers.scm; tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
 
+## G26. `stack-id` rejects a stack (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(stack-id (make-stack #t))`
+- **Result:** `Wrong type argument in position 1: #<stack ...>`. `scm_stack_id` takes `#t`, a continuation or a frame, and has no branch for the stack objects `make-stack` returns, although the manual documents "Return the identifier given to stack by start-stack".
+- **Expected:** the stack's identifier.
+- **rvm:** returns the identifier (`#f` when the stack has none).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
