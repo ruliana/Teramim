@@ -91,7 +91,7 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 ///
 /// `task_promote(f)`: fork object `f` of the calling task becomes
 /// stealable. `task_unpromote(f)`: the calling task runs it itself after
-/// all. `task_begin(f)` / `task_end(saved)`: bracket the run of a stolen
+/// all. `task_begin(f)` / `task_end(saved, done)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
 pub use tree::{
     detach_next_thread, detach_pending, fiber_shared, is_published, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,

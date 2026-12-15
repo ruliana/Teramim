@@ -702,21 +702,21 @@ pub fn register(b: &mut Builder) {
         let t = me();
         let s = t.tasks.pop().expect("%task-finish! without a task");
         promote_rest(t);
-        // Finish the future before the task's heap is merged into the
-        // future's: once merged, the future's heap may become a leaf and
-        // its task may collect it (the future too, if its joiner gave up
-        // on it), and until the store only this thread's stack refers to
-        // the result. The store needs no barrier (the merge puts both in
-        // one heap) unless the future is published.
+        // Store the result before the merge: until then only this
+        // thread's stack refers to it. The store needs no barrier (the
+        // merge puts both in one heap) unless the future is published.
         if !heap::is_published(a[0]) {
             o::set_raw(a[0], F_VALUE, a[1].0);
         } else {
             o::set(a[0], F_VALUE, a[1]);
         }
+        // Marked done inside the merge of the fork's heap (`task_end`).
         // A cancelled fork stays CANCELLING: nobody joins it, and the
         // forks it made still see that it was cancelled.
-        cas(a[0], RUNNING, DONE);
-        heap::task_end(s.heap);
+        let f = a[0];
+        heap::task_end(s.heap, &mut || {
+            cas(f, RUNNING, DONE);
+        });
         // A cancel of the fork underneath arrived while this one ran: its
         // async found this fork current and did nothing; announce it again.
         if cancelled(t) {

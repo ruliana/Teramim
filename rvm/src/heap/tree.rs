@@ -627,8 +627,10 @@ fn split(m: &mut VmMutator) {
 }
 
 /// Merge finished heap `c` into its parent. The caller owns `c` and has
-/// saved and retired its allocation state.
-fn merge(c: &HeapRec) -> *mut HeapRec {
+/// saved and retired its allocation state. `done` runs once `c`'s blocks
+/// are the parent's and before the parent's child count drops: the
+/// parent's task cannot collect it (or see it as a leaf) before `done`.
+fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
     let pr = {
         let mut ci = c.inner.lock().unwrap();
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
@@ -643,6 +645,7 @@ fn merge(c: &HeapRec) -> *mut HeapRec {
             pi.pinned.append(&mut ci.pinned);
         }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
+        done();
         // Children of `c` that are still running become children of `p`
         // (their depth stays one too deep, which keeps depths increasing
         // along every chain: all the barrier needs).
@@ -683,7 +686,7 @@ fn collapse(m: &mut VmMutator) {
         }
         save(m);
         retire_all(h);
-        let p = merge(h);
+        let p = merge(h, &mut || {});
         install(m, p);
     }
 }
@@ -717,7 +720,7 @@ pub fn unbind_mutator(tls: *mut u8) {
     let m = vm_mutator(tls as usize);
     hs().unregister(|| {
         THREADS.lock().unwrap().retain(|&t| t != tls as usize);
-        finish_task(m);
+        finish_task(m, &mut || {});
         save(m);
         m.backend = std::ptr::null_mut();
     });
@@ -767,9 +770,10 @@ fn race_point() {
 }
 
 /// The task whose base heap is `m.base` is over: merge its heaps, from
-/// the current one up to the base, into the base's parent. A base that
-/// has no parent (a thread's root heap) stays.
-fn finish_task(m: &mut VmMutator) {
+/// the current one up to the base, into the base's parent; `done` runs
+/// inside the merge of the base (see `merge`). A base that has no parent
+/// (a thread's root heap) stays.
+fn finish_task(m: &mut VmMutator, done: &mut dyn FnMut()) {
     let base = m.base as *const HeapRec;
     loop {
         let h = heap_of(m);
@@ -778,8 +782,10 @@ fn finish_task(m: &mut VmMutator) {
         }
         save(m);
         retire_all(h);
-        let p = merge(h);
-        if std::ptr::eq(h, base) {
+        let is_base = std::ptr::eq(h, base);
+        let mut nothing = || {};
+        let p = merge(h, if is_base { &mut *done } else { &mut nothing });
+        if is_base {
             // `p` belongs to the task that made the fork, which may be
             // allocating in it now: never read or write its allocation
             // state from here. `m` keeps the merged record (its state is
@@ -858,10 +864,13 @@ pub fn task_begin(f: Value) -> [usize; 2] {
 }
 
 /// The task started by `task_begin` is done: merge its heap into its
-/// parent and resume the suspended task.
-pub fn task_end(saved: [usize; 2]) {
+/// parent and resume the suspended task. `done` (marking the fork done)
+/// runs inside the last merge, so a joiner never sees the fork done while
+/// its heap is still separate, and the maker's task cannot collect the
+/// fork's heap before it is marked.
+pub fn task_end(saved: [usize; 2], done: &mut dyn FnMut()) {
     let m = unsafe { &mut *super::current() };
-    finish_task(m);
+    finish_task(m, done);
     save(m);
     install(m, saved[0] as *mut HeapRec);
     m.base = saved[1] as *mut u8;
