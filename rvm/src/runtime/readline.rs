@@ -1,0 +1,180 @@
+//! The line editor of `(ice-9 readline)` (plugin): rustyline behind a
+//! few primitives. The module itself is `runtime/lib/ice-9/readline.scm`
+//! (Guile's own is GPL and binds GNU readline; none of it is used).
+//!
+//! `%readline` blocks in the editor with the thread in native state, so
+//! collections and other threads go on. Completion calls back into
+//! Scheme the way a C callback does (`run::call_from_native`).
+
+use super::{ALLOCATES, BLOCKS, Builder, Error};
+use crate::object::{self as o, FALSE, Value};
+use crate::prim;
+use rustyline::completion::Completer;
+use rustyline::error::ReadlineError;
+use rustyline::highlight::{CmdKind, Highlighter, MatchingBracketHighlighter};
+use rustyline::hint::Hinter;
+use rustyline::history::{History, MemHistory, SearchDirection};
+use rustyline::validate::Validator;
+use rustyline::{Config, Context, Editor, Helper};
+use std::borrow::Cow;
+use std::sync::{Mutex, OnceLock};
+
+/// The Scheme procedure that completes a word: text -> list of strings.
+fn completer() -> &'static o::Root {
+    static C: OnceLock<&'static o::Root> = OnceLock::new();
+    C.get_or_init(|| o::root(FALSE))
+}
+
+struct Help {
+    brackets: MatchingBracketHighlighter,
+    bounce: bool,
+}
+
+/// Where the word under the cursor starts: after the last delimiter of
+/// Scheme syntax.
+fn word_start(line: &str, pos: usize) -> usize {
+    line[..pos]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace() || "()[]{}'`,;\"".contains(c))
+        .map_or(0, |(i, c)| i + c.len_utf8())
+}
+
+impl Completer for Help {
+    type Candidate = String;
+    fn complete(&self, line: &str, pos: usize, _: &Context<'_>) -> rustyline::Result<(usize, Vec<String>)> {
+        let start = word_start(line, pos);
+        let proc_ = completer().get();
+        let t = crate::interp::thread::current();
+        if proc_ == FALSE || t.is_null() {
+            return Ok((start, vec![]));
+        }
+        let t = unsafe { &mut *t };
+        let native = t.in_native.load(std::sync::atomic::Ordering::Relaxed) == 1;
+        if native {
+            crate::interp::thread::leave_native();
+        }
+        // The entry answers #(value), or (key . args) of a throw it
+        // caught: a completer that fails completes nothing.
+        let entry = crate::interp::globals::globals().lookup("%ffi-callback").expect("%ffi-callback");
+        let args = o::list(&[o::string(&line[start..pos])]);
+        let found = match crate::interp::run::call_from_native(t, entry, &[proc_, args]) {
+            Ok(v) if !o::is_pair(v) => o::list_to_vec(o::get(v, 0))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&s| o::is_string(s))
+                .map(o::string_to_rust)
+                .collect(),
+            _ => vec![],
+        };
+        if native {
+            crate::interp::thread::enter_native();
+        }
+        Ok((start, found))
+    }
+}
+
+impl Hinter for Help {
+    type Hint = String;
+}
+
+impl Highlighter for Help {
+    fn highlight<'l>(&self, line: &'l str, pos: usize) -> Cow<'l, str> {
+        if self.bounce { self.brackets.highlight(line, pos) } else { Cow::Borrowed(line) }
+    }
+    fn highlight_char(&self, line: &str, pos: usize, kind: CmdKind) -> bool {
+        self.bounce && self.brackets.highlight_char(line, pos, kind)
+    }
+}
+
+impl Validator for Help {}
+impl Helper for Help {}
+
+type Ed = Editor<Help, MemHistory>;
+
+fn editor() -> &'static Mutex<Ed> {
+    static E: OnceLock<Mutex<Ed>> = OnceLock::new();
+    E.get_or_init(|| {
+        let config = Config::builder().auto_add_history(false).build();
+        let mut e: Ed = Editor::with_config(config).expect("line editor");
+        e.set_helper(Some(Help { brackets: MatchingBracketHighlighter::default(), bounce: true }));
+        Mutex::new(e)
+    })
+}
+
+fn io_error(who: &str, e: ReadlineError) -> Error {
+    Error::misc(Some(who), &e.to_string(), vec![])
+}
+
+pub fn register(b: &mut Builder) {
+    // (%readline prompt): the next line without its newline, the eof
+    // object at the end of input, or #f when the user interrupted (the
+    // interrupt signal is raised for the thread's handler).
+    prim!(b, "%readline", 1, 1, ALLOCATES | BLOCKS, |c, a| {
+        let prompt = super::system::str_arg(a[0], "readline", 1)?;
+        let mut e = editor().lock().unwrap();
+        match crate::interp::thread::blocking(|| e.readline(&prompt)) {
+            Ok(line) => Ok(o::string(&line)),
+            Err(ReadlineError::Eof) => Ok(o::EOF),
+            Err(ReadlineError::Interrupted) => {
+                unsafe { libc::raise(libc::SIGINT) };
+                Ok(FALSE)
+            }
+            Err(e) => Err(io_error("readline", e)),
+        }
+    });
+    // (%readline-set-completer! proc): PROC maps the word before the
+    // cursor to a list of strings; #f completes nothing.
+    prim!(b, "%readline-set-completer!", 1, 1, 0, |c, a| {
+        completer().set(a[0]);
+        Ok(o::UNSPECIFIED)
+    });
+    // (%readline-bounce-parens! on?): show the matching parenthesis.
+    prim!(b, "%readline-bounce-parens!", 1, 1, 0, |c, a| {
+        if let Some(h) = editor().lock().unwrap().helper_mut() {
+            h.bounce = a[0] != FALSE;
+        }
+        Ok(o::UNSPECIFIED)
+    });
+    prim!(b, "%readline-add-history", 1, 1, 0, |c, a| {
+        let line = super::system::str_arg(a[0], "add-history", 1)?;
+        editor().lock().unwrap().add_history_entry(line).map_err(|e| io_error("add-history", e))?;
+        Ok(o::UNSPECIFIED)
+    });
+    // The history file is GNU readline's: one line per entry, so that
+    // Guile and tera can share ~/.guile_history.  A file that cannot be
+    // read or written is #f, not an error (Guile ignores readline's
+    // errno too).
+    prim!(b, "%readline-read-history", 1, 1, 0, |c, a| {
+        let file = super::system::str_arg(a[0], "read-history", 1)?;
+        let Ok(text) = std::fs::read_to_string(&file) else { return Ok(FALSE) };
+        let mut e = editor().lock().unwrap();
+        for line in text.lines() {
+            e.add_history_entry(line).map_err(|e| io_error("read-history", e))?;
+        }
+        Ok(Value::bool(true))
+    });
+    prim!(b, "%readline-write-history", 1, 1, 0, |c, a| {
+        let file = super::system::str_arg(a[0], "write-history", 1)?;
+        let mut text = String::new();
+        let e = editor().lock().unwrap();
+        let h = e.history();
+        for i in 0..h.len() {
+            if let Ok(Some(r)) = h.get(i, SearchDirection::Forward) {
+                text.push_str(&r.entry);
+                text.push('\n');
+            }
+        }
+        Ok(Value::bool(std::fs::write(&file, text).is_ok()))
+    });
+    prim!(b, "%readline-clear-history", 0, 0, 0, |c, a| {
+        editor().lock().unwrap().clear_history().map_err(|e| io_error("clear-history", e))?;
+        Ok(o::UNSPECIFIED)
+    });
+    // (%readline-history-length! n): keep at most N lines.
+    prim!(b, "%readline-history-length!", 1, 1, 0, |c, a| {
+        let n = super::int_arg(a[0], "readline-set!", 2)?.max(0) as usize;
+        editor().lock().unwrap().history_mut().set_max_len(n).map_err(|e| io_error("readline-set!", e))?;
+        Ok(o::UNSPECIFIED)
+    });
+}

@@ -21,11 +21,13 @@
             binding-set!
 
             frame-call-representation
+            frame-return-values
             frame-environment
             frame-object-binding
             frame-object-name))
 
-;; frame-num-locals, frame-local-ref, frame-local-set!
+;; frame-num-locals, frame-local-ref, frame-local-set!,
+;; frame-return-values
 (eval-when (expand compile load eval)
   (load-extension (string-append "libguile-" (effective-version))
                   "scm_init_frames_builtins"))
@@ -45,7 +47,7 @@
 (define* (frame-bindings frame #:optional top-frame?)
   "The variables of @var{frame} that have a value where it stopped."
   (let ((live (live-slots frame)))
-    (let lp ((l (find-program-bindings (frame-instruction-pointer frame)))
+    (let lp ((l (find-program-bindings (%frame-code-address frame)))
              (i 0))
       (cond ((null? l) '())
             ((memv (cdar l) live)
@@ -74,7 +76,7 @@
   "The call that made @var{frame}, as a list: the procedure's name and
 its arguments.  An argument whose slot holds something else by now is
 @code{_}."
-  (let* ((ip (frame-instruction-pointer frame))
+  (let* ((ip (%frame-code-address frame))
          (name (or (frame-procedure-name frame) '_))
          (arity (find-program-arity ip)))
     (cond

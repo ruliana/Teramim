@@ -685,6 +685,11 @@ impl<'a> FnC<'a> {
                 _ => self.dbg.srcs.push(e),
             }
         }
+        self.debug_binds(l, pc);
+    }
+
+    /// The variables label `l` binds are in their slots from `pc` on.
+    fn debug_binds(&mut self, l: Label, pc: u32) {
         if let Cont::Kargs { names, vars, .. } = self.cont(l) {
             for (&n, &v) in names.iter().zip(vars) {
                 let s = self.slot[self.info.vi(v)];
@@ -758,6 +763,8 @@ impl<'a> FnC<'a> {
                 if let Some(k) = kentry {
                     if matches!(self.cont(*k), Cont::Kargs { .. }) {
                         self.record_poll_map(*k);
+                        // The arguments are bound at the entry poll.
+                        self.debug_binds(*k, self.code.len() as u32);
                         self.emit(I::Enter);
                     }
                     self.goto(*k);
@@ -814,6 +821,7 @@ impl<'a> FnC<'a> {
                     });
                 }
                 self.record_poll_map(*kbody);
+                self.debug_binds(*kbody, self.code.len() as u32);
                 self.emit(I::Enter);
                 self.goto(*kbody);
             }

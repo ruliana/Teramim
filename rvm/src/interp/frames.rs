@@ -6,6 +6,11 @@
 //! header (delta, return address) its callee wrote: the return address
 //! says where the frame stopped.
 //!
+//! While VM hooks run (`run::engine`), a hook's frame is live: `k` is
+//! then the frame pointer of the hook runner, and the frames are the
+//! thread's own stack below it, which stands still until the runner
+//! returns. A live frame is refused once its run has ended.
+//!
 //! Either tier leaves the same frames (native code runs on the VM stack
 //! and flushes its registers before a call), so nothing here knows
 //! about the JIT.
@@ -22,8 +27,21 @@ fn fix(x: usize) -> Value {
     Value::fix(x as i64)
 }
 
-/// The stack words of continuation `k`.
+fn me() -> &'static mut Thread {
+    // SAFETY: the calling OS thread's own VM thread (primitives run on one).
+    unsafe { &mut *super::thread::current() }
+}
+
+/// The stack words of continuation `k`, or of hook run `k`.
 fn slice(who: &str, k: Value) -> R<&'static [u64]> {
+    if k.is_fix() {
+        let t = me();
+        let at = k.fix_val() as usize;
+        if !t.hook_runs.iter().any(|r| r.fp == at) {
+            return Err(Error::misc(Some(who), "the frame is no longer live", vec![]));
+        }
+        return Ok(unsafe { std::slice::from_raw_parts(t.stack, at) });
+    }
     if !o::is(k, o::T_CONT) {
         return Err(Error::wrong_type(who, 1, "continuation", k));
     }
@@ -50,10 +68,18 @@ fn is_prim(ra: u64) -> bool {
     (ra >> 32) as u32 == NATIVE_TOP
 }
 
+/// The frame has returned and is its values (a return hook runs).
+fn is_return(ra: u64) -> bool {
+    (ra >> 32) as u32 == RETURN_TOP
+}
+
 /// The slots of a frame that hold values.
 fn live_slots(ra: u64) -> Vec<usize> {
     if is_prim(ra) {
         return (0..=(ra & RA_PC_MASK) as usize).collect();
+    }
+    if is_return(ra) {
+        return (0..(ra & RA_PC_MASK) as usize).collect();
     }
     frame_map(ra).map_or(vec![], |(_, m)| StackMaps::slots(m).collect())
 }
@@ -81,18 +107,29 @@ pub fn register(b: &mut Builder) {
     // (%frame-data k h) -> #(kind function pc fp nlocals), or #f when H
     // is not the header of a frame. KIND is `call' (suspended in the
     // call at PC), `raise' (raised an error at PC; #f when a tail call
-    // had replaced the frame), `poll' (interrupted at the poll at PC) or
+    // had replaced the frame), `poll' (interrupted at the poll at PC),
+    // `entry' (interrupted at its entry poll, at PC) or
     // `primitive' (FUNCTION is the primitive itself, not a function id).
+    // `return': the frame's NLOCALS slots are the values it returns from
+    // PC (a return hook runs).
     prim!(b, "%frame-data", 2, 2, ALLOCATES, |c, a| {
         let Some((w, fp, ra)) = frame("%frame-data", a[0], a[1])? else { return Ok(FALSE) };
         let pc = (ra & RA_PC_MASK) as usize;
         if is_prim(ra) {
             return Ok(o::vector(&[o::intern("primitive"), Value(w[0]), FALSE, fix(fp), fix(pc + 1)]));
         }
+        if is_return(ra) {
+            // The header of the frame a return hook runs for is its
+            // run's runner's.
+            let hi = a[1].fix_val() as usize;
+            let (func, at) = me().hook_runs.iter().find(|r| r.fp == hi).map_or((0, 0), |r| r.ret);
+            return Ok(o::vector(&[o::intern("return"), fix(func as usize), fix(at as usize), fix(fp), fix(pc)]));
+        }
         let func = (ra >> 32) as u32;
         let (kind, pc) = match ra & (RA_RAISE | RA_GENERIC) {
             // The return address is the instruction after the call.
             0 => ("call", fix(pc - 1)),
+            RA_GENERIC if matches!(code::get(func).code.get(pc), Some(I::Enter)) => ("entry", fix(pc)),
             RA_GENERIC => ("poll", fix(pc)),
             _ if pc as u64 == RA_PC_MASK => ("raise", FALSE),
             _ => ("raise", fix(pc)),
@@ -115,13 +152,36 @@ pub fn register(b: &mut Builder) {
     // (%stack-prompt-fp k tag): the frame pointer of the frame that
     // installed the newest prompt with TAG, or #f.
     prim!(b, "%stack-prompt-fp", 2, 2, 0, |c, a| {
-        slice("%stack-prompt-fp", a[0])?;
-        Ok((0..cont_m(a[0]))
-            .rev()
-            .map(|i| cont_entry(a[0], i))
-            .find(|e| e.kind == DS_PROMPT && e.a == a[1])
-            .map_or(FALSE, |e| fix(e.b as usize)))
+        let w = slice("%stack-prompt-fp", a[0])?;
+        let found = |e: &Entry| e.kind == DS_PROMPT && e.a == a[1] && (e.b as usize) < w.len();
+        Ok(if a[0].is_fix() {
+            me().dynstack.iter().rev().find(|e| found(e)).map_or(FALSE, |e| fix(e.b as usize))
+        } else {
+            (0..cont_m(a[0])).rev().map(|i| cont_entry(a[0], i)).find(found).map_or(FALSE, |e| fix(e.b as usize))
+        })
     });
+    // VM hooks (vm.c).  (%vm-trace-level), (%vm-set-trace-level! n):
+    // hooks fire for the calling thread while the level is positive.
+    prim!(b, "%vm-trace-level", 0, 0, 0, |c, a| Ok(Value::fix(me().trace_level)));
+    prim!(b, "%vm-set-trace-level!", 1, 1, 0, |c, a| {
+        if !a[0].is_fix() {
+            return Err(Error::wrong_type("set-vm-trace-level!", 1, "integer", a[0]));
+        }
+        let t = me();
+        t.trace_level = a[0].fix_val();
+        // The engines look at the level at the next poll.
+        t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(crate::object::UNSPECIFIED)
+    });
+    // (%vm-set-hooks! mask): which hooks have procedures (1 apply,
+    // 2 return, 4 next, 8 abort).
+    prim!(b, "%vm-set-hooks!", 1, 1, 0, |c, a| {
+        me().hooks = if a[0].is_fix() { a[0].fix_val() as u8 } else { 0 };
+        Ok(crate::object::UNSPECIFIED)
+    });
+    // (%vm-hook-frame): K of the frame the running hooks are for (its
+    // header H is the same number), or #f.
+    prim!(b, "%vm-hook-frame", 0, 0, 0, |c, a| Ok(me().hook_runs.last().map_or(FALSE, |r| fix(r.fp))));
     // (%procedure-function proc): the function id of a closure, or #f.
     prim!(b, "%procedure-function", 1, 1, 0, |c, a| {
         Ok(if o::is_closure(a[0]) { fix(o::closure_code(a[0]) as usize) } else { FALSE })

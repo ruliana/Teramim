@@ -206,14 +206,18 @@
 ;; a name cannot say (an interface with a selection or a renamer, a
 ;; macro defined in the module itself) leaves the file to the evaluator.
 (define (%rvm-user-env m)
-  ;; (A fresh user module has (guile) and an autoload of the compiler.)
+  ;; What (guile-user) starts with: the imports of a fresh user module,
+  ;; and the autoload of `compile' and `compile-file' that boot-9 gives
+  ;; it (procedures: nothing an expansion depends on).
   (define fresh (module-uses (make-fresh-user-module)))
   (define (default? u)
-    (let lp ((f fresh))
-      (and (pair? f)
-           (or (and (equal? (module-name u) (module-name (car f)))
-                    (eq? (module-kind u) (module-kind (car f))))
-               (lp (cdr f))))))
+    (or (and (eq? (module-kind u) 'autoload)
+             (equal? (module-name u) '(system base compile)))
+        (let lp ((f fresh))
+          (and (pair? f)
+               (or (and (equal? (module-name u) (module-name (car f)))
+                        (eq? (module-kind u) (module-kind (car f))))
+                   (lp (cdr f)))))))
   (define (named-interface u)
     (let* ((name (module-name u))
            (mod (resolve-module name #f #:ensure #f)))
@@ -230,7 +234,8 @@
           (let ((name (named-interface (car uses))))
             (and name (lp (cdr uses) (cons name names))))))
      ((local-macro?) #f)
-     ((null? names) "guile-user")
+     ;; (The list, empty too, says that the file is loaded: the loader
+     ;; may use any of its definitions.)
      (else (string-append "guile-user " (object->string (reverse names)))))))
 
 ;; (Kernel code cannot use `@': its module references go to the root.)
@@ -664,9 +669,11 @@
    (else (%print-simple-force x port write?))))
 
 (define* (write x #:optional (port (%rvm-current-output-port)))
-  (%print x (%port-or-current port) #t))
+  (%print x (%port-or-current port) #t)
+  (if #f #f))
 (define* (display x #:optional (port (%rvm-current-output-port)))
-  (%print x (%port-or-current port) #f))
+  (%print x (%port-or-current port) #f)
+  (if #f #f))
 
 (%add-generic-capable! write)
 (%add-generic-capable! display)
@@ -1695,7 +1702,40 @@
                     (vector-ref %guile-builtins i))))))
 
 ;; (system vm vm) (vm.c): no hooks, one engine, no trace levels.
-(define %vm-trace-level 0)
+;; VM hooks (vm.c).  A thread's hooks are four lists of procedures:
+;; apply, return, next, abort.  While its trace level is positive the
+;; debug engine (rvm/src/interp/run.rs) stops before an instruction that
+;; has hooks to run and calls `%rvm-run-hooks' with the events (bits 1
+;; apply, 2 return, 4 next, 8 abort); hooks run with the level at 0, and
+;; it is put back when this returns.  A hook gets the live frame, which
+;; is valid until the hook returns.  Next and
+;; abort hooks run once per CPS label, not per instruction: that is
+;; where the collector knows the frame.
+(define %vm-hooks (make-thread-local-fluid #f))
+(define (%vm-hook-lists)
+  (or (fluid-ref %vm-hooks)
+      (let ((v (make-vector 4 '()))) (fluid-set! %vm-hooks v) v)))
+(define (%vm-change-hook! who i f add?)
+  (if (not (procedure? f))
+      (scm-error 'wrong-type-arg who "Wrong type argument in position ~A: ~S"
+                 (list 1 f) (list f)))
+  (let ((v (%vm-hook-lists)))
+    (vector-set! v i (let ((rest (delq f (vector-ref v i))))
+                       (if add? (cons f rest) rest)))
+    (%vm-set-hooks! (+ (if (null? (vector-ref v 0)) 0 1)
+                       (if (null? (vector-ref v 1)) 0 2)
+                       (if (null? (vector-ref v 2)) 0 4)
+                       (if (null? (vector-ref v 3)) 0 8)))))
+(define (%rvm-run-hooks events)
+  (if (not (eq? events 0))
+      (let* ((k (%vm-hook-frame))
+             (frame (%frame k k))
+             (v (%vm-hook-lists)))
+        (define (run bit i)
+          (if (logtest events bit)
+              (for-each (lambda (f) (f frame)) (vector-ref v i))))
+        (run 8 3) (run 1 0) (run 4 2) (run 2 1)))
+  (%rvm-run-asyncs))
 (define %vm-engine 'regular)
 (%register-extension!
  "scm_init_vm"
@@ -1725,19 +1765,19 @@
                          (%rvm-restore-stack-limit! old)
                          (check "call-with-stack-overflow-handler" (handler)))))
                    (lambda () (%rvm-restore-stack-limit! old))))))
-       (cons 'vm-trace-level (lambda () %vm-trace-level))
-       (cons 'set-vm-trace-level! (lambda (l) (set! %vm-trace-level l)))
+       (cons 'vm-trace-level %vm-trace-level)
+       (cons 'set-vm-trace-level! %vm-set-trace-level!)
        (cons 'vm-engine (lambda () %vm-engine))
        (cons 'set-vm-engine! (lambda (e) (set! %vm-engine e)))
        (cons 'set-default-vm-engine! (lambda (e) (set! %vm-engine e)))
-       (cons 'vm-add-apply-hook! (lambda (f) #t))
-       (cons 'vm-add-return-hook! (lambda (f) #t))
-       (cons 'vm-add-next-hook! (lambda (f) #t))
-       (cons 'vm-add-abort-hook! (lambda (f) #t))
-       (cons 'vm-remove-apply-hook! (lambda (f) #t))
-       (cons 'vm-remove-return-hook! (lambda (f) #t))
-       (cons 'vm-remove-next-hook! (lambda (f) #t))
-       (cons 'vm-remove-abort-hook! (lambda (f) #t))))
+       (cons 'vm-add-apply-hook! (lambda (f) (%vm-change-hook! "vm-add-apply-hook!" 0 f #t)))
+       (cons 'vm-add-return-hook! (lambda (f) (%vm-change-hook! "vm-add-return-hook!" 1 f #t)))
+       (cons 'vm-add-next-hook! (lambda (f) (%vm-change-hook! "vm-add-next-hook!" 2 f #t)))
+       (cons 'vm-add-abort-hook! (lambda (f) (%vm-change-hook! "vm-add-abort-hook!" 3 f #t)))
+       (cons 'vm-remove-apply-hook! (lambda (f) (%vm-change-hook! "vm-remove-apply-hook!" 0 f #f)))
+       (cons 'vm-remove-return-hook! (lambda (f) (%vm-change-hook! "vm-remove-return-hook!" 1 f #f)))
+       (cons 'vm-remove-next-hook! (lambda (f) (%vm-change-hook! "vm-remove-next-hook!" 2 f #f)))
+       (cons 'vm-remove-abort-hook! (lambda (f) (%vm-change-hook! "vm-remove-abort-hook!" 3 f #f)))))
 
 ;; sigaction (scmsigs.c).  A Scheme handler runs as an async of the
 ;; thread that installed it (or of THREAD); the vector keeps
@@ -1779,6 +1819,13 @@
 ;; (rvm/src/interp/frames.rs).  Frames of both tiers look the same.
 (define %frame-vtable (make-vtable "pwpwpw"))
 (define %stack-vtable (make-vtable "pwpw"))
+(struct-set! %frame-vtable vtable-index-printer
+             (lambda (f port)
+               (display "#<frame " port)
+               (display (number->string (frame-address f) 16) port)
+               (display " " port)
+               (display (frame-procedure-name f) port)
+               (display ">" port)))
 (define (frame? x) (and (struct? x) (eq? (struct-vtable x) %frame-vtable)))
 (define (stack? x) (and (struct? x) (eq? (struct-vtable x) %stack-vtable)))
 (define (%frame k h)
@@ -1806,11 +1853,20 @@
     (cond (id (%function-address id 0))
           ((%primitive-index proc) => (lambda (i) (+ %primitive-base i)))
           (else 0))))
-(define (frame-instruction-pointer f)
+;; Where a frame is in its code.  A frame stopped at its entry poll has
+;; its arguments bound and has run nothing else: for the debug tools it
+;; is at the start of its procedure (where Guile's apply hook runs, and
+;; where coverage and the profiler count a call); `%frame-code-address'
+;; is where it really is, for the lookups of bindings and arities.
+(define (%frame-code-address f)
   (let ((fn (%frame-field "frame-instruction-pointer" f 1)))
     (if (%frame-primitive? f)
         (%procedure-address fn)
         (%function-address fn (or (%frame-field "frame-instruction-pointer" f 2) 0)))))
+(define (frame-instruction-pointer f)
+  (if (eq? (%frame-field "frame-instruction-pointer" f 0) 'entry)
+      (%function-address (%frame-field "frame-instruction-pointer" f 1) 0)
+      (%frame-code-address f)))
 (define (frame-address f) (%frame-field "frame-address" f 3))
 (define (frame-stack-pointer f)
   (+ (%frame-field "frame-stack-pointer" f 3) (%frame-field "frame-stack-pointer" f 4)))
@@ -1850,7 +1906,13 @@
              (lambda (f i v r)
                (scm-error 'misc-error "frame-local-set!"
                           "a frame is a copy of the stack: its locals cannot be set" '() #f)))
-       (cons 'frame-return-values (lambda (f) '()))))
+       ;; The values a frame is returning, for a return hook.
+       (cons 'frame-return-values
+             (lambda (f)
+               (if (eq? (%frame-field "frame-return-values" f 0) 'return)
+                   (map (lambda (i) (%frame-local (struct-ref f 0) (struct-ref f 1) i))
+                        (iota (%frame-num-locals f)))
+                   '())))))
 
 ;; (make-stack OBJ INNER-CUT OUTER-CUT ...): the frames of the calling
 ;; stack (OBJ is #t), of a continuation or from a frame outward, narrowed
@@ -2320,8 +2382,9 @@
     (%rvm-port-flush! port)
     (truncate port length)
     (if #f #f)))
-(define (%rvm-port-input-waiting prim port)
-  (let ((waiting? (vector-ref (%rvm-port-procs port) 6)))
+(define (%rvm-port-input-waiting prim . args)
+  (let* ((port (car (%rvm-slow-port)))
+         (waiting? (vector-ref (%rvm-port-procs port) 6)))
     (or (not waiting?) (waiting? port))))
 
 ;; vports.c.  The port reads one character at a time, in its encoding,

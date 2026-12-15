@@ -76,6 +76,7 @@ pub fn init_runtime() {
     runtime::sockets::register(&mut b);
     runtime::asyncs::register(&mut b);
     runtime::regex::register(&mut b);
+    runtime::readline::register(&mut b);
     runtime::weakvec::register(&mut b);
     b.finish();
 }
@@ -198,6 +199,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         eprintln!("{}", e);
         exit(2)
     });
+    code::KERNEL_END.store(code::table().len() as u32, std::sync::atomic::Ordering::Relaxed);
     for (thunk, what) in units {
         if let Err(c) = run_thunk(&mut t, thunk, &what) {
             return c;

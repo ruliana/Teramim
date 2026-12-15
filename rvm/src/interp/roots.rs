@@ -29,8 +29,10 @@ pub(super) fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])>
     let pc = (ra & RA_PC_MASK) as u32;
     let f = code::get(func);
     if ra & (RA_RAISE | RA_GENERIC) == RA_GENERIC {
-        // Interrupted at a safepoint poll to run asyncs.
-        return match f.maps.at_poll(pc) {
+        // Interrupted at a safepoint poll to run asyncs, or at the start
+        // of a label to run VM hooks: both have exact maps.
+        let m = f.maps.at_poll(pc).or_else(|| if ra & RA_HOOKED != 0 { f.maps.at_label(pc) } else { None });
+        return match m {
             Some(m) => Some((&f.maps, m)),
             None => panic!("no poll map for {} at pc {}", crate::printer::to_string(f.name, true), pc),
         };
@@ -52,7 +54,12 @@ pub(super) fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])>
 fn visit_frames(w: *mut u64, h: usize, lo: usize, f: &mut dyn FnMut(usize)) {
     walk_links(w, h, lo, &mut |fp, h| {
         let ra = unsafe { *w.add(h - 1) };
-        if (ra >> 32) as u32 == NATIVE_TOP {
+        if (ra >> 32) as u32 == RETURN_TOP {
+            // Returned values that a return hook looks at.
+            for i in 0..(ra & RA_PC_MASK) as usize {
+                f(fp + i);
+            }
+        } else if (ra >> 32) as u32 == NATIVE_TOP {
             // A blocking primitive that native code called back from
             // (`run::call_from_native`): its arguments.
             for i in 1..=(ra & RA_PC_MASK) as usize {

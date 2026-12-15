@@ -66,7 +66,7 @@ pub fn set_poll_hook(f: fn(&mut Thread)) {
 /// Returns whether the thread has asyncs to run now: the caller then
 /// raises `Error::Interrupt` at the poll.
 pub fn poll_slow(t: &mut Thread) -> bool {
-    t.poll.store(if t.sticky_poll { 1 } else { 0 }, Relaxed);
+    t.poll.store(if t.sticky_poll || t.trace_level > 0 { 1 } else { 0 }, Relaxed);
     if let Some(h) = POLL_HOOK.get() {
         h(t);
     }

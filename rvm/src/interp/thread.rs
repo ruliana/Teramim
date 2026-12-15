@@ -124,6 +124,16 @@ pub struct Thread {
     pub steal_rng: u64,
     /// Every poll takes the slow path (heartbeat interval 0).
     pub sticky_poll: bool,
+    /// VM hooks (apply, return, next, abort) fire while this is positive
+    /// (`set-vm-trace-level!`); the debug engine runs the thread then.
+    pub trace_level: i64,
+    /// Which hooks have procedures (HOOK_* bits).
+    pub hooks: u8,
+    /// The hook runs in progress, outermost first (a hook may turn the
+    /// trace level up again and run code that has hooks).
+    pub hook_runs: Vec<HookRun>,
+    /// `nargs` of the frame at `t.fp` across an engine switch.
+    pub sw_nargs: usize,
     /// The fiber this thread is running (a fiber object), or 0
     /// (`interp::fiber`, section 10.7).
     pub fiber: u64,
@@ -272,6 +282,40 @@ pub fn leave_overflow(t: &mut Thread, fp: usize) {
     }
 }
 
+/// One run of the VM hooks.
+pub struct HookRun {
+    /// The frame pointer of the hook runner's frame; the frames below
+    /// it stand still while it runs: the live frames hooks look at.
+    pub fp: usize,
+    /// The trace level to put back when the run ends.
+    pub level: i64,
+    /// The function and pc of the frame a return hook runs for.
+    pub ret: (u32, u32),
+}
+
+impl Thread {
+    /// End the hook runs whose runner frames are above `fp` (they
+    /// returned, or a control transfer dropped them).
+    pub fn end_hook_runs(&mut self, fp: usize) {
+        while let Some(r) = self.hook_runs.last() {
+            if r.fp <= fp {
+                break;
+            }
+            self.trace_level = r.level;
+            self.hook_runs.pop();
+            self.poll.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+pub const HOOK_APPLY: u8 = 1;
+pub const HOOK_RETURN: u8 = 2;
+pub const HOOK_NEXT: u8 = 4;
+pub const HOOK_ABORT: u8 = 8;
+/// As the function of a return address: the frame has returned its
+/// values (pc field: how many, at the frame pointer) and a return hook
+/// runs before its caller gets them.
+pub const RETURN_TOP: u32 = u32::MAX - 2;
 pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
 /// The running fiber suspends: every activation on its stack returns.
@@ -374,6 +418,10 @@ impl Thread {
             tasks: Vec::new(),
             steal_rng: 0x9E37_79B9_7F4A_7C15,
             sticky_poll: false,
+            trace_level: 0,
+            hooks: 0,
+            hook_runs: Vec::new(),
+            sw_nargs: 0,
             fiber: 0,
             fiber_val: 0,
             sched_slot: 0,

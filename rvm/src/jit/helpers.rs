@@ -303,14 +303,15 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
     }
 }
 
-/// Nonzero: asyncs are pending; the native code leaves through its error
-/// exit and the interpreter runs them at this poll.
+/// Nonzero: asyncs are pending, or VM hooks are on (the debug engine
+/// takes over); the native code leaves through its error exit and the
+/// interpreter goes on from this poll.
 pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) -> u32 {
     let t = th(t);
     t.fp = fp;
     t.func = func;
     t.pc = pc;
-    if safepoint::poll_slow(t) {
+    if safepoint::poll_slow(t) || t.trace_level > 0 {
         t.err = Some(crate::runtime::Error::Interrupt);
         return 1;
     }
