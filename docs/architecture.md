@@ -1367,7 +1367,7 @@ Deviations from section 10, all deliberate:
   not interrupted if it already runs on another worker. (Fixed in M11:
   see "M11 status".)
 - **Automatic parallelism covers `vector-map` with one vector** from
-  `(rnrs base)` and `(scheme base)`. `(srfi srfi-43)`, several vectors,
+  `(rnrs base)` and `(scheme base)` (extended in M11: see "M11 status"). `(srfi srfi-43)`, several vectors,
   array kernels and reordered reductions are not done. `RVM_NO_AUTOPAR=1`
   turns it off.
 - **Fibers (10.7):** replaced in M11: see "M11 status". (At M5 the
@@ -1897,6 +1897,20 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   with asyncs unblocked. A cancelled fork stays CANCELLING after it
   ends, so forks it made still see it. tests/diff/par-cancel.scm: an
   element that never ends no longer keeps a worker busy.
+- **Automatic parallelism, extended:** `vector-map` and
+  `vector-for-each` of `(rnrs base)` and `(scheme base)` with any number
+  of vectors (unequal lengths go to the sequential loop); `(srfi
+  srfi-43)` `vector-map`, `vector-map!`, `vector-for-each`; `array-map!`
+  (`array-map-in-order!` stays sequential). One engine: a tree of forks
+  over indices that builds chunks (`parallel-build`). `vector-map!` and
+  `array-map!` store after all calls, in order; when a call raises, the
+  sequential loop runs again (the procedure is pure) so the elements
+  before it are stored as Guile stores them. Known difference: a pure
+  procedure that reads the target of `vector-map!`/`array-map!` sees it
+  unchanged (both leave the order of calls unspecified). 64 calls of
+  (fib 28): 0.22-0.24 s sequential, 0.06-0.07 s parallel on 4 cores.
+  Array kernels other than `array-map!` and reordered reductions are
+  not done.
 - **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
   pinned commit (runtime/lib/fibers, README lists the changes), on the
   native fiber switch: preemption from a runtime tick, suspending port
