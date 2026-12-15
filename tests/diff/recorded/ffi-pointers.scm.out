@@ -1,0 +1,13 @@
+0
+0
+1
+4611686018427387903
+4611686018427387904
+9223372036854775808
+18446744073709551615
+out-of-range
+out-of-range
+wrong-type-arg
+wrong-type-arg
+#<pointer 0xffffffffffffffff>
+#t

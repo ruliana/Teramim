@@ -148,6 +148,13 @@ type R<T> = Result<T, String>;
 fn items(v: &Sexp) -> R<&[Sexp]> {
     v.items().ok_or_else(|| format!("expected list, got {:?}", v))
 }
+/// Element `i` of a form; a form too short is a parse error like any other.
+fn at(p: &[Sexp], i: usize) -> R<&Sexp> {
+    p.get(i).ok_or_else(|| format!("form too short: {:?}", p))
+}
+fn rest(p: &[Sexp], i: usize) -> R<&[Sexp]> {
+    p.get(i..).ok_or_else(|| format!("form too short: {:?}", p))
+}
 fn int(v: &Sexp) -> R<u32> {
     match v {
         Sexp::Int(i) if *i >= 0 => Ok(*i as u32),
@@ -175,24 +182,28 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
     let mut conts: Vec<Option<Cont>> = Vec::new();
     let mut strs = Strs::default();
     let mut srcs = Vec::new();
-    for entry in &parts[1..] {
+    for entry in rest(parts, 1)? {
         let e = items(entry)?;
-        if e[0].sym() == Some("sources") {
+        if at(e, 0)?.sym() == Some("sources") {
             // (sources "file" (label line column) ... "file" ...)
             let mut file = 0;
-            for x in &e[1..] {
+            for x in rest(e, 1)? {
                 match x {
                     Sexp::Str(f) => file = strs.id(f),
                     _ => {
                         let x = items(x)?;
-                        srcs.push((int(&x[0])?, file, int(&x[1])?, int(&x[2])?));
+                        srcs.push((int(at(x, 0)?)?, file, int(at(x, 1)?)?, int(at(x, 2)?)?));
                     }
                 }
             }
             continue;
         }
-        let label = int(&e[0])? as usize;
-        let cont = parse_cont(&e[1..], &mut strs)?;
+        let label = int(at(e, 0)?)? as usize;
+        let cont = parse_cont(rest(e, 1)?, &mut strs)?;
+        // Labels are dense, so none reaches the number of entries.
+        if label >= parts.len() {
+            return Err(format!("label {} out of range", label));
+        }
         if conts.len() <= label {
             conts.resize_with(label + 1, || None);
         }
@@ -203,17 +214,25 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         .enumerate()
         .map(|(i, c)| c.ok_or_else(|| format!("missing label {}", i)))
         .collect::<R<Vec<_>>>()?;
+    // Every label a continuation names exists: the passes index by label.
+    let mut succ = Vec::new();
+    for c in &conts {
+        c.succs(&mut succ);
+    }
+    if let Some(k) = succ.iter().find(|&&k| k as usize >= conts.len()) {
+        return Err(format!("label {} out of range", k));
+    }
     srcs.sort();
     Ok(Program { conts, top_procs: Default::default(), strs: strs.list, srcs })
 }
 
 fn parse_cont(p: &[Sexp], strs: &mut Strs) -> R<Cont> {
-    let head = sym(&p[0])?;
+    let head = sym(at(p, 0)?)?;
     Ok(match head.as_str() {
         "kfun" => {
             // (kfun meta self ktail kentry)
             let mut name = Sexp::Bool(false);
-            if let Some(meta) = p[1].items() {
+            if let Some(meta) = at(p, 1)?.items() {
                 for m in meta {
                     if let Some((k, v)) = m.pair() {
                         if k.sym() == Some("name") {
@@ -224,51 +243,51 @@ fn parse_cont(p: &[Sexp], strs: &mut Strs) -> R<Cont> {
             }
             Cont::Kfun {
                 name,
-                props: p[1].clone(),
-                self_var: opt_int(&p[2])?,
-                kentry: opt_int(&p[4])?,
+                props: at(p, 1)?.clone(),
+                self_var: opt_int(at(p, 2)?)?,
+                kentry: opt_int(at(p, 4)?)?,
             }
         }
         "kclause" => {
             // (kclause (req opt rest kw allow-other-keys?) kbody [kalt])
-            let a = items(&p[1])?;
+            let a = items(at(p, 1)?)?;
             Cont::Kclause {
-                req: items(&a[0])?.len(),
-                opt: items(&a[1])?.len(),
-                rest: !a[2].is_false(),
-                kws: items(&a[3])?
+                req: items(at(a, 0)?)?.len(),
+                opt: items(at(a, 1)?)?.len(),
+                rest: !at(a, 2)?.is_false(),
+                kws: items(at(a, 3)?)?
                     .iter()
                     .map(|k| {
                         let k = items(k)?;
-                        let name = match &k[0] {
+                        let name = match at(k, 0)? {
                             Sexp::Keyword(n) => n.to_string(),
                             other => return Err(format!("expected keyword, got {:?}", other)),
                         };
-                        Ok((name, int(&k[2])?))
+                        Ok((name, int(at(k, 2)?)?))
                     })
                     .collect::<R<Vec<_>>>()?,
-                allow_other_keys: !a[4].is_false(),
+                allow_other_keys: !at(a, 4)?.is_false(),
                 names: {
-                    let mut n = items(&a[0])?.to_vec();
-                    n.extend_from_slice(items(&a[1])?);
-                    if !a[2].is_false() {
-                        n.push(a[2].clone());
+                    let mut n = items(at(a, 0)?)?.to_vec();
+                    n.extend_from_slice(items(at(a, 1)?)?);
+                    if !at(a, 2)?.is_false() {
+                        n.push(at(a, 2)?.clone());
                     }
                     strs.names(&n)
                 },
-                kbody: int(&p[2])?,
-                kalt: if p.len() > 3 { Some(int(&p[3])?) } else { None },
+                kbody: int(at(p, 2)?)?,
+                kalt: if p.len() > 3 { Some(int(at(p, 3)?)?) } else { None },
             }
         }
         "kargs" => Cont::Kargs {
-            names: strs.names(items(&p[1])?),
-            vars: vars(items(&p[2])?)?,
-            term: parse_term(&p[3])?,
+            names: strs.names(items(at(p, 1)?)?),
+            vars: vars(items(at(p, 2)?)?)?,
+            term: parse_term(at(p, 3)?)?,
         },
         "kreceive" => Cont::Kreceive {
-            req: items(&p[1])?.len(),
-            rest: !p[2].is_false(),
-            k: int(&p[3])?,
+            req: items(at(p, 1)?)?.len(),
+            rest: !at(p, 2)?.is_false(),
+            k: int(at(p, 3)?)?,
         },
         "ktail" => Cont::Ktail,
         _ => return Err(format!("unknown continuation {}", head)),
@@ -277,34 +296,34 @@ fn parse_cont(p: &[Sexp], strs: &mut Strs) -> R<Cont> {
 
 fn parse_term(v: &Sexp) -> R<Term> {
     let p = items(v)?;
-    let head = sym(&p[0])?;
+    let head = sym(at(p, 0)?)?;
     Ok(match head.as_str() {
         "continue" => Term::Continue {
-            k: int(&p[1])?,
-            exp: parse_exp(&p[2])?,
+            k: int(at(p, 1)?)?,
+            exp: parse_exp(at(p, 2)?)?,
         },
         "branch" => Term::Branch {
-            kf: int(&p[1])?,
-            kt: int(&p[2])?,
-            op: sym(&p[3])?,
-            param: p[4].clone(),
-            args: vars(&p[5..])?,
+            kf: int(at(p, 1)?)?,
+            kt: int(at(p, 2)?)?,
+            op: sym(at(p, 3)?)?,
+            param: at(p, 4)?.clone(),
+            args: vars(rest(p, 5)?)?,
         },
         "switch" => Term::Switch {
-            kf: int(&p[1])?,
-            kts: vars(items(&p[2])?)?,
-            arg: int(&p[3])?,
+            kf: int(at(p, 1)?)?,
+            kts: vars(items(at(p, 2)?)?)?,
+            arg: int(at(p, 3)?)?,
         },
         "prompt" => Term::Prompt {
-            k: int(&p[1])?,
-            kh: int(&p[2])?,
-            escape: !p[3].is_false(),
-            tag: int(&p[4])?,
+            k: int(at(p, 1)?)?,
+            kh: int(at(p, 2)?)?,
+            escape: !at(p, 3)?.is_false(),
+            tag: int(at(p, 4)?)?,
         },
         "throw" => Term::Throw {
-            op: sym(&p[1])?,
-            param: p[2].clone(),
-            args: vars(&p[3..])?,
+            op: sym(at(p, 1)?)?,
+            param: at(p, 2)?.clone(),
+            args: vars(rest(p, 3)?)?,
         },
         _ => return Err(format!("unknown term {}", head)),
     })
@@ -312,28 +331,28 @@ fn parse_term(v: &Sexp) -> R<Term> {
 
 fn parse_exp(v: &Sexp) -> R<Exp> {
     let p = items(v)?;
-    let head = sym(&p[0])?;
+    let head = sym(at(p, 0)?)?;
     Ok(match head.as_str() {
-        "const" => Exp::Const(p[1].clone()),
+        "const" => Exp::Const(at(p, 1)?.clone()),
         "unspecified" => Exp::Unspecified,
-        "prim" => Exp::Prim(sym(&p[1])?),
-        "const-fun" => Exp::ConstFun(int(&p[1])?),
-        "code" => Exp::Code(int(&p[1])?),
+        "prim" => Exp::Prim(sym(at(p, 1)?)?),
+        "const-fun" => Exp::ConstFun(int(at(p, 1)?)?),
+        "code" => Exp::Code(int(at(p, 1)?)?),
         "call" => Exp::Call {
-            proc: int(&p[1])?,
-            args: vars(&p[2..])?,
+            proc: int(at(p, 1)?)?,
+            args: vars(rest(p, 2)?)?,
         },
         "callk" => Exp::CallK {
-            k: int(&p[1])?,
-            proc: opt_int(&p[2])?,
-            args: vars(&p[3..])?,
+            k: int(at(p, 1)?)?,
+            proc: opt_int(at(p, 2)?)?,
+            args: vars(rest(p, 3)?)?,
         },
         "primcall" => Exp::Primcall {
-            name: sym(&p[1])?,
-            param: p[2].clone(),
-            args: vars(&p[3..])?,
+            name: sym(at(p, 1)?)?,
+            param: at(p, 2)?.clone(),
+            args: vars(rest(p, 3)?)?,
         },
-        "values" => Exp::Values(vars(&p[1..])?),
+        "values" => Exp::Values(vars(rest(p, 1)?)?),
         "fun" | "rec" => return Err(format!("unexpected higher-order CPS: {}", head)),
         _ => return Err(format!("unknown expression {}", head)),
     })

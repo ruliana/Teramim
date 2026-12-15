@@ -12,6 +12,7 @@ type IconvT = *mut c_void;
 
 unsafe extern "C" {
     fn iconv_open(to: *const c_char, from: *const c_char) -> IconvT;
+    fn iconv_close(cd: IconvT) -> c_int;
     fn iconv(cd: IconvT, inbuf: *mut *mut c_char, inleft: *mut usize, outbuf: *mut *mut c_char, outleft: *mut usize) -> usize;
 }
 
@@ -28,6 +29,16 @@ struct Pair {
     encoded: [Cell<u16>; 128],
 }
 
+impl Drop for Pair {
+    fn drop(&mut self) {
+        // SAFETY: both descriptors were opened by `open` and are closed once.
+        unsafe {
+            iconv_close(self.input);
+            iconv_close(self.output);
+        }
+    }
+}
+
 // Entries of `decoded` (a character is stored as D_CHAR + its code).
 const D_INCOMPLETE: u32 = 1;
 const D_INVALID: u32 = 2;
@@ -39,12 +50,13 @@ const E_LONG: u16 = 2;
 const E_BYTE: u16 = 0x100;
 
 thread_local! {
-    static CDS: RefCell<HashMap<String, Option<&'static Pair>>> = RefCell::new(HashMap::new());
+    /// The thread's descriptors, closed when it ends.
+    static CDS: RefCell<HashMap<String, Option<Box<Pair>>>> = RefCell::new(HashMap::new());
     /// The pair used last: text is converted one character at a time.
     static LAST: Cell<Option<&'static Pair>> = const { Cell::new(None) };
 }
 
-fn open(name: &str) -> Option<&'static Pair> {
+fn open(name: &str) -> Option<Box<Pair>> {
     let n = CString::new(name).ok()?;
     let u = c"UTF-8";
     let bad = usize::MAX as IconvT;
@@ -55,16 +67,16 @@ fn open(name: &str) -> Option<&'static Pair> {
     }
     let output = unsafe { iconv_open(n.as_ptr(), u.as_ptr()) };
     if output == bad {
+        unsafe { iconv_close(input) };
         return None;
     }
-    // A thread keeps its descriptors until it ends.
-    Some(Box::leak(Box::new(Pair {
+    Some(Box::new(Pair {
         name: name.to_string(),
         input,
         output,
         decoded: std::array::from_fn(|_| Cell::new(0)),
         encoded: std::array::from_fn(|_| Cell::new(0)),
-    })))
+    }))
 }
 
 fn pair(name: &str) -> Option<&'static Pair> {
@@ -73,10 +85,12 @@ fn pair(name: &str) -> Option<&'static Pair> {
     }
     let p = CDS.with(|t| {
         let mut t = t.borrow_mut();
-        match t.get(name) {
-            Some(p) => *p,
-            None => *t.entry(name.to_string()).or_insert(open(name)),
+        if !t.contains_key(name) {
+            t.insert(name.to_string(), open(name));
         }
+        // SAFETY: an entry is never removed, so the box lives until the
+        // thread ends, and nothing uses a pair after that.
+        t[name].as_deref().map(|p| unsafe { &*(p as *const Pair) })
     });
     LAST.set(p.or(LAST.get()));
     p

@@ -4,6 +4,9 @@ A running log of the Guile bugs, spec deviations and surprises that we hit while
 building rvm. Each entry gives the Guile version, a repro, its status, and how we
 work around it. Every milestone thread adds to this file.
 
+`tools/guile-bug-report.sh G30` prints an entry as a report for bug-guile@gnu.org
+(no argument: the list of confirmed entries). None has been sent.
+
 Status values:
 - **confirmed**: reproduced with the repro below.
 - **unconfirmed**: seen once and not reproduced since. Do not cite it as a Guile bug until it is confirmed.
@@ -267,6 +270,54 @@ Status values:
 - **Result:** hangs in 7 of 10 runs (8 of 8 with `#:hz 0`): a thread spins at 100% and the other fiber never runs. `dequeue-match` in fibers/deque.scm calls `dequeue` when the items are in the deque's tail list, ignoring the predicate, so a blocking put takes its own fiber's get (the `not-me?` filter is skipped), finds its own flag claimed and retries forever. Its no-match branch also passes a deque to `call-with-values` where a thunk belongs.
 - **Expected:** one fiber puts, the other gets.
 - **rvm:** the bundled copy (runtime/lib/fibers/deque.scm) recurses with the predicate; the same file cures the hang on Guile (8 of 8 pass).
+
+## G30. `write` of a symbol that looks like a number with a huge exponent raises (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(write (string->symbol "1e400000000000000000000"))`
+- **Result:** `In procedure string->number: Value out of range: 400000000000000000000`. The printer asks `string->number` whether the name needs `#{ }#` quoting, and `string->number` throws on an exponent that does not fit a machine integer instead of returning a number or `#f`. `(read)` of the same token raises the same way.
+- **Expected:** `#{1e400000000000000000000}#` (or `1e400000000000000000000` read as `+inf.0`); never an error from `write`.
+- **rvm:** `write` prints `#{1e400000000000000000000}#`. `string->number` and `read` keep Guile's error (tests/fuzz/reader.sh compares them); the fuzz skips lines where Guile could not print its own result.
+
+## G31. A character array silently stores NUL for elements that are not characters (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(write (list->typed-array 'a 1 '(1 2)))`, or reading `#1a(1 2)`.
+- **Result:** `"\x00\x00"`: no error, the elements are lost.
+- **Expected:** a `wrong-type-arg` error, as `(string-set! s 0 1)` gives.
+- **rvm:** raises `wrong-type-arg` from `string-set!`. The reader fuzz does not generate `#Na(` arrays for this reason.
+
+## G32. `+ian.0` reads as `+nan.0` (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(string->number "+ian.0")`, `(call-with-input-string "-ian.0" read)`
+- **Result:** `+nan.0` for both. The parser of the imaginary unit accepts `i` and then finds `nan.0`'s tail after skipping a letter.
+- **Expected:** `#f` from `string->number`; a symbol from `read`.
+- **rvm:** `#f` and a symbol. The reader fuzz skips texts that contain such tokens.
+
+## G33. `string->number` raises on an inexact rational with `#` digits in the imaginary part (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(string->number "#i3/4+.5#2")`
+- **Result:** `In procedure exact->inexact: Wrong type argument in position 1: #f`. A part that failed to parse (`#f`) reaches `exact->inexact`.
+- **Expected:** `#f` (`(string->number "#i1/2+.5")` returns `#f`).
+- **rvm:** `#f`.
+
+## G34. A loop of `compile` aborts with "Too many root sets" (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(do ((i 0 (+ i 1))) ((= i 8000)) ((compile `(lambda (x) (+ x ,i)) #:env (current-module)) 1))` with `--no-auto-compile`.
+- **Result:** the process prints `Too many root sets` and aborts (SIGABRT) before the loop ends. Every `compile` to a value loads an object image and registers its data as a collector root; the roots are never removed and the collector's table is fixed in size.
+- **Expected:** the loop ends; unused compiled code is collected.
+- **rvm:** the loop ends. Compiled code is never freed either (about 4 KiB per iteration; docs/manual.md).
+
+## G35. Reading an array literal of a huge rank allocates without bound (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(call-with-input-string "#23456789()" read)`
+- **Result:** no answer; memory grows until the process is killed (14 GiB seen). The shape of an empty literal is built one dimension at a time, rank times. A program that reads untrusted text can be killed by 11 characters.
+- **Expected:** an error for an absurd rank, or the array.
+- **rvm:** the same: the reader is Guile's `(ice-9 read)` and `list->typed-array` builds the same shape. Not fixed. The reader fuzz does not generate ranks of four digits or more.
 
 ## Not bugs (checked and found to match the spec)
 

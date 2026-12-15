@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile 3.0
-        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+        run: (sudo apt-get update || true) && sudo apt-get install -y guile-3.0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -39,8 +39,16 @@ jobs:
         run: tests/stress/det-replay.sh
       - name: Fibers library test-suite (fetched at the bundled commit)
         run: tests/fibers/run.sh
+      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt)
+        run: tests/ecosystem/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
+      - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
+        run: tests/fuzz/reader.sh 60
+      - name: Code cache fuzz (60 s)
+        run: tests/fuzz/cache.sh 60
+      - name: Soak (120 s)
+        run: rvm/target/release/tera tests/soak/soak.scm 120
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
@@ -63,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile 3.0
-        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+        run: (sudo apt-get update || true) && sudo apt-get install -y guile-3.0
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
@@ -81,7 +89,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Guile 3.0 and locales
         run: |
-          sudo apt-get update && sudo apt-get install -y guile-3.0
+          (sudo apt-get update || true) && sudo apt-get install -y guile-3.0
           tests/guile-suite/setup-locales.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -136,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile 3.0
-        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+        run: (sudo apt-get update || true) && sudo apt-get install -y guile-3.0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

@@ -663,7 +663,7 @@ impl<'a> Reader<'a> {
                     "f" | "false" => Ok(Sexp::Bool(false)),
                     "nil" => Ok(Sexp::Special(object::ELISP_NIL)),
                     "eof" => Ok(Sexp::Special(object::EOF)),
-                    _ if t.as_bytes()[0].is_ascii_digit() => self.read_array(&t),
+                    _ if t.as_bytes().first().is_some_and(u8::is_ascii_digit) => self.read_array(&t),
                     "c32" | "c64" if self.peek() == Some(b'(') => self.read_array(&format!("1{}", t)),
                     _ if self.peek() == Some(b'(') => self.read_uniform(&t),
                     _ => self.err(&format!("unsupported # syntax: #{}", t)),

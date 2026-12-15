@@ -1581,7 +1581,7 @@ Deviations:
   file form by form (`%rvm-auto-compile?` in the kernel); modules found
   on the load path are compiled either way, and `%load-should-auto-compile`
   stays `#f` so that boot-9's `load` never writes Guile bytecode.
-  `--cps`, `--dump`, `--cache` and `--image` are tera's own tools.
+  `--dump`, `--cache` and `--image` are tera's own tools.
   `tools/tera-guild` (module `(rvm guild)`): `compile` fills the code
   cache, `disassemble` prints rvm code, `list`, `help`; there are no
   `.go` files, so `compile -o` is refused.
@@ -2017,6 +2017,58 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   primitive calls; inlining them in the compiler is the next step);
   concurrent marking (step 1: only if pauses still mattered; they are at
   Guile's level); the perf check.
+
+**M12 status (release, in progress).**
+
+- **Install (step 1, PR 81).** `make install` and the release archive
+  put the binary, the runtime and a bootstrap image under a prefix; the
+  first run fills the code cache from the image. `interp::load::Layout`
+  decides once, from where the executable is, whether the tree is an
+  installed one or the source tree. CI job `fresh-machine` runs the
+  archive in a container with neither Guile nor Rust.
+- **Robustness (step 4).**
+  - *Code cache.* Every cache file (exported CPS, compiled code,
+    manifests) ends with an 8-byte checksum; one function reads cache
+    files and one writes them. A file whose checksum fails is a missing
+    entry: it is rebuilt. Cost at start-up: not measurable (300 runs of
+    hello, with and without the check: 15.6 and 15.4 ms at the tenth
+    percentile). `tera --cache verify` checks every file.
+  - *Decoders.* The CPS reader and parser and the compiled-code decoder
+    refuse what they cannot read instead of indexing past the end
+    (`ir::cps::at`, label bounds checked once after parsing).
+    `tests/fuzz/cache.sh` damages cache files (part 1: any damage, the
+    program must run as always; part 2: damage under a correct checksum,
+    the decoders must not crash). What a correct checksum over wrong but
+    well-formed CPS does in the compiler is not checked.
+  - *Reader.* `tests/fuzz/reader.sh` gives the same almost-valid texts
+    to `read` on Guile and on tera and compares data, rendered error
+    messages and positions. It found differences (array and
+    bytevector element errors, `integer->char` messages, `simple-format`
+    checks, `#{ }#` printing of Unicode spaces, `#2(#nil)`, `#c64`
+    printing), all fixed, and four Guile bugs (G30 to G33).
+  - *Soak.* `tests/soak/soak.scm` runs a mix of allocation, ports,
+    continuations, forks, futures, threads and fibers in one process and
+    compares resident memory between the middle and the last third of
+    the run. It found two leaks, both fixed: a finished thread was never
+    collected (thread objects were immortal, so the weak table of thread
+    results kept every result, and each thread's last heap block stayed
+    in use: 576 MiB after 8,000 threads, now 59 MiB); and a thread's
+    iconv descriptors were never closed (10 KiB per thread that wrote
+    text). Thread objects are ordinary heap objects now, roots while the
+    thread runs (`threads::scan_roots`).
+  - *Not fixed, by design or for lack of time* (docs/manual.md, "Memory
+    that is never returned"): symbols and run-time compiled code are
+    immortal; a finished thread leaves its interrupt record (about 160
+    bytes: the task queue, tickers and wake closures hold it without a
+    count). Compiling one very large procedure in the JIT takes much
+    memory for a moment (`format` from `(ice-9 format)`: 9,425
+    instructions, peak resident memory 330 MiB against 33 MiB with
+    `RVM_JIT=0`).
+  - *Long runs.* CI runs each fuzzer for 60 s and the soak for 120 s on
+    every pull request. `.github/workflows/nightly.yml` runs each for
+    five hours every night: a hosted job ends after six hours, so the
+    plan's "24 CPU-hours" and "24 hours" add up over nights and are not
+    one run.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in

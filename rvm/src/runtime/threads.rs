@@ -21,11 +21,19 @@ static T_MUTEX: OnceLock<u16> = OnceLock::new();
 static T_CONDVAR: OnceLock<u16> = OnceLock::new();
 static T_ABOX: OnceLock<u16> = OnceLock::new();
 
-/// Live threads (immortal thread objects), in creation order.
+/// Live threads, in creation order: roots (`scan_roots`), so a thread
+/// object lives at least as long as its thread runs.
 static ALL: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 thread_local! {
     static ME: std::cell::Cell<Value> = const { std::cell::Cell::new(FALSE) };
+}
+
+/// Visit the live thread objects (the world is stopped).
+pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
+    for x in ALL.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        f(x);
+    }
 }
 
 fn ty(c: &OnceLock<u16>) -> u16 {
@@ -43,7 +51,10 @@ fn untag<T>(v: Value) -> &'static T {
 
 // ---------------------------------------------------------------- threads
 //
-// Thread object (immortal, no heap references): [exited?, id, interrupt].
+// Thread object (no heap references): [exited?, id, interrupt]. An
+// ordinary object: once the thread has exited and nothing refers to it,
+// it is garbage, and so is its result ((ice-9 threads) keeps results in
+// a table that is weak in the thread).
 
 fn print_thread(v: Value, _w: bool, out: &mut String) {
     out.push_str(&format!("#<thread {} ({:x})>", o::get(v, 1).fix_val(), v.0));
@@ -51,10 +62,11 @@ fn print_thread(v: Value, _w: bool, out: &mut String) {
 
 fn make_thread_object(intr: &'static super::asyncs::Interrupt) -> Value {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-    let v = o::alloc_immortal_object(ty(&T_THREAD), 3, FALSE);
-    o::set_raw(v, 1, Value::fix(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).0);
-    o::set_raw(v, 2, tag_ptr(intr).0);
-    // Immortal objects are read-only for Scheme; this one is ours to update.
+    let v = o::alloc_object(ty(&T_THREAD), 3, FALSE);
+    o::init(v, 1, Value::fix(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    o::init(v, 2, tag_ptr(intr));
+    // Every thread may hold it (`all-threads`, the thread itself).
+    crate::heap::publish(v);
     v
 }
 

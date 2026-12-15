@@ -178,11 +178,14 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::IntegerToChar => {
             // An exact integer beyond the fixnums is out of range, not
             // of the wrong type.
-            if !x.is_fix() && crate::runtime::numbers::is_exact_integer(x) {
-                return Err(Error::out_of_range("integer->char", 1, x));
+            // The messages are the ones Guile's compiler inlines (the
+            // position is in the text), not the primitive's.
+            let err = |key, msg| Error::throw(key, Some("integer->char"), msg, vec![x], Some(vec![x]));
+            if !x.is_fix() {
+                return Err(err("wrong-type-arg", "Wrong type argument in position 1 (expecting small integer): ~S"));
             }
-            let i = int_arg(x, "integer->char", 1)?;
-            Value::chr(char::from_u32(i as u32).ok_or_else(|| Error::out_of_range("integer->char", 1, x))?).0
+            let c = u32::try_from(x.fix_val()).ok().and_then(char::from_u32);
+            Value::chr(c.ok_or_else(|| err("out-of-range", "Argument 1 out of range: ~S"))?).0
         }
         O1::FSqrt => f64::from_bits(rx).sqrt().to_bits(),
         O1::FAbs => f64::from_bits(rx).abs().to_bits(),
