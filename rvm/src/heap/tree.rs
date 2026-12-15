@@ -316,6 +316,11 @@ pub struct HeapRec {
     /// Child heaps not yet merged, plus promoted forks whose heap has not
     /// been created yet. Zero: a leaf, which its task may collect.
     children: AtomicUsize,
+    /// The task that owns this heap, named by its base heap (the heap it
+    /// started in; a base names itself). Set at creation and never
+    /// changed. Only the owner's thread touches `alloc`, and a task folds
+    /// or merges its way into a parent only if it owns that parent.
+    owner: *mut HeapRec,
     inner: Mutex<Inner>,
     alloc: UnsafeCell<Alloc>,
     /// Bytes handed to the allocator since the last collection of this
@@ -344,18 +349,25 @@ const LOCAL_MIN: usize = 1 << 20;
 /// Global heaps are collected only globally and hold no pins; objects in
 /// them are shared between their threads freely. Depth orders the heaps
 /// of one chain, and every chain ends in a global heap.
-fn new_heap(parent: *mut HeapRec) -> *mut HeapRec {
+///
+/// `owner`: the task the heap belongs to (null: a new task, whose base
+/// this heap is).
+fn new_heap(parent: *mut HeapRec, owner: *mut HeapRec) -> *mut HeapRec {
     let depth = if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } };
     let h = Box::into_raw(Box::new(HeapRec {
         uf: AtomicPtr::new(std::ptr::null_mut()),
         parent: AtomicPtr::new(parent),
         depth: AtomicU32::new(depth),
         children: AtomicUsize::new(0),
+        owner,
         inner: Mutex::new(Inner::default()),
         alloc: UnsafeCell::new(NO_ALLOC),
         since_gc: AtomicUsize::new(0),
         budget: AtomicUsize::new(LOCAL_MIN),
     }));
+    if owner.is_null() {
+        unsafe { (*h).owner = h };
+    }
     HEAPS.lock().unwrap().push(h as usize);
     if !parent.is_null() {
         TASK_HEAPS.fetch_add(1, SeqCst);
@@ -608,6 +620,13 @@ fn install(m: &mut VmMutator, h: *mut HeapRec) {
     m.local = alloc_of(unsafe { &*h }).bp;
 }
 
+/// Continue the running task in `p`, a heap it owns (after merging its
+/// current heap into `p`).
+fn continue_in(m: &mut VmMutator, p: *mut HeapRec) {
+    assert!(std::ptr::eq(unsafe { (*p).owner }, heap_of(m).owner), "a task took over another task's heap");
+    install(m, p);
+}
+
 /// Save the bump pointer of `m` into its heap's allocation state.
 fn save(m: &mut VmMutator) -> &'static HeapRec {
     let h = heap_of(m);
@@ -622,13 +641,15 @@ fn split(m: &mut VmMutator) {
     let h = save(m);
     retire_all(h);
     add_children(h as *const HeapRec as *mut HeapRec, 1);
-    let c = new_heap(h as *const HeapRec as *mut HeapRec);
+    let c = new_heap(h as *const HeapRec as *mut HeapRec, h.owner);
     install(m, c);
 }
 
 /// Merge finished heap `c` into its parent. The caller owns `c` and has
-/// saved and retired its allocation state.
-fn merge(c: &HeapRec) -> *mut HeapRec {
+/// saved and retired its allocation state. `done` runs once `c`'s blocks
+/// are the parent's and before the parent's child count drops: the
+/// parent's task cannot collect it (or see it as a leaf) before `done`.
+fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
     let pr = {
         let mut ci = c.inner.lock().unwrap();
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
@@ -643,6 +664,7 @@ fn merge(c: &HeapRec) -> *mut HeapRec {
             pi.pinned.append(&mut ci.pinned);
         }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
+        done();
         // Children of `c` that are still running become children of `p`
         // (their depth stays one too deep, which keeps depths increasing
         // along every chain: all the barrier needs).
@@ -665,26 +687,25 @@ fn unpin_all(pinned: &mut Vec<u64>) {
     pinned.clear();
 }
 
-/// While the current heap is its parent's only child, fold it into the
-/// parent: the task continues there. Never past the task's base heap:
-/// the parent of the base belongs to the task that made the fork, even
-/// when the base is its only child (that task is between two merges of
-/// `finish_task`, having abandoned the fork).
+/// While the current heap is its parent's only child and the parent is
+/// the task's own, fold it into the parent: the task continues there.
+/// (The parent of a task's base heap belongs to the task that made the
+/// fork, even when the base is its only child: P15.)
 fn collapse(m: &mut VmMutator) {
     loop {
         let h = heap_of(m);
         let p = h.parent.load(Relaxed);
-        if std::ptr::eq(h, m.base as *const HeapRec) || p.is_null() || h.children.load(SeqCst) != 0 {
+        if p.is_null() || h.children.load(SeqCst) != 0 {
             return;
         }
         let p = find(p);
-        if unsafe { (*p).children.load(SeqCst) } != 1 {
+        if !std::ptr::eq(unsafe { (*p).owner }, h.owner) || unsafe { (*p).children.load(SeqCst) } != 1 {
             return;
         }
         save(m);
         retire_all(h);
-        let p = merge(h);
-        install(m, p);
+        let p = merge(h, &mut || {});
+        continue_in(m, p);
     }
 }
 
@@ -693,7 +714,7 @@ fn collapse(m: &mut VmMutator) {
 pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
     let parent = super::current();
     let h = if parked && DETACH_NEXT.with(|d| d.replace(false)) {
-        new_heap(std::ptr::null_mut())
+        new_heap(std::ptr::null_mut(), std::ptr::null_mut())
     } else if parked && !parent.is_null() {
         let pm = unsafe { &mut *parent };
         if heap_of(pm).children.load(SeqCst) == 0 {
@@ -701,12 +722,11 @@ pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dy
         }
         let p = find(heap_of(pm).parent.load(Relaxed));
         add_children(p, 1);
-        new_heap(p)
+        new_heap(p, std::ptr::null_mut())
     } else {
-        new_heap(std::ptr::null_mut())
+        new_heap(std::ptr::null_mut(), std::ptr::null_mut())
     };
     m.backend = h as *mut u8;
-    m.base = h as *mut u8;
     hs().register(parked, || {
         init();
         THREADS.lock().unwrap().push(tls as usize);
@@ -717,7 +737,7 @@ pub fn unbind_mutator(tls: *mut u8) {
     let m = vm_mutator(tls as usize);
     hs().unregister(|| {
         THREADS.lock().unwrap().retain(|&t| t != tls as usize);
-        finish_task(m);
+        finish_task(m, &mut || {});
         save(m);
         m.backend = std::ptr::null_mut();
     });
@@ -766,11 +786,11 @@ fn race_point() {
     }
 }
 
-/// The task whose base heap is `m.base` is over: merge its heaps, from
-/// the current one up to the base, into the base's parent. A base that
-/// has no parent (a thread's root heap) stays.
-fn finish_task(m: &mut VmMutator) {
-    let base = m.base as *const HeapRec;
+/// The task `m` runs is over: merge its heaps, from
+/// the current one up to the base, into the base's parent; `done` runs
+/// inside the merge of the base (see `merge`). A base that has no parent
+/// (a thread's root heap) stays.
+fn finish_task(m: &mut VmMutator, done: &mut dyn FnMut()) {
     loop {
         let h = heap_of(m);
         if h.parent.load(Relaxed).is_null() {
@@ -778,8 +798,11 @@ fn finish_task(m: &mut VmMutator) {
         }
         save(m);
         retire_all(h);
-        let p = merge(h);
-        if std::ptr::eq(h, base) {
+        // The base heap's parent belongs to the task that made the fork.
+        let is_base = std::ptr::eq(h, h.owner);
+        let mut nothing = || {};
+        let p = merge(h, if is_base { &mut *done } else { &mut nothing });
+        if is_base {
             // `p` belongs to the task that made the fork, which may be
             // allocating in it now: never read or write its allocation
             // state from here. `m` keeps the merged record (its state is
@@ -787,7 +810,7 @@ fn finish_task(m: &mut VmMutator) {
             race_point();
             return;
         }
-        install(m, p);
+        continue_in(m, p);
         race_point();
     }
 }
@@ -846,25 +869,26 @@ pub fn task_unpromote(f: Value) {
 
 /// Start running promoted fork `f` on the calling thread: allocate in a
 /// new child of the heap that holds `f`. Returns the suspended task's
-/// heap and base, for `task_end`.
+/// heap, for `task_end` (the second word is 0; tasks.rs marks its own
+/// entries with `usize::MAX` there).
 pub fn task_begin(f: Value) -> [usize; 2] {
     let m = unsafe { &mut *super::current() };
     let p = parent_for(m, f);
-    let saved = [save(m) as *const HeapRec as usize, m.base as usize];
-    let h = new_heap(p);
-    install(m, h);
-    m.base = h as *mut u8;
+    let saved = [save(m) as *const HeapRec as usize, 0];
+    install(m, new_heap(p, std::ptr::null_mut()));
     saved
 }
 
 /// The task started by `task_begin` is done: merge its heap into its
-/// parent and resume the suspended task.
-pub fn task_end(saved: [usize; 2]) {
+/// parent and resume the suspended task. `done` (marking the fork done)
+/// runs inside the last merge, so a joiner never sees the fork done while
+/// its heap is still separate, and the maker's task cannot collect the
+/// fork's heap before it is marked.
+pub fn task_end(saved: [usize; 2], done: &mut dyn FnMut()) {
     let m = unsafe { &mut *super::current() };
-    finish_task(m);
+    finish_task(m, done);
     save(m);
     install(m, saved[0] as *mut HeapRec);
-    m.base = saved[1] as *mut u8;
 }
 
 /// Fold the calling task's heap into its parent if it is the only child

@@ -23,13 +23,15 @@
 (*   EndBody    the task's code returned or threw: it may leave forks      *)
 (*              unjoined (abandoned) and starts finish_task                *)
 (*   FinishStep one merge of finish_task (other threads run in between:    *)
-(*              race_point)                                                *)
+(*              race_point); the merge of the base heap marks the fork     *)
+(*              done in the same step (task_end's `done`, run in `merge`)  *)
 (*   Join       the maker sees its fork done                               *)
 (*   Collapse   one fold of collapse; enabled at any time, which covers    *)
 (*              every call site (after a join, unpromote, ...)             *)
 (*                                                                         *)
-(* Guard = TRUE is the rule of PR 67: collapse never folds a task's base   *)
-(* heap. With Guard = FALSE, TLC finds the P15 corruption: an abandoned    *)
+(* Guard = TRUE: collapse folds only into a heap the task owns (the rule  *)
+(* of PR 67, said by ownership since S4: a heap records its owning task).  *)
+(* With Guard = FALSE, TLC finds the P15 corruption: an abandoned          *)
 (* fork's thief folds its base into the heap of the task that made the     *)
 (* fork while that task is between two merges, and two tasks allocate in   *)
 (* one heap.                                                               *)
@@ -56,9 +58,10 @@ VARIABLES parent,    \* [Heaps -> Heaps \cup {None}]
           stk,       \* [Threads -> Seq(task)]; task = [cur, base, fork, st]
           fst,       \* [Forks -> state of the fork]
           fp,        \* [Forks -> heap that holds the fork object]
-          maker      \* [Forks -> <<thread, depth in its stack>>]
+          maker,     \* [Forks -> <<thread, depth in its stack>>]
+          owner      \* [Heaps -> Heaps]: the owning task, named by its base
 
-vars == <<parent, children, uf, nheaps, stk, fst, fp, maker>>
+vars == <<parent, children, uf, nheaps, stk, fst, fp, maker, owner>>
 
 RECURSIVE Find(_)
 Find(h) == IF uf[h] = None THEN h ELSE Find(uf[h])
@@ -87,6 +90,7 @@ Init ==
   /\ fst = [f \in Forks |-> "none"]
   /\ fp = [f \in Forks |-> None]
   /\ maker = [f \in Forks |-> <<1, 0>>]
+  /\ owner = [h \in Heaps |-> h]
 
 \* merge(c): c's blocks, pins and children go to its parent.
 MergeVars(c) ==
@@ -106,6 +110,7 @@ Promote(t, f) ==
      /\ children' = [children EXCEPT ![h] = @ + 2]
      /\ stk' = SetTop(t, [Top(t) EXCEPT !.cur = c])
      /\ fp' = [fp EXCEPT ![f] = h]
+     /\ owner' = [owner EXCEPT ![c] = owner[h]]
   /\ fst' = [fst EXCEPT ![f] = "promoted"]
   /\ maker' = [maker EXCEPT ![f] = <<t, Len(stk[t])>>]
   /\ UNCHANGED uf
@@ -118,7 +123,7 @@ Unpromote(t, f) ==
   /\ fst[f] = "promoted"
   /\ children' = [children EXCEPT ![Find(fp[f])] = @ - 1]
   /\ fst' = [fst EXCEPT ![f] = "inline"]
-  /\ UNCHANGED <<parent, uf, nheaps, stk, fp, maker>>
+  /\ UNCHANGED <<parent, uf, nheaps, stk, fp, maker, owner>>
 
 \* Another thread takes the fork: its own task (if any) is suspended.
 Begin(w, f) ==
@@ -130,6 +135,7 @@ Begin(w, f) ==
      /\ nheaps' = h
      /\ parent' = [parent EXCEPT ![h] = Find(fp[f])]
      /\ stk' = [stk EXCEPT ![w] = Append(@, [cur |-> h, base |-> h, fork |-> f, st |-> "run"])]
+     /\ owner' = [owner EXCEPT ![h] = h]
   /\ fst' = [fst EXCEPT ![f] = "running"]
   /\ UNCHANGED <<children, uf, fp, maker>>
 
@@ -138,7 +144,7 @@ EndBody(t) ==
   /\ Running(t)
   /\ Top(t).fork # None
   /\ stk' = SetTop(t, [Top(t) EXCEPT !.st = "fin"])
-  /\ UNCHANGED <<parent, children, uf, nheaps, fst, fp, maker>>
+  /\ UNCHANGED <<parent, children, uf, nheaps, fst, fp, maker, owner>>
 
 \* One merge of finish_task: from the current heap up to the base.
 FinishStep(t) ==
@@ -151,14 +157,14 @@ FinishStep(t) ==
                /\ fst' = [fst EXCEPT ![task.fork] = "done"]
           ELSE /\ stk' = SetTop(t, [task EXCEPT !.cur = Find(parent[h])])
                /\ UNCHANGED fst
-  /\ UNCHANGED <<parent, nheaps, fp, maker>>
+  /\ UNCHANGED <<parent, nheaps, fp, maker, owner>>
 
 Join(t, f) ==
   /\ Running(t)
   /\ IsMaker(t, f)
   /\ fst[f] = "done"
   /\ fst' = [fst EXCEPT ![f] = "joined"]
-  /\ UNCHANGED <<parent, children, uf, nheaps, stk, fp, maker>>
+  /\ UNCHANGED <<parent, children, uf, nheaps, stk, fp, maker, owner>>
 
 \* One fold of collapse: the current heap is a leaf and its parent's only
 \* child; the task continues in the parent.
@@ -166,12 +172,12 @@ Collapse(t) ==
   /\ Running(t)
   /\ LET task == Top(t) h == Find(task.cur) IN
      /\ parent[h] # None
-     /\ ~(Guard /\ h = task.base)
+     /\ Guard => owner[Find(parent[h])] = owner[h]
      /\ children[h] = 0
      /\ children[Find(parent[h])] = 1
      /\ MergeVars(h)
      /\ stk' = SetTop(t, [task EXCEPT !.cur = Find(parent[h])])
-  /\ UNCHANGED <<parent, nheaps, fst, fp, maker>>
+  /\ UNCHANGED <<parent, nheaps, fst, fp, maker, owner>>
 
 Next ==
   \E t \in Threads :
@@ -186,6 +192,9 @@ Task(x) == stk[x[1]][x[2]]
 \* No two tasks allocate in (or own as current heap) the same heap.
 OneTaskPerHeap ==
   \A x, y \in Tasks : x # y => Find(Task(x).cur) # Find(Task(y).cur)
+
+\* A task runs only in heaps it owns (tree.rs `continue_in` asserts it).
+OwnHeaps == \A x \in Tasks : owner[Find(Task(x).cur)] = Task(x).base
 
 \* A task's current heap is a live heap.
 CurLive == \A x \in Tasks : Find(Task(x).cur) \in Live
