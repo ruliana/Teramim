@@ -13,10 +13,6 @@ tmp=$(mktemp -d)
 # A fresh cache: each program runs twice, compiled (cold) and from the
 # compiled-code cache (warm); both must match Guile.
 export RVM_CACHE="$tmp/cache"
-# RVM_IMAGE: start from a bootstrap image (machines without Guile).
-if [ -n "$RVM_IMAGE" ]; then
-  "$RVM" --image install "$RVM_IMAGE" || exit 2
-fi
 pass=0; fail=0
 for f in "$@"; do
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator

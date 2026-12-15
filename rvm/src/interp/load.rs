@@ -14,7 +14,72 @@ use crate::runtime::{Builder, Error, R};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+/// Where this tera lives (decided once, from the executable's place).
+///
+/// Installed (`PREFIX/bin/tera` with `PREFIX/share/tera` next to it,
+/// what `make install` and the release archives lay out): everything
+/// is under the prefix, Guile's modules included. Otherwise this is a
+/// build in the source tree, which borrows the installed Guile's
+/// modules.
+pub struct Layout {
+    /// `runtime/`, `export/` and, when installed, the bootstrap image.
+    pub home: String,
+    /// Guile's data directory (its modules are under `3.0/`).
+    pub guile_data: String,
+    /// Guile's library directory (`3.0/guile-procedures.txt`, read by
+    /// (ice-9 documentation)).
+    pub pkglibdir: String,
+    /// What `%guile-build-info` reports as the prefix.
+    pub prefix: String,
+    /// The directory the site directories are under (`site/3.0`,
+    /// `site`): Guile's own, so libraries installed for Guile under the
+    /// same prefix are found.
+    pub site_base: String,
+}
+
+pub fn layout() -> &'static Layout {
+    static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
+    L.get_or_init(|| {
+        let prefix = std::env::current_exe()
+            .ok()
+            .and_then(|e| std::fs::canonicalize(e).ok())
+            .and_then(|e| Some(e.parent()?.parent()?.to_path_buf()));
+        if let Some(p) = prefix.filter(|p| p.join("share/tera/runtime/kernel.scm").is_file()) {
+            let p = p.display().to_string();
+            return Layout {
+                home: format!("{}/share/tera", p),
+                guile_data: format!("{}/share/tera/guile", p),
+                pkglibdir: format!("{}/lib/tera/guile", p),
+                site_base: format!("{}/share/guile", p),
+                prefix: p,
+            };
+        }
+        let system = ["/usr/share/guile", "/usr/local/share/guile", "/opt/homebrew/share/guile"]
+            .iter()
+            .find(|d| Path::new(d).join("3.0/ice-9/boot-9.scm").is_file())
+            .unwrap_or(&"/usr/share/guile");
+        let guile_data = system.to_string();
+        let pkglibdir = ["/usr/lib/x86_64-linux-gnu/guile", "/usr/lib/aarch64-linux-gnu/guile", "/usr/lib64/guile", "/usr/local/lib/guile", "/opt/homebrew/lib/guile"]
+            .iter()
+            .find(|d| Path::new(d).join("3.0/guile-procedures.txt").is_file())
+            .unwrap_or(&"/usr/lib/guile");
+        Layout {
+            home: concat!(env!("CARGO_MANIFEST_DIR"), "/..").into(),
+            site_base: guile_data.clone(),
+            guile_data,
+            pkglibdir: pkglibdir.to_string(),
+            prefix: "/usr".into(),
+        }
+    })
+}
+
+pub fn home() -> &'static str {
+    &layout().home
+}
+
+pub fn guile_data() -> String {
+    layout().guile_data.clone()
+}
 
 /// Guile's default load path for the pinned release.
 pub fn default_load_path() -> Vec<String> {
@@ -22,60 +87,16 @@ pub fn default_load_path() -> Vec<String> {
     // only Teramim can run ((system vm debug): they need its
     // primitives); `runtime/modules` the ones stock Guile loads too when
     // it exports a file (ice-9 futures: section 10.5).
-    let mut v: Vec<String> = vec![format!("{}/runtime/lib", HOME), format!("{}/runtime/modules", HOME)];
+    let l = layout();
+    let mut v: Vec<String> = vec![format!("{}/runtime/lib", l.home), format!("{}/runtime/modules", l.home)];
     if let Ok(p) = std::env::var("GUILE_LOAD_PATH") {
         v.extend(p.split(':').filter(|s| !s.is_empty()).map(String::from));
     }
-    let prefix = guile_data();
-    for d in ["3.0", "site/3.0", "site", ""] {
-        let p = if d.is_empty() { prefix.clone() } else { format!("{}/{}", prefix, d) };
-        v.push(p);
-    }
+    v.push(format!("{}/3.0", l.guile_data));
+    v.push(format!("{}/site/3.0", l.site_base));
+    v.push(format!("{}/site", l.site_base));
+    v.push(l.site_base.clone());
     v
-}
-
-/// The installed Guile's data directory (`/usr/share/guile`), if any.
-pub fn system_guile_data() -> Option<String> {
-    ["/usr/share/guile", "/usr/local/share/guile"]
-        .iter()
-        .find(|d| Path::new(d).join("3.0/ice-9/boot-9.scm").is_file())
-        .map(|d| d.to_string())
-}
-
-/// Where a bootstrap image unpacks Guile's modules when no Guile is
-/// installed: `$XDG_DATA_HOME/rvm/guile` (`~/.local/share/rvm/guile`).
-pub fn image_data_dir() -> String {
-    let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
-        format!("{}/.local/share", std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-    });
-    format!("{}/rvm/guile", base)
-}
-
-/// Where an image installs Guile's library files (guile-procedures.txt)
-/// when no Guile is installed.
-pub fn image_lib_dir() -> String {
-    format!("{}-lib", image_data_dir())
-}
-
-/// The installed Guile's library directory (it holds
-/// guile-procedures.txt, which (ice-9 documentation) reads), else the
-/// one a bootstrap image installed.
-pub fn guile_pkglibdir() -> Option<String> {
-    ["/usr/lib/x86_64-linux-gnu/guile", "/usr/lib64/guile", "/usr/lib/guile", "/usr/local/lib/guile"]
-        .iter()
-        .map(|d| d.to_string())
-        .chain(std::iter::once(image_lib_dir()))
-        .find(|d| std::path::Path::new(&format!("{}/3.0/guile-procedures.txt", d)).is_file())
-}
-
-/// Guile's data directory (its modules are under `3.0/`):
-/// `RVM_GUILE_DATA`, else the installed Guile's, else a bootstrap
-/// image's.
-pub fn guile_data() -> String {
-    if let Ok(d) = std::env::var("RVM_GUILE_DATA") {
-        return d;
-    }
-    system_guile_data().unwrap_or_else(image_data_dir)
 }
 
 fn string_list(v: Value) -> Vec<String> {
@@ -138,7 +159,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 fn exporter() -> PathBuf {
-    PathBuf::from(format!("{}/export/export.scm", HOME))
+    PathBuf::from(format!("{}/export/export.scm", home()))
 }
 
 /// Whether a valid exported-CPS cache entry exists for `file`.
@@ -202,10 +223,27 @@ fn compiler_ready() -> bool {
         return true;
     }
     let exp = exporter();
-    let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
-    let boot = read_manifest(&manifest_path());
-    let ready =
-        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env));
+    let check = || {
+        let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
+        let boot = read_manifest(&manifest_path());
+        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
+    };
+    // An installed tera carries the compiler as a bootstrap image: a
+    // cache without it (first run, new version, trimmed) takes it from
+    // there, once per process.
+    static IMAGE: std::sync::Once = std::sync::Once::new();
+    let mut ready = check();
+    if !ready {
+        IMAGE.call_once(|| {
+            let image = PathBuf::from(format!("{}/tera.rvi", home()));
+            if image.is_file() {
+                match super::image::install(&image) {
+                    Ok(()) => ready = check(),
+                    Err(e) => eprintln!("tera: {}: {}", image.display(), e),
+                }
+            }
+        });
+    }
     READY.store(ready, Relaxed);
     ready
 }
@@ -256,7 +294,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
         }
         return Err(format!(
             "cannot compile {}: rvm's compiler is not in the code cache and stock Guile 3.0.9 \
-             is not installed; install a bootstrap image (rvm --image install FILE)",
+             is not installed; install a bootstrap image (tera --image install FILE)",
             file.display()
         ));
     }
@@ -301,7 +339,6 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
             "RVM_NO_CACHE",
             "RVM_NO_CODE_CACHE",
             "RVM_NO_PREFETCH",
-            "RVM_GUILE_DATA",
             "RVM_GUILE_SRCDIR",
             "RVM_OPT_LEVEL",
         ];
@@ -365,7 +402,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
         ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/specialize-numbers", "language/tree-il/peval", "language/tree-il/fix-letrec"].iter().fold(h, |h, f| {
-            fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", HOME, f)).unwrap_or_default(), h)
+            fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", home(), f)).unwrap_or_default(), h)
         })
     });
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
@@ -1080,7 +1117,7 @@ pub fn compile_kernel(file: &Path) -> Result<Value, String> {
 }
 
 static HOME_CANON: std::sync::LazyLock<PathBuf> =
-    std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", HOME)).unwrap_or_default());
+    std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
 
 pub fn register(b: &mut Builder) {
     use crate::prim;
@@ -1188,22 +1225,24 @@ pub fn register(b: &mut Builder) {
     define_value("*features*", o::list(&features.iter().map(|f| o::intern(f)).collect::<Vec<_>>()));
     define_value("most-positive-fixnum", Value::fix(o::FIX_MAX));
     define_value("most-negative-fixnum", Value::fix(o::FIX_MIN));
-    let data = guile_data();
+    let l = layout();
+    let data = l.guile_data.clone();
     let dirs: [(&'static str, String); 5] = [
         ("%package-data-dir", data.clone()),
         ("%library-dir", format!("{}/3.0", data)),
-        ("%site-dir", format!("{}/site/3.0", data)),
-        ("%global-site-dir", format!("{}/site", data)),
-        ("%site-ccache-dir", "/usr/lib/guile/3.0/site-ccache".into()),
+        ("%site-dir", format!("{}/site/3.0", l.site_base)),
+        ("%global-site-dir", format!("{}/site", l.site_base)),
+        // Compiled code lives in the per-user code cache, not here: the
+        // directory is named as Guile names it and never read.
+        ("%site-ccache-dir", format!("{}/lib/guile/3.0/site-ccache", l.prefix)),
     ];
     for (name, d) in dirs {
         DIRS.lock().unwrap().push((name, d));
     }
     // libguile/libpath.h's build information (the keys Guile defines).
+    let prefix = &l.prefix;
     let datadir = std::path::Path::new(&data).parent().map(|p| p.display().to_string()).unwrap_or_default();
-    // The installed Guile's library directory (it holds
-    // guile-procedures.txt, which (ice-9 documentation) reads).
-    let pkglibdir = guile_pkglibdir().unwrap_or_else(|| "/usr/lib/guile".into());
+    let pkglibdir = l.pkglibdir.clone();
     let libdir = std::path::Path::new(&pkglibdir).parent().map(|p| p.display().to_string()).unwrap_or_default();
     let info: Vec<(&str, String)> = vec![
         ("guileversion", "3.0.9".into()),
@@ -1216,23 +1255,23 @@ pub fn register(b: &mut Builder) {
         ("CFLAGS", "".into()),
         ("LIBS", "".into()),
         ("extensiondir", format!("{}/3.0/extensions", pkglibdir)),
-        ("pkgincludedir", "/usr/include/guile".into()),
+        ("pkgincludedir", format!("{}/include/guile", prefix)),
         ("pkglibdir", pkglibdir.clone()),
         ("pkgdatadir", data.clone()),
-        ("includedir", "/usr/include".into()),
+        ("includedir", format!("{}/include", prefix)),
         ("mandir", format!("{}/man", datadir)),
         ("infodir", format!("{}/info", datadir)),
         ("ccachedir", format!("{}/3.0/ccache", pkglibdir)),
         ("libdir", libdir.clone()),
         ("localstatedir", "/var".into()),
-        ("sharedstatedir", "/usr/com".into()),
+        ("sharedstatedir", format!("{}/com", prefix)),
         ("sysconfdir", "/etc".into()),
         ("datadir", datadir.clone()),
         ("libexecdir", libdir.clone()),
-        ("sbindir", "/usr/sbin".into()),
-        ("bindir", "/usr/bin".into()),
-        ("exec_prefix", "/usr".into()),
-        ("prefix", "/usr".into()),
+        ("sbindir", format!("{}/sbin", prefix)),
+        ("bindir", format!("{}/bin", prefix)),
+        ("exec_prefix", prefix.clone()),
+        ("prefix", prefix.clone()),
         ("top_srcdir", std::env::var("RVM_GUILE_SRCDIR").unwrap_or_else(|_| "/usr/src/guile".into())),
         ("srcdir", std::env::var("RVM_GUILE_SRCDIR").map(|d| format!("{}/libguile", d)).unwrap_or_else(|_| "/usr/src/guile/libguile".into())),
     ];
