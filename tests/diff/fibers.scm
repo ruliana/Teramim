@@ -167,7 +167,7 @@
           (lambda ()
             (let ((ch (make-channel)))
               (spawn-fiber (lambda () (put-message ch 1)))
-              (let deep ((k 3000))
+              (let deep ((k 200000))
                 (if (= k 0) (get-message ch) (+ 1 (deep (- k 1)))))))))
 (newline)
 

@@ -1879,7 +1879,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   I/O and timers through epoll (rvm/src/runtime/epoll.rs), the web
   server. Its own test-suite runs in CI (tests/fibers/run.sh). Still as
   at M5: scheduler threads are not task workers and a fiber has no heap
-  of its own. Thread-local fluids follow the thread, except a binding a
+  of its own. A fiber stack reserves 32 MiB of address space (was
+  1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids follow the thread, except a binding a
   fiber made, which follows the fiber.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite

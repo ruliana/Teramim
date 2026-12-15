@@ -14,7 +14,11 @@ until grep -q listening "$log"; do
   i=$((i+1)); [ $i -gt 600 ] && { echo "server did not start"; cat "$log"; kill $server; exit 1; }
   sleep 0.5
 done
-timeout 600 "$RVM" tests/stress/echo-client.scm $port $n $m; rc=$?
+timeout 600 "$RVM" tests/stress/echo-client.scm $port $n $m &
+client=$!
+# Killed from outside: take both programs along.
+trap 'kill $client $server 2>/dev/null; exit 143' INT TERM
+wait $client; rc=$?
 kill $server 2>/dev/null; wait $server 2>/dev/null
 [ $rc -eq 0 ] || { echo "client failed (exit $rc); server log:"; tail -20 "$log"; }
 rm -f "$log"

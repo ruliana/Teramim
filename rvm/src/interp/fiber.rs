@@ -68,8 +68,12 @@ fn is_fiber(v: Value) -> bool {
     o::is(v, *T_FIBER.get().unwrap())
 }
 
-/// Stack size of a fiber in words: `RVM_FIBER_STACK_WORDS` or 128 Ki
-/// (1 MiB of address space; pages are committed when touched).
+/// Stack size of a fiber in words: `RVM_FIBER_STACK_WORDS` or 4 Mi
+/// (32 MiB of address space, committed when touched): a fiber recurses
+/// hundreds of thousands of calls deep, as Guile's growing stacks do
+/// (the Fibers library's `signal-condition!` recurses once per waiter).
+/// Pages above `KEEP_WORDS` go back to the system when the stack is
+/// pooled.
 fn stack_words() -> usize {
     static W: OnceLock<usize> = OnceLock::new();
     *W.get_or_init(|| {
@@ -77,13 +81,15 @@ fn stack_words() -> usize {
             .ok()
             .and_then(|s| s.parse().ok())
             .filter(|&n: &usize| n >= 4096)
-            .unwrap_or(1 << 17)
+            .unwrap_or(1 << 22)
     })
 }
 
 /// Stacks of finished fibers, for reuse.
 static POOL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 const POOL_MAX: usize = 4096;
+/// Words of a pooled stack that keep their pages (1 MiB).
+const KEEP_WORDS: usize = 1 << 17;
 
 fn stack_alloc() -> *mut u64 {
     if let Some(p) = POOL.lock().unwrap().pop() {
@@ -109,6 +115,18 @@ fn stack_free(p: *mut u64) {
     }
     let mut g = POOL.lock().unwrap();
     if g.len() < POOL_MAX {
+        drop(g);
+        if stack_words() > KEEP_WORDS {
+            // SAFETY: the range is inside this stack's own mapping.
+            unsafe {
+                libc::madvise(
+                    p.add(KEEP_WORDS) as *mut libc::c_void,
+                    (stack_words() - KEEP_WORDS) * 8,
+                    libc::MADV_DONTNEED,
+                )
+            };
+        }
+        g = POOL.lock().unwrap();
         g.push(p as usize);
     } else {
         drop(g);
