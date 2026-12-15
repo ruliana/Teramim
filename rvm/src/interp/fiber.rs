@@ -172,6 +172,7 @@ fn print(v: Value, _w: bool, out: &mut String) {
 struct Ids {
     resume: u16,
     suspend: u16,
+    leave: u16,
 }
 static IDS: OnceLock<Ids> = OnceLock::new();
 
@@ -195,6 +196,7 @@ pub fn register(b: &mut Builder) {
     IDS.set(Ids {
         resume: b.add("%fiber-resume", 2, 2, CONTROL, never),
         suspend: b.add("%fiber-suspend", 1, 1, CONTROL, never),
+        leave: b.add("%fiber-leave", 2, 2, CONTROL, never),
     })
     .ok();
     b.add("%make-fiber", 1, 1, 0, |_, a| {
@@ -237,6 +239,12 @@ pub fn register(b: &mut Builder) {
         me().sched_slot = if a[0] == FALSE { 0 } else { a[0].0 };
         Ok(crate::object::value::UNSPECIFIED)
     });
+    // Whether a code that resumed the running fiber (and is waiting
+    // for it) has a prompt with this tag.
+    b.add("%fiber-outer-prompt?", 1, 1, 0, |_, a| {
+        let t = me();
+        Ok(Value::bool(t.fiber != 0 && t.fiber_saves.iter().any(|s| s.cx.dynstack.iter().any(|e| e.kind == DS_PROMPT && e.a == a[0]))))
+    });
     // Whether `%fiber-suspend` would succeed here.
     b.add("%fiber-can-suspend?", 0, 0, 0, |_, _| Ok(Value::bool(cannot_suspend(me()).is_none())));
     b.add("%current-fiber", 0, 0, 0, |_, _| {
@@ -253,6 +261,9 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, _nargs: usize) -> Option<Ctl> {
     }
     if id == ids.suspend {
         return Some(suspend(t, nfp));
+    }
+    if id == ids.leave {
+        return Some(leave(t, nfp));
     }
     None
 }
@@ -320,6 +331,26 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
             let v = Value(std::mem::replace(&mut t.fiber_val, 0));
             s.store(IDLE.0, SeqCst);
             Ctl::Value(v)
+        }
+        Ok(Exit::Unwind) if t.unwind_kind == UNWIND_LEAVE => {
+            // The fiber is gone; the abort it left for goes on here.
+            t.unwind_kind = 0;
+            let args = Value(std::mem::replace(&mut t.fiber_val, 0));
+            finish(d);
+            o::set(f, F_VALUE, FALSE);
+            s.store(DONE.0, SeqCst);
+            let vals = o::list_to_vec(args).unwrap_or_default();
+            let Some(abort) = super::globals::globals().lookup("%rvm-abort-to-prompt") else {
+                return Ctl::Err(Error::misc(None, "control transfer out of a fiber", vec![]));
+            };
+            if nfp + 1 + vals.len() + 64 > t.cx.stack_words {
+                return Ctl::Err(Error::stack_overflow());
+            }
+            t.set_word(nfp, abort.0);
+            for (i, v) in vals.iter().enumerate() {
+                t.set_word(nfp + 1 + i, v.0);
+            }
+            Ctl::Redispatch(vals.len())
         }
         Ok(Exit::Unwind) => {
             finish(d);
@@ -417,6 +448,24 @@ fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
         heap::publish(Value(t.fiber_val));
     }
     t.unwind_kind = UNWIND_SUSPEND;
+    t.unwind_base = 0;
+    Ctl::Return
+}
+
+/// `(%fiber-leave tag args)`: the kernel's abort found TAG's prompt only
+/// in the code that resumed this fiber (as when a thread is cancelled
+/// while it runs a fiber: Guile runs fibers as delimited continuations
+/// on the scheduler's stack, so that prompt encloses them). The kernel
+/// has run the fiber's unwinders; the fiber ends, and its resume aborts
+/// to TAG with ARGS.
+fn leave(t: &mut Thread, nfp: usize) -> Ctl {
+    if let Some(why) = cannot_suspend(t) {
+        return Ctl::Err(Error::misc(Some("abort-to-prompt"), why, vec![]));
+    }
+    let tag = t.val(nfp + 1);
+    let args = t.val(nfp + 2);
+    t.fiber_val = o::cons(tag, args).0;
+    t.unwind_kind = UNWIND_LEAVE;
     t.unwind_base = 0;
     Ctl::Return
 }
