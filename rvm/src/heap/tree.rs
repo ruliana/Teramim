@@ -339,16 +339,13 @@ static PAR: AtomicBool = AtomicBool::new(false);
 /// it ends and merges it into a heap only a global collection reaches.
 const LOCAL_MIN: usize = 1 << 20;
 
-/// Depth of the base heap of a worker thread: below everything, so a
-/// store of one of its objects anywhere else publishes it (the barrier
-/// compares depths, which is only right along one chain of ancestors).
-const DETACHED: u32 = 1 << 30;
-
+/// A heap with no parent is a global heap (depth 0): the main thread's,
+/// and the base heaps of detached threads (workers, fiber schedulers).
+/// Global heaps are collected only globally and hold no pins; objects in
+/// them are shared between their threads freely. Depth orders the heaps
+/// of one chain, and every chain ends in a global heap.
 fn new_heap(parent: *mut HeapRec) -> *mut HeapRec {
-    new_heap_at(parent, if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } })
-}
-
-fn new_heap_at(parent: *mut HeapRec, depth: u32) -> *mut HeapRec {
+    let depth = if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } };
     let h = Box::into_raw(Box::new(HeapRec {
         uf: AtomicPtr::new(std::ptr::null_mut()),
         parent: AtomicPtr::new(parent),
@@ -637,7 +634,14 @@ fn merge(c: &HeapRec) -> *mut HeapRec {
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
         pi.blocks.append(&mut ci.blocks);
         pi.avail.append(&mut ci.avail);
-        pi.pinned.append(&mut ci.pinned);
+        if pr.depth.load(Relaxed) == 0 {
+            // Global heaps hold no pins (see `pin`): what lands in one is
+            // only collected globally, and a store of a local object into
+            // it pins by depth.
+            unpin_all(&mut ci.pinned);
+        } else {
+            pi.pinned.append(&mut ci.pinned);
+        }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
         // Children of `c` that are still running become children of `p`
         // (their depth stays one too deep, which keeps depths increasing
@@ -649,16 +653,16 @@ fn merge(c: &HeapRec) -> *mut HeapRec {
     };
     let p = pr as *const HeapRec as *mut HeapRec;
     if TASK_HEAPS.fetch_sub(1, SeqCst) == 1 {
-        // Back to one task: nothing is shared any more, pins start over
-        // (sequential-mode stores do not keep them closed).
         PAR.store(false, SeqCst);
-        let mut g = pr.inner.lock().unwrap();
-        for &o in g.pinned.iter() {
-            unsafe { (*(o as *const AtomicU64)).fetch_and(!F_PINNED, Relaxed) };
-        }
-        g.pinned.clear();
     }
     p
+}
+
+fn unpin_all(pinned: &mut Vec<u64>) {
+    for &o in pinned.iter() {
+        unsafe { (*(o as *const AtomicU64)).fetch_and(!F_PINNED, Relaxed) };
+    }
+    pinned.clear();
 }
 
 /// While the current heap is its parent's only child, fold it into the
@@ -689,7 +693,7 @@ fn collapse(m: &mut VmMutator) {
 pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
     let parent = super::current();
     let h = if parked && DETACH_NEXT.with(|d| d.replace(false)) {
-        new_heap_at(std::ptr::null_mut(), DETACHED)
+        new_heap(std::ptr::null_mut())
     } else if parked && !parent.is_null() {
         let pm = unsafe { &mut *parent };
         if heap_of(pm).children.load(SeqCst) == 0 {
@@ -875,7 +879,7 @@ pub fn task_collapse() {
 // ---------------------------------------------------------------- barrier
 
 /// Pinned: reachable from outside its heap's subtree (10.3). Set once,
-/// cleared by a sequential-mode collection.
+/// cleared when its heap merges into a global heap.
 pub const F_PINNED: u64 = 1 << 20;
 
 static PINS: AtomicU64 = AtomicU64::new(0);
@@ -900,7 +904,7 @@ fn barrier_slow(obj: Value, x: Value) {
         return pin(x, 0);
     }
     let oa = obj.0 as usize;
-    let mut above = -1;
+    let mut above = 0;
     if in_region(oa) {
         if object::header(obj) & F_PINNED == 0 {
             if block_of(oa) == block_of(xa) {
@@ -909,27 +913,19 @@ fn barrier_slow(obj: Value, x: Value) {
             // Both are on the storing task's chain of heaps (anything
             // else it can hold is pinned), where depth orders ancestors.
             let (ho, hx) = (owner(oa), owner(xa));
+            // A global `obj` (depth 0) may be held by any thread: a
+            // local `x` stored there is pinned, a global one needs none.
             let d = unsafe { (*ho).depth.load(Relaxed) };
-            if ho == hx {
+            if ho == hx || unsafe { (*hx).depth.load(Relaxed) } <= d {
                 return;
             }
-            if d == DETACHED {
-                // A detached thread's base heap (a worker, a fiber
-                // scheduler) is on no other task's chain, and its objects
-                // were shared without pins in sequential mode: any task
-                // may hold `obj`.
-            } else {
-                if unsafe { (*hx).depth.load(Relaxed) } <= d {
-                    return;
-                }
-                above = d as i64;
-            }
+            above = d as i64;
         }
     }
     // `obj` is immortal (a top-level variable), pinned, or in a shallower
-    // heap than `x`: other tasks can reach `x` from now on. Root-heap
-    // objects (depth 0) are never pinned (see `pin`, HeapTree.tla).
-    pin(x, above.max(0));
+    // heap than `x`: other tasks can reach `x` from now on. Objects in
+    // global heaps (depth 0) are never pinned (see `pin`, HeapTree.tla).
+    pin(x, above);
 }
 
 /// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
@@ -967,9 +963,9 @@ pub fn is_published(v: Value) -> bool {
 }
 
 /// Publish `x`: pin it and everything in the heap reachable from it.
-/// Pin `x` and what it reaches in heaps deeper than depth `above` (-1:
-/// everything). `x` became reachable from an object at that depth (or,
-/// with -1, from one any task may hold). Objects at that depth or
+/// Pin `x` and what it reaches in heaps deeper than depth `above` (0:
+/// every local heap). `x` became reachable from an object at that depth
+/// (or, with 0, from one any task may hold). Objects at that depth or
 /// shallower need no pin: every task that can now reach them through `x`
 /// has its heap below theirs, so its own stores into them pin by depth,
 /// and such a heap is only collected locally once the heaps below it
@@ -987,10 +983,10 @@ pub fn pin(x: Value, above: i64) {
         }
         let h = owner(a as usize);
         let d = unsafe { (*find(h)).depth.load(Relaxed) };
-        // Heaps that only global collections touch (the root heap, the
-        // base heaps of detached threads) hold no pins: a store into one
-        // of their objects from another heap publishes by itself.
-        if d as i64 <= above || d == DETACHED {
+        // Global heaps (depth 0) hold no pins: only global collections
+        // touch them, and a store into one of their objects from a local
+        // heap publishes by itself.
+        if d as i64 <= above {
             continue;
         }
         if hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
@@ -1357,13 +1353,9 @@ pub fn safepoint(tls: *mut u8) {
         collapse(m);
         let h = heap_of(m);
         if h.since_gc.load(Relaxed) > h.budget.load(Relaxed) {
-            if h.depth.load(Relaxed) == DETACHED || h.parent.load(Relaxed).is_null() {
-                // A worker's base heap is only collected globally: the
-                // worker stored into shared objects while the process
-                // was in sequential mode, with no barrier. The same goes
-                // for the root heap: detached threads hold its objects
-                // without pins (it can be a leaf in parallel mode when
-                // every task heap is below a detached thread's).
+            if h.depth.load(Relaxed) == 0 {
+                // A global heap is only collected globally: other threads
+                // hold its objects without pins.
                 h.since_gc.store(0, Relaxed);
             } else if PAR.load(SeqCst) && h.children.load(SeqCst) == 0 {
                 local_collect(tls as usize, m);

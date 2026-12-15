@@ -60,7 +60,7 @@ Close(S) == LET N == S \cup UNION {fields[o] : o \in S}
 \* heap is below the root, so a store into them publishes by depth, and
 \* the root heap is only collected with every task stopped.
 \* The base heap of a raw thread or of a fiber scheduler thread (depth
-\* DETACHED in tree.rs) is part of "r" in this model: it is collected
+\* 0, a global heap in tree.rs) is part of "r" in this model: it is collected
 \* only with every task stopped, its objects are never pinned, and a
 \* store into one of them from another heap publishes like a store into
 \* the root heap. How detached heaps and abandoned forks change the
