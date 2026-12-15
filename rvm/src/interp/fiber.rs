@@ -217,12 +217,6 @@ pub fn register(b: &mut Builder) {
         o::weak::add_finalizer(f, d as usize, free_data);
         Ok(f)
     });
-    // The next thread this thread makes runs fibers: its heap is one
-    // that only global collections touch.
-    b.add("%fiber-detach-next-thread!", 0, 0, 0, |_, _| {
-        heap::detach_next_thread();
-        Ok(UNSPECIFIED)
-    });
     b.add("%fiber?", 1, 1, 0, |_, a| Ok(Value::bool(is_fiber(a[0]))));
     b.add("%fiber-done?", 1, 1, 0, |_, a| Ok(Value::bool(is_fiber(a[0]) && o::get(a[0], F_STATE) == DONE)));
     b.add("%fiber-value", 1, 1, 0, |_, a| {

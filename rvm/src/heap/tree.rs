@@ -344,14 +344,17 @@ static PAR: AtomicBool = AtomicBool::new(false);
 /// it ends and merges it into a heap only a global collection reaches.
 const LOCAL_MIN: usize = 1 << 20;
 
-/// A heap with no parent is a global heap (depth 0): the main thread's,
-/// and the base heaps of detached threads (workers, fiber schedulers).
-/// Global heaps are collected only globally and hold no pins; objects in
+/// A heap with no parent is a global heap (depth 0): every thread starts
+/// in one of its own (the main thread's is `ROOT`). Global heaps are collected only globally and hold no pins; objects in
 /// them are shared between their threads freely. Depth orders the heaps
 /// of one chain, and every chain ends in a global heap.
 ///
 /// `owner`: the task the heap belongs to (null: a new task, whose base
 /// this heap is).
+/// The main thread's heap: the first global heap. The heap of a thread
+/// that exits merges into it.
+static ROOT: AtomicPtr<HeapRec> = AtomicPtr::new(std::ptr::null_mut());
+
 fn new_heap(parent: *mut HeapRec, owner: *mut HeapRec) -> *mut HeapRec {
     let depth = if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } };
     let h = Box::into_raw(Box::new(HeapRec {
@@ -489,7 +492,11 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
     let par = PAR.load(Relaxed);
-    let limit = GLOBAL_BUDGET.load(Relaxed) + if par { TASK_HEAPS.load(Relaxed) * LOCAL_MIN * 2 } else { 0 };
+    // Every heap allocating at the same time as the first gets 2 MiB more
+    // before a global collection: task heaps and the heaps of the other
+    // threads.
+    let extra = TASK_HEAPS.load(Relaxed) + NTHREADS.load(Relaxed).saturating_sub(1);
+    let limit = GLOBAL_BUDGET.load(Relaxed) + extra * LOCAL_MIN * 2;
     if g > limit {
         if !GLOBAL_REQ.swap(true, Relaxed) {
             poll_flag(thread_of(m)).store(1, Relaxed);
@@ -593,6 +600,8 @@ fn alloc_large(m: &mut VmMutator, h: &HeapRec, bytes: usize) -> *mut u64 {
 // ---------------------------------------------------------------- mutators
 
 static THREADS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// `THREADS.len()`, read without the lock.
+static NTHREADS: AtomicUsize = AtomicUsize::new(0);
 static HS: OnceLock<Handshake> = OnceLock::new();
 
 fn hs() -> &'static Handshake {
@@ -674,7 +683,9 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         pr
     };
     let p = pr as *const HeapRec as *mut HeapRec;
-    if TASK_HEAPS.fetch_sub(1, SeqCst) == 1 {
+    // (A finished thread's global heap joining the main one was never a
+    // task heap.)
+    if c.depth.load(Relaxed) > 0 && TASK_HEAPS.fetch_sub(1, SeqCst) == 1 {
         PAR.store(false, SeqCst);
     }
     p
@@ -709,27 +720,17 @@ fn collapse(m: &mut VmMutator) {
     }
 }
 
-/// Register thread `tls`. A new thread (`parked`) is made by its parent
-/// thread: its heap is a child of the parent's, which becomes internal.
+/// Register thread `tls`. Every thread starts in a global heap of its own
+/// (architecture 10.1: a raw thread is the root of its own task tree);
+/// what its spawner hands it is published (`threads::spawn`).
 pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
-    let parent = super::current();
-    let h = if parked && DETACH_NEXT.with(|d| d.replace(false)) {
-        new_heap(std::ptr::null_mut(), std::ptr::null_mut())
-    } else if parked && !parent.is_null() {
-        let pm = unsafe { &mut *parent };
-        if heap_of(pm).children.load(SeqCst) == 0 {
-            split(pm);
-        }
-        let p = find(heap_of(pm).parent.load(Relaxed));
-        add_children(p, 1);
-        new_heap(p, std::ptr::null_mut())
-    } else {
-        new_heap(std::ptr::null_mut(), std::ptr::null_mut())
-    };
+    let h = new_heap(std::ptr::null_mut(), std::ptr::null_mut());
+    let _ = ROOT.compare_exchange(std::ptr::null_mut(), h, SeqCst, SeqCst);
     m.backend = h as *mut u8;
     hs().register(parked, || {
         init();
         THREADS.lock().unwrap().push(tls as usize);
+        NTHREADS.fetch_add(1, Relaxed);
     });
 }
 
@@ -737,25 +738,19 @@ pub fn unbind_mutator(tls: *mut u8) {
     let m = vm_mutator(tls as usize);
     hs().unregister(|| {
         THREADS.lock().unwrap().retain(|&t| t != tls as usize);
+        NTHREADS.fetch_sub(1, Relaxed);
+        // The thread's global heap (what it shared lives on) joins the
+        // main one, so heaps of finished threads do not pile up.
+        let base = heap_of(m).owner;
+        let root = ROOT.load(SeqCst);
+        if base != root {
+            add_children(root, 1);
+            unsafe { (*base).parent.store(root, SeqCst) };
+        }
         finish_task(m, &mut || {});
         save(m);
         m.backend = std::ptr::null_mut();
     });
-}
-
-thread_local! {
-    static DETACH_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The next thread the calling thread registers is a worker: its base
-/// heap is a root of its own, not a child of the caller's heap.
-pub fn detach_next_thread() {
-    DETACH_NEXT.with(|d| d.set(true));
-}
-
-/// Whether the next thread this thread registers will be detached.
-pub fn detach_pending() -> bool {
-    DETACH_NEXT.with(|d| d.get())
 }
 
 /// Under the seeded scheduler (`RVM_SCHED_SEED`): a point between two
