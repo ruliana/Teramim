@@ -704,27 +704,43 @@
     (get-output-string p)))
 
 ;; simple-format (print.c): ~A ~S ~% ~~.  DEST #t is the current output
-;; port, #f means return a string.
+;; port, #f means return a string.  As libguile: text is written as it
+;; is reached, a directive with no argument left and arguments left
+;; over are errors.
 (define (simple-format dest msg . args)
+  (define (fail text . fargs)
+    (scm-error 'misc-error "simple-format" text fargs #f))
   (let ((port (cond ((eq? dest #t) (%rvm-current-output-port))
                     ((not dest) (open-output-string))
-                    (else dest)))
-        (n (string-length msg)))
-    (let lp ((i 0) (args args))
-      (if (< i n)
-          (let ((c (string-ref msg i)))
-            (if (and (char=? c #\~) (< (+ i 1) n))
-                (let ((d (string-ref msg (+ i 1))))
-                  (case d
-                    ((#\A #\a) (display (car args) port) (lp (+ i 2) (cdr args)))
-                    ((#\S #\s) (write (car args) port) (lp (+ i 2) (cdr args)))
-                    ((#\%) (newline port) (lp (+ i 2) args))
-                    ((#\~) (write-char #\~ port) (lp (+ i 2) args))
-                    (else
-                     (scm-error 'misc-error "simple-format"
-                                "FORMAT: Unsupported format option ~~~A - use (ice-9 format) instead"
-                                (list d) #f))))
-                (begin (write-char c port) (lp (+ i 1) args))))))
+                    ((%rvm-output-port? dest) dest)
+                    (else (scm-error 'wrong-type-arg "simple-format"
+                                     "Wrong type argument in position ~A: ~S"
+                                     (list 1 dest) (list dest))))))
+    (if (not (string? msg))
+        (scm-error 'wrong-type-arg "simple-format"
+                   "Wrong type argument in position ~A (expecting ~A): ~S"
+                   (list 2 "string" msg) (list msg)))
+    (let ((n (string-length msg)))
+      (let lp ((i 0) (args args))
+        (if (< i n)
+            (let ((c (string-ref msg i)))
+              (if (and (char=? c #\~) (< (+ i 1) n))
+                  (let ((d (string-ref msg (+ i 1))))
+                    (case d
+                      ((#\A #\a #\S #\s)
+                       (if (not (pair? args))
+                           (fail "FORMAT: Missing argument for ~~~A" d))
+                       (if (memv d '(#\A #\a))
+                           (display (car args) port)
+                           (write (car args) port))
+                       (lp (+ i 2) (cdr args)))
+                      ((#\%) (newline port) (lp (+ i 2) args))
+                      ((#\~) (write-char #\~ port) (lp (+ i 2) args))
+                      (else
+                       (fail "FORMAT: Unsupported format option ~~~A - use (ice-9 format) instead" d))))
+                  (begin (write-char c port) (lp (+ i 1) args))))
+            (if (not (null? args))
+                (fail "FORMAT: ~A superfluous arguments" (length args))))))
     (if (not dest) (get-output-string port) (if #f #f))))
 
 ;; srfi-13 helpers boot-9 wraps (char-set predicates arrive with srfi-14).

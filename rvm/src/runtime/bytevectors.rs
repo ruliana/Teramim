@@ -182,6 +182,33 @@ pub fn from_bytes(b: &[u8], et: usize) -> Value {
     v
 }
 
+/// Element `i` of a typed bytevector, as a number.
+pub fn element(v: Value, i: usize) -> Value {
+    use super::numbers::{self, Num};
+    let (name, size) = ETYPES[etype(v)];
+    let b = &bytes(v)[i * size..(i + 1) * size];
+    match name {
+        "vu8" | "u8" => Value::fix(b[0] as i64),
+        "s8" => Value::fix(b[0] as i8 as i64),
+        "u16" => Value::fix(u16::from_ne_bytes(b.try_into().unwrap()) as i64),
+        "s16" => Value::fix(i16::from_ne_bytes(b.try_into().unwrap()) as i64),
+        "u32" => Value::fix(u32::from_ne_bytes(b.try_into().unwrap()) as i64),
+        "s32" => Value::fix(i32::from_ne_bytes(b.try_into().unwrap()) as i64),
+        "u64" => numbers::from_u64(u64::from_ne_bytes(b.try_into().unwrap())),
+        "s64" => numbers::from_i128(i64::from_ne_bytes(b.try_into().unwrap()) as i128).unwrap(),
+        "f32" => o::flonum(f32::from_ne_bytes(b.try_into().unwrap()) as f64),
+        "f64" => o::flonum(f64::from_ne_bytes(b.try_into().unwrap())),
+        "c32" => numbers::val(Num::C(
+            f32::from_ne_bytes(b[0..4].try_into().unwrap()) as f64,
+            f32::from_ne_bytes(b[4..8].try_into().unwrap()) as f64,
+        )),
+        _ => numbers::val(Num::C(
+            f64::from_ne_bytes(b[0..8].try_into().unwrap()),
+            f64::from_ne_bytes(b[8..16].try_into().unwrap()),
+        )),
+    }
+}
+
 fn print_bv(v: Value, _w: bool, out: &mut String) {
     let et = ETYPES[etype(v)].0;
     out.push('#');
@@ -194,21 +221,7 @@ fn print_bv(v: Value, _w: bool, out: &mut String) {
         if i > 0 {
             out.push(' ');
         }
-        let s = &b[i * size..(i + 1) * size];
-        let t = match et {
-            "vu8" | "u8" => s[0].to_string(),
-            "s8" => (s[0] as i8).to_string(),
-            "u16" => u16::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "s16" => i16::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "u32" => u32::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "s32" => i32::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "u64" => u64::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "s64" => i64::from_ne_bytes(s.try_into().unwrap()).to_string(),
-            "f32" => crate::printer::to_string(o::flonum(f32::from_ne_bytes(s.try_into().unwrap()) as f64), false),
-            "f64" => crate::printer::to_string(o::flonum(f64::from_ne_bytes(s.try_into().unwrap())), false),
-            _ => "?".into(),
-        };
-        out.push_str(&t);
+        out.push_str(&crate::printer::to_string(element(v, i), false));
     }
     out.push(')');
 }
@@ -355,6 +368,21 @@ fn set_int(v: Value, i: usize, size: usize, signed: bool, end: End, who: &str, v
         *d = le.get(j).copied().unwrap_or(0);
     }
     Ok(())
+}
+
+/// Store an element of a typed array, as libguile's setters store it
+/// when its own code calls them (the reader, `list->typed-array`): up to
+/// 32 bits the value must be a fixnum; 64 bits convert with
+/// scm_to_[u]int64, whose type error names no procedure.
+pub fn set_element_int(v: Value, i: usize, size: usize, signed: bool, who: &str, val: Value) -> R<()> {
+    if size < 8 && !val.is_fix() {
+        return Err(Error::wrong_type_pos(who, 3, val));
+    }
+    if !super::numbers::is_exact_integer(val) {
+        let what = o::string("exact integer");
+        return Err(Error::throw("wrong-type-arg", None, "Wrong type (expecting ~A): ~S", vec![what, val], Some(vec![val])));
+    }
+    set_int(v, i, size, signed, End::Little, who, val)
 }
 
 pub fn register(b: &mut Builder) {

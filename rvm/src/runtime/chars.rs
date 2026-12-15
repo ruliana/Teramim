@@ -39,7 +39,7 @@ pub fn register(b: &mut Builder) {
         let i = int_arg(a[0], "integer->char", 1)?;
         char::from_u32(i as u32)
             .map(Value::chr)
-            .ok_or_else(|| Error::out_of_range("integer->char", 1, a[0]))
+            .ok_or_else(|| Error::value_out_of_range("integer->char", a[0]))
     });
     prim!(b, "char-upcase", 1, 1, PURE, |_c, a| {
         let c = ch(a[0], "char-upcase", 1)?;

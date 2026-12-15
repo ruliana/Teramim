@@ -1,0 +1,51 @@
+# Long robustness runs (docs/final-push.md, M12 step 4): the fuzzers and
+# the soak, five hours each, every night. A hosted job ends after six
+# hours, so "24 CPU-hours" and "24 hours" are reached over nights, not in
+# one run; each night uses new seeds (the date).
+name: Nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per job
+        default: "18000"
+jobs:
+  long:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [reader, cache, soak]
+    env:
+      SECONDS_PER_JOB: ${{ inputs.seconds || '18000' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile 3.0
+        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Warm the code cache
+        run: rvm/target/release/tera tools/seed.scm
+      - name: Reader fuzz against stock Guile
+        if: matrix.run == 'reader'
+        run: tests/fuzz/reader.sh "$SECONDS_PER_JOB"
+      - name: Code cache fuzz
+        if: matrix.run == 'cache'
+        run: tests/fuzz/cache.sh "$SECONDS_PER_JOB"
+      - name: Soak
+        if: matrix.run == 'soak'
+        run: rvm/target/release/tera tests/soak/soak.scm "$SECONDS_PER_JOB"
+      - name: Keep the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failures-${{ matrix.run }}
+          path: /tmp/tera-fuzz-*/failures
+          if-no-files-found: ignore

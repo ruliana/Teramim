@@ -133,37 +133,16 @@ fn root_ref(root: Value, et: Et, i: usize) -> Value {
         Et::Vector => o::get(root, i),
         Et::Str => Value::chr(o::string_ref(root, i)),
         Et::Bit => Value::bool(super::bitvectors::get(root, i)),
-        Et::Bv(e) => {
-            let (name, size) = bv::ETYPES[e];
-            let b = &bv::bytes(root)[i * size..(i + 1) * size];
-            match name {
-                "vu8" | "u8" => Value::fix(b[0] as i64),
-                "s8" => Value::fix(b[0] as i8 as i64),
-                "u16" => Value::fix(u16::from_ne_bytes(b.try_into().unwrap()) as i64),
-                "s16" => Value::fix(i16::from_ne_bytes(b.try_into().unwrap()) as i64),
-                "u32" => Value::fix(u32::from_ne_bytes(b.try_into().unwrap()) as i64),
-                "s32" => Value::fix(i32::from_ne_bytes(b.try_into().unwrap()) as i64),
-                "u64" => numbers::from_u64(u64::from_ne_bytes(b.try_into().unwrap())),
-                "s64" => numbers::from_i128(i64::from_ne_bytes(b.try_into().unwrap()) as i128).unwrap(),
-                "f32" => o::flonum(f32::from_ne_bytes(b.try_into().unwrap()) as f64),
-                "f64" => o::flonum(f64::from_ne_bytes(b.try_into().unwrap())),
-                "c32" => numbers::val(Num::C(
-                    f32::from_ne_bytes(b[0..4].try_into().unwrap()) as f64,
-                    f32::from_ne_bytes(b[4..8].try_into().unwrap()) as f64,
-                )),
-                _ => numbers::val(Num::C(
-                    f64::from_ne_bytes(b[0..8].try_into().unwrap()),
-                    f64::from_ne_bytes(b[8..16].try_into().unwrap()),
-                )),
-            }
-        }
+        Et::Bv(_) => bv::element(root, i),
     }
 }
 
 /// The SRFI-4 setter Guile would call, for its error messages.
 fn bv_setter(name: &str) -> String {
+    // `vu8` is `u8`'s other name.
+    let name = name.strip_prefix('v').unwrap_or(name);
     match name {
-        "vu8" | "u8" | "s8" | "u16" | "s16" | "u32" | "s32" | "u64" | "s64" => {
+        "u8" | "s8" | "u16" | "s16" | "u32" | "s32" | "u64" | "s64" => {
             format!("bytevector-{}-{}set!", name, if name.ends_with('8') { "" } else { "native-" })
         }
         "f32" => "bytevector-ieee-single-native-set!".into(),
@@ -220,7 +199,8 @@ fn root_set(root: Value, et: Et, i: usize, x: Value) -> R<()> {
                     let (re, im) = match numbers::get(x) {
                         Some(Num::C(re, im)) => (re, im),
                         Some(n) => (n.f64(), 0.0),
-                        None => return Err(Error::wrong_type_pos(&who, 3, x)),
+                        // libguile takes the parts with `real-part`.
+                        None => return Err(Error::wrong_type_pos("real-part", 1, x)),
                     };
                     if size == 8 {
                         b[0..4].copy_from_slice(&(re as f32).to_ne_bytes());
@@ -230,26 +210,7 @@ fn root_set(root: Value, et: Et, i: usize, x: Value) -> R<()> {
                         b[8..16].copy_from_slice(&im.to_ne_bytes());
                     }
                 }
-                _ => {
-                    let signed = name.starts_with('s');
-                    let bits = size * 8;
-                    let (lo, hi): (i128, i128) = if signed {
-                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-                    } else {
-                        (0, (1i128 << bits) - 1)
-                    };
-                    let n = match numbers::to_i128(x) {
-                        Some(n) if numbers::is_exact_integer(x) => n,
-                        _ => return Err(Error::wrong_type_pos(&who, 3, x)),
-                    };
-                    if n < lo || n > hi {
-                        return Err(Error::throw("out-of-range", Some(&who), "Value out of range: ~S", vec![x], Some(vec![x])));
-                    }
-                    let u = n as u128;
-                    for (k, byte) in b.iter_mut().enumerate() {
-                        *byte = (u >> (8 * k)) as u8;
-                    }
-                }
+                _ => return bv::set_element_int(root, i * size, size, name.starts_with('s'), &who, x),
             }
         }
     }
@@ -360,8 +321,14 @@ fn shape(bounds: &[Value]) -> R<Vec<Dim>> {
     Ok(dims)
 }
 
+/// libguile's error for an unknown element type, whoever asked
+/// (generalized-vectors.c).
+fn bad_type(t: Value) -> Error {
+    Error::wrong_type("make-generalized-vector", 1, "array type", t)
+}
+
 fn make_typed_array(t: Value, fill: Value, bounds: &[Value]) -> R<Value> {
-    let et = et_of_type(t).ok_or_else(|| Error::misc(None, "unknown array type ~S", vec![t]))?;
+    let et = et_of_type(t).ok_or_else(|| bad_type(t))?;
     let mut dims = shape(bounds)?;
     let mut rlen: i64 = 1;
     for d in dims.iter_mut().rev() {
@@ -405,10 +372,11 @@ fn list_to_array(h: &H, lst: Value, pos: i64, k: usize) -> R<()> {
         l = o::get(l, 1);
         n -= 1;
     }
-    let msg = if l != NIL {
-        Some("too many elements for array dimension ~A, want ~A")
+    // The list may end with `#nil` (elisp's empty list).
+    let msg = if !null(l) {
+        Some("too many elements for array dimension ~a, want ~a")
     } else if n != 0 {
-        Some("too few elements for array dimension ~A, need ~A")
+        Some("too few elements for array dimension ~a, need ~a")
     } else {
         None
     };
@@ -418,6 +386,11 @@ fn list_to_array(h: &H, lst: Value, pos: i64, k: usize) -> R<()> {
     }
 }
 
+/// The end of a list: `()`, or `#nil` (elisp's empty list).
+fn null(l: Value) -> bool {
+    l == NIL || l == o::ELISP_NIL
+}
+
 fn car(l: Value) -> R<Value> {
     if o::is_pair(l) { Ok(o::get(l, 0)) } else { Err(Error::wrong_type("car", 1, "pair", l)) }
 }
@@ -425,7 +398,7 @@ fn car(l: Value) -> R<Value> {
 fn list_length(l: Value) -> R<i64> {
     o::list_to_vec(l)
         .map(|v| v.len() as i64)
-        .ok_or_else(|| Error::wrong_type("length", 1, "list", l))
+        .ok_or_else(|| Error::wrong_type_pos("length", 1, l))
 }
 
 fn list_to_typed_array(t: Value, shp: Value, lst: Value) -> R<Value> {
@@ -436,7 +409,7 @@ fn list_to_typed_array(t: Value, shp: Value, lst: Value) -> R<Value> {
         while k > 0 {
             k -= 1;
             bounds.push(Value::fix(list_length(row)?));
-            if k > 0 && row != NIL {
+            if k > 0 && !null(row) {
                 row = car(row)?;
             }
         }
@@ -449,7 +422,7 @@ fn list_to_typed_array(t: Value, shp: Value, lst: Value) -> R<Value> {
                 let lb = ssize(spec)?;
                 bounds.push(o::list(&[spec, Value::fix(lb + list_length(row)? - 1)]));
             }
-            if j + 1 < specs.len() && row != NIL {
+            if j + 1 < specs.len() && !null(row) {
                 row = car(row)?;
             }
         }
@@ -750,7 +723,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "make-typed-array", 2, VARIADIC, ALLOCATES, |c, a| make_typed_array(a[0], a[1], &a[2..]));
     prim!(b, "make-array", 1, VARIADIC, ALLOCATES, |c, a| make_typed_array(TRUE, a[0], &a[1..]));
     prim!(b, "make-generalized-vector", 2, 3, ALLOCATES, |c, a| {
-        let et = et_of_type(a[0]).ok_or_else(|| Error::misc(None, "unknown array type ~S", vec![a[0]]))?;
+        let et = et_of_type(a[0]).ok_or_else(|| bad_type(a[0]))?;
         let n = super::to_ulong(a[1])? as usize;
         make_root(et, n, a.get(2).copied().filter(|&f| f != UNSPECIFIED))
     });

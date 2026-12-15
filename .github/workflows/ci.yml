@@ -41,6 +41,12 @@ jobs:
         run: tests/fibers/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
+      - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
+        run: tests/fuzz/reader.sh 60
+      - name: Code cache fuzz (60 s)
+        run: tests/fuzz/cache.sh 60
+      - name: Soak (120 s)
+        run: rvm/target/release/tera tests/soak/soak.scm 120
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar

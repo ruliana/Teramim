@@ -77,7 +77,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "list", 0, VARIADIC, ALLOCATES, |_c, a| Ok(list(a)));
     prim!(b, "cons*", 1, VARIADIC, ALLOCATES, |_c, a| Ok(list_with_tail(&a[..a.len() - 1], a[a.len() - 1])));
     prim!(b, "length", 1, 1, PURE, |_c, a| {
-        o::list_len(a[0]).map(|n| Value::fix(n as i64)).ok_or_else(|| Error::wrong_type("length", 1, "list", a[0]))
+        o::list_len(a[0]).map(|n| Value::fix(n as i64)).ok_or_else(|| Error::wrong_type_pos("length", 1, a[0]))
     });
     prim!(b, "append", 0, VARIADIC, ALLOCATES, |_c, a| {
         if a.is_empty() {
