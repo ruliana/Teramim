@@ -63,7 +63,8 @@ Close(S) == LET N == S \cup UNION {fields[o] : o \in S}
 \* DETACHED in tree.rs) is part of "r" in this model: it is collected
 \* only with every task stopped, its objects are never pinned, and a
 \* store into one of them from another heap publishes like a store into
-\* the root heap.
+\* the root heap. How detached heaps and abandoned forks change the
+\* tree's shape is checked in HeapTreeDynamics.tla.
 RECURSIVE CloseDeep(_)
 CloseDeep(S) ==
   LET D == {o \in S : home[o] # "r"}

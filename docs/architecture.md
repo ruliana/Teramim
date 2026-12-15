@@ -1036,6 +1036,7 @@ Nothing on a hot path takes a lock or writes shared memory.
 | Spec | Models | Safety | Before |
 |------|--------|--------|--------|
 | `HeapTree.tla` | Fork, join, local collection, publish by copy, pinning, root collection | No task ever dereferences memory that another task's local collection moved or freed; a join preserves reachability; every down-pointer is in a remembered set | M5.1 |
+| `HeapTreeDynamics.tla` | Promote (split and reservation), steal, finish merge by merge, collapse, join, abandoned forks, detached root heaps of raw and worker threads | No two tasks allocate in one heap; child counts equal live children plus reservations; root heaps are never merged. With the base-heap guard off it finds the P15 corruption | M11 |
 | `Heartbeat.tla` | Latent forks, promotion, stealing, join, cancellation | Each branch runs exactly once or is cancelled; a join completes only after both branches | M5.1 |
 
 | #   | Property | From |
@@ -1879,7 +1880,9 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   I/O and timers through epoll (rvm/src/runtime/epoll.rs), the web
   server. Its own test-suite runs in CI (tests/fibers/run.sh). Still as
   at M5: scheduler threads are not task workers and a fiber has no heap
-  of its own. A fiber stack reserves 32 MiB of address space (was
+  of its own. spec/HeapTreeDynamics.tla model-checks the tree's changes of
+  shape (abandoned forks, detached heaps); TLC finds the P15 trace without
+  the PR 67 guard. A fiber stack reserves 32 MiB of address space (was
   1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids follow the thread, except a binding a
   fiber made, which follows the fiber.
 
