@@ -985,6 +985,34 @@ pub fn substring_to_rust(v: Value, a: usize, b: usize) -> String {
     }
     String::from_utf8_lossy(&w.bytes()[w.locate(a)..w.locate(b)]).into_owned()
 }
+/// The UTF-8 bytes of a string with both conversions between its
+/// character indices and offsets in those bytes: `f(bytes, byte_of,
+/// char_of)`. For code that hands the text to something that counts
+/// bytes (the C library's regex).
+pub fn with_text<R>(v: Value, f: impl FnOnce(&[u8], &dyn Fn(usize) -> usize, &dyn Fn(usize) -> usize) -> R) -> R {
+    let w = view(v);
+    if w.wide {
+        // No index: count in the converted copy.
+        let s = string_to_rust(v);
+        let b = s.as_bytes();
+        return f(b, &|i| utf8::skip(b, 0, i), &|p| utf8::count(&b[..p.min(b.len())]));
+    }
+    let all = w.bytes();
+    let (a, e) = (w.locate(0), w.locate(w.len));
+    let char_of = |p: usize| {
+        let p = (a + p).min(e);
+        let n = if w.blen == w.clen {
+            p
+        } else if w.blen <= TABLE_MIN {
+            utf8::count(&all[..p])
+        } else {
+            let t = unsafe { std::slice::from_raw_parts(buf_table(w.buf, w.blen), utf8::entries(w.clen)) };
+            utf8::rank(all, t, w.clen, p)
+        };
+        n - w.base
+    };
+    f(&all[a..e], &|i| w.locate(i.min(w.len)) - a, &char_of)
+}
 /// The UTF-8 bytes of a string, for hashing and comparing: `f` gets
 /// them without a copy when the string is stored that way.
 pub fn with_utf8<R>(v: Value, f: impl FnOnce(&[u8]) -> R) -> R {

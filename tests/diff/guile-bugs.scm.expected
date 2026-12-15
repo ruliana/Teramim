@@ -8,3 +8,4 @@ wrong-number-of-args
 0
 timed-out
 out-of-range
+(#\c #\f)

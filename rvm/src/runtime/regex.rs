@@ -111,46 +111,45 @@ pub fn register(b: &mut Builder) {
         if !o::is_string(a[1]) {
             return Err(Error::wrong_type("regexp-exec", 2, "string", a[1]));
         }
-        let chars = o::string_chars(a[1]);
-        if chars.contains(&'\0') {
-            // The string goes to regexec as a C string (strings.c).
-            return Err(Error::misc(Some("regexp-exec"), "string contains #\\nul character: ~S", vec![a[1]]));
-        }
+        let len = o::string_len(a[1]);
         let offset = match a.get(2) {
-            Some(v) if *v != o::UNDEFINED => super::index_arg(*v, chars.len() + 1, "regexp-exec", 3)?,
+            Some(v) if *v != o::UNDEFINED => super::index_arg(*v, len + 1, "regexp-exec", 3)?,
             _ => 0,
         };
         let flags = match a.get(3) {
             Some(v) if *v != o::UNDEFINED => super::int_arg(*v, "regexp-exec", 4)? as i32,
             _ => 0,
         };
-        let sub: String = chars[offset..].iter().collect();
-        // Guile converts to the locale encoding, NUL-terminated: text after
-        // an embedded NUL is not seen.
-        let bytes: Vec<u8> = sub.as_bytes().iter().copied().take_while(|&b| b != 0).collect();
-        let cs = CString::new(bytes).unwrap();
-        let n = re_nsub(rx) + 1;
-        let mut m = vec![libc::regmatch_t { rm_so: -1, rm_eo: -1 }; n];
-        let st = unsafe { libc::regexec(rx, cs.as_ptr(), n, m.as_mut_ptr(), flags) };
-        if st == libc::REG_NOMATCH {
-            return Ok(FALSE);
-        }
-        if st != 0 {
-            return Err(regexp_error("regexp-exec", error_message(st, rx), FALSE));
-        }
-        // Byte offsets to character offsets.
-        let s = cs.to_str().unwrap_or("");
-        let char_at = |byte: i64| -> i64 { s[..(byte as usize).min(s.len())].chars().count() as i64 };
+        // regexec gets the bytes from `offset` on as a C string and
+        // answers in bytes; the string's index turns them back into
+        // character positions.
+        let found = o::with_text(a[1], |text, byte_of, char_of| {
+            if text.contains(&0) {
+                return Err(None);
+            }
+            let start = byte_of(offset);
+            let cs = CString::new(&text[start..]).unwrap();
+            let n = re_nsub(rx) + 1;
+            let mut m = vec![libc::regmatch_t { rm_so: -1, rm_eo: -1 }; n];
+            let st = unsafe { libc::regexec(rx, cs.as_ptr(), n, m.as_mut_ptr(), flags) };
+            if st == libc::REG_NOMATCH {
+                return Ok(None);
+            }
+            if st != 0 {
+                return Err(Some(st));
+            }
+            Ok(Some(m.iter().map(|r| if r.rm_so < 0 { (-1, -1) } else { (char_of(start + r.rm_so as usize) as i64, char_of(start + r.rm_eo as usize) as i64) }).collect::<Vec<_>>()))
+        });
+        let m = match found {
+            // The string goes to regexec as a C string (strings.c).
+            Err(None) => return Err(Error::misc(Some("regexp-exec"), "string contains #\\nul character: ~S", vec![a[1]])),
+            Err(Some(st)) => return Err(regexp_error("regexp-exec", error_message(st, rx), FALSE)),
+            Ok(None) => return Ok(FALSE),
+            Ok(Some(m)) => m,
+        };
         let mut items = vec![a[1]];
-        for r in &m {
-            items.push(if r.rm_so < 0 {
-                o::cons(Value::fix(-1), Value::fix(-1))
-            } else {
-                o::cons(
-                    Value::fix(char_at(r.rm_so as i64) + offset as i64),
-                    Value::fix(char_at(r.rm_eo as i64) + offset as i64),
-                )
-            });
+        for (so, eo) in m {
+            items.push(o::cons(Value::fix(so), Value::fix(eo)));
         }
         Ok(o::vector(&items))
     });
