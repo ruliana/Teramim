@@ -1479,21 +1479,21 @@ PASS: control.test: suspendable-continuation?: escape-only with barrier
 PASS: control.test: suspendable-continuation?: full with barrier
 PASS: copy-tree.test: copy-tree: (#t . #(#t))
 PASS: copy-tree.test: copy-tree: circular lists in forms
-FAIL: coverage.test: instrumented/executed-lines: instr = exec
+PASS: coverage.test: instrumented/executed-lines: instr = exec
 PASS: coverage.test: instrumented/executed-lines: instr >= exec
-FAIL: coverage.test: line-execution-counts: once
+PASS: coverage.test: line-execution-counts: once
 XFAIL: coverage.test: line-execution-counts: several times
-FAIL: coverage.test: line-execution-counts: some
+PASS: coverage.test: line-execution-counts: some
 XFAIL: coverage.test: line-execution-counts: one proc hit, one proc unused
-FAIL: coverage.test: line-execution-counts: case-lambda
-FAIL: coverage.test: line-execution-counts: all code on one line
-FAIL: coverage.test: line-execution-counts: tail calls
-FAIL: coverage.test: procedure-execution-count: several times
-FAIL: coverage.test: procedure-execution-count: case-lambda
+PASS: coverage.test: line-execution-counts: case-lambda
+PASS: coverage.test: line-execution-counts: all code on one line
+PASS: coverage.test: line-execution-counts: tail calls
+PASS: coverage.test: procedure-execution-count: several times
+PASS: coverage.test: procedure-execution-count: case-lambda
 PASS: coverage.test: procedure-execution-count: never
-FAIL: coverage.test: procedure-execution-count: applicable struct
+PASS: coverage.test: procedure-execution-count: applicable struct
 UNRESOLVED: coverage.test: procedure-execution-count: called from C
-FAIL: coverage.test: procedure-execution-count: called from eval
+PASS: coverage.test: procedure-execution-count: called from eval
 PASS: coverage.test: instrumented-source-files: source files are listed as expected
 PASS: cross-compilation.test: cross-compilation: triplet i586-pc-gnu0.3
 PASS: cross-compilation.test: cross-compilation: triplet x86_64-unknown-linux-gnu
@@ -2644,36 +2644,9 @@ PASS: goops.test: basic classes: <class>: class-of
 PASS: goops.test: basic classes: <class>: is a class?
 PASS: goops.test: basic classes: <class>: class-name
 PASS: goops.test: basic classes: <class>: direct superclass
-PASS: goops.test: basic classes: class-precedence-list: <redefinable-class>
-PASS: goops.test: basic classes: class-precedence-list: <indirect-slots-class>
-PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-class>
+PASS: goops.test: basic classes: class-precedence-list: <slot>
 PASS: goops.test: basic classes: class-precedence-list: <undefined>
-PASS: goops.test: basic classes: class-precedence-list: <procedure-class>
-PASS: goops.test: basic classes: class-precedence-list: <applicable-struct>
-PASS: goops.test: basic classes: class-precedence-list: <falias>
-PASS: goops.test: basic classes: class-precedence-list: <<parameter>>
-PASS: goops.test: basic classes: class-precedence-list: <method>
 PASS: goops.test: basic classes: class-precedence-list: <generic>
-PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-with-setter-class>
-PASS: goops.test: basic classes: class-precedence-list: <accessor-method>
-PASS: goops.test: basic classes: class-precedence-list: <procedure>
-PASS: goops.test: basic classes: class-precedence-list: <primitive-generic>
-PASS: goops.test: basic classes: class-precedence-list: <class>
-PASS: goops.test: basic classes: class-precedence-list: <generic-with-setter>
-PASS: goops.test: basic classes: class-precedence-list: <accessor>
-PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-with-setter>
-PASS: goops.test: basic classes: class-precedence-list: <extended-generic-with-setter>
-PASS: goops.test: basic classes: class-precedence-list: <extended-accessor>
-PASS: goops.test: basic classes: class-precedence-list: <foreign-slot>
-PASS: goops.test: basic classes: class-precedence-list: <read-only-slot>
-PASS: goops.test: basic classes: class-precedence-list: <protected-read-only-slot>
-PASS: goops.test: basic classes: class-precedence-list: <opaque-slot>
-PASS: goops.test: basic classes: class-precedence-list: <protected-opaque-slot>
-PASS: goops.test: basic classes: class-precedence-list: <hidden-slot>
-PASS: goops.test: basic classes: class-precedence-list: <protected-hidden-slot>
-PASS: goops.test: basic classes: class-precedence-list: <protected-slot>
-PASS: goops.test: basic classes: class-precedence-list: <scm-slot>
-PASS: goops.test: basic classes: class-precedence-list: <extended-generic>
 PASS: goops.test: basic classes: class-precedence-list: <uvec>
 PASS: goops.test: basic classes: class-precedence-list: <bytevector>
 PASS: goops.test: basic classes: class-precedence-list: <array>
@@ -2744,62 +2717,62 @@ PASS: goops.test: basic classes: class-precedence-list: <macro>
 PASS: goops.test: basic classes: class-precedence-list: <stack>
 PASS: goops.test: basic classes: class-precedence-list: <<future>>
 PASS: goops.test: basic classes: class-precedence-list: <module>
-PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <<abbrev>>
-PASS: goops.test: basic classes: class-precedence-list: <<abort>>
-PASS: goops.test: basic classes: class-precedence-list: <<elf-note>>
-PASS: goops.test: basic classes: class-precedence-list: <$continue>
-PASS: goops.test: basic classes: class-precedence-list: <<cache-cell>>
-PASS: goops.test: basic classes: class-precedence-list: <&non-continuable>
-PASS: goops.test: basic classes: class-precedence-list: <&irritants>
-PASS: goops.test: basic classes: class-precedence-list: <&message>
-PASS: goops.test: basic classes: class-precedence-list: <&exception>
-PASS: goops.test: basic classes: class-precedence-list: <<static-procedure>>
-PASS: goops.test: basic classes: class-precedence-list: <<counter>>
-PASS: goops.test: basic classes: class-precedence-list: <<intmap>>
-PASS: goops.test: basic classes: class-precedence-list: <<binding-info>>
-PASS: goops.test: basic classes: class-precedence-list: <$arity>
-PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-with-setter-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <<repl>>
-PASS: goops.test: basic classes: class-precedence-list: <<elf-section>>
+PASS: goops.test: basic classes: class-precedence-list: <&external-error>
+PASS: goops.test: basic classes: class-precedence-list: <<use-before-def-info>>
 PASS: goops.test: basic classes: class-precedence-list: <time>
-PASS: goops.test: basic classes: class-precedence-list: <$callk>
-PASS: goops.test: basic classes: class-precedence-list: <<source-chunk>>
-PASS: goops.test: basic classes: class-precedence-list: <<line-prog>>
-PASS: goops.test: basic classes: class-precedence-list: <$primcall>
-PASS: goops.test: basic classes: class-precedence-list: <<transient-intset>>
-PASS: goops.test: basic classes: class-precedence-list: <<binding>>
-PASS: goops.test: basic classes: class-precedence-list: <&exception-with-kind-and-args>
-PASS: goops.test: basic classes: class-precedence-list: <<elf-segment>>
-PASS: goops.test: basic classes: class-precedence-list: <$call>
-PASS: goops.test: basic classes: class-precedence-list: <<source>>
-PASS: goops.test: basic classes: class-precedence-list: <<linker-object>>
-PASS: goops.test: basic classes: class-precedence-list: <<die>>
-PASS: goops.test: basic classes: class-precedence-list: <<elf>>
-PASS: goops.test: basic classes: class-precedence-list: <<debug>>
-PASS: goops.test: basic classes: class-precedence-list: <$kfun>
-PASS: goops.test: basic classes: class-precedence-list: <<request>>
-PASS: goops.test: basic classes: class-precedence-list: <<trap-wrapper>>
-PASS: goops.test: basic classes: class-precedence-list: <<standard-vtable>>
-PASS: goops.test: basic classes: class-precedence-list: <$const>
-PASS: goops.test: basic classes: class-precedence-list: <$kclause>
-PASS: goops.test: basic classes: class-precedence-list: <<reference-graph>>
-PASS: goops.test: basic classes: class-precedence-list: <<debug-context>>
+PASS: goops.test: basic classes: class-precedence-list: <<foreign-library>>
+PASS: goops.test: basic classes: class-precedence-list: <<tree-analysis>>
+PASS: goops.test: basic classes: class-precedence-list: <$prim>
+PASS: goops.test: basic classes: class-precedence-list: <$values>
 PASS: goops.test: basic classes: class-precedence-list: <$const-fun>
-PASS: goops.test: basic classes: class-precedence-list: <&syntax>
-PASS: goops.test: basic classes: class-precedence-list: <<var>>
-PASS: goops.test: basic classes: class-precedence-list: <<vlist>>
-PASS: goops.test: basic classes: class-precedence-list: <$allocation>
-PASS: goops.test: basic classes: class-precedence-list: <lexical-token>
-PASS: goops.test: basic classes: class-precedence-list: <<lregs>>
-PASS: goops.test: basic classes: class-precedence-list: <<let-values>>
-PASS: goops.test: basic classes: class-precedence-list: <<arity>>
-PASS: goops.test: basic classes: class-precedence-list: <<program-debug-info>>
-PASS: goops.test: basic classes: class-precedence-list: <$code>
+PASS: goops.test: basic classes: class-precedence-list: <$const>
+PASS: goops.test: basic classes: class-precedence-list: <<string-table>>
+PASS: goops.test: basic classes: class-precedence-list: <<fix>>
+PASS: goops.test: basic classes: class-precedence-list: <<line-prog>>
+PASS: goops.test: basic classes: class-precedence-list: <<elf-segment>>
+PASS: goops.test: basic classes: class-precedence-list: <<arity-info>>
 PASS: goops.test: basic classes: class-precedence-list: <<asm>>
-PASS: goops.test: basic classes: class-precedence-list: <&quit-exception>
 PASS: goops.test: basic classes: class-precedence-list: <$throw>
-PASS: goops.test: basic classes: class-precedence-list: <date>
+PASS: goops.test: basic classes: class-precedence-list: <&syntax>
+PASS: goops.test: basic classes: class-precedence-list: <<linker-symbol>>
+PASS: goops.test: basic classes: class-precedence-list: <$ktail>
+PASS: goops.test: basic classes: class-precedence-list: <&warning>
+PASS: goops.test: basic classes: class-precedence-list: <$switch>
+PASS: goops.test: basic classes: class-precedence-list: <$rec>
+PASS: goops.test: basic classes: class-precedence-list: <<dwarf-context>>
+PASS: goops.test: basic classes: class-precedence-list: <<meta>>
+PASS: goops.test: basic classes: class-precedence-list: <$kfun>
+PASS: goops.test: basic classes: class-precedence-list: <&error>
+PASS: goops.test: basic classes: class-precedence-list: <&programming-error>
+PASS: goops.test: basic classes: class-precedence-list: <<elf>>
+PASS: goops.test: basic classes: class-precedence-list: <$call-alloc>
+PASS: goops.test: basic classes: class-precedence-list: <<standard-vtable>>
+PASS: goops.test: basic classes: class-precedence-list: <$prompt>
+PASS: goops.test: basic classes: class-precedence-list: <<uri>>
+PASS: goops.test: basic classes: class-precedence-list: <<trap-state>>
+PASS: goops.test: basic classes: class-precedence-list: <$kargs>
+PASS: goops.test: basic classes: class-precedence-list: <<repl>>
+PASS: goops.test: basic classes: class-precedence-list: <&quit-exception>
+PASS: goops.test: basic classes: class-precedence-list: <<transient-intmap>>
+PASS: goops.test: basic classes: class-precedence-list: <<coverage-data>>
+PASS: goops.test: basic classes: class-precedence-list: <&message>
+PASS: goops.test: basic classes: class-precedence-list: <$code>
+PASS: goops.test: basic classes: class-precedence-list: <<trap-wrapper>>
+PASS: goops.test: basic classes: class-precedence-list: <&exception>
+PASS: goops.test: basic classes: class-precedence-list: <$fun>
+PASS: goops.test: basic classes: class-precedence-list: <<binding-info>>
+PASS: goops.test: basic classes: class-precedence-list: <<static-procedure>>
+PASS: goops.test: basic classes: class-precedence-list: <<arity>>
+PASS: goops.test: basic classes: class-precedence-list: <<cache-cell>>
+PASS: goops.test: basic classes: class-precedence-list: <<abort>>
+PASS: goops.test: basic classes: class-precedence-list: <<source-chunk>>
+PASS: goops.test: basic classes: class-precedence-list: <<intset>>
+PASS: goops.test: basic classes: class-precedence-list: <<abbrev>>
+PASS: goops.test: basic classes: class-precedence-list: <<encoding>>
+PASS: goops.test: basic classes: class-precedence-list: <&origin>
+PASS: goops.test: basic classes: class-precedence-list: <record-type>
+PASS: goops.test: basic classes: class-precedence-list: <<request>>
+PASS: goops.test: basic classes: class-precedence-list: <&assertion-failure>
 PASS: goops.test: basic classes: class-precedence-list: <top>
 PASS: goops.test: basic classes: class-precedence-list: <foo>
 PASS: goops.test: basic classes: class-precedence-list: <foo>
@@ -2822,59 +2795,59 @@ PASS: goops.test: basic classes: class-precedence-list: <enum-set>
 PASS: goops.test: basic classes: class-precedence-list: <record-constructor-descriptor>
 PASS: goops.test: basic classes: class-precedence-list: <lexical-environment-type>
 PASS: goops.test: basic classes: class-precedence-list: <bindings>
-PASS: goops.test: basic classes: class-precedence-list: <&lexical>
-PASS: goops.test: basic classes: class-precedence-list: <<arity>>
-PASS: goops.test: basic classes: class-precedence-list: <option-spec>
-PASS: goops.test: basic classes: class-precedence-list: <<prompt>>
-PASS: goops.test: basic classes: class-precedence-list: <$switch>
-PASS: goops.test: basic classes: class-precedence-list: <&chunked-input-error-prematurely>
-PASS: goops.test: basic classes: class-precedence-list: <&assertion-failure>
-PASS: goops.test: basic classes: class-precedence-list: <<operand>>
-PASS: goops.test: basic classes: class-precedence-list: <$prompt>
-PASS: goops.test: basic classes: class-precedence-list: <$branch>
-PASS: goops.test: basic classes: class-precedence-list: <$fun>
-PASS: goops.test: basic classes: class-precedence-list: <&warning>
-PASS: goops.test: basic classes: class-precedence-list: <&error>
-PASS: goops.test: basic classes: class-precedence-list: <<header-decl>>
-PASS: goops.test: basic classes: class-precedence-list: <&compound-exception>
-PASS: goops.test: basic classes: class-precedence-list: <&origin>
-PASS: goops.test: basic classes: class-precedence-list: <<dwarf-context>>
-PASS: goops.test: basic classes: class-precedence-list: <&undefined-variable>
-PASS: goops.test: basic classes: class-precedence-list: <$call-alloc>
-PASS: goops.test: basic classes: class-precedence-list: <<linker-symbol>>
-PASS: goops.test: basic classes: class-precedence-list: <$kargs>
-PASS: goops.test: basic classes: class-precedence-list: <source-location>
-PASS: goops.test: basic classes: class-precedence-list: <$ktail>
-PASS: goops.test: basic classes: class-precedence-list: <&programming-error>
-PASS: goops.test: basic classes: class-precedence-list: <<string-table>>
-PASS: goops.test: basic classes: class-precedence-list: <<stringbuf>>
-PASS: goops.test: basic classes: class-precedence-list: <<elf-symbol>>
-PASS: goops.test: basic classes: class-precedence-list: <<arity-info>>
+PASS: goops.test: basic classes: class-precedence-list: <$primcall>
+PASS: goops.test: basic classes: class-precedence-list: <&irritants>
+PASS: goops.test: basic classes: class-precedence-list: <$allocation>
+PASS: goops.test: basic classes: class-precedence-list: <&non-continuable>
+PASS: goops.test: basic classes: class-precedence-list: <<source>>
+PASS: goops.test: basic classes: class-precedence-list: <<binding>>
 PASS: goops.test: basic classes: class-precedence-list: <$kreceive>
-PASS: goops.test: basic classes: class-precedence-list: <<jit-data>>
-PASS: goops.test: basic classes: class-precedence-list: <<trap-state>>
-PASS: goops.test: basic classes: class-precedence-list: <<intset>>
-PASS: goops.test: basic classes: class-precedence-list: <<coverage-data>>
-PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
-PASS: goops.test: basic classes: class-precedence-list: <<meta>>
-PASS: goops.test: basic classes: class-precedence-list: <<linker-reloc>>
-PASS: goops.test: basic classes: class-precedence-list: <<tree-analysis>>
 PASS: goops.test: basic classes: class-precedence-list: <&implementation-restriction>
+PASS: goops.test: basic classes: class-precedence-list: <<warning-type>>
+PASS: goops.test: basic classes: class-precedence-list: <<linker-object>>
+PASS: goops.test: basic classes: class-precedence-list: <<debug>>
+PASS: goops.test: basic classes: class-precedence-list: <<lregs>>
+PASS: goops.test: basic classes: class-precedence-list: <&compound-exception>
+PASS: goops.test: basic classes: class-precedence-list: <source-location>
+PASS: goops.test: basic classes: class-precedence-list: <option-spec>
+PASS: goops.test: basic classes: class-precedence-list: <<elf-note>>
+PASS: goops.test: basic classes: class-precedence-list: <date>
+PASS: goops.test: basic classes: class-precedence-list: <$branch>
+PASS: goops.test: basic classes: class-precedence-list: <<stringbuf>>
 PASS: goops.test: basic classes: class-precedence-list: <<uniform-vector-backing-store>>
-PASS: goops.test: basic classes: class-precedence-list: <$rec>
-PASS: goops.test: basic classes: class-precedence-list: <&external-error>
+PASS: goops.test: basic classes: class-precedence-list: <$continue>
+PASS: goops.test: basic classes: class-precedence-list: <<reference-graph>>
+PASS: goops.test: basic classes: class-precedence-list: <&chunked-input-error-prematurely>
 PASS: goops.test: basic classes: class-precedence-list: <<dwarf-meta>>
-PASS: goops.test: basic classes: class-precedence-list: <<uri>>
-PASS: goops.test: basic classes: class-precedence-list: <<transient-intmap>>
-PASS: goops.test: basic classes: class-precedence-list: <<fix>>
-PASS: goops.test: basic classes: class-precedence-list: <record-type>
-PASS: goops.test: basic classes: class-precedence-list: <<foreign-library>>
-PASS: goops.test: basic classes: class-precedence-list: <$prim>
+PASS: goops.test: basic classes: class-precedence-list: <$callk>
+PASS: goops.test: basic classes: class-precedence-list: <<debug-context>>
+PASS: goops.test: basic classes: class-precedence-list: <<header-decl>>
+PASS: goops.test: basic classes: class-precedence-list: <<elf-section>>
+PASS: goops.test: basic classes: class-precedence-list: <lexical-token>
+PASS: goops.test: basic classes: class-precedence-list: <<counter>>
+PASS: goops.test: basic classes: class-precedence-list: <<arity>>
+PASS: goops.test: basic classes: class-precedence-list: <<elf-symbol>>
+PASS: goops.test: basic classes: class-precedence-list: <<prompt>>
+PASS: goops.test: basic classes: class-precedence-list: <<transient-intset>>
+PASS: goops.test: basic classes: class-precedence-list: <&undefined-variable>
+PASS: goops.test: basic classes: class-precedence-list: <&lexical>
+PASS: goops.test: basic classes: class-precedence-list: <$kclause>
+PASS: goops.test: basic classes: class-precedence-list: <<jit-data>>
+PASS: goops.test: basic classes: class-precedence-list: <<var>>
+PASS: goops.test: basic classes: class-precedence-list: <<operand>>
+PASS: goops.test: basic classes: class-precedence-list: <<vlist>>
+PASS: goops.test: basic classes: class-precedence-list: <&exception-with-kind-and-args>
+PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-vtable>>
+PASS: goops.test: basic classes: class-precedence-list: <<let-values>>
+PASS: goops.test: basic classes: class-precedence-list: <<linker-reloc>>
+PASS: goops.test: basic classes: class-precedence-list: <<die>>
+PASS: goops.test: basic classes: class-precedence-list: <$call>
+PASS: goops.test: basic classes: class-precedence-list: <<applicable-struct-with-setter-vtable>>
+PASS: goops.test: basic classes: class-precedence-list: <$arity>
 PASS: goops.test: basic classes: class-precedence-list: <<language>>
+PASS: goops.test: basic classes: class-precedence-list: <<intmap>>
+PASS: goops.test: basic classes: class-precedence-list: <<program-debug-info>>
 PASS: goops.test: basic classes: class-precedence-list: <<analysis>>
-PASS: goops.test: basic classes: class-precedence-list: <$values>
-PASS: goops.test: basic classes: class-precedence-list: <<use-before-def-info>>
-PASS: goops.test: basic classes: class-precedence-list: <<encoding>>
 PASS: goops.test: basic classes: class-precedence-list: <vm-continuation>
 PASS: goops.test: basic classes: class-precedence-list: <frame>
 PASS: goops.test: basic classes: class-precedence-list: <dynamic-state>
@@ -2892,12 +2865,39 @@ PASS: goops.test: basic classes: class-precedence-list: <boolean>
 PASS: goops.test: basic classes: class-precedence-list: <applicable>
 PASS: goops.test: basic classes: class-precedence-list: <guardian>
 PASS: goops.test: basic classes: class-precedence-list: <object>
+PASS: goops.test: basic classes: class-precedence-list: <class>
+PASS: goops.test: basic classes: class-precedence-list: <extended-generic>
+PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-with-setter-class>
+PASS: goops.test: basic classes: class-precedence-list: <extended-generic-with-setter>
+PASS: goops.test: basic classes: class-precedence-list: <extended-accessor>
+PASS: goops.test: basic classes: class-precedence-list: <applicable-struct>
+PASS: goops.test: basic classes: class-precedence-list: <falias>
+PASS: goops.test: basic classes: class-precedence-list: <<parameter>>
+PASS: goops.test: basic classes: class-precedence-list: <procedure>
+PASS: goops.test: basic classes: class-precedence-list: <primitive-generic>
+PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-class>
+PASS: goops.test: basic classes: class-precedence-list: <generic-with-setter>
+PASS: goops.test: basic classes: class-precedence-list: <accessor>
+PASS: goops.test: basic classes: class-precedence-list: <foreign-slot>
+PASS: goops.test: basic classes: class-precedence-list: <read-only-slot>
+PASS: goops.test: basic classes: class-precedence-list: <protected-read-only-slot>
+PASS: goops.test: basic classes: class-precedence-list: <opaque-slot>
+PASS: goops.test: basic classes: class-precedence-list: <protected-opaque-slot>
+PASS: goops.test: basic classes: class-precedence-list: <hidden-slot>
+PASS: goops.test: basic classes: class-precedence-list: <protected-hidden-slot>
+PASS: goops.test: basic classes: class-precedence-list: <protected-slot>
+PASS: goops.test: basic classes: class-precedence-list: <scm-slot>
+PASS: goops.test: basic classes: class-precedence-list: <accessor-method>
+PASS: goops.test: basic classes: class-precedence-list: <procedure-class>
 PASS: goops.test: basic classes: class-precedence-list: <js-module-object>
 PASS: goops.test: basic classes: class-precedence-list: <js-global-object>
 PASS: goops.test: basic classes: class-precedence-list: <js-array-object>
-PASS: goops.test: basic classes: class-precedence-list: <slot>
+PASS: goops.test: basic classes: class-precedence-list: <redefinable-class>
+PASS: goops.test: basic classes: class-precedence-list: <indirect-slots-class>
 PASS: goops.test: basic classes: class-precedence-list: <js-object>
 PASS: goops.test: basic classes: class-precedence-list: <js-program-wrapper>
+PASS: goops.test: basic classes: class-precedence-list: <applicable-struct-with-setter>
+PASS: goops.test: basic classes: class-precedence-list: <method>
 PASS: goops.test: classes for built-in types: subr
 PASS: goops.test: classes for built-in types: gsubr
 PASS: goops.test: classes for built-in types: car
@@ -33211,7 +33211,7 @@ PASS: r4rs.test: object recognized by only one predicate: a
 PASS: r4rs.test: object recognized by only one predicate: ()
 PASS: r4rs.test: object recognized by only one predicate: 9739
 PASS: r4rs.test: object recognized by only one predicate: (test)
-PASS: r4rs.test: object recognized by only one predicate: #<procedure 10050c1520 at ice-9/eval.scm:330:13 ()>
+PASS: r4rs.test: object recognized by only one predicate: #<procedure 1007059bf8 at ice-9/eval.scm:330:13 ()>
 PASS: r4rs.test: object recognized by only one predicate: #<procedure car (_)>
 PASS: r4rs.test: object recognized by only one predicate: test
 PASS: r4rs.test: object recognized by only one predicate: 
@@ -33221,11 +33221,11 @@ PASS: r4rs.test: object recognized by only one predicate: #(a b c)
 PASS: r4rs.test: (4 1 2): (quote (quote a))
 PASS: r4rs.test: (4 1 2): (quote (quote a))
 PASS: r4rs.test: (4 1 3): (#<procedure * _> 3 4)
-PASS: r4rs.test: (4 1 4): (#<procedure 1004caf180 at ice-9/eval.scm:333:13 (a)> 4)
+PASS: r4rs.test: (4 1 4): (#<procedure 10071a3d70 at ice-9/eval.scm:333:13 (a)> 4)
 PASS: r4rs.test: (4 1 4): (#<procedure reverse-subtract (a b)> 7 10)
-PASS: r4rs.test: (4 1 4): (#<procedure 1006c39238 at ice-9/eval.scm:333:13 (a)> 6)
-PASS: r4rs.test: (4 1 4): (#<procedure 1006c3e528 at ice-9/eval.scm:383:13 rest> 3 4 5 6)
-PASS: r4rs.test: (4 1 4): (#<procedure 1006d6a680 at ice-9/eval.scm:389:13 (a b . rest)> 3 4 5 6)
+PASS: r4rs.test: (4 1 4): (#<procedure 10070f4c30 at ice-9/eval.scm:333:13 (a)> 6)
+PASS: r4rs.test: (4 1 4): (#<procedure 10070e93a0 at ice-9/eval.scm:383:13 rest> 3 4 5 6)
+PASS: r4rs.test: (4 1 4): (#<procedure 10070ecfc8 at ice-9/eval.scm:389:13 (a b . rest)> 3 4 5 6)
 PASS: r4rs.test: (4 1 5): (if yes)
 PASS: r4rs.test: (4 1 5): (if no)
 PASS: r4rs.test: (4 1 5): (if 1)
@@ -33302,11 +33302,11 @@ PASS: r4rs.test: (6 2): (#<procedure eqv? _> 2 2)
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> () ())
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> 10000 10000)
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> (1 . 2) (1 . 2))
-PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 1000c578d8 at ice-9/eval.scm:330:13 ()> #<procedure 1000c57908 at ice-9/eval.scm:330:13 ()>)
+PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 10011bc0a8 at ice-9/eval.scm:330:13 ()> #<procedure 10011bc0d8 at ice-9/eval.scm:330:13 ()>)
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> #f nil)
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure p (a)> #<procedure p (a)>)
-PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 1000cd6c68 at ice-9/eval.scm:330:13 ()> #<procedure 1000cd6c68 at ice-9/eval.scm:330:13 ()>)
-PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 1000c39c50 at ice-9/eval.scm:330:13 ()> #<procedure 1000c39ce0 at ice-9/eval.scm:330:13 ()>)
+PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 10087dc5c8 at ice-9/eval.scm:330:13 ()> #<procedure 10087dc5c8 at ice-9/eval.scm:330:13 ()>)
+PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure 10087df6e0 at ice-9/eval.scm:330:13 ()> #<procedure 10087df770 at ice-9/eval.scm:330:13 ()>)
 PASS: r4rs.test: (6 2): (#<procedure eqv? _> #<procedure f ()> #<procedure g ()>)
 PASS: r4rs.test: (6 2): (#<procedure eq? _> a a)
 PASS: r4rs.test: (6 2): (#<procedure eq? _> (a) (a))
@@ -33672,18 +33672,18 @@ PASS: r4rs.test: (6 8): (#<procedure make-vector (_ #:optional _)> 0)
 PASS: r4rs.test: (6 8): (#<procedure make-vector (_ #:optional _)> 0 a)
 PASS: r4rs.test: (6 9): (#<procedure procedure? (_)> #<procedure car (_)>)
 PASS: r4rs.test: (6 9): (#<procedure procedure? (_)> car)
-PASS: r4rs.test: (6 9): (#<procedure procedure? (_)> #<procedure 100251ce28 at ice-9/eval.scm:333:13 (a)>)
+PASS: r4rs.test: (6 9): (#<procedure procedure? (_)> #<procedure 1002a1ef08 at ice-9/eval.scm:333:13 (a)>)
 PASS: r4rs.test: (6 9): (#<procedure procedure? (_)> (lambda (x) (* x x)))
 PASS: r4rs.test: (6 9): (#<procedure call-with-current-continuation (proc)> #<procedure procedure? (_)>)
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure + _> (3 4))
-PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure 10024cbe00 at ice-9/eval.scm:336:13 (a b)> (3 4))
+PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure 10010d4130 at ice-9/eval.scm:336:13 (a b)> (3 4))
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure + _> 10 (3 4))
 PASS: r4rs.test: (6 9): (#<procedure apply (fun args) | (fun arg1 . args)> #<procedure list _> ())
-PASS: r4rs.test: (6 9): (#<procedure 10024ac820 at ice-9/eval.scm:383:13 rest> 12 75)
+PASS: r4rs.test: (6 9): (#<procedure 100105c8e0 at ice-9/eval.scm:383:13 rest> 12 75)
 PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure cadr (_)> ((a b) (d e) (g h)))
 PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure + _> (1 2 3) (4 5 6))
 PASS: r4rs.test: (6 9): (for-each #(0 1 4 9 16))
-PASS: r4rs.test: (6 9): (#<procedure call-with-current-continuation (proc)> #<procedure 1002f8f910 at ice-9/eval.scm:333:13 (a)>)
+PASS: r4rs.test: (6 9): (#<procedure call-with-current-continuation (proc)> #<procedure 10011a3298 at ice-9/eval.scm:333:13 (a)>)
 PASS: r4rs.test: (6 9): (#<procedure list-length (a)> (1 2 3 4))
 PASS: r4rs.test: (6 9): (#<procedure list-length (a)> (a b . c))
 PASS: r4rs.test: (6 9): (#<procedure map (f l) | (f l1 l2) | (f l1 . rest)> #<procedure cadr (_)> ())
@@ -33696,7 +33696,7 @@ PASS: r4rs.test: (6 10 2): (#<procedure read-char (#:optional _)> #<input: tests
 PASS: r4rs.test: (6 10 2): (#<procedure read (#:optional port)> #<input: tests/r4rs.test 17>)
 PASS: r4rs.test: (6 10 2): (#<procedure peek-char (#:optional _)> #<input: tests/r4rs.test 17>)
 PASS: r4rs.test: (6 10 2): (#<procedure read (#:optional port)> #<input: tests/r4rs.test 17>)
-PASS: r4rs.test: (6 10 3): (#<procedure call-with-output-file (file proc #:key binary encoding)> "/home/user/teramim/tmp1" #<procedure 100429c0d0 at ice-9/eval.scm:333:13 (a)>)
+PASS: r4rs.test: (6 10 3): (#<procedure call-with-output-file (file proc #:key binary encoding)> "/home/user/teramim/tmp1" #<procedure 1000cbc1f8 at ice-9/eval.scm:333:13 (a)>)
 PASS: r4rs.test: (6 10 3): (#<procedure read (#:optional port)> #<input: /home/user/teramim/tmp1 22>)
 PASS: r4rs.test: (6 10 3): (#<procedure eof-object? (_)> #<eof>)
 PASS: r4rs.test: (6 10 3): (#<procedure eof-object? (_)> #<eof>)
@@ -33724,7 +33724,7 @@ PASS: r4rs.test: (6 5 5): (#<procedure round (_)> 0.25)
 PASS: r4rs.test: (6 5 5): (#<procedure round (_)> 0.8)
 PASS: r4rs.test: (6 5 5): (#<procedure round (_)> 3.5)
 PASS: r4rs.test: (6 5 5): (#<procedure round (_)> 4.5)
-PASS: r4rs.test: (6 5 5): (#<procedure call-with-output-file (file proc #:key binary encoding)> "/home/user/teramim/tmp3" #<procedure 10024622e8 at ice-9/eval.scm:333:13 (a)>)
+PASS: r4rs.test: (6 5 5): (#<procedure call-with-output-file (file proc #:key binary encoding)> "/home/user/teramim/tmp3" #<procedure 1000cf3218 at ice-9/eval.scm:333:13 (a)>)
 PASS: r4rs.test: (6 5 5): (#<procedure read (#:optional port)> #<input: /home/user/teramim/tmp3 22>)
 PASS: r4rs.test: (6 5 5): (#<procedure eof-object? (_)> #<eof>)
 PASS: r4rs.test: (6 5 5): (#<procedure eof-object? (_)> #<eof>)
@@ -35688,16 +35688,16 @@ PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "preaxxbpost" post): port
 PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "preaxxbpost" post): port is #f
 PASS: regexp.test: regexp-substitute/global: ("x" "string" pre "y" post): port is string port
 PASS: regexp.test: regexp-substitute/global: ("x" "string" pre "y" post): port is #f
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxb_" #<procedure 1000eb0e90 at ice-9/eval.scm:333:13 (a)>): port is string port
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxb_" #<procedure 1000eb0e90 at ice-9/eval.scm:333:13 (a)>): port is #f
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxb_" #<procedure 1006e35298 at ice-9/eval.scm:333:13 (a)>): port is string port
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxb_" #<procedure 1006e35298 at ice-9/eval.scm:333:13 (a)>): port is #f
 PASS: regexp.test: regexp-substitute/global: ("x+" "_axbxxcxxxd_" pre "y" post): port is string port
 PASS: regexp.test: regexp-substitute/global: ("x+" "_axbxxcxxxd_" pre "y" post): port is #f
 PASS: regexp.test: regexp-substitute/global: ("x*" "_axbxxcxxxd_" pre "y" post): port is string port
 PASS: regexp.test: regexp-substitute/global: ("x*" "_axbxxcxxxd_" pre "y" post): port is #f
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxbaxxxb_" #<procedure 1000f42760 at ice-9/eval.scm:333:13 (a)> ":" post): port is string port
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxbaxxxb_" #<procedure 1000f42760 at ice-9/eval.scm:333:13 (a)> ":" post): port is #f
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxxxxbaxxxxxxxb_" #<procedure 1000f458d0 at ice-9/eval.scm:333:13 (a)> ":" post ":" #<procedure 1000f45a00 at ice-9/eval.scm:333:13 (a)>): port is string port
-PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxxxxbaxxxxxxxb_" #<procedure 1000f458d0 at ice-9/eval.scm:333:13 (a)> ":" post ":" #<procedure 1000f45a00 at ice-9/eval.scm:333:13 (a)>): port is #f
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxbaxxxb_" #<procedure 1006e2c4d8 at ice-9/eval.scm:333:13 (a)> ":" post): port is string port
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxbaxxxb_" #<procedure 1006e2c4d8 at ice-9/eval.scm:333:13 (a)> ":" post): port is #f
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxxxxbaxxxxxxxb_" #<procedure 1006e2ecd0 at ice-9/eval.scm:333:13 (a)> ":" post ":" #<procedure 1006e2ed00 at ice-9/eval.scm:333:13 (a)>): port is string port
+PASS: regexp.test: regexp-substitute/global: ("a(x*)b" "_axxbaxxxxbaxxxxxxxb_" #<procedure 1006e2ecd0 at ice-9/eval.scm:333:13 (a)> ":" post ":" #<procedure 1006e2ed00 at ice-9/eval.scm:333:13 (a)>): port is #f
 PASS: regexp.test: regexp-substitute/global: ("_" "____________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________" post): port is string port
 PASS: regexp.test: regexp-substitute/global: ("_" "____________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________" post): port is #f
 PASS: regexp.test: nonascii locales: match structures refer to char offsets
@@ -40881,7 +40881,7 @@ PASS: srfi-98.test: get-environment-variable: get-environment-variable #f on unb
 PASS: srfi-98.test: get-environment-variables: get-environment-variables contains binding
 PASS: statprof.test: return values
 UNRESOLVED: statprof.test: statistical sample counts within expected range
-FAIL: statprof.test: accurate call counting
+PASS: statprof.test: accurate call counting
 PASS: streams.test: stream-for-each: 1 streams: empty
 PASS: streams.test: stream-for-each: 1 streams: 123
 PASS: streams.test: stream-for-each: 2 streams: empty empty
@@ -43151,8 +43151,8 @@ PASS: web-uri.test: encode: (equal? foo%0A%00bar (uri-encode foo
 PASS: web-uri.test: encode: (equal? %3C%3E%5C%5E (uri-encode <>\^))
 
 Totals for this test run:
-passes:                 42914
-failures:               32
+passes:                 42925
+failures:               21
 unexpected passes:      0
 expected failures:      10
 unresolved test cases:  21

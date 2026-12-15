@@ -53,7 +53,9 @@
 ;; `guile FILE'), (guile) for files that boot-9.scm loads with
 ;; `primitive-load-path'.  The module the code runs in is decided at run
 ;; time (`current-module'); ENV only decides which macros the expander
-;; sees.  USES are the imports of the (guile-user) a file is loaded from.
+;; sees.  USES are the imports of the (guile-user) a file is loaded from,
+;; #f for the program itself: only there may -O3 drop the definitions
+;; that nothing in the file uses (a loader may use any of them).
 ;; On rvm with a cold cache, load all of the compiler (the CPS pipeline
 ;; and the evaluator a macro transformer needs) before the file, then
 ;; tell rvm the compiler's file list is complete.
@@ -75,7 +77,7 @@
                   (resolve-module env-name)))
          ;; The imports of the module the file is loaded from.
          (_ (for-each (lambda (name) (module-use! env (resolve-interface name)))
-                      uses))
+                      (or uses '())))
          (cps (call-with-input-file file
                 (lambda (port)
                   ;; As compile-file: a coding: comment, else UTF-8.
@@ -84,7 +86,7 @@
                                     #:optimization-level level
                                     #:opts (if (and (= level 3)
                                                     (equal? env-name '(guile-user))
-                                                    (reflective-file? file))
+                                                    (or uses (reflective-file? file)))
                                                '(#:seal-private-bindings? #f)
                                                '()))))))
     ;; What the expansion loaded (modules of macros and imports): the
@@ -144,6 +146,6 @@
    (call-with-input-string env
      (lambda (port)
        (let* ((name (read port)) (uses (read port)))
-         (export-file file (list name) (if (eof-object? uses) '() uses))))))
+         (export-file file (list name) (if (eof-object? uses) #f uses))))))
   ((_ file)
-   (export-file file '(guile-user) '())))
+   (export-file file '(guile-user) #f)))

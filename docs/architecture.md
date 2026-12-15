@@ -1781,6 +1781,98 @@ heap growth factor 2 and first heap 8 MiB; two compiler threads (speed
 over RSS); array1 and narrow strings left as candidates; G21 (loop
 hoisting of box reads) stays open for M11.
 
+**M10 status (debugging and introspection, done 2026-12-15).** PRs 61
+and 65.
+
+| Criterion | Target | Result |
+|---|---|---|
+| Test-suite differences | only listed exclusions | 208 known differences, all EXCLUDED; the M10 bucket is empty |
+| Backtrace from JIT code | every frame Guile names | `rvm/tests/backtrace.rs`: interpreter, JIT and eager JIT print what `guile FILE` prints |
+| statprof, named procedures | 95% of samples | peval, nboyer, tak: every sample in a named procedure |
+| Frame metadata, set A | at most 2% slower | geometric mean 0.994 against main before M10 (3 alternating runs; the machine moves single programs by 10%) |
+| Frame metadata, code cache | at most 10% | 9.8% (compiled code 8.1%, exported CPS 11.3%) |
+
+- **Debug tables.** Every function carries one byte blob (`Func.dbg`,
+  `rvm/src/code/debug.rs`): name, source positions by pc, arities, the
+  clauses of a `case-lambda`, and the names of the slots by pc range.
+  Nothing reads it until a tool asks (`%function-debug`), so it costs
+  cache size and no run time. Addresses for the tools are function id
+  times 2^24 plus pc; a primitive is 2^56 plus its index.
+- **Frames** are read from the two header words every frame has
+  (section 3), so the walk is the same for the interpreter and the JIT
+  and needs nothing from native code. A primitive that raises gets a
+  frame of its own, so that it is in the backtrace as in Guile. A
+  stack (`make-stack`) is a copy: `frame-local-set!` raises. Bindings
+  list the named slots that hold Scheme values; unboxed locals and the
+  free variables of a closure are left out.
+- **`runtime/lib`** holds modules that only Teramim loads and is first
+  on its load path: `(system vm debug)`, `(system vm frame)`,
+  `(ice-9 readline)`. `runtime/modules` is also read by stock Guile at
+  stage 0. A replacement exports what Guile's module exports, with the
+  same kinds (records where Guile has records), because Guile's own
+  modules are compiled against it.
+- **VM hooks.** `run::run` picks one of two instances of the same
+  engine (`engine::<DEBUG>`). The debug one runs while the trace level
+  is above zero or a hook is running; it never enters native code, and
+  the two hand over at a poll. So code that is not traced pays nothing:
+  the poll flag is the only thing JIT code looks at. Events: apply at
+  the entry of a function, return after the values are placed, next and
+  abort at the start of a label. Each calls the kernel's
+  `%rvm-run-hooks` in a frame of its own (`RA_HOOKED`), which hands the
+  frame to Guile's hook lists. Traps, `,trace`, `,break`, `,step`,
+  `,next`, `,finish`, statprof's call counts and `(system vm coverage)`
+  are Guile's own Scheme modules on top of that.
+  Different from Guile: hooks fire whatever the engine (Guile needs
+  `(set-vm-engine! 'debug)`, and a script that forgets it gets
+  silence); the next hook fires once per label, not once per
+  instruction (the instruction sets differ; a source line still gets
+  its event); kernel procedures are invisible, as the C functions they
+  stand for are in Guile; a hook that leaves non-locally gets the trace
+  level it had restored.
+- **`(ice-9 readline)`** is our module (`runtime/lib/ice-9/readline.scm`)
+  with the interface of the Guile manual, over the rustyline crate
+  (MIT): line editing, history, completion through
+  `*readline-completion-function*`, matching parentheses, the readline
+  port, `activate-readline`. The history file is plain lines at
+  `$GUILE_HISTORY` or `~/.guile_history`, so Guile and tera share it.
+  `rvm/tests/readline.rs` drives a REPL on a pseudo-terminal.
+- **Assembler and friends** (plan step 6) needed no work:
+  `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,
+  `(system vm dwarf)` and `with-target` run as Guile's Scheme
+  (`tests/diff/assembler.scm` compiles to bytecode for two targets and
+  reads the ELF and DWARF back). A `.go` file on the compiled load path
+  is never read; the source is loaded.
+- **`load` compiles again.** Since M8 a file loaded from a script was
+  run by the evaluator (20 to 30 times slower): boot-9 gives
+  `(guile-user)` an autoload of the compiler, which the kernel took for
+  an import it could not name for the exporter. Found by profiling a
+  loaded benchmark. The definitions of a loaded file are kept (only the
+  program itself is sealed at `-O3`).
+- **The test-suite has two modes.** The reference was always Guile's
+  evaluator (`--no-auto-compile`), and because of the `load` bug tera
+  evaluated the test files too. `run.sh` now says so (`GT_COMPILED`
+  unset: evaluate; `1`: compile).
+- **statprof** lists Scheme procedures only: a primitive gets a frame
+  when it raises, not when it runs, so its samples go to its caller.
+  Guile lists `reverse` or `assq` as lines of their own.
+
+Open after M10, found by running the suite compiled against compiled
+Guile (40,987 reference lines; 273 do not match, 208 of them the known
+exclusions and 68 more class lists in goops.test that depend on what
+was loaded): a file that does not compile stops tera, where Guile
+warns and evaluates it (srfi-10.test); variadic numeric primitives
+print `#<procedure > _>`, Guile `(#:optional _ _ . _)`; one srfi-18
+line that depends on when a top-level name is looked up. A compiled
+ratchet in CI (second reference file) is not built.
+
+Decided during M10 (Claude, for Ronie): rustyline as the line editor;
+`frame-local-set!` raises; bindings leave out unboxed locals and free
+variables; backtraces are compared with what `guile FILE` prints, not
+with Guile's REPL; two more suite lines EXCLUDED (source properties on
+a flonum: flonums are immediates here; `current-reader` in
+compiler.test: needs `load-thunk-from-memory`); hooks differ from
+Guile's as listed above; the suite ratchet stays in evaluator mode.
+
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
 [final-push.md](final-push.md).

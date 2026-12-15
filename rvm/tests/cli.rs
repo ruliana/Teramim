@@ -83,6 +83,14 @@ fn guile_command_line() {
         run(&["-L", "mods", "-c", "(use-modules (cli answer)) (display answer)"]),
         ("42".into(), 0)
     );
+    // `load' from a script compiles the file (the evaluator is 20 times
+    // slower): the kernel finds a module to expand it in.
+    assert_eq!(
+        run(&["-c", "(write (%rvm-load-env \"script.scm\" \"guile-user\"))"]),
+        ("\"guile-user ()\"".into(), 0)
+    );
+    std::fs::write(d.0.join("loads.scm"), "(write (%rvm-load-env \"script.scm\" \"guile-user\"))").unwrap();
+    assert_eq!(run(&["loads.scm"]), ("\"guile-user ()\"".into(), 0));
     // A .go file on the compiled load path is Guile's bytecode: the
     // source is loaded, whatever the file holds and however new it is.
     std::fs::write(d.0.join("mods/cli/answer.go"), b"\x7fELF not ours").unwrap();

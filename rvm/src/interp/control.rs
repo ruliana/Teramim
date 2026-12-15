@@ -77,7 +77,7 @@ pub fn register(b: &mut Builder) {
     let c = CONTROL;
     let v = runtime::VARIADIC;
     let ids = Ids {
-        apply: b.add("apply", 1, v, c, never),
+        apply: b.add("apply", 2, v, c, never),
         values: b.add("values", 0, v, c, never),
         capture_full: b.add("%capture-full", 0, 0, c, never),
         capture_delimited: b.add("%capture-delimited", 1, 1, c, never),
@@ -332,12 +332,11 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         // (apply f a ... lst)
         let lst = arg(t, nargs - 1);
         let items = match o::list_to_vec(lst) {
-            Some(v) if nargs > 1 => v,
-            None if nargs > 1 => return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst]))),
-            _ => vec![],
+            Some(v) => v,
+            None => return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst]))),
         };
         let f = arg(t, 0);
-        let fixed = nargs.saturating_sub(2);
+        let fixed = nargs - 2;
         for i in 0..fixed {
             let v = t.word(nfp + 2 + i);
             t.set_word(nfp + 1 + i, v);

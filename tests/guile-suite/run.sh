@@ -5,7 +5,8 @@
 #      JOBS (parallel files, default nproc), GT_TIMEOUT (seconds per file,
 #      default 300), RVM (binary), FAIL_FAST (1: compare each file as
 #      it ends and start no more files after the first regression; the
-#      comparisons are in OUTDIR/NAME.cmp, OUTDIR/STOP marks the stop).
+#      comparisons are in OUTDIR/NAME.cmp, OUTDIR/STOP marks the stop),
+#      GT_COMPILED (1: compile the test files; default: evaluate them).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -34,9 +35,14 @@ one() {
   [ -e "$out/STOP" ] && return
   tmp=$(mktemp -d /tmp/gt-XXXXXX)
   start=$(date +%s.%N)
-  if [ "$impl" = guile ]; then
+  # The test file runs in the evaluator, as `check-guile' runs it, or
+  # compiled (GT_COMPILED=1): Guile's compiler and its evaluator
+  # disagree on some lines, so each way has its own reference.
+  if [ -z "${GT_COMPILED:-}" ]; then
     export GUILE_AUTO_COMPILE=0
-    cmd=(guile --no-auto-compile "$here/driver.scm" "$tests" "$name")
+  fi
+  if [ "$impl" = guile ]; then
+    cmd=(guile "$here/driver.scm" "$tests" "$name")
   else
     cmd=("$RVM" "$here/driver.scm" "$tests" "$name")
   fi
@@ -54,7 +60,7 @@ one() {
   fi
 }
 export -f one
-export here src tests out impl RVM timeout_s
+export here src tests out impl RVM timeout_s GT_COMPILED
 printf '%s\n' "$@" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'one "$@"' _ {}
 cat "$out"/*.status 2>/dev/null | sort >"$out/status.txt"
 awk '$2 == 124 || $2 == 137 { print "TIMEOUT " $1 }' "$out/status.txt"

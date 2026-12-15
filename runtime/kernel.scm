@@ -206,14 +206,18 @@
 ;; a name cannot say (an interface with a selection or a renamer, a
 ;; macro defined in the module itself) leaves the file to the evaluator.
 (define (%rvm-user-env m)
-  ;; (A fresh user module has (guile) and an autoload of the compiler.)
+  ;; What (guile-user) starts with: the imports of a fresh user module,
+  ;; and the autoload of `compile' and `compile-file' that boot-9 gives
+  ;; it (procedures: nothing an expansion depends on).
   (define fresh (module-uses (make-fresh-user-module)))
   (define (default? u)
-    (let lp ((f fresh))
-      (and (pair? f)
-           (or (and (equal? (module-name u) (module-name (car f)))
-                    (eq? (module-kind u) (module-kind (car f))))
-               (lp (cdr f))))))
+    (or (and (eq? (module-kind u) 'autoload)
+             (equal? (module-name u) '(system base compile)))
+        (let lp ((f fresh))
+          (and (pair? f)
+               (or (and (equal? (module-name u) (module-name (car f)))
+                        (eq? (module-kind u) (module-kind (car f))))
+                   (lp (cdr f)))))))
   (define (named-interface u)
     (let* ((name (module-name u))
            (mod (resolve-module name #f #:ensure #f)))
@@ -230,7 +234,8 @@
           (let ((name (named-interface (car uses))))
             (and name (lp (cdr uses) (cons name names))))))
      ((local-macro?) #f)
-     ((null? names) "guile-user")
+     ;; (The list, empty too, says that the file is loaded: the loader
+     ;; may use any of its definitions.)
      (else (string-append "guile-user " (object->string (reverse names)))))))
 
 ;; (Kernel code cannot use `@': its module references go to the root.)
