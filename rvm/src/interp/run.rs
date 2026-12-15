@@ -387,7 +387,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             // by `t.unwind_*`.
             macro_rules! unwind {
                 () => {{
-                    if t.unwind_kind == UNWIND_SUSPEND || t.unwind_base + 2 < fp0 {
+                    if t.unwind_kind >= UNWIND_SUSPEND || t.unwind_base + 2 < fp0 {
                         return Ok(Step::Exit(Exit::Unwind));
                     }
                     fp = t.fp;
