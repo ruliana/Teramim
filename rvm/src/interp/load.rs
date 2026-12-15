@@ -166,10 +166,7 @@ fn exporter() -> PathBuf {
 fn cps_cached(file: &Path, env: &str) -> bool {
     let Ok((_, st)) = stamp(file, env) else { return false };
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    let Ok(mut f) = std::fs::File::open(&cached) else { return false };
-    let mut head = vec![0u8; st.stamp.len()];
-    use std::io::Read;
-    f.read_exact(&mut head).is_ok() && head == st.stamp.as_bytes()
+    read_entry(&cached).is_some_and(|text| text.starts_with(&st.stamp))
 }
 
 /// The boot manifest and the exporter's program manifest: the files
@@ -183,8 +180,9 @@ pub fn compiler_manifests() -> (Vec<(PathBuf, String)>, Vec<(PathBuf, String)>) 
 pub fn write_compiler_manifests(boot: &[(PathBuf, String)], prog: &[(PathBuf, String)]) -> Result<(), String> {
     let text = |l: &[(PathBuf, String)]| -> String { l.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect() };
     let _ = std::fs::create_dir_all(cache_dir());
-    std::fs::write(manifest_path(), text(boot)).map_err(|e| e.to_string())?;
-    std::fs::write(program_manifest_path(&exporter().to_string_lossy()), text(prog)).map_err(|e| e.to_string())
+    write_entry(&manifest_path(), text(boot).as_bytes());
+    write_entry(&program_manifest_path(&exporter().to_string_lossy()), text(prog).as_bytes());
+    Ok(())
 }
 
 /// The CPS of `file`'s valid exported-CPS cache entry, without the stamp
@@ -192,7 +190,7 @@ pub fn write_compiler_manifests(boot: &[(PathBuf, String)], prog: &[(PathBuf, St
 pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    let text = std::fs::read_to_string(&cached).ok()?;
+    let text = read_entry(&cached)?;
     let rest = text.strip_prefix(st.stamp.as_str())?;
     if !deps_valid(rest) {
         return None;
@@ -207,7 +205,7 @@ pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
 pub fn install_cps(file: &Path, env: &str, body: &str) -> Result<(), String> {
     let (_, st) = stamp(file, env)?;
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    write_atomic(&cached, format!("{}; rvm-deps\n{}", st.stamp, body).as_bytes());
+    write_entry(&cached, format!("{}; rvm-deps\n{}", st.stamp, body).as_bytes());
     Ok(())
 }
 
@@ -422,7 +420,7 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     let dir = cache_dir();
     let cached = dir.join(format!("{}-{:016x}.cps", st.name, st.key));
     if std::env::var("RVM_NO_CACHE").is_err() {
-        if let Ok(text) = std::fs::read_to_string(&cached) {
+        if let Some(text) = read_entry(&cached) {
             if text.starts_with(&st.stamp) && deps_valid(&text[st.stamp.len()..]) {
                 touch(&cached);
                 return Ok(text);
@@ -440,7 +438,7 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
         None => (deps_line(std::iter::empty()), body),
     };
     let text = format!("{}{}{}", st.stamp, deps, body);
-    write_atomic(&cached, text.as_bytes());
+    write_entry(&cached, text.as_bytes());
     Ok(text)
 }
 
@@ -487,19 +485,67 @@ fn deps_valid(rest: &str) -> bool {
 fn cached_deps(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    let text = std::fs::read_to_string(&cached).ok()?;
+    let text = read_entry(&cached)?;
     let rest = text.strip_prefix(st.stamp.as_str())?;
     let line = rest.lines().next()?;
     line.starts_with("; rvm-deps").then(|| format!("{}\n", line))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) {
+// --------------------------------------------------------- cache entries
+//
+// Every file of the cache ends with a checksum of the rest, written and
+// checked here and nowhere else: an entry that a crash, a full disk or a
+// bad sector damaged is an absent entry, and is rebuilt.
+
+/// Four lanes of multiply-xor over 8-byte words (start-up checks a few
+/// megabytes of compiled code: this runs at memory speed). Guards
+/// against damage, not against an adversary.
+fn checksum(b: &[u8]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let word = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
+    let mut h = [K, K.rotate_left(16), K.rotate_left(32), K.rotate_left(48)];
+    let mut blocks = b.chunks_exact(32);
+    for c in &mut blocks {
+        for i in 0..4 {
+            h[i] = (h[i] ^ word(&c[8 * i..8 * i + 8])).wrapping_mul(K).rotate_left(29);
+        }
+    }
+    let mut x = h[0] ^ h[1].rotate_left(17) ^ h[2].rotate_left(31) ^ h[3].rotate_left(47) ^ b.len() as u64;
+    for &byte in blocks.remainder() {
+        x = (x ^ byte as u64).wrapping_mul(K).rotate_left(29);
+    }
+    (x ^ (x >> 32)).wrapping_mul(K)
+}
+
+/// The content of a cache file whose checksum holds.
+fn checked(bytes: &[u8]) -> Option<&[u8]> {
+    let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
+    (checksum(body).to_le_bytes() == sum).then_some(body)
+}
+
+/// A text entry (exported CPS, a manifest), if it is there and whole.
+fn read_entry(path: &Path) -> Option<String> {
+    let mut bytes = std::fs::read(path).ok()?;
+    let n = checked(&bytes)?.len();
+    bytes.truncate(n);
+    String::from_utf8(bytes).ok()
+}
+
+/// Write a cache file: the bytes, then their checksum; atomically.
+fn write_entry(path: &Path, bytes: &[u8]) {
     let dir = cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let base = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let tmp = dir.join(format!(".{}.{}.tmp", base, std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.write_all(&checksum(bytes).to_le_bytes())
+    };
+    match write() {
+        Ok(()) => drop(std::fs::rename(&tmp, path)),
+        Err(_) => drop(std::fs::remove_file(&tmp)),
     }
     maybe_trim();
 }
@@ -634,10 +680,46 @@ pub fn cache_command(args: &[String]) -> i32 {
             out!("freed {:.1} MB", freed as f64 / 1048576.0);
             0
         }
+        // Read every entry as a run would (checksum, then the decoder
+        // or the CPS parser) and remove the damaged ones; a run does the
+        // same for the entries it needs. tests/fuzz/cache.sh drives the
+        // decoders through this.
+        Some("verify") => {
+            let es = cache_entries();
+            let mut bad = 0;
+            for (p, _, _) in &es {
+                if let Err(e) = verify_entry(p) {
+                    bad += 1;
+                    out!("damaged: {} ({})", p.display(), e);
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            out!("{} entries, {} damaged (removed)", es.len(), bad);
+            0
+        }
         Some(other) => {
-            eprintln!("rvm --cache: unknown command {} (show, clear, trim)", other);
+            eprintln!("tera --cache: unknown command {} (show, clear, trim, verify)", other);
             2
         }
+    }
+}
+
+/// The lines `; rvm-...` an entry starts with (stamp, build, dependencies).
+fn skip_headers(mut b: &[u8]) -> &[u8] {
+    while b.starts_with(b"; rvm-") {
+        let n = b.iter().position(|&c| c == b'\n').map_or(b.len(), |i| i + 1);
+        b = &b[n..];
+    }
+    b
+}
+
+fn verify_entry(path: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let body = skip_headers(checked(&bytes).ok_or("checksum")?);
+    match path.extension().and_then(|x| x.to_str()) {
+        Some("rvc") => crate::code::cache::decode(body).map(drop).map_err(String::from),
+        Some("cps") => parse_text(std::str::from_utf8(body).map_err(|e| e.to_string())?).map(drop),
+        _ => Ok(()),
     }
 }
 
@@ -710,6 +792,11 @@ impl Mapped {
         }
         Some(Mapped(unsafe { std::slice::from_raw_parts(p as *const u8, len) }))
     }
+
+    /// The entry's content, if its checksum holds.
+    fn body(&self) -> Option<&[u8]> {
+        checked(self.0)
+    }
 }
 
 impl Drop for Mapped {
@@ -727,7 +814,7 @@ fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::ca
     let (_, st) = stamp(file, env).ok()?;
     let (path, header) = code_cache_path(&st, kernel);
     let bytes = Mapped::open(&path)?;
-    let mut body = bytes.0.strip_prefix(header.as_slice())?;
+    let mut body = bytes.body()?.strip_prefix(header.as_slice())?;
     // The files the expansion depended on (copied from the CPS entry).
     if let Some(rest) = body.strip_prefix(b"; rvm-deps") {
         let end = rest.iter().position(|&b| b == b'\n')?;
@@ -764,7 +851,7 @@ fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Write
         bytes.extend_from_slice(d.as_bytes());
     }
     bytes.extend_from_slice(&w.finish());
-    write_atomic(&path, &bytes);
+    write_entry(&path, &bytes);
     // Remove this file's entries for other versions (older sources or
     // other rvm builds).
     let prefix = format!("{}-{}-", st.name, file_key(&st, kernel));
@@ -831,7 +918,7 @@ fn manifest_path() -> PathBuf {
 
 /// Files a manifest lists, in order.
 fn read_manifest(path: &Path) -> Vec<Key> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Some(text) = read_entry(path) else { return Vec::new() };
     text.lines()
         .filter_map(|l| l.split_once('\t'))
         .map(|(env, f)| (PathBuf::from(f), env.to_string()))
@@ -967,19 +1054,13 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
         if !p.frozen && !p.now.contains(&key) {
             p.now.push(key.clone());
             let n = p.now.len();
-            use std::io::Write;
+            // From the first file that differs from the last run's list,
+            // the manifest is this run's list so far (the program may
+            // exit at any point).
+            p.diverged |= p.old.get(n - 1) != Some(&key);
             if p.diverged {
-                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p.path) {
-                    let _ = writeln!(f, "{}\t{}", key.1, key.0.display());
-                }
-            } else if p.old.get(n - 1) != Some(&key) {
-                p.diverged = true;
                 let text: String = p.now.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
-                let _ = std::fs::create_dir_all(cache_dir());
-                let tmp = cache_dir().join(format!(".prog.{}.tmp", std::process::id()));
-                if std::fs::write(&tmp, &text).is_ok() {
-                    let _ = std::fs::rename(&tmp, &p.path);
-                }
+                write_entry(&p.path, text.as_bytes());
             }
         }
     }
@@ -1008,12 +1089,8 @@ pub fn finish_boot() {
     }
     let text: String = keys.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
     let path = manifest_path();
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        let _ = std::fs::create_dir_all(cache_dir());
-        let tmp = cache_dir().join(format!(".boot-manifest.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &text).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+    if read_entry(&path).as_deref() != Some(text.as_str()) {
+        write_entry(&path, text.as_bytes());
     }
 }
 

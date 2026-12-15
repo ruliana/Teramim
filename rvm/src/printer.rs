@@ -241,7 +241,8 @@ pub fn print(v: Value, write: bool, out: &mut String) {
             } else if symbol_needs_braces(n, r7) {
                 out.push_str("#{");
                 for c in n.chars() {
-                    if c == ' ' || subsequent_ok(c) {
+                    // Space separators (Zs) print as themselves.
+                    if subsequent_ok(c) || crate::runtime::unicode::general_category(c) == "Zs" {
                         out.push(c);
                     } else {
                         out.push_str(&format!("\\x{:x};", c as u32));

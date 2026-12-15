@@ -1,8 +1,7 @@
 //! tera (the rvm crate): run Scheme on a Rust VM, using stock Guile as the front end.
 //!
-//!   rvm FILE.scm        export FILE.scm through Guile, then run it
-//!   rvm --cps FILE.cps  run already exported CPS
-//!   rvm --dump FILE.scm print the bytecode (stderr) instead of running
+//!   tera FILE.scm        compile FILE.scm, then run it
+//!   tera --dump FILE.scm print the bytecode (stderr) instead of running
 //!
 //! This file is the driver: it lists the plugins (section 8.2) and starts
 //! the VM thread. The kernel never names a plugin.
@@ -116,7 +115,6 @@ fn main() {
     let shell = || format!("{}/runtime/shell.scm", interp::load::home());
     let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
     let (mode, file, argv) = match args.as_slice() {
-        [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), [&[f.clone()], r].concat()),
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), [&[f.clone()], r].concat()),
         [f, ..] if auto_compile && !f.starts_with('-') && f != "\\" => ("run", f.clone(), args.clone()),
         _ => ("run", shell(), [&[arg0], &args[..]].concat()),
@@ -128,10 +126,6 @@ fn main() {
     let text = std::thread::spawn({
         let (mode, file) = (mode, file.clone());
         move || match mode {
-            "cps" => std::fs::read_to_string(&file)
-                .map_err(|e| e.to_string())
-                .and_then(|t| interp::load::parse_text(&t))
-                .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
             "dump" => interp::load::exported(Path::new(&file), "guile-user")
                 .and_then(|t| interp::load::parse_text(&t))
                 .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
