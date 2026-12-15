@@ -187,3 +187,54 @@ jobs:
           tail -12 out.txt
           passes=$(awk '/^passes:/ { print $2 }' out.txt)
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
+  platform:
+    # The other platforms of a release (docs/final-push.md, M12): build,
+    # make the release archive around the bootstrap image, and run it
+    # with no Guile installed: the install checks, the differential
+    # tests against recorded outputs, and the whole test-suite ratchet.
+    needs: bootstrap
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+      - name: Locales, libunistring
+        run: |
+          tests/guile-suite/setup-locales.sh
+          sudo apt-get install -y -qq libunistring-dev
+      - name: No Guile here
+        run: "! command -v guile && ! test -d /usr/share/guile"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Cache Guile source
+        uses: actions/cache@v4
+        with:
+          path: tests/guile-suite/src
+          key: guile-3.0.9-src
+      - name: Release archive
+        run: |
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf build/tera-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tera-${{ matrix.os }}
+          path: build/tera-*.tar.gz
+      - name: Script, REPL, moved tree, differential tests
+        run: tests/install-check.sh /tmp/tera
+      - name: Test-suite ratchet
+        run: RVM=/tmp/tera/bin/tera FAIL_FAST=1 tests/guile-suite/check.sh /tmp/gsuite
+      - name: Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guile-suite-${{ matrix.os }}
+          path: /tmp/gsuite
