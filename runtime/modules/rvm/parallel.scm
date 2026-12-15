@@ -11,8 +11,8 @@
 ;;;   left half itself and raises its error before it looks at the right
 ;;;   half;
 ;;; - when the left half raises, the right half is cancelled: it never
-;;;   starts, or stops at its next range if a worker is running it, and
-;;;   nobody waits for it;
+;;;   starts, or the worker running it (or a fork it made) is
+;;;   interrupted by an async, and nobody waits for it;
 ;;; - forks see the dynamic state of the loop (the scheduler's rule);
 ;;; - each range builds its own chunk, in its own heap; the chunks are
 ;;;   copied into the result after the joins, so no task stores into an

@@ -47,6 +47,9 @@ const F_DEPTH: usize = 3;
 /// dynamic extent is still open on the calling thread.
 const F_TOP: usize = 4;
 const F_OWNER: usize = 5;
+/// The stolen fork the maker was running, or #f: a fork whose ancestor
+/// was cancelled is cancelled too (`cancelled`).
+const F_PARENT: usize = 6;
 
 const LATENT: Value = Value::fix(0);
 const PROMOTED: Value = Value::fix(1);
@@ -75,6 +78,8 @@ fn cas(f: Value, from: Value, to: Value) -> bool {
 /// The promoted forks of one thread, oldest first.
 pub struct Queue {
     q: Mutex<VecDeque<u64>>,
+    /// The owner's interrupt: a cancel tells every thread with a queue.
+    intr: &'static crate::runtime::asyncs::Interrupt,
 }
 
 static QUEUES: RwLock<Vec<&'static Queue>> = RwLock::new(Vec::new());
@@ -175,7 +180,7 @@ fn start() -> R<()> {
 
 fn queue_of(t: &mut Thread) -> &'static Queue {
     if t.queue == 0 {
-        let q: &'static Queue = Box::leak(Box::new(Queue { q: Mutex::new(VecDeque::new()) }));
+        let q: &'static Queue = Box::leak(Box::new(Queue { q: Mutex::new(VecDeque::new()), intr: t.intr }));
         QUEUES.write().unwrap().push(q);
         FORKERS.lock().unwrap().push(t as *mut Thread as usize);
         t.queue = q as *const Queue as usize;
@@ -194,6 +199,24 @@ pub fn thread_exit(t: &mut Thread) {
     promote_rest(t);
     let tp = t as *mut Thread as usize;
     FORKERS.lock().unwrap().retain(|&x| x != tp);
+}
+
+/// The stolen fork `t` runs: the innermost one in `t.tasks`, or 0.
+fn current_fork(t: &Thread) -> u64 {
+    t.tasks.iter().rev().map(|s| s.fut).find(|&f| f != 0).unwrap_or(0)
+}
+
+/// Whether the stolen fork `t` runs, or a fork it descends from, was
+/// cancelled.
+fn cancelled(t: &Thread) -> bool {
+    let mut f = Value(current_fork(t));
+    while f.0 != 0 && f != FALSE {
+        if state(f) == CANCELLING {
+            return true;
+        }
+        f = o::get(f, F_PARENT);
+    }
+    false
 }
 
 fn set_latent_n(t: &Thread) {
@@ -545,12 +568,14 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("make-future", 1, "procedure", a[0]));
         }
         let t = me();
-        let f = o::alloc_object(*T_FUTURE.get().unwrap(), 6, FALSE);
+        let f = o::alloc_object(*T_FUTURE.get().unwrap(), 7, FALSE);
         o::init(f, F_STATE, LATENT);
         o::init(f, F_VALUE, a[0]);
         o::init(f, F_DEPTH, Value::fix(t.cx.dynstack.len() as i64));
         o::init(f, F_TOP, Value::fix(t.cx.dynstack.last().map_or(0, |e| e.id) as i64));
         o::init(f, F_OWNER, Value::fix((t as *const Thread as usize >> 3) as i64));
+        let parent = current_fork(t);
+        o::init(f, F_PARENT, if parent == 0 { FALSE } else { Value(parent) });
         {
             if worker_count() > 0 && t.queue == 0 {
                 queue_of(t);
@@ -628,6 +653,7 @@ pub fn register(b: &mut Builder) {
                         latent_base: 0,
                         latent_head: 0,
                         fut: 0,
+                        armed: usize::MAX,
                     });
                 }
                 return Ok(o::get(f, F_VALUE));
@@ -654,13 +680,15 @@ pub fn register(b: &mut Builder) {
     // until `%task-finish!`.
     prim!(b, "%task-steal", 0, 0, 0, |c, a| {
         let t = me();
+        // A thread that may run a fork has a queue: a cancel reaches it.
+        queue_of(t);
         let Some(g) = steal(t) else { return Ok(FALSE) };
         STEALS.fetch_add(1, Relaxed);
         let heap = heap::task_begin(g);
         let dyn_ = o::get(g, F_DYN);
         let fluids: Vec<u64> = (0..o::len_of(dyn_)).map(|i| o::get_raw(dyn_, i)).collect();
         let fluids = std::mem::replace(&mut t.cx.fluids, fluids);
-        t.tasks.push(TaskSave { heap, fluids, latent_base: t.latent_base, latent_head: t.latent_head, fut: g.0 });
+        t.tasks.push(TaskSave { heap, fluids, latent_base: t.latent_base, latent_head: t.latent_head, fut: g.0, armed: usize::MAX });
         t.latent_base = t.latent.len();
         t.latent_head = t.latent_base;
         set_latent_n(t);
@@ -681,8 +709,15 @@ pub fn register(b: &mut Builder) {
         } else {
             o::set(a[0], F_VALUE, a[1]);
         }
-        o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
+        // A cancelled fork stays CANCELLING: nobody joins it, and the
+        // forks it made still see that it was cancelled.
+        cas(a[0], RUNNING, DONE);
         heap::task_end(s.heap);
+        // A cancel of the fork underneath arrived while this one ran: its
+        // async found this fork current and did nothing; announce it again.
+        if cancelled(t) {
+            t.intr.cancel_task();
+        }
         t.cx.fluids = s.fluids;
         t.latent_base = s.latent_base;
         t.latent_head = s.latent_head;
@@ -719,7 +754,8 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(e & crate::passes::effects::IMPURE == 0))
     });
     // The joiner gives up on a fork: it never runs, or if a thief runs
-    // it, it is told to stop (`%task-cancelled?`).
+    // it, the thief gets an async that throws `%task-cancelled` if it
+    // still runs that fork (`%task-cancelled?`).
     prim!(b, "%task-cancel!", 1, 1, 0, |c, a| {
         let f = future_arg(a[0], "%task-cancel!")?;
         loop {
@@ -737,6 +773,13 @@ pub fn register(b: &mut Builder) {
             } else if s == RUNNING {
                 if cas(f, RUNNING, CANCELLING) {
                     CANCELLED.fetch_add(1, Relaxed);
+                    // A thief runs it, or one of the forks it made:
+                    // every thread that may run a fork checks at its next
+                    // poll (cancels are rare; a thread does not know
+                    // which forks descend from which).
+                    for q in QUEUES.read().unwrap().iter() {
+                        q.intr.cancel_task();
+                    }
                     break;
                 }
             } else {
@@ -747,8 +790,30 @@ pub fn register(b: &mut Builder) {
     });
     // Whether the stolen fork this thread runs was cancelled.
     prim!(b, "%task-cancelled?", 0, 0, 0, |c, a| {
+        Ok(Value::bool(cancelled(me())))
+    });
+    // Inside the catch that runs a stolen fork's thunk (futures.scm
+    // `%run-stolen'): from here on, a cancel may throw.
+    prim!(b, "%task-arm!", 0, 0, 0, |c, a| {
         let t = me();
-        Ok(Value::bool(t.tasks.last().is_some_and(|s| s.fut != 0 && state(Value(s.fut)) == CANCELLING)))
+        let depth = t.cx.dynstack.len();
+        if let Some(s) = t.tasks.last_mut().filter(|s| s.fut != 0) {
+            s.armed = depth;
+        }
+        // Cancelled before: its async came too early and did nothing.
+        if cancelled(t) {
+            t.intr.cancel_task();
+        }
+        Ok(UNSPECIFIED)
+    });
+    // The `task-cancel' async: whether to throw `%task-cancelled' here,
+    // inside the catch that runs a cancelled fork. Outside it the fork is
+    // about to start (`%task-arm!' tells it again) or has finished.
+    prim!(b, "%task-interrupt?", 0, 0, 0, |c, a| {
+        let t = me();
+        let depth = t.cx.dynstack.len();
+        let armed = t.tasks.iter().rev().find(|s| s.fut != 0).is_some_and(|s| s.armed <= depth);
+        Ok(Value::bool(armed && cancelled(t)))
     });
     prim!(b, "%task-collapse", 0, 0, 0, |c, a| {
         heap::task_collapse();

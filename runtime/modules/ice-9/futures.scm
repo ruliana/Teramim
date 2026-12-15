@@ -23,9 +23,14 @@
       (lambda () (apply throw args)))))
 
 (define (%run-stolen g)
-  (%task-finish! g (%run (%task-thunk g))))
+  ;; A cancel may throw only inside %run's catch (`%task-arm!').
+  (let ((thunk (%task-thunk g)))
+    (%task-finish! g (%run (lambda () (%task-arm!) (thunk))))))
 
 (define (%worker-loop)
+  ;; A thread starts with asyncs blocked; a worker takes them, so that
+  ;; cancelling the fork it runs interrupts it (`%task-cancel!').
+  (%rvm-block-asyncs! -1)
   (let loop ()
     (let ((g (%task-steal)))
       (if g (%run-stolen g) (%task-idle)))

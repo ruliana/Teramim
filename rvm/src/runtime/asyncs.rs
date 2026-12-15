@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 /// Bits of `Interrupt::flags`.
 const QUEUED: u32 = 1;
 const AFTER_GC: u32 = 2;
+const CANCEL: u32 = 4;
 
 struct Links {
     /// The thread's poll flag; null once the thread is gone.
@@ -89,6 +90,10 @@ impl Interrupt {
         if let Some(w) = &l.wake {
             w();
         }
+    }
+    /// A fork this thread may be running was cancelled.
+    pub fn cancel_task(&self) {
+        self.mark(CANCEL);
     }
     fn mark(&self, flag: u32) {
         self.flags.fetch_or(flag, SeqCst);
@@ -361,7 +366,8 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // (%rvm-next-async): the next thing to run for the calling thread: a
-    // thunk, a signal number, the symbol `gc` (run after-gc-hook), or #f.
+    // thunk, a signal number, the symbol `gc` (run after-gc-hook), the
+    // symbol `task-cancel` (a fork was cancelled), or #f.
     prim!(b, "%rvm-next-async", 0, 0, ALLOCATES, |c, a| {
         let Some(t) = me() else { return Ok(FALSE) };
         if t.block_asyncs != 0 {
@@ -376,6 +382,9 @@ pub fn register(b: &mut Builder) {
         }
         if intr.flags.fetch_and(!AFTER_GC, SeqCst) & AFTER_GC != 0 {
             return Ok(o::intern("gc"));
+        }
+        if intr.flags.fetch_and(!CANCEL, SeqCst) & CANCEL != 0 {
+            return Ok(o::intern("task-cancel"));
         }
         let mut q = intr.queue.lock().unwrap();
         if q.is_empty() {
