@@ -101,16 +101,16 @@ fn untag(t: &str) -> PathBuf {
     }
 }
 
-fn scm_files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+/// Every file under `dir` (Guile's modules include files that are not
+/// `.scm`: sxml/sxml-match.ss, language/elisp/boot.el).
+fn files_under(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            scm_files(&p, base, out);
-        } else if p.extension().is_some_and(|x| x == "scm") {
-            if let Ok(r) = p.strip_prefix(base) {
-                out.push((r.display().to_string(), p.clone()));
-            }
+            files_under(&p, base, out);
+        } else if let Ok(r) = p.strip_prefix(base) {
+            out.push((r.display().to_string(), p.clone()));
         }
     }
 }
@@ -140,7 +140,7 @@ fn compiler_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
 fn source_entries(cps: &[Entry]) -> Result<Vec<Entry>, String> {
     let data = PathBuf::from(load::guile_data());
     let mut files = Vec::new();
-    scm_files(&data.join("3.0"), &data, &mut files);
+    files_under(&data.join("3.0"), &data, &mut files);
     if files.is_empty() {
         return Err(format!("no Guile sources under {}", data.display()));
     }
