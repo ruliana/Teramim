@@ -1,6 +1,6 @@
 # Collector special cases: audit and proposal
 
-Status: proposal, 2026-12-15. Nothing here is built yet. Asked for by
+Status: accepted by Ronie 2026-12-15 (S2 confirmed, see "Decided"); being built in the order below. Asked for by
 Ronie: audit the heap-tree collector against principle 2 of
 docs/principles.md ("make the special case the normal case") and
 principle 1 ("less is more").
@@ -203,6 +203,23 @@ Cost: a heap that has allocated holds at least one 32 KiB block.
 This needs a design for small heaps (lines shared between heaps, or a
 fiber starting without a block) before it is worth building. Risk:
 high. Measure first: bench/fibers spawn and ping, memory per fiber.
+
+## Decided
+
+- 2026-12-15, Ronie: S2 stays. He first questioned it as a departure
+  from MPL (MPL has no unstructured threads, so any placement of Guile's
+  raw threads goes beyond it) and weighed two alternatives:
+  - **`freeze`** (architecture 10.4, extension project). Freezing alone
+    saves only re-pinning: a frozen object in a local heap must still be
+    pinned or copied out when another heap points to it. It pays with
+    publish-by-copy, which needs the forwarding-aware `eq?` deleted on
+    2026-12-08. Not measured; not scheduled.
+  - **Shared objects read-only inside a new raw thread.** The child
+    would cause no pins and keep local collection, but correct Guile code
+    breaks: writes guarded by a mutex (the runtime cannot see what a
+    mutex guards; Guile's threads.test does this) and writes inside
+    libraries (GOOPS dispatch caches, `gensym`, port buffers). Possible
+    later only as an opt-in kind of thread, never as the default.
 
 ## What stays
 
