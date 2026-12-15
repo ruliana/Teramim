@@ -28,7 +28,7 @@ fn fail(t: &mut Thread, e: Error) -> u32 {
 /// Run primitive `p` (row `pd`) on the `nargs` arguments above `nfp`.
 #[inline(always)]
 fn call_prim_at(t: &mut Thread, pd: &runtime::PrimDef, p: Value, nfp: usize, nargs: usize) -> runtime::R<Value> {
-    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.stack.add(nfp + 1) as *const Value, nargs) };
+    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.cx.stack.add(nfp + 1) as *const Value, nargs) };
     if pd.flags & runtime::BLOCKS == 0 {
         return runtime::call_prim(&mut t.ctx, pd, p, args);
     }
@@ -69,7 +69,7 @@ fn prim_result(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runti
             Ok(true)
         }
         Err(Error::Redirect(f)) => {
-            if nfp + *nargs + 66 > t.stack_words {
+            if nfp + *nargs + 66 > t.cx.stack_words {
                 return Err(Error::stack_overflow());
             }
             for i in (1..=*nargs).rev() {
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
     let t = th(t);
     let reg = runtime::registry();
     let pd = &reg.prims[id as usize];
-    let nfp = unsafe { base.offset_from(t.stack) } as usize;
+    let nfp = unsafe { base.offset_from(t.cx.stack) } as usize;
     let p = reg.objects[id as usize];
     let r = call_prim_at(t, pd, p, nfp, nargs);
     if let Ok(v) = r {
@@ -113,7 +113,7 @@ pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usiz
     let id = o::prim_id(Value(unsafe { *base }));
     let pd = &runtime::registry().prims[id as usize];
     if pd.flags & runtime::CONTROL != 0 || nargs < pd.min || nargs > pd.max {
-        let nfp = unsafe { base.offset_from(th(t).stack) } as usize;
+        let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
         return unsafe { dispatch(t, nfp, nargs, u32::MAX, 0) };
     }
     unsafe { prim(t, base, nargs, id as u32, 0) }
@@ -273,7 +273,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
             }
         };
         let f = code::get(id);
-        if nfp + f.frame_len as usize > t.limit {
+        if nfp + f.frame_len as usize > t.cx.limit {
             t.fp = nfp;
             t.func = id;
             t.pc = RA_PC_MASK as u32;
@@ -456,7 +456,7 @@ pub unsafe extern "C" fn bind_kw(t: *mut Thread, fp: usize, nargs: usize, func: 
     let (req, opt, rest) = ((packed & 0xffff) as usize, ((packed >> 16) & 0x3fff) as usize, packed >> 31 != 0);
     let has_alt = packed >> 30 & 1 != 0;
     let p = t.val(fp);
-    match ops::bind_kwargs(t.stack, fp, nargs, req, opt, rest, &f.kwargs[kw as usize], p, has_alt) {
+    match ops::bind_kwargs(t.cx.stack, fp, nargs, req, opt, rest, &f.kwargs[kw as usize], p, has_alt) {
         Ok(true) => 0,
         Ok(false) => 2,
         Err(e) => fail(t, e),
@@ -514,7 +514,7 @@ pub unsafe extern "C" fn prim_call(t: *mut Thread, fp: usize, d: u32, id: u32, f
     if n < pd.min || n > pd.max {
         return fail(t, Error::wrong_num_args(reg.objects[id as usize]));
     }
-    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.stack.add(fp + f as usize + 1) as *const Value, n) };
+    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.cx.stack.add(fp + f as usize + 1) as *const Value, n) };
     match (pd.f)(&mut t.ctx, args) {
         Ok(v) => {
             t.set_word(fp + d as usize, v.0);
@@ -535,7 +535,7 @@ pub unsafe extern "C" fn throw(t: *mut Thread, fp: usize, func: u32, idx: u32, l
 pub unsafe extern "C" fn prompt(t: *mut Thread, fp: usize, func: u32, tag: u64, escape: u32, handler: u32) {
     let t = th(t);
     let id = t.fresh_id();
-    t.dynstack.push(Entry {
+    t.cx.dynstack.push(Entry {
         kind: DS_PROMPT,
         escape: escape != 0,
         id,
@@ -552,7 +552,7 @@ pub unsafe extern "C" fn unwind(t: *mut Thread) {
 pub unsafe extern "C" fn wind(t: *mut Thread, a: u64, b: u64) {
     let t = th(t);
     let id = t.fresh_id();
-    t.dynstack.push(Entry {
+    t.cx.dynstack.push(Entry {
         kind: DS_WIND,
         escape: false,
         id,
@@ -571,7 +571,7 @@ pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
     let old = Value(o::fluid_raw(fl));
     o::fluid_set(fl, Value(b));
     let id = t.fresh_id();
-    t.dynstack.push(Entry {
+    t.cx.dynstack.push(Entry {
         kind: DS_FLUID,
         escape: false,
         id,

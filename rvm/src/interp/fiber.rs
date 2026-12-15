@@ -50,14 +50,12 @@ const DONE: Value = Value::fix(2);
 const SCANNING: Value = Value::fix(3);
 
 struct Data {
-    stack: *mut u64,
-    words: usize,
+    /// The fiber's stack and dynamic state while it is suspended; the
+    /// resumer's while it runs.
+    cx: Context,
     /// Suspended: frame pointer of the `%fiber-suspend` call.
     top: usize,
     started: bool,
-    dynstack: Vec<Entry>,
-    fluids: Vec<u64>,
-    next_id: u64,
 }
 
 fn data(f: Value) -> &'static mut Data {
@@ -118,7 +116,7 @@ fn stack_free(p: *mut u64) {
 
 fn free_data(p: usize) {
     let d = unsafe { Box::from_raw(p as *mut Data) };
-    stack_free(d.stack);
+    stack_free(d.cx.stack);
 }
 
 fn state_slot(f: Value) -> &'static std::sync::atomic::AtomicU64 {
@@ -127,22 +125,8 @@ fn state_slot(f: Value) -> &'static std::sync::atomic::AtomicU64 {
 
 /// Visit the roots a suspended fiber holds.
 fn scan_data(d: &mut Data, f: &mut dyn FnMut(*mut u64)) {
-    if d.started && !d.stack.is_null() {
-        let st = d.stack;
-        roots::walk_slice(st, d.top, &mut |i| f(unsafe { st.add(i) }));
-    }
-    for e in d.dynstack.iter_mut() {
-        f(&mut e.a as *mut _ as *mut u64);
-        if e.kind != DS_PROMPT {
-            f(&mut e.b as *mut u64);
-            f(&mut e.c as *mut u64);
-        }
-    }
-    for w in d.fluids.iter_mut() {
-        if *w != 0 {
-            f(w as *mut u64);
-        }
-    }
+    let top = if d.started && !d.cx.stack.is_null() { d.top } else { 0 };
+    roots::scan_context(&mut d.cx, top, f);
 }
 
 fn scan(v: Value, f: &mut dyn FnMut(*mut u64)) {
@@ -198,16 +182,12 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("%make-fiber", 1, "procedure", a[0]));
         }
         let d = Box::into_raw(Box::new(Data {
-            stack: std::ptr::null_mut(),
-            words: stack_words(),
+            cx: Context::new(std::ptr::null_mut(), stack_words(), 0, o::inherit_dynamic_state()),
             top: 0,
             started: false,
-            dynstack: Vec::new(),
-            fluids: o::inherit_dynamic_state(),
-            next_id: 0,
         }));
         // Entry ids are unique per dynamic stack; keep fibers apart.
-        unsafe { (*d).next_id = (d as u64) << 20 | 1 };
+        unsafe { (*d).cx.next_id = (d as u64) << 20 | 1 };
         let f = o::alloc_object(*T_FIBER.get().unwrap(), 3, FALSE);
         o::init(f, F_STATE, IDLE);
         o::set_raw(f, F_DATA, d as u64 | 1);
@@ -270,27 +250,14 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         }
     }
     let d = data(f);
-    if d.stack.is_null() {
-        d.stack = stack_alloc();
+    if d.cx.stack.is_null() {
+        d.cx.set_stack(stack_alloc());
     }
     let (sfp, sfunc, spc) = (t.fp, t.func, t.pc);
-    let save = FiberSave {
-        stack: t.stack,
-        stack_words: t.stack_words,
-        limit: t.limit,
-        limit_ptr: t.limit_ptr,
-        dynstack: std::mem::replace(&mut t.dynstack, std::mem::take(&mut d.dynstack)),
-        fluids: std::mem::replace(&mut t.fluids, std::mem::take(&mut d.fluids)),
-        next_id: std::mem::replace(&mut t.next_id, d.next_id),
-        nfp,
-        fiber: std::mem::replace(&mut t.fiber, f.0),
-        tasks_len: t.tasks.len(),
-    };
-    t.fiber_saves.push(save);
-    t.stack = d.stack;
-    t.stack_words = d.words;
-    t.limit = d.words - STACK_MARGIN.min(d.words / 4);
-    t.limit_ptr = t.stack as usize + t.limit * 8;
+    // The fiber's context becomes the thread's; the resumer's waits in
+    // `fiber_saves`, where the collector finds it.
+    let cx = std::mem::replace(&mut t.cx, std::mem::replace(&mut d.cx, Context::new(std::ptr::null_mut(), 0, 0, Vec::new())));
+    t.fiber_saves.push(FiberSave { cx, nfp, fiber: std::mem::replace(&mut t.fiber, f.0), tasks_len: t.tasks.len() });
     // The fiber's own stack has no C frames, whatever resumes it.
     let callbacks = std::mem::take(&mut t.callbacks);
     let r = if !d.started {
@@ -312,21 +279,15 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         _ => None,
     };
     let save = t.fiber_saves.pop().unwrap();
-    d.dynstack = std::mem::replace(&mut t.dynstack, save.dynstack);
-    d.fluids = std::mem::replace(&mut t.fluids, save.fluids);
-    d.next_id = std::mem::replace(&mut t.next_id, save.next_id);
-    t.stack = save.stack;
-    t.stack_words = save.stack_words;
-    t.limit = save.limit;
-    t.limit_ptr = save.limit_ptr;
+    d.cx = std::mem::replace(&mut t.cx, save.cx);
     t.fiber = save.fiber;
     t.fp = sfp;
     t.func = sfunc;
     t.pc = spc;
     let finish = |d: &mut Data| {
-        stack_free(std::mem::replace(&mut d.stack, std::ptr::null_mut()));
-        d.dynstack.clear();
-        d.fluids.clear();
+        stack_free(std::mem::replace(&mut d.cx.stack, std::ptr::null_mut()));
+        d.cx.dynstack.clear();
+        d.cx.fluids.clear();
     };
     match r {
         Ok(Exit::Unwind) if t.unwind_kind == UNWIND_SUSPEND => {
@@ -380,16 +341,16 @@ fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
     // Task heaps exist and other tasks can reach this fiber: they can
     // reach what its stack holds, once it is suspended.
     if heap::fiber_shared(f) {
-        let st = t.stack;
+        let st = t.cx.stack;
         roots::walk_slice(st, nfp, &mut |i| heap::publish(Value(unsafe { *st.add(i) })));
-        for e in t.dynstack.iter() {
+        for e in t.cx.dynstack.iter() {
             heap::publish(e.a);
             if e.kind != DS_PROMPT {
                 heap::publish(Value(e.b));
                 heap::publish(Value(e.c));
             }
         }
-        for &w in t.fluids.iter() {
+        for &w in t.cx.fluids.iter() {
             heap::publish(Value(w));
         }
         heap::publish(Value(t.fiber_val));

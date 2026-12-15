@@ -204,9 +204,9 @@ fn set_latent_n(t: &Thread) {
 /// open on thread `t`; otherwise the current depth.
 fn fork_depth(t: &Thread, f: Value) -> usize {
     let depth = o::get(f, F_DEPTH).fix_val() as usize;
-    let here = t.dynstack.len();
+    let here = t.cx.dynstack.len();
     let mine = o::get(f, F_OWNER).fix_val() as usize == t as *const Thread as usize >> 3;
-    if mine && depth <= here && (depth == 0 || t.dynstack[depth - 1].id == o::get(f, F_TOP).fix_val() as u64) {
+    if mine && depth <= here && (depth == 0 || t.cx.dynstack[depth - 1].id == o::get(f, F_TOP).fix_val() as u64) {
         depth
     } else {
         here
@@ -217,7 +217,7 @@ fn fork_depth(t: &Thread, f: Value) -> usize {
 /// dynamic-stack depth `depth` undone.
 fn fluids_at(t: &Thread, depth: usize) -> Vec<u64> {
     let mut v = o::inherit_dynamic_state();
-    for e in t.dynstack[depth.min(t.dynstack.len())..].iter().rev() {
+    for e in t.cx.dynstack[depth.min(t.cx.dynstack.len())..].iter().rev() {
         if e.kind == DS_FLUID {
             let i = o::get(e.a, 1).fix_val() as usize;
             if i < v.len() {
@@ -239,7 +239,7 @@ fn fluids_at(t: &Thread, depth: usize) -> Vec<u64> {
 /// in, as one promoted earlier does. Forks made in an extent are the
 /// newest latent ones, so the walk stops at the first older fork.
 pub fn closing(t: &mut Thread) {
-    let depth = t.dynstack.len();
+    let depth = t.cx.dynstack.len();
     let mut snap = None;
     let mut i = t.latent.len();
     while i > t.latent_head {
@@ -293,8 +293,8 @@ pub fn current_dynamic_state() -> Value {
 pub fn swap_dynamic_state(t: &mut Thread, state: Value) -> Value {
     let old = current_dynamic_state();
     let mut new = slots(state);
-    o::keep_thread_locals(&mut new, &t.fluids);
-    t.fluids = new;
+    o::keep_thread_locals(&mut new, &t.cx.fluids);
+    t.cx.fluids = new;
     old
 }
 
@@ -316,7 +316,7 @@ fn snapshot_at(t: &Thread, depth: usize) -> Value {
 /// of its own in: the thread keeps its thread-local fluids.
 fn fluids_of(t: &Thread, dyn_: Value) -> Vec<u64> {
     let mut v = slots(dyn_);
-    o::keep_thread_locals(&mut v, &t.fluids);
+    o::keep_thread_locals(&mut v, &t.cx.fluids);
     v
 }
 
@@ -522,7 +522,7 @@ pub fn register(b: &mut Builder) {
         let t = me();
         let outer = swap_dynamic_state(t, dynstate_arg(a[0], "with-dynamic-state")?);
         let id = t.fresh_id();
-        t.dynstack.push(Entry { kind: DS_DYNSTATE, escape: false, id, a: outer, b: 0, c: 0 });
+        t.cx.dynstack.push(Entry { kind: DS_DYNSTATE, escape: false, id, a: outer, b: 0, c: 0 });
         Ok(UNSPECIFIED)
     });
     prim!(b, "%pop-dynamic-state", 0, 0, 0, |c, a| {
@@ -548,8 +548,8 @@ pub fn register(b: &mut Builder) {
         let f = o::alloc_object(*T_FUTURE.get().unwrap(), 6, FALSE);
         o::init(f, F_STATE, LATENT);
         o::init(f, F_VALUE, a[0]);
-        o::init(f, F_DEPTH, Value::fix(t.dynstack.len() as i64));
-        o::init(f, F_TOP, Value::fix(t.dynstack.last().map_or(0, |e| e.id) as i64));
+        o::init(f, F_DEPTH, Value::fix(t.cx.dynstack.len() as i64));
+        o::init(f, F_TOP, Value::fix(t.cx.dynstack.last().map_or(0, |e| e.id) as i64));
         o::init(f, F_OWNER, Value::fix((t as *const Thread as usize >> 3) as i64));
         {
             if worker_count() > 0 && t.queue == 0 {
@@ -608,20 +608,20 @@ pub fn register(b: &mut Builder) {
                     // Promoted, or its extent closed: the recorded state.
                     let fl = fluids_of(t, dyn_);
                     let same = {
-                        let cur = &t.fluids;
+                        let cur = &t.cx.fluids;
                         let n = fl.len().max(cur.len());
                         (0..n).all(|i| fl.get(i).copied().unwrap_or(0) == cur.get(i).copied().unwrap_or(0))
                     };
                     if same { None } else { Some(fl) }
-                } else if t.dynstack[depth..].iter().any(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
+                } else if t.cx.dynstack[depth..].iter().any(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
                     let mut fl = fluids_at(t, depth);
-                    o::keep_thread_locals(&mut fl, &t.fluids);
+                    o::keep_thread_locals(&mut fl, &t.cx.fluids);
                     Some(fl)
                 } else {
                     None
                 };
                 if let Some(fl) = fl {
-                    let fluids = std::mem::replace(&mut t.fluids, fl);
+                    let fluids = std::mem::replace(&mut t.cx.fluids, fl);
                     t.tasks.push(TaskSave {
                         heap: [f.0 as usize, usize::MAX],
                         fluids,
@@ -640,7 +640,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-done!", 2, 2, 0, |c, a| {
         let t = me();
         if t.tasks.last().is_some_and(|s| s.heap == [a[0].0 as usize, usize::MAX]) {
-            t.fluids = t.tasks.pop().unwrap().fluids;
+            t.cx.fluids = t.tasks.pop().unwrap().fluids;
         }
         o::set(a[0], F_VALUE, a[1]);
         o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
@@ -659,7 +659,7 @@ pub fn register(b: &mut Builder) {
         let heap = heap::task_begin(g);
         let dyn_ = o::get(g, F_DYN);
         let fluids: Vec<u64> = (0..o::len_of(dyn_)).map(|i| o::get_raw(dyn_, i)).collect();
-        let fluids = std::mem::replace(&mut t.fluids, fluids);
+        let fluids = std::mem::replace(&mut t.cx.fluids, fluids);
         t.tasks.push(TaskSave { heap, fluids, latent_base: t.latent_base, latent_head: t.latent_head, fut: g.0 });
         t.latent_base = t.latent.len();
         t.latent_head = t.latent_base;
@@ -683,7 +683,7 @@ pub fn register(b: &mut Builder) {
         }
         o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
         heap::task_end(s.heap);
-        t.fluids = s.fluids;
+        t.cx.fluids = s.fluids;
         t.latent_base = s.latent_base;
         t.latent_head = s.latent_head;
         set_latent_n(t);

@@ -271,7 +271,7 @@ impl Jit {
 const T_POLL: i32 = offset_of!(Thread, poll) as i32;
 /// The allocation buffer's cursor; its limit is the next word.
 const T_ALLOC: i32 = (offset_of!(Thread, mutator) + offset_of!(crate::heap::Mutator, local)) as i32;
-const T_STACK: i32 = offset_of!(Thread, stack) as i32;
+const T_STACK: i32 = offset_of!(Thread, cx.stack) as i32;
 const T_FP: i32 = offset_of!(Thread, fp) as i32;
 const T_FUNC: i32 = offset_of!(Thread, func) as i32;
 const T_PC: i32 = offset_of!(Thread, pc) as i32;
@@ -281,7 +281,7 @@ const T_TARG: i32 = offset_of!(Thread, targ) as i32;
 const T_NARGS: i32 = offset_of!(Thread, nargs) as i32;
 const T_TAIL_FUNC: i32 = offset_of!(Thread, tail_func) as i32;
 const T_NATIVE_LIMIT: i32 = offset_of!(Thread, native_limit) as i32;
-const T_LIMIT_PTR: i32 = offset_of!(Thread, limit_ptr) as i32;
+const T_LIMIT_PTR: i32 = offset_of!(Thread, cx.limit_ptr) as i32;
 const OFF_NATIVE_BODY: i32 = offset_of!(code::Func, native_body) as i32;
 const OFF_FRAME_LEN: i32 = offset_of!(code::Func, frame_len) as i32;
 

@@ -107,7 +107,7 @@ pub fn call_from_native(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<
     assert!(t.func == super::thread::NATIVE_TOP, "a C callback outside a foreign call");
     let (sfp, sn) = (t.fp, t.native_nargs);
     let fp = sfp + 1 + sn + 2;
-    if fp + args.len() + 64 > t.limit {
+    if fp + args.len() + 64 > t.cx.limit {
         return Err(Error::stack_overflow());
     }
     t.set_word(fp - 2, (fp - sfp) as u64);
@@ -206,7 +206,7 @@ fn place_raise(t: &mut Thread, callee: usize, delta: usize, ra: u64, e: &Error) 
         Some(r) if o::is_procedure(r) => r,
         _ => return Err(e.clone()),
     };
-    if callee + 64 > t.stack_words {
+    if callee + 64 > t.cx.stack_words {
         return Err(e.clone());
     }
     t.set_word(callee - 2, delta as u64);
@@ -238,8 +238,8 @@ fn setup_prim_raise(t: &mut Thread, p: usize, nargs: usize, e: &Error) -> Result
 fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Step, Error> {
     let reg = runtime::registry();
     let fslots = code::slots();
-    let st: *mut u64 = t.stack;
-    let mut limit = t.limit;
+    let st: *mut u64 = t.cx.stack;
+    let mut limit = t.cx.limit;
     let jit_on = crate::jit::enabled();
     let threshold = crate::jit::threshold();
     let mut fp: usize = fp0;
@@ -399,10 +399,10 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     if DEBUG && t.unwind_kind != UNWIND_RETURN && t.trace_level > 0 {
                         abort_ev = t.hooks & HOOK_ABORT;
                     }
-                    if t.overflow_limit != 0 {
+                    if t.cx.overflow_limit != 0 {
                         super::thread::leave_overflow(t, fp);
                     }
-                    limit = t.limit;
+                    limit = t.cx.limit;
                     if t.unwind_kind == UNWIND_RETURN {
                         ret_from!();
                     } else {
@@ -558,7 +558,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                         nret = 1;
                                     }
                                     Err(Error::Redirect(f)) => {
-                                        if nfp + nargs + 66 > t.stack_words {
+                                        if nfp + nargs + 66 > t.cx.stack_words {
                                             err_pc = dpc;
                                             break 'run Error::stack_overflow();
                                         }
@@ -1066,7 +1066,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
 
                         let id = t.fresh_id();
-                        t.dynstack.push(Entry {
+                        t.cx.dynstack.push(Entry {
                             kind: DS_PROMPT,
                             escape,
                             id,
@@ -1083,7 +1083,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
 
                         let id = t.fresh_id();
-                        t.dynstack.push(Entry {
+                        t.cx.dynstack.push(Entry {
                             kind: DS_WIND,
                             escape: false,
                             id,
@@ -1103,7 +1103,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         let old = Value(o::fluid_raw(fl));
                         o::fluid_set(fl, get!(b));
                         let id = t.fresh_id();
-                        t.dynstack.push(Entry {
+                        t.cx.dynstack.push(Entry {
                             kind: DS_FLUID,
                             escape: false,
                             id,
@@ -1145,7 +1145,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                 ra_ = ra(super::thread::RETURN_TOP, nret as u32) | RA_GENERIC;
             }
             match globals().lookup(if hooks { "%rvm-run-hooks" } else { "%rvm-run-asyncs" }) {
-                Some(run) if o::is_procedure(run) && callee + 64 <= t.stack_words && err_pc != RA_PC_MASK => {
+                Some(run) if o::is_procedure(run) && callee + 64 <= t.cx.stack_words && err_pc != RA_PC_MASK => {
                     t.set_word(callee - 2, (callee - fp) as u64);
                     t.set_word(callee, run.0);
                     nfp = callee;
@@ -1171,7 +1171,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             let get = |sl: u16| Value(t.word(fp + sl as usize));
             if let Some((g, args)) = crate::runtime::goops::op_generic(&f.code[err_pc as usize], &e, &get) {
                 let callee = fp + f.frame_len as usize + 2;
-                if callee + args.len() + 64 <= t.stack_words {
+                if callee + args.len() + 64 <= t.cx.stack_words {
                     t.set_word(callee - 2, (callee - fp) as u64);
                     t.set_word(callee - 1, ra(func, err_pc as u32) | RA_RAISE | RA_GENERIC);
                     t.set_word(callee, g.0);
@@ -1190,7 +1190,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
         if let Error::Throw { key, .. } = &e {
             if *key == "stack-overflow" {
                 super::thread::enter_overflow(t);
-                limit = t.limit;
+                limit = t.cx.limit;
             }
         }
         let callee = if prim_frame != 0 {

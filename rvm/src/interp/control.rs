@@ -190,10 +190,10 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
 /// Pop the top dynamic-stack entry, restoring a fluid's value. Returns the
 /// entry.
 pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
-    if t.latent.len() > t.latent_head && t.dynstack.last().is_some_and(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
+    if t.latent.len() > t.latent_head && t.cx.dynstack.last().is_some_and(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
         crate::runtime::tasks::closing(t);
     }
-    let e = t.dynstack.pop()?;
+    let e = t.cx.dynstack.pop()?;
     match e.kind {
         DS_FLUID => {
             if e.c != 0 {
@@ -263,9 +263,9 @@ fn is_resumed(v: Value) -> bool {
 /// Capture stack words `[lo, hi)` and dynamic-stack entries `from..`.
 fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -> Value {
     let n = hi - lo;
-    let m = t.dynstack.len() - from;
+    let m = t.cx.dynstack.len() - from;
     // The state inside a `with-dynamic-state` extent: restored on rewind.
-    let inner = match t.dynstack[from..].iter().any(|e| e.kind == DS_DYNSTATE) {
+    let inner = match t.cx.dynstack[from..].iter().any(|e| e.kind == DS_DYNSTATE) {
         true => crate::runtime::tasks::current_dynamic_state().0,
         false => 0,
     };
@@ -277,7 +277,7 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
     for i in 0..n {
         o::set_raw(k, CONT_HDR + i, t.word(lo + i));
     }
-    for (j, e) in t.dynstack[from..].iter_mut().enumerate() {
+    for (j, e) in t.cx.dynstack[from..].iter_mut().enumerate() {
         let at = CONT_HDR + n + j * ENT_W;
         // A fluid binding shares a box with its copies: the value inside
         // the extent when it is left, restored on rewind.
@@ -341,7 +341,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
             let v = t.word(nfp + 2 + i);
             t.set_word(nfp + 1 + i, v);
         }
-        if nfp + 1 + fixed + items.len() + 64 > t.stack_words {
+        if nfp + 1 + fixed + items.len() + 64 > t.cx.stack_words {
             return Ctl::Err(Error::stack_overflow());
         }
         for (i, v) in items.iter().enumerate() {
@@ -364,7 +364,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.capture_delimited {
         let idx = arg(t, 0).fix_val() as usize;
-        let pfp = t.dynstack[idx].b as usize;
+        let pfp = t.cx.dynstack[idx].b as usize;
         // The bottom frame of the slice is the one called by the prompt's frame.
         let mut h = nfp;
         loop {
@@ -389,7 +389,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         let n = cont_n(k);
         let full = o::get_raw(k, 0) == 0;
         let base = if full { cont_base(k) } else { nfp - 2 };
-        if base + n + vals.len() + 64 > t.stack_words {
+        if base + n + vals.len() + 64 > t.cx.stack_words {
             return Ctl::Err(Error::stack_overflow());
         }
         o::set(vals[0], R_BASE, Value::fix(base as i64));
@@ -411,8 +411,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     if id == ids.abort {
         // (%abort idx k arg ...): the prelude has unwound above idx.
         let idx = arg(t, 0).fix_val() as usize;
-        let e = t.dynstack[idx];
-        t.dynstack.truncate(idx);
+        let e = t.cx.dynstack[idx];
+        t.cx.dynstack.truncate(idx);
         let vals: Vec<Value> = (1..nargs).map(|i| arg(t, i)).collect();
         let hfp = e.b as usize;
         let func = (e.c >> 32) as u32;
@@ -431,7 +431,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.prompt_index {
         let tag = arg(t, 0);
-        for (i, e) in t.dynstack.iter().enumerate().rev() {
+        for (i, e) in t.cx.dynstack.iter().enumerate().rev() {
             if e.kind == DS_PROMPT && e.a == tag {
                 return Ctl::Value(Value::fix(i as i64));
             }
@@ -440,10 +440,10 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.prompt_escape {
         let idx = arg(t, 0).fix_val() as usize;
-        return Ctl::Value(Value::bool(t.dynstack[idx].escape));
+        return Ctl::Value(Value::bool(t.cx.dynstack[idx].escape));
     }
     if id == ids.depth {
-        return Ctl::Value(Value::fix(t.dynstack.len() as i64));
+        return Ctl::Value(Value::fix(t.cx.dynstack.len() as i64));
     }
     if id == ids.pop {
         return match unwind_one(t) {
@@ -470,7 +470,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         }
         // The innermost barrier here and in the continuation must be the
         // same one (libguile's continuation root).
-        let here = t.dynstack.iter().rev().find(|e| e.kind == DS_BARRIER).map(|e| e.id);
+        let here = t.cx.dynstack.iter().rev().find(|e| e.kind == DS_BARRIER).map(|e| e.id);
         let there = (0..m).rev().map(|i| cont_entry(k, i)).find(|e| e.kind == DS_BARRIER).map(|e| e.id);
         if here != there {
             return Ctl::Err(Error::misc(
@@ -480,7 +480,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
             ));
         }
         let mut i = 0;
-        while i < m && i < t.dynstack.len() && t.dynstack[i].id == cont_entry(k, i).id {
+        while i < m && i < t.cx.dynstack.len() && t.cx.dynstack[i].id == cont_entry(k, i).id {
             i += 1;
         }
         return Ctl::Value(Value::fix(i as i64));
@@ -503,12 +503,12 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
             }
             _ => {}
         }
-        t.dynstack.push(e);
+        t.cx.dynstack.push(e);
         return Ctl::Value(o::UNSPECIFIED);
     }
     if id == ids.push_barrier {
         let id = t.fresh_id();
-        t.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, a: FALSE, b: 0, c: 0 });
+        t.cx.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, a: FALSE, b: 0, c: 0 });
         return Ctl::Value(o::UNSPECIFIED);
     }
     if id == ids.cont_count {
@@ -522,7 +522,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         // Every frame up to a prompt is a VM frame we can copy.
         let tag = arg(t, 0);
         // ... unless a barrier is in the way.
-        let found = t.dynstack.iter().rev().take_while(|e| e.kind != DS_BARRIER).any(|e| e.kind == DS_PROMPT && e.a == tag);
+        let found = t.cx.dynstack.iter().rev().take_while(|e| e.kind != DS_BARRIER).any(|e| e.kind == DS_PROMPT && e.a == tag);
         return Ctl::Value(Value::bool(found));
     }
     if id == ids.fluid_ref_star {
@@ -539,7 +539,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         let mut v = o::fluid_ref(fl);
         let mut n = 0;
         if depth > 0 {
-            for e in t.dynstack.iter().rev() {
+            for e in t.cx.dynstack.iter().rev() {
                 // A binding entry saves the value it replaced; a dynamic
                 // state entry counts when the state outside has a value.
                 let old = match e.kind {
