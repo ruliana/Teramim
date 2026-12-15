@@ -1919,6 +1919,19 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   wrote back that heap's bump pointer while the maker could be
   allocating there (`finish_task` now stops at the base heap). mimalloc
   gave only false reports (TSan does not see its synchronization).
+- **Deterministic scheduler** (`RVM_DET_SEED=N`, rvm/src/interp/det.rs):
+  threads take turns holding one baton; a seeded generator decides at
+  polls when the holder hands it on and to whom. Promotion beats every
+  64 polls instead of the heartbeat thread, the JIT compiles on the
+  calling thread, steal victims follow creation order, and the
+  runtime's own waits (locks, condition variables, the task scheduler)
+  pass the baton instead of sleeping. Waits on the outside world (I/O,
+  `sleep`, timeouts, signals, the fiber ticker) give the baton up and are
+  not replayed. A thread waiting at a poll answers collections.
+  tests/stress/det-replay.sh (CI): 8 seeds x 4 runs of a
+  schedule-dependent program, each seed always prints the same, 8
+  distinct schedules. threads.test, future.test and the threaded diff
+  tests pass under it.
 - **Coarse scaling (step 2), measured:** par-map of 64 x fib 30 inside
   the program: 0.17-0.20 s on 4 cores against 0.60 s on one (3.0-3.5x);
   all 64 forks stolen, a link of the chain is stolen 0.1-0.2 ms after its

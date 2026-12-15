@@ -104,6 +104,9 @@ fn thread_main(s: Start) {
     ME.with(|m| m.set(me));
     let here = &t as *const _ as usize;
     t.native_limit = here.saturating_sub(CHILD_STACK - (8 << 20));
+    if crate::interp::det::on() {
+        crate::interp::det::acquire();
+    }
     crate::heap::leave_native();
     t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
     let f = thunk.get();
@@ -127,6 +130,9 @@ fn thread_main(s: Start) {
     t.cx.fluids.clear();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     crate::heap::enter_native();
+    if crate::interp::det::on() {
+        crate::interp::det::release();
+    }
     let tp = &mut *t as *mut Thread as *mut u8;
     crate::heap::unbind_mutator(tp);
     vt::deactivate();
@@ -144,7 +150,10 @@ pub fn spawn(thunk: Value) -> R<Value> {
         crate::heap::publish(thunk);
     }
     // Registration may wait for a pause to end: a blocking region.
-    let t = vt::blocking(Thread::new_child);
+    let t = vt::blocking_sched(Thread::new_child);
+    if crate::interp::det::on() {
+        crate::interp::det::spawned(&t);
+    }
     let me = make_thread_object(t.intr);
     if detached {
         for &w in t.cx.fluids.iter() {
@@ -269,7 +278,7 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
             inner.cv.notify_all();
         }))
     });
-    let got = vt::blocking(|| {
+    let got = vt::blocking_sched(|| {
         let mut g = inner.park.lock().unwrap();
         // Counted before the last try: an unlock after the try sees the
         // count and wakes this thread (both SeqCst).
@@ -282,13 +291,13 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
                 break None;
             }
             g = match until {
-                None => inner.cv.wait(g).unwrap(),
+                None => crate::interp::det::wait(&inner.cv, g, &inner.park, None),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
                         break Some(false);
                     }
-                    inner.cv.wait_timeout(g, d - now).unwrap().0
+                    crate::interp::det::wait(&inner.cv, g, &inner.park, Some(d - now))
                 }
             };
         };
@@ -395,7 +404,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
         let _g = c.generation.lock().unwrap();
         c.cv.notify_all();
     }));
-    let woken = vt::blocking(|| {
+    let woken = vt::blocking_sched(|| {
         let mut g = g;
         loop {
             if *g != start {
@@ -405,13 +414,13 @@ fn wait_cv(a: &[Value]) -> R<Value> {
                 return None;
             }
             g = match until {
-                None => c.cv.wait(g).unwrap(),
+                None => crate::interp::det::wait(&c.cv, g, &c.generation, None),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
                         return Some(false);
                     }
-                    c.cv.wait_timeout(g, d - now).unwrap().0
+                    crate::interp::det::wait(&c.cv, g, &c.generation, Some(d - now))
                 }
             };
         }
