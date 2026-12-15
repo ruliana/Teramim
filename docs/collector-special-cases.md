@@ -1,6 +1,8 @@
 # Collector special cases: audit and proposal
 
-Status: accepted by Ronie 2026-12-15 (S2 confirmed, see "Decided"); being built in the order below. Asked for by
+Status: accepted by Ronie 2026-12-15 (S2 confirmed, see "Decided").
+Built: S1 and S3 (PR 75), S5 and S4 (PR 76), S2 (PR 79). S6 is a design
+note only (see "S6 after S2"). Asked for by
 Ronie: audit the heap-tree collector against principle 2 of
 docs/principles.md ("make the special case the normal case") and
 principle 1 ("less is more").
@@ -203,6 +205,51 @@ Cost: a heap that has allocated holds at least one 32 KiB block.
 This needs a design for small heaps (lines shared between heaps, or a
 fiber starting without a block) before it is worth building. Risk:
 high. Measure first: bench/fibers spawn and ping, memory per fiber.
+
+## Results
+
+Measured on the 4-vCPU cloud VM (noise about 10%), warm code cache.
+
+- **S2, bench/par/threads.scm** (new: 4 raw threads, allocating, results
+  consed onto a shared list under a mutex), 4 cores, 3 runs: before
+  0.62 s, 37 MiB RSS, 13,352 pins, 1,180 local and 3 global
+  collections; after 0.66 s, 50 MiB, 0 pins, 74 global collections.
+  Optimization pass 1 kept: the global budget grows 2 MiB per thread
+  beyond the first, as it already did per task heap (147 to 74
+  collections). Pass 2 (8 MiB per thread): 30 collections, no faster,
+  74 MiB RSS; dropped.
+- **Unchanged by S1-S5:** par-map 0.16 s, futures 0.07 s, allocating
+  par-map 0.69 s (4 cores); bench/fibers chain and ping within noise,
+  spawn noisy (1.7-2.7 s before, 2.0-2.1 s after); a single-threaded
+  allocation loop does the same 26 collections.
+- **Spec:** HeapTreeDynamics.tla has heap ownership and the invariant
+  `OwnHeaps`; it still finds P15 with the ownership guard off.
+
+## S6 after S2
+
+With S2, every fiber scheduler thread allocates in a global heap, so a
+fiber's objects are global and `publish` on suspend returns at once for
+them (`pin` skips depth 0). What remains of the special case is the
+walk over the stack at each suspend while a stolen fork runs somewhere
+(PAR on), and objects of a fiber that forked (its scheduler's heap was
+split, so it continues in a local heap until the join). bench/fibers
+shows no local collections and no pins.
+
+Per-fiber heaps would give fiber garbage local collection instead of
+global collections. The obstacle is size: block metadata names one
+owner per 32 KiB block, so a heap that has allocated at all holds a
+block. Ways to small heaps, none built or measured:
+- per-line owners (1 KiB of metadata per block; the barrier's owner
+  lookup becomes per line);
+- a fiber starts in its scheduler's global heap and gets a heap of its
+  own only when it has allocated more than a block (a second path,
+  against principle 1);
+- keep fibers in global heaps (today, as Guile does) and make global
+  collections cheaper.
+
+Next measurement before any of these: time spent in global collections
+by fiber programs (bench/fibers spawn: 11 collections, about 300 ms of
+2 s).
 
 ## Decided
 
