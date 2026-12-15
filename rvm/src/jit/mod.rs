@@ -100,7 +100,9 @@ static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
 /// never move), so it needs no mutator.
 pub fn compile(id: u32) {
     static SYNC: OnceLock<bool> = OnceLock::new();
-    if *SYNC.get_or_init(|| std::env::var_os("RVM_JIT_SYNC").is_some()) {
+    // The deterministic scheduler: compiled code appears at the same
+    // point of every run.
+    if *SYNC.get_or_init(|| std::env::var_os("RVM_JIT_SYNC").is_some() || crate::interp::det::on()) {
         let jit = JIT.get_or_init(|| Mutex::new(codegen::Jit::new()));
         return compile_now(&mut jit.lock().unwrap(), id);
     }

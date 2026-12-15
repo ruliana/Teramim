@@ -771,11 +771,16 @@ fn finish_task(m: &mut VmMutator) {
         save(m);
         retire_all(h);
         let p = merge(h);
-        install(m, p);
-        race_point();
         if std::ptr::eq(h, base) {
+            // `p` belongs to the task that made the fork, which may be
+            // allocating in it now: never read or write its allocation
+            // state from here. `m` keeps the merged record (its state is
+            // empty) until the caller installs another heap.
+            race_point();
             return;
         }
+        install(m, p);
+        race_point();
     }
 }
 

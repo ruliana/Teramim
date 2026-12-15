@@ -171,7 +171,8 @@ fn start() -> R<()> {
                 return;
             }
         }
-        if interval_us() > 0 {
+        // (The deterministic scheduler beats by poll counts.)
+        if interval_us() > 0 && !crate::interp::det::on() {
             std::thread::Builder::new().name("heartbeat".into()).spawn(heartbeat_thread).unwrap();
         }
     });
@@ -476,7 +477,7 @@ fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
     let _g = scopeguard(move || {
         WAIT_US.fetch_add(t0.elapsed().as_micros() as usize, Relaxed);
     });
-    vt::blocking(|| {
+    vt::blocking_sched(|| {
         let mut g = EVENTS.lock().unwrap();
         counter.fetch_add(1, SeqCst);
         if !recheck() {
@@ -484,7 +485,10 @@ fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
             let mut left = Duration::from_millis(ms);
             while *g == start && !left.is_zero() {
                 let t0 = std::time::Instant::now();
-                g = EVENT_CV.wait_timeout(g, left).unwrap().0;
+                g = crate::interp::det::wait(&EVENT_CV, g, &EVENTS, Some(left));
+                if crate::interp::det::on() {
+                    break;
+                }
                 left = left.saturating_sub(t0.elapsed());
             }
         }

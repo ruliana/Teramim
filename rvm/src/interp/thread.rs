@@ -252,6 +252,27 @@ impl Drop for Thread {
 /// across `f` stay valid: the collector never moves an object.
 pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     let native = enter_native();
+    // A wait on the outside world: under the deterministic scheduler the
+    // others run meanwhile.
+    let det = native && super::det::on();
+    if det {
+        super::det::release();
+    }
+    let r = f();
+    if det {
+        super::det::acquire();
+    }
+    if native {
+        leave_native();
+    }
+    r
+}
+
+/// `blocking` for the runtime's own waits (locks, condition variables,
+/// the task scheduler), which wait through `det::wait`: under the
+/// deterministic scheduler the thread keeps its place in the turns.
+pub fn blocking_sched<R>(f: impl FnOnce() -> R) -> R {
+    let native = enter_native();
     let r = f();
     if native {
         leave_native();
@@ -460,6 +481,13 @@ impl Thread {
         t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
         if super::safepoint::stress().is_some() || super::safepoint::local_stress().is_some() {
+            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if super::det::on() {
+            // Victims chosen by creation order, not by address.
+            static K: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let k = K.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            t.steal_rng = (super::det::seed().unwrap() ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(seed) = super::safepoint::sched_seed() {

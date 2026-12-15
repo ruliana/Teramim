@@ -67,6 +67,10 @@ pub fn set_poll_hook(f: fn(&mut Thread)) {
 /// raises `Error::Interrupt` at the poll.
 pub fn poll_slow(t: &mut Thread) -> bool {
     t.poll.store(if t.sticky_poll || t.trace_level > 0 { 1 } else { 0 }, Relaxed);
+    if super::det::on() {
+        t.poll.store(1, Relaxed);
+        super::det::at_poll(t);
+    }
     if let Some(h) = POLL_HOOK.get() {
         h(t);
     }
