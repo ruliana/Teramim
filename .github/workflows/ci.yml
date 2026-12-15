@@ -231,7 +231,7 @@ jobs:
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
       - name: Test-suite ratchet
-        run: RVM=/tmp/tera/bin/tera FAIL_FAST=1 tests/guile-suite/check.sh /tmp/gsuite
+        run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
       - name: Results
         if: always()
         uses: actions/upload-artifact@v4
