@@ -35,6 +35,18 @@ bit-select (`pdep` where the CPU has BMI2, a loop of at most 7 steps
 elsewhere, a byte loop in the last 32 bytes of a buffer and on other
 architectures). `rvm/src/object/utf8.rs`.
 
+The other direction, byte offset `p` to character index (`rank`):
+binary search the entries for the last block that starts at or before
+`p`, then its eight group offsets, then count the characters in the
+at most 31 bytes left. `regexp-exec` uses both: it hands `regexec`
+the string's own bytes from the start offset and converts the match
+offsets back (`o::with_text`). ASCII strings need neither. A call
+still copies the rest of the string once (`regexec` wants a C string)
+and checks the string for a NUL, so a loop over all matches of a
+string is not linear; matching every `<[0-9]+>` of a 200,000
+character string went from 3.8 s to 0.25 s (ASCII) and from 10.1 s to
+0.37 s (non-ASCII); Guile 3.0.9 takes 20 s for either.
+
 ## Writes
 
 | `string-set!` | What happens |
@@ -106,3 +118,7 @@ against the binary before the change.
   substrings, shared substrings written through both sides, appends,
   copies and fills against a vector of characters. It has its own
   expected output because Guile fails it (G26 in guile-bugs.md).
+- `tests/diff/regex-offsets.scm`: match offsets of `regexp-exec` from
+  random start offsets against a scan of the characters, on strings of
+  every width and of lengths around the block size, whole, shared and
+  widened. Own expected output: compiled Guile fails it (G28).

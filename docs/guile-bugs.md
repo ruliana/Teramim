@@ -252,6 +252,14 @@ Status values:
 - **Expected:** the stack's identifier.
 - **rvm:** returns the identifier (`#f` when the stack has none).
 
+## G28. Compiled `string-ref` on a shared substring of a mutable string reads the wrong memory (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(let ((sh (substring/shared (string-copy "abcdefgh") 2 6))) (write (list (string-ref sh 0) (string-length sh) sh)))` in a file, compiled at `-O2` (the default).
+- **Result:** `(#\nul 4 "cdef")`. The inlined `string-ref` returns a character that is not in the string (`#\nul`, `#\enq` seen); `string-length`, the printer and `string->list` are right. The evaluator and `-O1` return `#\c`. A shared substring of a literal reads correctly, as does a `substring` (copy on write).
+- **Expected:** `#\c`.
+- **rvm:** `#\c`: `string-ref` reads the owner's buffer at the substring's start (tests/diff/guile-bugs.scm). Found by tests/diff/regex-offsets.scm, which has its own expected output for this reason.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

@@ -73,6 +73,27 @@ pub fn locate(bytes: &[u8], table: &[Entry], i: usize) -> usize {
     skip(bytes, p, r)
 }
 
+/// Characters that start before byte offset `p`: the index of the
+/// character at `p`. `chars` is the character count of the text.
+pub fn rank(bytes: &[u8], table: &[Entry], chars: usize, p: usize) -> usize {
+    let p = p.min(bytes.len());
+    // The last block that starts at or before `p`, then its last group.
+    // Only blocks that hold a character were written by `build`.
+    let blocks = &table[..chars.div_ceil(64).max(1)];
+    let k = blocks.partition_point(|e| e.base as usize <= p) - 1;
+    let e = &table[k];
+    let groups = (chars - 64 * k).div_ceil(8).clamp(1, 8);
+    let d = p - e.base as usize;
+    let j = e.sub[..groups].partition_point(|&s| s as usize <= d) - 1;
+    let from = e.base as usize + e.sub[j] as usize;
+    64 * k + 8 * j + count(&bytes[from..p])
+}
+
+/// Characters that start in `bytes`.
+pub fn count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| is_lead(b)).count()
+}
+
 /// Byte offset of the character `r` characters after the one at `p`
 /// (the end of the text when there are fewer).
 pub fn skip(bytes: &[u8], mut p: usize, mut r: usize) -> usize {
@@ -206,6 +227,11 @@ mod tests {
                 assert_eq!(decode(b, offs[i]), (cs[i], cs[i].len_utf8()));
             }
             assert_eq!(skip(b, 0, n), b.len());
+            for _ in 0..50 {
+                let i = r.below(n);
+                assert_eq!(rank(b, &t, n, offs[i]), i, "rank {i} of {n}");
+            }
+            assert_eq!(rank(b, &t, n, b.len()), n);
         }
     }
 
