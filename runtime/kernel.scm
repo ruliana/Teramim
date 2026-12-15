@@ -269,8 +269,9 @@
 
 ;; Automatic parallelism (docs/architecture.md 10.6): once a module that
 ;; defines the one-vector `vector-map' is loaded, its binding is wrapped
-;; so that pure procedures run as latent forks ((rvm parallel)).
-;; (srfi srfi-43)'s variant passes the index and is left alone.
+;; so that pure procedures run as latent forks ((rvm parallel)); so are
+;; `vector-for-each' and srfi-43's `vector-map', `vector-map!' and
+;; `vector-for-each'.
 (define (%after-load name)
   ;; Guile's compiler and REPL on rvm (M6): compiling to a value goes
   ;; through rvm's backend.
@@ -311,15 +312,23 @@
                        (if (not (thread-exited? thread))
                            (begin (yield) (lp)))))
                  (apply values vals)))))))
-  (let ((mod (cond ((string=? name "rnrs/base") '(rnrs base))
-                   ((string=? name "scheme/base") '(scheme base))
-                   (else #f))))
-    (if (and mod (not (getenv "RVM_NO_AUTOPAR")))
-        (let* ((m (resolve-module mod))
-               (v (module-local-variable m 'vector-map)))
-          (if (and v (variable-bound? v))
-              (variable-set! v ((module-ref (resolve-interface '(rvm parallel)) 'vector-map/auto)
-                                (variable-ref v))))))))
+  (let ((wraps (cond ((or (string=? name "rnrs/base") (string=? name "scheme/base"))
+                      '((vector-map . vector-map/auto)
+                        (vector-for-each . vector-for-each/auto)))
+                     ((string=? name "srfi/srfi-43")
+                      '((vector-map . srfi-43-vector-map/auto)
+                        (vector-map! . srfi-43-vector-map!/auto)
+                        (vector-for-each . srfi-43-vector-for-each/auto)))
+                     (else '()))))
+    (if (and (pair? wraps) (not (getenv "RVM_NO_AUTOPAR")))
+        (let ((m (resolve-module (map string->symbol (string-split name #\/))))
+              (par (resolve-interface '(rvm parallel))))
+          (for-each
+           (lambda (w)
+             (let ((v (module-local-variable m (car w))))
+               (if (and v (variable-bound? v))
+                   (variable-set! v ((module-ref par (cdr w)) (variable-ref v))))))
+           wraps)))))
 
 (define* (primitive-load-path name #:optional (exception-on-not-found #t))
   (let ((path (%search-load-path name)))
@@ -811,7 +820,8 @@
               (loop (cdr s) (cons i acc))
               (lp (+ i 1))))))))
 
-(define (array-map! ra0 proc . lra)
+(define (array-map-in-order! ra0 proc . lra)
+  ;; (Guile's two names are one procedure: errors say array-map!.)
   (unless (procedure? proc)
     (scm-error 'wrong-type-arg "array-map!" "Wrong type argument in position ~A: ~S"
                (list 2 proc) (list proc)))
@@ -821,7 +831,41 @@
                         (apply proc (map (lambda (a) (apply array-ref a idx)) lra))
                         idx)))
   *unspecified*)
-(define array-map-in-order! array-map!)
+;; `array-map!' leaves the order of the calls unspecified: a pure PROC
+;; runs in parallel ((rvm parallel)), the stores follow in order. If a
+;; call raises, the loop in order runs again (PROC is pure) to store the
+;; elements before it and raise.
+(define %array-autopar 'unknown)
+(define (array-map! ra0 proc . lra)
+  (if (eq? %array-autopar 'unknown)
+      (set! %array-autopar (not (getenv "RVM_NO_AUTOPAR"))))
+  (let* ((bounds (and %array-autopar (procedure? proc) (> (%task-workers) 0) (%pure? proc)
+                      (%array-check-shapes "array-map!" ra0 lra)))
+         (n (and bounds (apply * (map (lambda (b) (max 0 (+ 1 (- (cadr b) (car b))))) bounds)))))
+    (if (and n (> n 1)
+             (catch #t
+               (lambda ()
+                 (let ((out ((module-ref (resolve-interface '(rvm parallel)) 'parallel-build)
+                             (lambda (i)
+                               (let ((idx (%array-index bounds i)))
+                                 (apply proc (map (lambda (a) (apply array-ref a idx)) lra))))
+                             n))
+                       (k 0))
+                   (%array-walk bounds
+                                (lambda (idx)
+                                  (apply array-set! ra0 (vector-ref out k) idx)
+                                  (set! k (+ k 1))))
+                   #t))
+               (lambda args #f)))
+        *unspecified*
+        (apply array-map-in-order! ra0 proc lra))))
+(define (%array-index bounds i)
+  ;; The index list of the I-th element in row-major order.
+  (let loop ((bs (reverse bounds)) (i i) (idx '()))
+    (if (null? bs)
+        idx
+        (let ((size (max 1 (+ 1 (- (cadar bs) (caar bs))))))
+          (loop (cdr bs) (quotient i size) (cons (+ (caar bs) (remainder i size)) idx))))))
 
 (define (array-for-each proc ra0 . lra)
   (unless (procedure? proc)

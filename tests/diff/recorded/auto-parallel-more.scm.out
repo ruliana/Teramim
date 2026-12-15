@@ -1,0 +1,18 @@
+0
+109420
+179400
+#(11 22)
+%exception
+889900
+#((0 a 1) (1 b 2))
+106200
+wrong-type-arg(0 -199 200 299)
+#<unspecified>
+out-of-range
+out-of-range
+(5 4 3 2 1)
+102501
+5 16474
+99.0
+wrong-type-arg#(0 1 4 9 16 25 x x x x)
+#((a 1) (b 2) (c 3) (d 4) (e 5))
