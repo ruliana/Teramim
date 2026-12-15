@@ -4,6 +4,87 @@ Teramim runs Guile 3.0.9 programs. The command is `tera`; it takes the
 options of `guile`. This page lists what a Guile user has to know:
 what differs, what is left out, and the settings.
 
+## Install and run
+
+- `make install PREFIX=...` or unpack a release archive anywhere: the
+  tree needs no Guile and can be moved (README, "Install").
+- Nothing named `guile` or `guild` is installed, so Guile can stay on
+  the same machine. The commands are `tera` and `tera-guild`.
+- Libraries installed for Guile under the same prefix
+  (`PREFIX/share/guile/site/3.0`) are found. `GUILE_LOAD_PATH` and `-L`
+  work as in Guile.
+- The first run of a user takes a few seconds: the compiler comes out
+  of the bootstrap image into the code cache. After that `tera hello.scm`
+  starts in about 15 ms (Guile: about 7 ms).
+- A source file is compiled the first time it runs and its code is
+  cached, as with Guile's auto-compilation. `GUILE_AUTO_COMPILE=0` and
+  `--no-auto-compile` run files in the evaluator, as in Guile.
+
+## What is left out
+
+Guile's own test-suite passes except for 208 result lines, all in these
+groups (`tests/guile-suite/known-differences.txt` lists every line):
+
+| Group | Lines | What it means for a program |
+|---|---|---|
+| Guile bytecode and ELF | 107 | `.go` files are not loaded or written; `load-thunk-from-memory` and the assembler's output do not run. tera has its own compiled form and cache. |
+| Guile object layout | 83 | Code that looks inside libguile's objects (`(system base types)`, `%string-dump`, stringbuf sharing) sees nothing. |
+| C API and C extensions | 15 | No libguile: extensions written in C against `libguile.h` do not load. `(system foreign)` works: `dynamic-link`, `pointer->procedure`, callbacks, structs. |
+| Guile bugs fixed here | 2 | Tests that expect the bug. |
+| VM stack accounting | 1 | A test of Guile's own stack limit arithmetic. |
+
+Also not there: Windows and macOS.
+
+## What behaves differently
+
+- **Guile bugs.** docs/guile-bugs.md lists every place where Guile
+  3.0.9 was found wrong (G1 to G35) and what tera does: most are fixed,
+  three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
+- **Error messages.** The key and the arguments an exception handler
+  gets are Guile's in what its test-suite checks. The text of some
+  messages differs: Guile words the same error differently in compiled
+  code and in the evaluator, and tera matches one of the two, not
+  always the same one. Do not match on message text.
+- **Parallelism.** Futures, `par-map`, `parallel` and `n-par-for-each`
+  run on a work-stealing scheduler; each stolen task has its own heap.
+  A `vector-map` over one vector from `(rnrs base)` or `(scheme base)`
+  may run in parallel by itself (`RVM_NO_AUTOPAR=1` turns that off).
+  That happens only when the compiler proves the function pure;
+  anything else runs in order, as in Guile.
+- **Fibers.** `(fibers)` is bundled (upstream commit f08253b with
+  patches marked "Teramim:"); it does not need to be installed.
+- **Debugging.** VM hooks, traps, `,trace`, statprof and coverage work
+  in any engine, not only with `--debug`; statprof lists no primitives.
+- **Deprecation summary.** Guile prints "Some deprecated features have
+  been used" at exit; tera does not.
+- **Reading untrusted text.** `read` of an array literal with a huge
+  rank (`#23456789()`) allocates without bound, as in Guile (G35).
+- **Foreign structs off x86-64.** On AArch64, `pointer->procedure`
+  passes and returns structs of up to 16 bytes that hold an integer or
+  pointer; larger structs and all-float structs raise an error.
+
+## Settings
+
+Environment variables. Guile's own (`GUILE_LOAD_PATH`,
+`GUILE_AUTO_COMPILE`, `GUILE_HISTORY`, `GUILE_INSTALL_LOCALE`) work.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RVM_CACHE` | `~/.cache/rvm` | Directory of the code cache. |
+| `RVM_CACHE_LIMIT` | 512 | Size limit of the cache, MiB. |
+| `RVM_WORKERS` | cores minus one | Worker threads for futures and forks; 0 is the sequential runtime. |
+| `RVM_GC_THREADS` | cores | Threads that mark in a collection; 1 uses less processor time on programs that collect a lot. |
+| `RVM_HEAP_FACTOR` | 2.0 | Heap size after a collection, as a multiple of what is live (at least 1.1). Lower: less memory, more collections. |
+| `RVM_JIT` | on | `0` runs everything in the interpreter (slower, less memory). |
+| `RVM_OPT_LEVEL` | 3 | Guile compiler optimization level (2 is Guile's own default). |
+| `RVM_NO_AUTOPAR` | unset | Set: no automatic parallel `vector-map`. |
+| `RVM_STACK_WORDS` | | Size of the VM stack, in words. |
+| `RVM_GC_TRACE` | unset | Set: one line per collection on stderr. |
+| `RVM_GC_STATS` | unset | Set: collector and JIT totals at exit. |
+
+The other `RVM_` variables in the source are for tests and debugging of
+tera itself.
+
 ## The code cache
 
 `tera` keeps exported and compiled code in `~/.cache/rvm` (`RVM_CACHE`

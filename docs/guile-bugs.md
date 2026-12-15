@@ -4,6 +4,9 @@ A running log of the Guile bugs, spec deviations and surprises that we hit while
 building rvm. Each entry gives the Guile version, a repro, its status, and how we
 work around it. Every milestone thread adds to this file.
 
+`tools/guile-bug-report.sh G30` prints an entry as a report for bug-guile@gnu.org
+(no argument: the list of confirmed entries). None has been sent.
+
 Status values:
 - **confirmed**: reproduced with the repro below.
 - **unconfirmed**: seen once and not reproduced since. Do not cite it as a Guile bug until it is confirmed.

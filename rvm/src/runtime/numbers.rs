@@ -1278,6 +1278,15 @@ pub fn is_exact_integer(v: Value) -> bool {
     matches!(num(v, "", 1), Ok(Num::I(_) | Num::B(_)))
 }
 
+/// An exact integer that fits 64 unsigned bits.
+pub fn to_u64(v: Value) -> Option<u64> {
+    match num(v, "", 1) {
+        Ok(Num::I(i)) => u64::try_from(i).ok(),
+        Ok(Num::B(b)) => u64::try_from(&b).ok(),
+        _ => None,
+    }
+}
+
 pub fn from_u64(x: u64) -> Value {
     val(norm_int(IBig::from(x)))
 }
