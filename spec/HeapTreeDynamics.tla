@@ -42,7 +42,7 @@ CONSTANTS NThreads,  \* OS threads; thread t starts with a root task on heap t
 
 \* Thread 1 is the main thread (heap 1, the root heap). The others are
 \* raw threads or fiber/worker threads: each has a root heap of its own
-\* (depth DETACHED in tree.rs: bind_mutator after detach_next_thread),
+\* (a global heap, depth 0 in tree.rs: bind_mutator after detach_next_thread),
 \* whose root task may make forks too.
 Threads == 1..NThreads
 MaxHeaps == NThreads + 2 * Cardinality(Forks)
