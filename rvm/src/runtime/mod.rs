@@ -436,8 +436,8 @@ pub fn format_message(msg: &str, args: &[Value]) -> String {
 
 /// Guile's scm_to_ulong: a non-negative exact integer below 2^64.
 pub fn to_ulong(v: Value) -> R<u64> {
-    if v.is_fix() && v.fix_val() >= 0 {
-        return Ok(v.fix_val() as u64);
+    if let Some(x) = crate::runtime::numbers::to_u64(v) {
+        return Ok(x);
     }
     if crate::runtime::numbers::is_exact_integer(v) {
         let max = crate::runtime::numbers::from_u64(u64::MAX);
