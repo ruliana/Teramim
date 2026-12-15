@@ -9,7 +9,8 @@
 (t (* 0 -0.0)) (t (* -0.0 0)) (t (* -1 0.0)) (t (* 0.0 -1/2)) (t (* -0.0 (expt 10 30)))
 (t (min 0.0 -0.0)) (t (min -0.0 0.0)) (t (min 0 -0.0)) (t (min -0.0 0)) (t (max 0.0 -0.0)) (t (max -0.0 0)) (t (max 0 -0.0)) (t (min 0.0 0)) (t (min 0 0.0))
 (t (/ 0.0 0)) (t (/ 1.0 0)) (t (/ 0 0.0)) (t (/ 1 0.0)) (t (/ 1+2i)) (t (/ 1.0+2.0i)) (t (/ 3+4i)) (t (/ 0+1i))
-(t (tan 0.0+1.0i)) (t (sin 0.0+1.0i)) (t (cos 0.0+1.0i)) (t (atan -0.5+2.0i)) (t (asin +nan.0)) (t (acos +nan.0))
+(t (tan 0.0+1.0i)) (t (sin 0.0+1.0i)) (t (cos 0.0+1.0i)) (t (asin +nan.0)) (t (acos +nan.0))
+;; (atan -0.5+2.0i) is not here: its last digit depends on the machine's libm.
 (t (expt 0.0 -1.0)) (t (expt 0 -1.0)) (t (expt 0.0+12398.0i 2.0)) (t (numerator -0.0)) (t (sqrt 5e-324)) (t (sqrt (/ (expt 10 400) 3))) (t (sqrt (/ 1 (expt 10 400)))) (t (sqrt (/ (expt 3 800) (expt 2 801))))
 (t (floor/ 7.0 0)) (t (floor/ 7 0.0)) (t (floor/ 7.5 2)) (t (floor/ 1/2 1/3)) (t (floor/ (expt 10 30) -7.0)) (t (floor/ 130.0 -7/2)) (t (round/ 7.0 2)) (t (centered/ 7 2.0)) (t (truncate/ -7.5 2)) (t (euclidean/ -7 2.5)) (t (ceiling/ 7 2.0)) (t (floor/ +inf.0 2)) (t (floor/ 3 +inf.0)) (t (floor/ +nan.0 2)) (t (floor/ 3 0))  (t (round/ 1e200 1e-200))
 (t (* +inf.0+1.0i 0)) (t (* 0 0.0+inf.0i)) (t (* 1.0+inf.0i 0)) (t (* +nan.0+1.0i 0)) (t (* 0 1.0+nan.0i))

@@ -220,15 +220,22 @@ fn fields(t: Value, base: usize, out: &mut Vec<(usize, usize, bool)>) -> R<usize
 /// vector registers and false for the integer ones; None when it is
 /// larger than two eightbytes and goes through memory.
 fn classify(t: Value) -> R<Option<Vec<bool>>> {
-    if !cfg!(target_arch = "x86_64") {
-        return Err(Error::unsupported("struct arguments and returns in pointer->procedure on this machine"));
-    }
     let (size, _) = layout(t, "pointer->procedure")?;
+    let mut fs = Vec::new();
+    fields(t, 0, &mut fs)?;
+    if !cfg!(target_arch = "x86_64") {
+        // AAPCS64: a struct of up to 16 bytes with an integer field
+        // travels as integer words, like x86-64's integer class. Larger
+        // ones go by reference and all-float ones one member per vector
+        // register: neither is built.
+        if size > 16 || fs.iter().all(|f| f.2) {
+            return Err(Error::unsupported("this struct type in pointer->procedure on this machine"));
+        }
+        return Ok(Some(vec![false; size.div_ceil(8)]));
+    }
     if size > 16 {
         return Ok(None);
     }
-    let mut fs = Vec::new();
-    fields(t, 0, &mut fs)?;
     let mut sse = vec![true; size.div_ceil(8)];
     for (off, size, float) in fs {
         if !float && size > 0 {
