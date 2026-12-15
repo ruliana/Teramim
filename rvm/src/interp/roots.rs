@@ -79,10 +79,34 @@ pub fn walk_slice(base: *mut u64, n: usize, f: &mut dyn FnMut(usize)) {
     visit_frames(base, n, 0, f);
 }
 
+/// Visit the roots of a context that is not running: the frames below
+/// the header at `top` (0: no frames yet) and its dynamic state.
+pub fn scan_context(cx: &mut Context, top: usize, f: &mut dyn FnMut(*mut u64)) {
+    let st = cx.stack;
+    visit_frames(st, top, 0, &mut |i| f(unsafe { st.add(i) }));
+    scan_state(cx, f);
+}
+
+/// The dynamic stack and dynamic state of a context.
+fn scan_state(cx: &mut Context, f: &mut dyn FnMut(*mut u64)) {
+    for e in cx.dynstack.iter_mut() {
+        f(&mut e.a as *mut _ as *mut u64);
+        if e.kind != DS_PROMPT {
+            f(&mut e.b as *mut u64);
+            f(&mut e.c as *mut u64);
+        }
+    }
+    for w in cx.fluids.iter_mut() {
+        if *w != 0 {
+            f(w as *mut u64);
+        }
+    }
+}
+
 /// Visit every root slot of a thread stopped at a safepoint poll.
 pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
     let t = unsafe { &mut *(tp as *mut Thread) };
-    let st = t.stack;
+    let st = t.cx.stack;
     if t.func == NATIVE_TOP {
         // A blocking primitive's frame: its arguments, then its callers.
         for i in 1..=t.native_nargs {
@@ -100,18 +124,7 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         }
         visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));
     }
-    for e in t.dynstack.iter_mut() {
-        f(&mut e.a as *mut _ as *mut u64);
-        if e.kind != DS_PROMPT {
-            f(&mut e.b as *mut u64);
-            f(&mut e.c as *mut u64);
-        }
-    }
-    for w in t.fluids.iter_mut() {
-        if *w != 0 {
-            f(w as *mut u64);
-        }
-    }
+    scan_state(&mut t.cx, f);
     for w in t.latent.iter_mut() {
         f(w as *mut u64);
     }
@@ -126,20 +139,7 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         f(&mut t.sched_slot as *mut u64);
     }
     for s in t.fiber_saves.iter_mut() {
-        let st = s.stack;
-        visit_frames(st, s.nfp, 0, &mut |i| f(unsafe { st.add(i) }));
-        for e in s.dynstack.iter_mut() {
-            f(&mut e.a as *mut _ as *mut u64);
-            if e.kind != DS_PROMPT {
-                f(&mut e.b as *mut u64);
-            f(&mut e.c as *mut u64);
-            }
-        }
-        for w in s.fluids.iter_mut() {
-            if *w != 0 {
-                f(w as *mut u64);
-            }
-        }
+        scan_context(&mut s.cx, s.nfp, f);
         if s.fiber != 0 {
             f(&mut s.fiber as *mut u64);
         }

@@ -561,24 +561,24 @@ pub fn register(b: &mut Builder) {
         // SAFETY: the calling thread's own VM thread; a blocking
         // primitive's frame pointer is published.
         let t = unsafe { &mut *crate::interp::thread::current() };
-        let old = if t.overflow_limit != 0 { t.overflow_limit } else { t.limit };
+        let old = if t.cx.overflow_limit != 0 { t.cx.overflow_limit } else { t.cx.limit };
         let new = old.min(t.fp.saturating_add(words.max(1) as usize));
-        if t.overflow_limit != 0 {
-            t.overflow_limit = new;
+        if t.cx.overflow_limit != 0 {
+            t.cx.overflow_limit = new;
         } else {
-            t.limit = new;
-            t.limit_ptr = t.stack as usize + new * 8;
+            t.cx.limit = new;
+            t.cx.limit_ptr = t.cx.stack as usize + new * 8;
         }
         Ok(Value::fix(old as i64))
     });
     prim!(b, "%rvm-restore-stack-limit!", 1, 1, 0, |c, a| {
         let limit = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)? as usize;
         let t = unsafe { &mut *crate::interp::thread::current() };
-        if t.overflow_limit != 0 {
-            t.overflow_limit = limit;
+        if t.cx.overflow_limit != 0 {
+            t.cx.overflow_limit = limit;
         } else {
-            t.limit = limit;
-            t.limit_ptr = t.stack as usize + limit * 8;
+            t.cx.limit = limit;
+            t.cx.limit_ptr = t.cx.stack as usize + limit * 8;
         }
         Ok(UNSPECIFIED)
     });

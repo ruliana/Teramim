@@ -40,7 +40,7 @@ fn slice(who: &str, k: Value) -> R<&'static [u64]> {
         if !t.hook_runs.iter().any(|r| r.fp == at) {
             return Err(Error::misc(Some(who), "the frame is no longer live", vec![]));
         }
-        return Ok(unsafe { std::slice::from_raw_parts(t.stack, at) });
+        return Ok(unsafe { std::slice::from_raw_parts(t.cx.stack, at) });
     }
     if !o::is(k, o::T_CONT) {
         return Err(Error::wrong_type(who, 1, "continuation", k));
@@ -155,7 +155,7 @@ pub fn register(b: &mut Builder) {
         let w = slice("%stack-prompt-fp", a[0])?;
         let found = |e: &Entry| e.kind == DS_PROMPT && e.a == a[1] && (e.b as usize) < w.len();
         Ok(if a[0].is_fix() {
-            me().dynstack.iter().rev().find(|e| found(e)).map_or(FALSE, |e| fix(e.b as usize))
+            me().cx.dynstack.iter().rev().find(|e| found(e)).map_or(FALSE, |e| fix(e.b as usize))
         } else {
             (0..cont_m(a[0])).rev().map(|i| cont_entry(a[0], i)).find(found).map_or(FALSE, |e| fix(e.b as usize))
         })

@@ -122,8 +122,8 @@ fn thread_main(s: Start) {
     ALL.lock().unwrap().retain(|&x| x != me.0);
     t.func = u32::MAX;
     super::tasks::thread_exit(&mut t);
-    t.dynstack.clear();
-    t.fluids.clear();
+    t.cx.dynstack.clear();
+    t.cx.fluids.clear();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     crate::heap::enter_native();
     let tp = &mut *t as *mut Thread as *mut u8;
@@ -146,7 +146,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
     let t = vt::blocking(Thread::new_child);
     let me = make_thread_object(t.intr);
     if detached {
-        for &w in t.fluids.iter() {
+        for &w in t.cx.fluids.iter() {
             crate::heap::publish(Value(w));
         }
     }

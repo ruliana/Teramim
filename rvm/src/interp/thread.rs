@@ -36,6 +36,54 @@ pub struct Entry {
     pub c: u64,
 }
 
+/// What a computation runs on: a VM stack with its limits, a dynamic
+/// stack and a dynamic state. A thread has one; resuming a fiber swaps
+/// the fiber's in (`interp::fiber`), whole. Per-fiber state goes here, so
+/// the swap and the root scan (`roots::scan_context`) cannot miss it.
+#[repr(C)]
+pub struct Context {
+    pub stack: *mut u64,
+    pub stack_words: usize,
+    /// Highest frame pointer + frame length allowed (stack overflow check).
+    pub limit: usize,
+    /// Address of slot `limit` (native code compares frame addresses).
+    pub limit_ptr: usize,
+    /// While a stack overflow is being handled: the normal `limit` (the
+    /// handler runs in the margin above it); 0 otherwise.
+    pub overflow_limit: usize,
+    pub dynstack: Vec<Entry>,
+    /// Source of dynamic-stack entry ids.
+    pub next_id: u64,
+    /// Dynamic state: the fluid values (object::fluid_ref).
+    pub fluids: Vec<u64>,
+}
+
+impl Context {
+    /// A context over `stack` (`words` long; null: none yet) whose
+    /// entry ids start at `next_id`.
+    pub fn new(stack: *mut u64, words: usize, next_id: u64, fluids: Vec<u64>) -> Context {
+        let mut c = Context {
+            stack,
+            stack_words: words,
+            limit: 0,
+            limit_ptr: 0,
+            overflow_limit: 0,
+            dynstack: Vec::new(),
+            next_id,
+            fluids,
+        };
+        c.set_stack(stack);
+        c
+    }
+    /// Use `stack` (of `stack_words` words), with the margin for raising
+    /// stack overflow kept free.
+    pub fn set_stack(&mut self, stack: *mut u64) {
+        self.stack = stack;
+        self.limit = self.stack_words - STACK_MARGIN.min(self.stack_words / 4);
+        self.limit_ptr = stack as usize + self.limit * 8;
+    }
+}
+
 #[repr(C)]
 pub struct Thread {
     /// Nonzero: take the safepoint slow path at the next poll.
@@ -44,8 +92,9 @@ pub struct Thread {
     pub in_native: AtomicU32,
     /// Allocation buffer (offset 8).
     pub mutator: heap::Mutator,
-    pub stack: *mut u64,
-    pub stack_words: usize,
+    /// The stack and dynamic state the thread runs on: its own, or those
+    /// of the fiber it runs.
+    pub cx: Context,
     /// Published state of the top frame while the thread is stopped at a
     /// safepoint or running a helper.
     pub fp: usize,
@@ -58,21 +107,12 @@ pub struct Thread {
     /// The helper and its arguments, for the same call.
     pub targ: [u64; 5],
     pub ctx: Ctx,
-    pub dynstack: Vec<Entry>,
-    pub next_id: u64,
     /// Deepest stack position seen (property P1).
     pub max_sp: usize,
     /// Machine stack limit for native code.
     pub native_limit: usize,
     /// Slow-path polls taken (GC stress mode).
     pub polls: u64,
-    /// Highest frame pointer + frame length allowed (stack overflow check).
-    pub limit: usize,
-    /// Address of slot `limit` (native code compares frame addresses).
-    pub limit_ptr: usize,
-    /// While a stack overflow is being handled: the normal `limit` (the
-    /// handler runs in the margin above it); 0 otherwise.
-    pub overflow_limit: usize,
     /// Native code: argument count of a pending tail call (status TAILCALL).
     pub nargs: usize,
     /// Native code: function id of a pending known tail call, or u32::MAX.
@@ -92,8 +132,6 @@ pub struct Thread {
     /// stack as a frame of its own, for backtraces.
     pub prim_frame: usize,
     pub prim_nargs: usize,
-    /// Dynamic state: this thread's fluid values (object::fluid_ref).
-    pub fluids: Vec<u64>,
     /// Set while a blocking primitive called through the general call path
     /// runs: `fp` is its frame (`func` = NATIVE_TOP), with `native_nargs`
     /// arguments on the stack, so the thread may enter native code.
@@ -155,13 +193,7 @@ pub struct Thread {
 
 /// A resumer's context while the fiber it resumed runs.
 pub struct FiberSave {
-    pub stack: *mut u64,
-    pub stack_words: usize,
-    pub limit: usize,
-    pub limit_ptr: usize,
-    pub dynstack: Vec<Entry>,
-    pub fluids: Vec<u64>,
-    pub next_id: u64,
+    pub cx: Context,
     /// Frame pointer of the `%fiber-resume` call: its callers are below.
     pub nfp: usize,
     /// The fiber the resumer was itself running, or 0.
@@ -206,7 +238,7 @@ impl Drop for Thread {
     fn drop(&mut self) {
         self.intr.detach();
         // SAFETY: the stack was mapped by `unbound` with this size.
-        unsafe { libc::munmap(self.stack as *mut libc::c_void, self.stack_words * 8) };
+        unsafe { libc::munmap(self.cx.stack as *mut libc::c_void, self.cx.stack_words * 8) };
     }
 }
 
@@ -262,23 +294,23 @@ pub const STACK_MARGIN: usize = 1 << 16;
 pub fn enter_overflow(t: &mut Thread) {
     // Each nested overflow (a handler or an unwinder overflowing again)
     // gets half of what is left.
-    let room = t.stack_words - t.limit;
+    let room = t.cx.stack_words - t.cx.limit;
     if room > 4096 {
-        if t.overflow_limit == 0 {
-            t.overflow_limit = t.limit;
+        if t.cx.overflow_limit == 0 {
+            t.cx.overflow_limit = t.cx.limit;
         }
-        t.limit += room / 2;
-        t.limit_ptr = t.stack as usize + t.limit * 8;
+        t.cx.limit += room / 2;
+        t.cx.limit_ptr = t.cx.stack as usize + t.cx.limit * 8;
     }
 }
 
 /// Control is back at frame `fp`: once it is well below the normal
 /// limit, restore it.
 pub fn leave_overflow(t: &mut Thread, fp: usize) {
-    if t.overflow_limit != 0 && fp + STACK_MARGIN / 4 < t.overflow_limit {
-        t.limit = t.overflow_limit;
-        t.limit_ptr = t.stack as usize + t.limit * 8;
-        t.overflow_limit = 0;
+    if t.cx.overflow_limit != 0 && fp + STACK_MARGIN / 4 < t.cx.overflow_limit {
+        t.cx.limit = t.cx.overflow_limit;
+        t.cx.limit_ptr = t.cx.stack as usize + t.cx.limit * 8;
+        t.cx.overflow_limit = 0;
     }
 }
 
@@ -347,7 +379,7 @@ impl Thread {
     pub fn new_child() -> Box<Thread> {
         let mut t = Self::unbound();
         let tp = &mut *t as *mut Thread as *mut u8;
-        let fl: *mut Vec<u64> = &mut t.fluids;
+        let fl: *mut Vec<u64> = &mut t.cx.fluids;
         heap::bind_mutator(&mut t.mutator, tp, true, &mut || unsafe {
             *fl = crate::object::inherit_dynamic_state();
         });
@@ -378,8 +410,7 @@ impl Thread {
             poll: AtomicU32::new(0),
             in_native: AtomicU32::new(0),
             mutator: heap::Mutator::empty(),
-            stack,
-            stack_words: words,
+            cx: Context::new(stack, words, 1, Vec::new()),
             fp: 0,
             func: u32::MAX,
             pc: 0,
@@ -387,14 +418,9 @@ impl Thread {
             ret: 0,
             targ: [0; 5],
             ctx: Ctx::new(),
-            dynstack: Vec::new(),
-            next_id: 1,
             max_sp: 0,
             native_limit: 0,
             polls: 0,
-            limit: 0,
-            limit_ptr: 0,
-            overflow_limit: 0,
             nargs: 0,
             tail_func: u32::MAX,
             unwind_base: 0,
@@ -403,7 +429,6 @@ impl Thread {
             nargs_raise: 1,
             prim_frame: 0,
             prim_nargs: 0,
-            fluids: Vec::new(),
             can_native: false,
             native_nargs: 0,
             callbacks: 0,
@@ -431,8 +456,6 @@ impl Thread {
         });
         t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
-        t.limit = words - STACK_MARGIN.min(words / 4);
-        t.limit_ptr = t.stack as usize + t.limit * 8;
         if super::safepoint::stress().is_some() || super::safepoint::local_stress().is_some() {
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -448,25 +471,25 @@ impl Thread {
     /// Make this the calling OS thread's VM thread: fluids resolve in its
     /// dynamic state. Call on the thread that runs it, before running.
     pub fn activate(&mut self) {
-        crate::object::set_dynamic_state(&mut self.fluids);
+        crate::object::set_dynamic_state(&mut self.cx.fluids);
         heap::set_current(&mut self.mutator);
         CURRENT.with(|c| c.set(self));
     }
 
     #[inline(always)]
     pub fn word(&self, i: usize) -> u64 {
-        unsafe { *self.stack.add(i) }
+        unsafe { *self.cx.stack.add(i) }
     }
     #[inline(always)]
     pub fn set_word(&mut self, i: usize, v: u64) {
-        unsafe { *self.stack.add(i) = v }
+        unsafe { *self.cx.stack.add(i) = v }
     }
     #[inline(always)]
     pub fn val(&self, i: usize) -> Value {
         Value(self.word(i))
     }
     pub fn fresh_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+        self.cx.next_id += 1;
+        self.cx.next_id
     }
 }
