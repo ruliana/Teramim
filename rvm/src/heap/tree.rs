@@ -1045,6 +1045,20 @@ struct Marker {
 /// threads: a small heap is done before threads would have started.
 const SOLO_WORK: usize = 1 << 16;
 
+/// A marker offers part of its stack at most once per this many scans:
+/// a list keeps the stack at one or two entries, and offering those at
+/// every scan made paraffins 4x slower than one marker.
+const SHARE_EVERY: usize = 64;
+
+/// Polls an idle marker makes for shared work before it sleeps. The
+/// world is stopped, so the cores are free; sleeping at once cost a
+/// futex wake per shared chunk (1.3M context switches on paraffins).
+const IDLE_SPINS: usize = 1 << 14;
+
+/// Scans a shared chunk must average for sharing to go on: a list hands
+/// out one cell at a time, each worth less than the hand-over.
+const CHUNK_PAYS: usize = 1024;
+
 /// Work shared by the marking threads of one global collection.
 struct Shared {
     pool: Mutex<MarkPool>,
@@ -1053,8 +1067,23 @@ struct Shared {
     idle: AtomicUsize,
     /// Chunks in the pool not taken yet.
     pending: AtomicUsize,
+    /// Markers asleep on `wake`: a share notifies only when there is one.
+    sleepers: AtomicUsize,
+    /// Chunks taken and objects scanned from them: sharing stops while
+    /// a chunk averages less than `CHUNK_PAYS` scans.
+    taken: AtomicUsize,
+    taken_scans: AtomicUsize,
     n: usize,
     live_large: AtomicUsize,
+}
+
+impl Shared {
+    /// Whether shared chunks have been worth handing over so far (the
+    /// first few always are: nothing is known yet).
+    fn pays(&self) -> bool {
+        let t = self.taken.load(Relaxed);
+        t < 4 * self.n || self.taken_scans.load(Relaxed) >= t * CHUNK_PAYS
+    }
 }
 
 struct MarkPool {
@@ -1148,6 +1177,9 @@ impl Marker {
             wake: std::sync::Condvar::new(),
             idle: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
+            sleepers: AtomicUsize::new(0),
+            taken: AtomicUsize::new(0),
+            taken_scans: AtomicUsize::new(0),
             n,
             live_large: AtomicUsize::new(0),
         };
@@ -1170,45 +1202,91 @@ impl Marker {
     }
 
     /// A marker's loop: scan its own stack, giving its oldest half away
-    /// when another marker is idle; take shared work when out of its own;
-    /// stop when every marker is idle and nothing is shared.
+    /// when another marker is idle; take shared work when out of its own
+    /// (polling a while, then asleep); stop when every marker is idle.
+    /// `idle` changes only under the pool lock, together with a look at
+    /// the chunks, so `idle == n` means the pool is empty for good.
     fn work(&mut self) {
         let sh = unsafe { &*self.shared };
+        let mut since = 0usize;
+        // Scans since this marker last took a chunk.
+        let mut stint = 0usize;
         loop {
             while let Some(a) = self.stack.pop() {
                 self.scan(a);
-                // Share only while idle markers outnumber the chunks
-                // waiting for them: otherwise the stack is shredded.
-                if self.stack.len() >= 2 && sh.idle.load(Relaxed) > sh.pending.load(Relaxed) {
+                since += 1;
+                stint += 1;
+                if since >= SHARE_EVERY
+                    && self.stack.len() >= 2
+                    && sh.idle.load(Relaxed) > sh.pending.load(Relaxed)
+                    && sh.pays()
+                {
+                    since = 0;
                     // The oldest entries: near the roots of what is
                     // left, the most work each.
                     let half: Vec<usize> = self.stack.drain(..self.stack.len() / 2).collect();
                     sh.pool.lock().unwrap().chunks.push(half);
-                    sh.pending.fetch_add(1, Relaxed);
-                    sh.wake.notify_one();
+                    sh.pending.fetch_add(1, Release);
+                    if sh.sleepers.load(Acquire) > 0 {
+                        sh.wake.notify_one();
+                    }
                 }
             }
+            sh.taken_scans.fetch_add(stint, Relaxed);
+            stint = 0;
             let mut g = sh.pool.lock().unwrap();
             if let Some(c) = g.chunks.pop() {
                 sh.pending.fetch_sub(1, Relaxed);
+                sh.taken.fetch_add(1, Relaxed);
                 self.stack = c;
                 continue;
             }
             g.idle += 1;
-            sh.idle.store(g.idle, Relaxed);
-            loop {
-                if g.idle == sh.n {
-                    sh.wake.notify_all();
-                    return;
+            sh.idle.store(g.idle, Release);
+            if g.idle == sh.n {
+                drop(g);
+                sh.wake.notify_all();
+                return;
+            }
+            drop(g);
+            if !self.wait_for_work(sh) {
+                return;
+            }
+        }
+    }
+
+    /// Idle: take the next shared chunk (true), or see every marker idle
+    /// (false).
+    fn wait_for_work(&mut self, sh: &Shared) -> bool {
+        let mut spins = 0;
+        loop {
+            if sh.pending.load(Acquire) > 0 || spins >= IDLE_SPINS {
+                let mut g = sh.pool.lock().unwrap();
+                if spins >= IDLE_SPINS {
+                    sh.sleepers.fetch_add(1, AcqRel);
+                    while g.chunks.is_empty() && g.idle < sh.n {
+                        g = sh.wake.wait(g).unwrap();
+                    }
+                    sh.sleepers.fetch_sub(1, AcqRel);
+                    spins = 0;
                 }
                 if let Some(c) = g.chunks.pop() {
                     sh.pending.fetch_sub(1, Relaxed);
+                    sh.taken.fetch_add(1, Relaxed);
                     g.idle -= 1;
-                    sh.idle.store(g.idle, Relaxed);
+                    sh.idle.store(g.idle, Release);
                     self.stack = c;
-                    break;
+                    return true;
                 }
-                g = sh.wake.wait(g).unwrap();
+            }
+            if sh.idle.load(Acquire) == sh.n {
+                return false;
+            }
+            spins += 1;
+            if spins % 64 == 0 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
             }
         }
     }
