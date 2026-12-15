@@ -356,9 +356,14 @@
 (define %scheme-extensions (make-hash-table))
 (define (%register-extension! init bindings)
   (hash-set! %scheme-extensions init bindings))
+;; The bindings of init function INIT if this VM implements the
+;; extension, else #f.
+(define (%native-extension init)
+  (or (hash-ref %scheme-extensions init)
+      (catch #t (lambda () (%extension-bindings init)) (lambda args #f))))
 (define (load-extension lib init)
   (for-each (lambda (p) (%define-in-current-module! (car p) (cdr p)))
-            (or (hash-ref %scheme-extensions init)
+            (or (%native-extension init)
                 (%extension-bindings init))))
 
 
@@ -1559,6 +1564,17 @@
   (let ((r (%mkstemp tmpl)))
     (string-copy! tmpl 0 (cdr r))
     (%rvm-fdopen (car r) mode (cdr r))))
+;; fdes-finalizers.c: a descriptor with finalizers is closed after they
+;; ran, each with errors ignored. PRIM is `close-port' or `close-fdes'.
+(define (%rvm-close-finalizing prim x)
+  (let ((fd+procs (%fdes-finalizers-take! x)))
+    (for-each (lambda (f) (catch #t (lambda () (f (car fd+procs))) (lambda args #f)))
+              (cdr fd+procs))
+    (prim x)))
+;; The Fibers library's own C extension (rvm/src/runtime/epoll.rs); its
+;; `pipe2' is `pipe' with flags.
+(%register-extension! "init_fibers_epoll"
+  (cons (cons 'pipe2 pipe) (%extension-bindings "init_fibers_epoll")))
 
 (define* (parse-path path #:optional (tail '()))
   (if (string? path)
@@ -2169,17 +2185,27 @@
                  (cons 'generic-function-name generic-function-name)))))
 
 ;; dynl.c: the old dynamic-linking API, forwarded to (system foreign-library).
+;; A C extension this VM implements itself (`load-extension') has no file:
+;; its library stands for the error, raised if something else is asked
+;; of it than the init function `dynamic-call' knows.
 (define (%foreign-library-ref name)
   (module-ref (resolve-interface '(system foreign-library)) name))
 (define* (dynamic-link #:optional filename)
-  ((%foreign-library-ref 'load-foreign-library) filename))
-(define (dynamic-object? obj) ((%foreign-library-ref 'foreign-library?) obj))
-(define (dynamic-pointer name obj) ((%foreign-library-ref 'foreign-library-pointer) obj name))
+  (catch #t
+    (lambda () ((%foreign-library-ref 'load-foreign-library) filename))
+    (lambda args (lambda () (apply throw args)))))
+(define (dynamic-object? obj)
+  (or (procedure? obj) ((%foreign-library-ref 'foreign-library?) obj)))
+(define (dynamic-pointer name obj)
+  ((%foreign-library-ref 'foreign-library-pointer) (if (procedure? obj) (obj) obj) name))
 (define (dynamic-func name obj) (dynamic-pointer name obj))
 (define (dynamic-call name obj)
-  (((module-ref (resolve-interface '(system foreign)) 'pointer->procedure)
-   (module-ref (resolve-interface '(system foreign)) 'void)
-   (dynamic-pointer name obj) '()))
+  (let ((bindings (and (string? name) (%native-extension name))))
+    (if bindings
+        (for-each (lambda (p) (%define-in-current-module! (car p) (cdr p))) bindings)
+        (((module-ref (resolve-interface '(system foreign)) 'pointer->procedure)
+          (module-ref (resolve-interface '(system foreign)) 'void)
+          (dynamic-pointer name obj) '()))))
   *unspecified*)
 
 ;; The FFI (foreign.c); the primitives are in rvm/src/runtime/foreign.rs.

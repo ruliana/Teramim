@@ -25,6 +25,19 @@ fn locale_cstr(v: Value, who: &str, pos: usize) -> R<CString> {
     CString::new(super::i18n::locale_bytes(&str_arg(v, who, pos)?)).map_err(|_| Error::wrong_type(who, pos, "string", v))
 }
 
+static FDES_FINALIZERS: std::sync::Mutex<std::collections::BTreeMap<i32, Vec<&'static o::Root>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Descriptor `fd` is about to be closed and has finalizers: the error
+/// that sends the closing primitive through `%rvm-close-finalizing`
+/// (kernel.scm), which runs them and calls the primitive again.
+pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
+    if !FDES_FINALIZERS.lock().unwrap().contains_key(&fd) {
+        return None;
+    }
+    crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(Error::Redirect)
+}
+
 fn check(r: libc::c_int, who: &str, args: &[Value]) -> R<libc::c_int> {
     if r < 0 { Err(errno_err(who, args.to_vec())) } else { Ok(r) }
 }
@@ -735,8 +748,46 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "close-fdes", 1, 1, 0, |c, a| {
-        check(unsafe { libc::close(int_arg(a[0], "close-fdes", 1)? as i32) }, "close-fdes", a)?;
+        let fd = int_arg(a[0], "close-fdes", 1)? as i32;
+        if let Some(e) = fdes_finalizers_first(fd) {
+            return Err(e);
+        }
+        check(unsafe { libc::close(fd) }, "close-fdes", a)?;
         Ok(UNSPECIFIED)
+    });
+    // (ice-9 fdes-finalizers), fdes-finalizers.c: procedures called with
+    // the descriptor right before it is closed.
+    b.begin_extension("scm_init_fdes_finalizers");
+    prim!(b, "add-fdes-finalizer!", 2, 2, 0, |c, a| {
+        let fd = int_arg(a[0], "add-fdes-finalizer!", 1)? as i32;
+        crate::heap::publish(a[1]);
+        FDES_FINALIZERS.lock().unwrap().entry(fd).or_default().push(o::root(a[1]));
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "remove-fdes-finalizer!", 2, 2, 0, |c, a| {
+        let fd = int_arg(a[0], "remove-fdes-finalizer!", 1)? as i32;
+        let mut g = FDES_FINALIZERS.lock().unwrap();
+        if let Some(l) = g.get_mut(&fd) {
+            if let Some(i) = l.iter().position(|r| r.get() == a[1]) {
+                o::unroot(l.remove(i));
+            }
+            if l.is_empty() {
+                g.remove(&fd);
+            }
+        }
+        Ok(UNSPECIFIED)
+    });
+    b.end_extension();
+    // (%fdes-finalizers-take! fd-or-file-port): the descriptor and its
+    // finalizers, newest first as libguile conses them; it has none
+    // afterwards.
+    prim!(b, "%fdes-finalizers-take!", 1, 1, ALLOCATES, |c, a| {
+        let fd = if super::ports::is_port(a[0]) { super::ports::fd_of(a[0]) } else { int_arg(a[0], "close-fdes", 1)? as i32 };
+        let l = FDES_FINALIZERS.lock().unwrap().remove(&fd).unwrap_or_default();
+        let vals: Vec<Value> = l.iter().rev().map(|r| r.get()).collect();
+        let out = o::cons(fix(fd as i64), o::list(&vals));
+        l.into_iter().for_each(o::unroot);
+        Ok(out)
     });
     prim!(b, "open-fdes", 2, 3, 0, |c, a| {
         let p = cstr(a[0], "open-fdes", 1)?;

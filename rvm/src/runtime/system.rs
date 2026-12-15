@@ -542,11 +542,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "gc-stats", 0, 0, ALLOCATES, |c, a| {
         // gc.c: times in internal time units (nanoseconds here), sizes in
         // bytes. The heap has no free list to report.
-        let [time, in_use, total, since] = crate::heap::counters();
+        let [time, size, total, since] = crate::heap::counters();
         Ok(o::list(&[
             o::cons(sym("gc-time-taken"), Value::fix(time as i64)),
-            o::cons(sym("heap-size"), Value::fix(in_use as i64)),
-            o::cons(sym("heap-free-size"), Value::fix(0)),
+            o::cons(sym("heap-size"), Value::fix(size as i64)),
+            o::cons(sym("heap-free-size"), Value::fix(size.saturating_sub(since) as i64)),
             o::cons(sym("heap-total-allocated"), Value::fix(total as i64)),
             o::cons(sym("heap-allocated-since-gc"), Value::fix(since as i64)),
             o::cons(sym("protected-objects"), Value::fix(o::root_count() as i64)),

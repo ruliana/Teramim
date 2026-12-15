@@ -1036,6 +1036,7 @@ Nothing on a hot path takes a lock or writes shared memory.
 | Spec | Models | Safety | Before |
 |------|--------|--------|--------|
 | `HeapTree.tla` | Fork, join, local collection, publish by copy, pinning, root collection | No task ever dereferences memory that another task's local collection moved or freed; a join preserves reachability; every down-pointer is in a remembered set | M5.1 |
+| `HeapTreeDynamics.tla` | Promote (split and reservation), steal, finish merge by merge, collapse, join, abandoned forks, detached root heaps of raw and worker threads | No two tasks allocate in one heap; child counts equal live children plus reservations; root heaps are never merged. With the base-heap guard off it finds the P15 corruption | M11 |
 | `Heartbeat.tla` | Latent forks, promotion, stealing, join, cancellation | Each branch runs exactly once or is cancelled; a join completes only after both branches | M5.1 |
 
 | #   | Property | From |
@@ -1368,13 +1369,8 @@ Deviations from section 10, all deliberate:
   `(rnrs base)` and `(scheme base)`. `(srfi srfi-43)`, several vectors,
   array kernels and reordered reductions are not done. `RVM_NO_AUTOPAR=1`
   turns it off.
-- **Fibers (10.7):** the scheduler is its own set of threads, not the
-  task workers; a fiber has no heap of its own (scheduler threads use
-  base heaps collected globally); no preemption (a fiber runs until it
-  waits or yields); port I/O blocks the thread; stacks have a fixed size
-  (`RVM_FIBER_STACK_WORDS`, default 128 Ki words of address space). The
-  prompt-based first version was skipped. Tested with our own cases
-  only: the Fibers test-suite was not available.
+- **Fibers (10.7):** replaced in M11: see "M11 status". (At M5 the
+  scheduler was our own Scheme, without preemption or suspending I/O.)
 - **Workers** are the default: cores minus one, plus the main thread.
   `RVM_WORKERS=0` gives the sequential runtime.
 - **Known cost:** `RVM_HEARTBEAT_US=0` (promote at every poll, a test
@@ -1872,6 +1868,36 @@ with Guile's REPL; two more suite lines EXCLUDED (source properties on
 a flonum: flonums are immediates here; `current-reader` in
 compiler.test: needs `load-thunk-from-memory`); hooks differ from
 Guile's as listed above; the suite ratchet stays in evaluator mode.
+
+**M11 status (multithreading, in progress).**
+- A task never folds its base heap into another task's heap (PR 67: the
+  abandoned-fork corruption found under GC stress); `race_point()` under
+  `RVM_SCHED_SEED` and tests/stress/par-seeds.sh in CI.
+- What a fiber swaps is one `Context` struct (PR 68).
+- **Parallel marking:** a global collection marks alone for its first
+  65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
+  of processors): mark bits and line marks are atomic, an idle marker
+  takes the oldest half of a busy one's stack. Weak processing and the
+  sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
+  thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
+  tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
+- **Locks:** a mutex's state is one atomic word (the owner); taking a
+  free one is a compare-and-swap, and unlock wakes a sleeper only when
+  one is counted. A condition variable counts its waiters: signal and
+  broadcast with none do nothing. lock+unlock 60 to 32 ns (two primitive
+  calls are 16 of it), signal with no waiter 164 to 9 ns (Guile 73 and
+  31 ns).
+- **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
+  pinned commit (runtime/lib/fibers, README lists the changes), on the
+  native fiber switch: preemption from a runtime tick, suspending port
+  I/O and timers through epoll (rvm/src/runtime/epoll.rs), the web
+  server. Its own test-suite runs in CI (tests/fibers/run.sh). Still as
+  at M5: scheduler threads are not task workers and a fiber has no heap
+  of its own. spec/HeapTreeDynamics.tla model-checks the tree's changes of
+  shape (abandoned forks, detached heaps); TLC finds the P15 trace without
+  the PR 67 guard. A fiber stack reserves 32 MiB of address space (was
+  1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids follow the thread, except a binding a
+  fiber made, which follows the fiber.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in

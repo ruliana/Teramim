@@ -12,6 +12,7 @@ use super::{Builder, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC};
 use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -170,18 +171,18 @@ const M_KIND: usize = 0;
 const M_OWNER: usize = 1;
 const M_INNER: usize = 2;
 
-#[derive(Default)]
-struct MState {
-    owner: u64, // thread object word, 0 when unlocked
-    level: u64,
-    /// Threads asleep in `lock`: an unlock with none skips the wake-up
-    /// (a system call).
-    waiters: u32,
-}
-
+/// The lock state is one word: the owning thread object's word, 0 when
+/// free. Taking a free mutex is one compare-and-swap; the OS mutex and
+/// condition variable below are only for sleeping, and an unlock wakes
+/// a sleeper only when `waiters` says there is one.
 #[derive(Default)]
 struct MInner {
-    st: Mutex<MState>,
+    owner: AtomicU64,
+    /// Times the owner holds it (recursive mutexes); written by the owner.
+    level: AtomicU64,
+    /// Threads asleep (or about to sleep) in `lock`.
+    waiters: AtomicU32,
+    park: Mutex<()>,
     cv: Condvar,
 }
 
@@ -231,22 +232,22 @@ fn timeout_arg(a: &[Value], i: usize, who: &str) -> R<Option<Instant>> {
 }
 
 /// Take the lock if free (or recursively); `None` when it must wait.
-fn try_take(st: &mut MState, kind: i64, me: u64) -> Option<R<()>> {
-    if st.level == 0 {
-        st.owner = me;
-        st.level = 1;
-        return Some(Ok(()));
-    }
-    if st.owner == me {
-        if kind == 1 {
-            st.level += 1;
-            return Some(Ok(()));
+#[inline]
+fn try_take(inner: &MInner, kind: i64, me: u64) -> Option<R<()>> {
+    match inner.owner.compare_exchange(0, me, SeqCst, Relaxed) {
+        Ok(_) => {
+            inner.level.store(1, Relaxed);
+            Some(Ok(()))
         }
-        if kind == 0 {
-            return Some(Err(Error::misc(Some("lock-mutex"), "mutex already locked by thread", vec![])));
+        Err(o) if o == me && kind == 1 => {
+            inner.level.fetch_add(1, Relaxed);
+            Some(Ok(()))
         }
+        Err(o) if o == me && kind == 0 => {
+            Some(Err(Error::misc(Some("lock-mutex"), "mutex already locked by thread", vec![])))
+        }
+        Err(_) => None,
     }
-    None
 }
 
 /// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout.
@@ -257,77 +258,79 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
     let kind = o::get(m, M_KIND).fix_val();
     let me = current_thread().0;
     let inner = minner(m);
-    {
-        let mut st = inner.st.lock().unwrap();
-        if let Some(r) = try_take(&mut st, kind, me) {
-            r?;
-            // Under the state lock, so an unlock's store cannot land after.
-            o::set(m, M_OWNER, current_thread());
-            return Ok(true);
-        }
+    if let Some(r) = try_take(inner, kind, me) {
+        r?;
+        o::set(m, M_OWNER, current_thread());
+        return Ok(true);
     }
     let _s = interruptible.then(|| {
         super::asyncs::sleeping(Box::new(move || {
-            let _g = inner.st.lock().unwrap();
+            let _g = inner.park.lock().unwrap();
             inner.cv.notify_all();
         }))
     });
     let got = vt::blocking(|| {
-        let mut st = inner.st.lock().unwrap();
-        loop {
-            if let Some(Ok(())) = try_take(&mut st, kind, me) {
-                return Some(true);
+        let mut g = inner.park.lock().unwrap();
+        // Counted before the last try: an unlock after the try sees the
+        // count and wakes this thread (both SeqCst).
+        inner.waiters.fetch_add(1, SeqCst);
+        let r = loop {
+            if let Some(Ok(())) = try_take(inner, kind, me) {
+                break Some(true);
             }
             if interruptible && super::asyncs::interrupted() {
-                return None;
+                break None;
             }
-            st.waiters += 1;
-            st = match until {
-                None => inner.cv.wait(st).unwrap(),
+            g = match until {
+                None => inner.cv.wait(g).unwrap(),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
-                        st.waiters -= 1;
-                        return Some(false);
+                        break Some(false);
                     }
-                    inner.cv.wait_timeout(st, d - now).unwrap().0
+                    inner.cv.wait_timeout(g, d - now).unwrap().0
                 }
             };
-            st.waiters -= 1;
-        }
+        };
+        inner.waiters.fetch_sub(1, SeqCst);
+        r
     });
     drop(_s);
     let Some(got) = got else { return Err(super::asyncs::retry()) };
     if got {
-        let m = a[0];
-        let _st = minner(m).st.lock().unwrap();
-        o::set(m, M_OWNER, current_thread());
+        o::set(a[0], M_OWNER, current_thread());
     }
     Ok(got)
+}
+
+/// Free `inner` entirely and wake a sleeper if there is one.
+fn release(m: Value, inner: &MInner) {
+    inner.level.store(0, Relaxed);
+    o::set(m, M_OWNER, FALSE);
+    inner.owner.store(0, SeqCst);
+    if inner.waiters.load(SeqCst) > 0 {
+        let _g = inner.park.lock().unwrap();
+        inner.cv.notify_one();
+    }
 }
 
 fn unlock_inner(m: Value, who: &str) -> R<()> {
     let kind = o::get(m, M_KIND).fix_val();
     let inner = minner(m);
-    let mut st = inner.st.lock().unwrap();
-    if st.level == 0 {
+    let owner = inner.owner.load(SeqCst);
+    if owner == 0 {
         if kind == 2 {
             return Ok(());
         }
         return Err(Error::misc(Some(who), "mutex not locked", vec![]));
     }
-    if kind != 2 && st.owner != current_thread().0 {
+    if kind != 2 && owner != current_thread().0 {
         return Err(Error::misc(Some(who), "mutex not locked by current thread", vec![]));
     }
-    st.level -= 1;
-    if st.level == 0 {
-        st.owner = 0;
-        o::set(m, M_OWNER, FALSE);
-        let wake = st.waiters > 0;
-        drop(st);
-        if wake {
-            inner.cv.notify_one();
-        }
+    if inner.level.load(Relaxed) > 1 {
+        inner.level.fetch_sub(1, Relaxed);
+    } else {
+        release(m, inner);
     }
     Ok(())
 }
@@ -342,6 +345,18 @@ fn unlock_inner(m: Value, who: &str) -> R<()> {
 struct CInner {
     generation: Mutex<u64>,
     cv: Condvar,
+    /// Threads in `wait-condition-variable`: a signal with none does
+    /// nothing (no lock, no system call).
+    waiters: AtomicU32,
+}
+
+/// `signal-condition-variable` (`all`: broadcast).
+fn signal_cv(ci: &CInner, all: bool) {
+    if ci.waiters.load(SeqCst) == 0 {
+        return;
+    }
+    *ci.generation.lock().unwrap() += 1;
+    if all { ci.cv.notify_all() } else { ci.cv.notify_one() }
 }
 
 fn print_condvar(_v: Value, _w: bool, out: &mut String) {
@@ -368,15 +383,13 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     let start = *g;
     {
         let inner = minner(m);
-        let mut st = inner.st.lock().unwrap();
-        if st.level == 0 || (o::get(m, M_KIND).fix_val() != 2 && st.owner != current_thread().0) {
+        let owner = inner.owner.load(SeqCst);
+        if owner == 0 || (o::get(m, M_KIND).fix_val() != 2 && owner != current_thread().0) {
             return Err(Error::misc(Some(who), "mutex not locked by current thread", vec![]));
         }
-        st.level = 0;
-        st.owner = 0;
-        o::set(m, M_OWNER, FALSE);
-        drop(st);
-        inner.cv.notify_one();
+        // Counted before the mutex is free: a signal after it sees us.
+        c.waiters.fetch_add(1, SeqCst);
+        release(m, inner);
     }
     let _s = super::asyncs::sleeping(Box::new(move || {
         let _g = c.generation.lock().unwrap();
@@ -404,6 +417,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
         }
     });
     drop(_s);
+    c.waiters.fetch_sub(1, SeqCst);
     // Reacquire; an async waits until the mutex is held again, and the
     // wait then starts over.
     lock(&a[1..2], None, false)?;
@@ -500,11 +514,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mutex-owner", 1, 1, 0, |c, a| Ok(o::get(mutex_arg(a[0], "mutex-owner")?, M_OWNER)));
     prim!(b, "mutex-level", 1, 1, 0, |c, a| {
         let m = mutex_arg(a[0], "mutex-level")?;
-        Ok(Value::fix(minner(m).st.lock().unwrap().level as i64))
+        Ok(Value::fix(if minner(m).owner.load(SeqCst) == 0 { 0 } else { minner(m).level.load(Relaxed) as i64 }))
     });
     prim!(b, "mutex-locked?", 1, 1, 0, |c, a| {
         let m = mutex_arg(a[0], "mutex-locked?")?;
-        Ok(Value::bool(minner(m).st.lock().unwrap().level > 0))
+        Ok(Value::bool(minner(m).owner.load(SeqCst) != 0))
     });
     prim!(b, "make-condition-variable", 0, 0, ALLOCATES, |c, a| {
         let inner = Box::into_raw(Box::<CInner>::default());
@@ -515,15 +529,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "condition-variable?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_CONDVAR)))));
     prim!(b, "wait-condition-variable", 2, 3, BLOCKS, |c, a| wait_cv(a));
     prim!(b, "signal-condition-variable", 1, 1, 0, |c, a| {
-        let ci = cv_arg(a[0], "signal-condition-variable")?;
-        *ci.generation.lock().unwrap() += 1;
-        ci.cv.notify_one();
+        signal_cv(cv_arg(a[0], "signal-condition-variable")?, false);
         Ok(TRUE)
     });
     prim!(b, "broadcast-condition-variable", 1, 1, 0, |c, a| {
-        let ci = cv_arg(a[0], "broadcast-condition-variable")?;
-        *ci.generation.lock().unwrap() += 1;
-        ci.cv.notify_all();
+        signal_cv(cv_arg(a[0], "broadcast-condition-variable")?, true);
         Ok(TRUE)
     });
     b.end_extension();
