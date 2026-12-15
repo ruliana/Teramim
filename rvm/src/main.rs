@@ -24,8 +24,6 @@ mod runtime;
 use std::path::Path;
 use std::process::exit;
 
-const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-
 /// Kernel types, then every plugin, in order. Later rows with the same
 /// name override earlier ones.
 ///
@@ -115,7 +113,7 @@ fn main() {
     // else is guile's command line, which runtime/shell.scm reads; so is
     // FILE when it is not to be compiled (`load` then evaluates it).
     let auto_compile = std::env::var("GUILE_AUTO_COMPILE").map_or(true, |v| v != "0");
-    let shell = || format!("{}/runtime/shell.scm", HOME);
+    let shell = || format!("{}/runtime/shell.scm", interp::load::home());
     let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
     let (mode, file, argv) = match args.as_slice() {
         [m, f, r @ ..] if m == "--cps" => ("cps", f.clone(), [&[f.clone()], r].concat()),
@@ -191,9 +189,9 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     t.native_limit = here.saturating_sub((1 << 30) - (8 << 20));
     // Boot: the kernel's Scheme half, then Guile's boot-9.scm.
     let boot = || -> Result<Vec<(object::Value, String)>, String> {
-        let kernel = format!("{}/runtime/kernel.scm", HOME);
+        let kernel = format!("{}/runtime/kernel.scm", interp::load::home());
         let k = interp::load::compile_kernel(Path::new(&kernel))?;
-        let cvars = format!("{}/runtime/cvars.scm", HOME);
+        let cvars = format!("{}/runtime/cvars.scm", interp::load::home());
         let c = interp::load::compile_kernel(Path::new(&cvars))?;
         Ok(vec![(k, "kernel.scm".to_string()), (c, "cvars.scm".to_string())])
     };

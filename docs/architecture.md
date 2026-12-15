@@ -1495,15 +1495,17 @@ principle). Measured on the 4-vCPU cloud VM.
   - Case-dispatch order no longer depends on symbol hashes
     (`language/cps/switch.scm`).
   - Export children run with every `RVM_*` variable stripped except the
-    cache, optimization-level and Guile-data ones. `RVM_GC_STRESS` used
+    cache and optimization-level ones. `RVM_GC_STRESS` used
     to leak into them.
 - **Bootstrap image** (`rvm --image build|install|restage`,
   `tools/bootstrap.sh`).
   - Stage 0 is stock Guile. Stages 1 to 3 are rvm. Stage 2 and stage 3
     are byte-identical. Stage 1 cannot be: its macros carry Guile's
     psyntax session ids.
-  - The `no-guile` CI job installs the stage-2 image in a container
-    without Guile and passes all diff tests against recorded outputs.
+  - The `fresh-machine` CI job (M12; it replaced `no-guile`) unpacks
+    the release archive, which carries the stage-2 image, in a container
+    with neither Guile nor Rust and passes all diff tests against
+    recorded outputs and check-guile.
 - **Code cache:**
   - The key covers the macros and modules a file was expanded against,
     so editing a macro recompiles its users (`tests/cache.sh`). It also

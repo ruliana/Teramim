@@ -1,0 +1,31 @@
+#!/bin/sh
+# An installed Teramim on a machine with no Guile and no Rust
+# (docs/final-push.md, M12): run a script, the REPL, a moved tree, the
+# differential tests against Guile's recorded outputs.
+# Usage: tests/install-check.sh PREFIX     (PREFIX holds bin/tera)
+cd "$(dirname "$0")/.." || exit 2
+prefix=$(cd "${1:?usage: tests/install-check.sh PREFIX}" && pwd)
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+export RVM_CACHE=$(mktemp -d /tmp/tera-install-XXXXXX)
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
+tera=$prefix/bin/tera
+check "no guile, guild in the prefix" "$(ls "$prefix/bin" | grep -c -x -e guile -e guild)" 0
+# The first run takes the compiler from the image in the prefix.
+check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/diff/recorded/fib.scm.out)"
+check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1
+check "-c with a Guile module" "$("$tera" -c '(use-modules (srfi srfi-1)) (display (fold + 0 (iota 10)))')" 45
+check "guild" "$(TERA=$tera "$prefix/bin/tera-guild" help >/dev/null 2>&1; echo $?)" 0
+check "build info names the prefix" "$("$tera" -c '(display (assq-ref %guile-build-info (quote prefix)))')" "$prefix"
+check "site directory" "$("$tera" -c '(display (%site-dir))')" "$prefix/share/guile/site/3.0"
+mkdir -p "$prefix/share/guile/site/3.0/sitelib"
+echo '(define-module (sitelib hello) #:export (hello)) (define (hello) "from site")' >"$prefix/share/guile/site/3.0/sitelib/hello.scm"
+check "module from the site directory" "$("$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null)" "from site"
+rm -rf "$prefix/share/guile/site/3.0/sitelib"
+# The tree can be moved: a copy elsewhere runs with a cache of its own.
+moved=$(mktemp -d /tmp/tera-moved-XXXXXX)
+cp -R "$prefix/." "$moved/"
+check "moved tree" "$(RVM_CACHE=$moved/cache "$moved/bin/tera" -c '(display (%library-dir))' 2>/dev/null)" "$moved/share/tera/guile/3.0"
+rm -rf "$moved"
+[ $fail -eq 0 ] || exit 1
+RVM=$tera DIFF_RECORDED=1 tests/run-diff.sh

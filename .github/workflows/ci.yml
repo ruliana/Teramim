@@ -149,26 +149,41 @@ jobs:
         with:
           name: bootstrap-image
           path: /tmp/boot/stage2.rvi
-  no-guile:
-    # A machine without Guile: build rvm, install the bootstrap image,
-    # pass the differential tests against Guile's recorded outputs.
+      - name: Release archive (an installed tree, image inside)
+        run: make dist IMAGE=/tmp/boot/stage2.rvi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tera-x86_64-unknown-linux-gnu
+          path: build/tera-*.tar.gz
+  fresh-machine:
+    # A machine with no Guile and no Rust: unpack the release archive,
+    # run a script, the REPL, the differential tests against Guile's
+    # recorded outputs and Guile's check-guile.
     needs: bootstrap
     runs-on: ubuntu-24.04
-    container: rust:1-bookworm
+    container: ubuntu:24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: bootstrap-image
-          path: /tmp/image
-      - name: No Guile here
-        run: "! command -v guile && ! test -d /usr/share/guile"
-      - name: Locales of the recorded outputs
-        run: tests/guile-suite/setup-locales.sh
-      - name: Build
-        run: cargo build --release --manifest-path rvm/Cargo.toml
-      - name: Install the image
-        run: rvm/target/release/tera --image install /tmp/image/stage2.rvi
-      - name: Differential tests against recorded outputs
-        run: DIFF_RECORDED=1 RVM_IMAGE=/tmp/image/stage2.rvi tests/run-diff.sh
+          name: tera-x86_64-unknown-linux-gnu
+          path: /tmp/dist
+      - name: No Guile and no Rust here
+        run: "! command -v guile && ! test -d /usr/share/guile && ! command -v cargo"
+      - name: Locales of the recorded outputs, tools of the test scripts
+        run: |
+          tests/guile-suite/setup-locales.sh
+          apt-get install -y -qq curl xz-utils >/dev/null
+      - name: Unpack
+        run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+      - name: Script, REPL, moved tree, differential tests
+        run: tests/install-check.sh /opt/tera
+      - name: check-guile
+        run: |
+          tests/guile-suite/fetch.sh
+          mkdir -p /tmp/check-guile && cd /tmp/check-guile
+          TERA=/opt/tera/bin/tera timeout 1800 "$GITHUB_WORKSPACE/tests/guile-suite/check-guile.sh" </dev/null >out.txt 2>&1 || true
+          tail -12 out.txt
+          passes=$(awk '/^passes:/ { print $2 }' out.txt)
+          [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]

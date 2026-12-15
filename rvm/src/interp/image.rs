@@ -4,8 +4,9 @@
 //! of (the boot files and the modules `export/export.scm` loads), and
 //! the Scheme sources of Guile's modules (`module/` of the pinned
 //! release), gzip-compressed. Installing it fills the code cache, so the
-//! compiler loads without exporting anything, and puts the sources where
-//! the load path finds them when no Guile is installed.
+//! compiler loads without exporting anything. An installed tera
+//! (`Layout`) carries its image and installs it by itself when its cache
+//! lacks the compiler; `unpack` gives the packager Guile's sources.
 //!
 //! Stages: stage 0 is built from a cache that stock Guile exported
 //! (`RVM_EXPORTER=guile`); `restage` re-exports every file of an image
@@ -22,7 +23,7 @@
 //! a file of the exporter's manifest) or `exp` (`export/export.scm`, the
 //! exporter's program).
 
-use super::load::{self, HOME};
+use super::load::{self, home};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -80,7 +81,7 @@ fn write_image(path: &Path, entries: &[Entry]) -> Result<(), String> {
 fn tag(file: &Path) -> Option<String> {
     let data = PathBuf::from(load::guile_data());
     let data = std::fs::canonicalize(&data).unwrap_or(data);
-    let home = std::fs::canonicalize(HOME).unwrap_or_else(|_| PathBuf::from(HOME));
+    let home = std::fs::canonicalize(home()).unwrap_or_else(|_| PathBuf::from(home()));
     if let Ok(r) = file.strip_prefix(&data) {
         return Some(format!("guile:{}", r.display()));
     }
@@ -94,7 +95,7 @@ fn untag(t: &str) -> PathBuf {
     if let Some(r) = t.strip_prefix("guile:") {
         PathBuf::from(load::guile_data()).join(r)
     } else if let Some(r) = t.strip_prefix("home:") {
-        PathBuf::from(HOME).join(r)
+        PathBuf::from(home()).join(r)
     } else {
         PathBuf::from(t)
     }
@@ -154,7 +155,7 @@ fn source_entries(cps: &[Entry]) -> Result<Vec<Entry>, String> {
             kind: "home".into(),
             env: "-".into(),
             path: rel.into(),
-            data: std::fs::read(Path::new(HOME).join(rel)).map_err(|e| e.to_string())?,
+            data: std::fs::read(Path::new(home()).join(rel)).map_err(|e| e.to_string())?,
         });
     }
     Ok(out)
@@ -170,16 +171,14 @@ fn build(out: &Path) -> Result<(), String> {
         cps.push(Entry { kind: kind.into(), env, path, data: body.into_bytes() });
     }
     // The exporter's own program: an exporter process compiles it first.
-    let exp = std::fs::canonicalize(Path::new(HOME).join("export/export.scm")).map_err(|e| e.to_string())?;
+    let exp = std::fs::canonicalize(Path::new(home()).join("export/export.scm")).map_err(|e| e.to_string())?;
     let body = load::cached_cps_body(&exp, "guile-user")
         .ok_or("export/export.scm is not in the code cache (run it on rvm once)")?;
     cps.push(Entry { kind: "exp".into(), env: "guile-user".into(), path: tag(&exp).unwrap(), data: body.into_bytes() });
     let mut all = source_entries(&cps)?;
     // Guile's procedure documentation, read by (ice-9 documentation).
-    if let Some(lib) = load::guile_pkglibdir() {
-        if let Ok(data) = std::fs::read(format!("{}/3.0/guile-procedures.txt", lib)) {
-            all.push(Entry { kind: "lib".into(), env: String::new(), path: "3.0/guile-procedures.txt".into(), data });
-        }
+    if let Ok(data) = std::fs::read(format!("{}/3.0/guile-procedures.txt", load::layout().pkglibdir)) {
+        all.push(Entry { kind: "lib".into(), env: String::new(), path: "3.0/guile-procedures.txt".into(), data });
     }
     let n = cps.len();
     all.extend(cps);
@@ -188,41 +187,35 @@ fn build(out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Install an image into the current code cache (and its sources into
-/// the data directory when no Guile is installed).
-fn install(image: &Path) -> Result<(), String> {
+/// `tera --image unpack IMAGE PREFIX`: the files of Guile an install
+/// under PREFIX needs (its modules and its procedure documentation),
+/// where `Layout` looks for them. The packager's step (tools/install.sh).
+fn unpack(image: &Path, prefix: &Path) -> Result<(), String> {
+    for e in read_image(image)? {
+        let p = match e.kind.as_str() {
+            "src" => prefix.join("share/tera/guile").join(&e.path),
+            "lib" => prefix.join("lib/tera/guile").join(&e.path),
+            _ => continue,
+        };
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&p, &e.data).map_err(|x| format!("{}: {}", p.display(), x))?;
+        let f = std::fs::File::options().append(true).open(&p).map_err(|e| e.to_string())?;
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SRC_MTIME)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Install an image into the current code cache: the compiler then
+/// loads without exporting anything. An entry is taken only when the
+/// source on disk is the one the image was made from.
+pub fn install(image: &Path) -> Result<(), String> {
     let entries = read_image(image)?;
     let srcs: BTreeMap<&str, &[u8]> =
         entries.iter().filter(|e| e.kind == "src").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
     let homes: BTreeMap<&str, &[u8]> =
         entries.iter().filter(|e| e.kind == "home").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
-    let system = load::system_guile_data();
-    let data = match &system {
-        Some(d) => PathBuf::from(d),
-        None => {
-            // No Guile: unpack its modules where guile_data() looks.
-            let d = PathBuf::from(load::image_data_dir());
-            for (rel, bytes) in &srcs {
-                let p = d.join(rel);
-                if let Some(parent) = p.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&p, bytes).map_err(|e| format!("{}: {}", p.display(), e))?;
-                let f = std::fs::File::options().append(true).open(&p).map_err(|e| e.to_string())?;
-                f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SRC_MTIME))
-                    .map_err(|e| e.to_string())?;
-            }
-            let lib = PathBuf::from(load::image_lib_dir());
-            for e in entries.iter().filter(|e| e.kind == "lib") {
-                let p = lib.join(&e.path);
-                if let Some(parent) = p.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&p, &e.data).map_err(|x| format!("{}: {}", p.display(), x))?;
-            }
-            d
-        }
-    };
     let (mut boot, mut prog, mut skipped) = (Vec::new(), Vec::new(), 0);
     for e in entries.iter().filter(|e| matches!(e.kind.as_str(), "cps" | "prog" | "exp")) {
         let file = untag(&e.path);
@@ -244,11 +237,10 @@ fn install(image: &Path) -> Result<(), String> {
     }
     load::write_compiler_manifests(&boot, &prog)?;
     eprintln!(
-        "installed {} compiled files into {}{}; Guile modules from {}",
+        "installed {} compiled files into {}{}",
         boot.len() + prog.len(),
         load::cache_dir().display(),
         if skipped > 0 { format!(" ({} skipped: sources differ)", skipped) } else { String::new() },
-        data.display()
     );
     Ok(())
 }
@@ -306,7 +298,7 @@ fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
         .env("RVM_EXPORTER", "rvm")
         .env("RVM_EXPORT_CHILD", "1")
         .env("RVM_EXPORT_CHAIN", std::fs::canonicalize(&file).unwrap_or(file.clone()))
-        .arg(format!("{}/export/export.scm", HOME))
+        .arg(format!("{}/export/export.scm", home()))
         .arg("--env")
         .arg(&e.env)
         .arg(&file)
@@ -329,12 +321,13 @@ pub fn command(args: &[String]) -> i32 {
         [c, out] if c == "build" => build(Path::new(out)),
         [c, img] if c == "install" => install(Path::new(img)),
         [c, i, o] if c == "restage" => restage(Path::new(i), Path::new(o)),
-        _ => Err("usage: rvm --image build OUT | install IMAGE | restage IN OUT".into()),
+        [c, i, p] if c == "unpack" => unpack(Path::new(i), Path::new(p)),
+        _ => Err("usage: tera --image build OUT | install IMAGE | restage IN OUT | unpack IMAGE PREFIX".into()),
     };
     match r {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("rvm --image: {}", e);
+            eprintln!("tera --image: {}", e);
             1
         }
     }
