@@ -26,8 +26,6 @@ pub struct Mutator {
     pub backend: *mut u8,
     /// Bytes allocated by this thread (statistics).
     pub allocated: u64,
-    /// Heap tree: the base heap of the task this thread is running.
-    pub base: *mut u8,
 }
 
 impl Mutator {
@@ -36,7 +34,6 @@ impl Mutator {
             local: [0, 0],
             backend: std::ptr::null_mut(),
             allocated: 0,
-            base: std::ptr::null_mut(),
         }
     }
 }
