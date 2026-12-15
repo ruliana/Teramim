@@ -9,8 +9,10 @@
 //! and frame pointers are relative to the fiber's own stack, so a fiber
 //! may be resumed by any thread.
 //!
-//! The scheduler, channels and the Fibers library API are Scheme
-//! (runtime/modules/fibers). These primitives only switch:
+//! The scheduler, channels and the rest of the API are the Fibers
+//! library (runtime/lib/fibers, with Teramim changes listed in its
+//! README): it runs each task on a fiber kept by the scheduler and
+//! suspends with `%fiber-suspend`. These primitives only switch:
 //!
 //!   (%make-fiber thunk)      a new fiber; it inherits the caller's
 //!                            dynamic state
@@ -217,6 +219,8 @@ pub fn register(b: &mut Builder) {
         me().sched_slot = if a[0] == FALSE { 0 } else { a[0].0 };
         Ok(crate::object::value::UNSPECIFIED)
     });
+    // Whether `%fiber-suspend` would succeed here.
+    b.add("%fiber-can-suspend?", 0, 0, 0, |_, _| Ok(Value::bool(cannot_suspend(me()).is_none())));
     b.add("%current-fiber", 0, 0, 0, |_, _| {
         let t = me();
         Ok(if t.fiber == 0 { FALSE } else { Value(t.fiber) })
@@ -257,6 +261,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     // The fiber's context becomes the thread's; the resumer's waits in
     // `fiber_saves`, where the collector finds it.
     let cx = std::mem::replace(&mut t.cx, std::mem::replace(&mut d.cx, Context::new(std::ptr::null_mut(), 0, 0, Vec::new())));
+    let mut cx = cx;
+    thread_locals(&mut t.cx, &mut cx.fluids, true);
     t.fiber_saves.push(FiberSave { cx, nfp, fiber: std::mem::replace(&mut t.fiber, f.0), tasks_len: t.tasks.len() });
     // The fiber's own stack has no C frames, whatever resumes it.
     let callbacks = std::mem::take(&mut t.callbacks);
@@ -278,7 +284,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         Ok(Exit::Ret(rfp)) => Some(if t.nret > 0 { t.val(*rfp) } else { UNSPECIFIED }),
         _ => None,
     };
-    let save = t.fiber_saves.pop().unwrap();
+    let mut save = t.fiber_saves.pop().unwrap();
+    thread_locals(&mut t.cx, &mut save.cx.fluids, false);
     d.cx = std::mem::replace(&mut t.cx, save.cx);
     t.fiber = save.fiber;
     t.fp = sfp;
@@ -316,20 +323,56 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     }
 }
 
-fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
+/// Thread-local fluids belong to the thread a fiber runs on, except
+/// inside a binding (`with-fluids`) the fiber made: that value follows
+/// the fiber, and the binding's saved outer value is the thread's (as
+/// when Guile rewinds a continuation's bindings on another thread).
+/// `enter`: the thread's values go into the fiber's context `fiber`;
+/// otherwise they come back out into `thread`.
+fn thread_locals(fiber: &mut Context, thread: &mut Vec<u64>, enter: bool) {
+    for &i in o::thread_local_fluids() {
+        let bound = fiber
+            .dynstack
+            .iter_mut()
+            .find(|e| e.kind == DS_FLUID && o::fluid_index(Value(e.a.0)) == i);
+        let inside = match bound {
+            Some(e) => &mut e.b,
+            None => {
+                if fiber.fluids.len() <= i {
+                    fiber.fluids.resize(i + 1, 0);
+                }
+                &mut fiber.fluids[i]
+            }
+        };
+        if thread.len() <= i {
+            thread.resize(i + 1, 0);
+        }
+        if enter {
+            *inside = thread[i];
+        } else {
+            thread[i] = *inside;
+        }
+    }
+}
+
+/// Why the running code cannot suspend, if it cannot.
+fn cannot_suspend(t: &Thread) -> Option<&'static str> {
     if t.callbacks > 0 {
         // C frames are on the machine stack: they cannot be set aside.
-        return Ctl::Err(Error::misc(None, "a fiber cannot suspend inside a C callback", vec![]));
+        return Some("a fiber cannot suspend inside a C callback");
     }
     if t.fiber == 0 {
-        return Ctl::Err(Error::misc(Some("%fiber-suspend"), "not in a fiber", vec![]));
+        return Some("not in a fiber");
     }
     if t.fiber_saves.last().is_some_and(|s| s.tasks_len != t.tasks.len()) {
-        return Ctl::Err(Error::misc(
-            Some("%fiber-suspend"),
-            "a fiber cannot suspend while it runs a stolen fork",
-            vec![],
-        ));
+        return Some("a fiber cannot suspend while it runs a stolen fork");
+    }
+    None
+}
+
+fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
+    if let Some(why) = cannot_suspend(t) {
+        return Ctl::Err(Error::misc(Some("%fiber-suspend"), why, vec![]));
     }
     let f = Value(t.fiber);
     let d = data(f);

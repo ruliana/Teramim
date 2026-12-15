@@ -1389,13 +1389,16 @@ pub fn collections() -> u64 {
 /// For `gc-stats`: nanoseconds spent collecting, bytes in use (live at
 /// the last global collection plus what was handed out since), bytes
 /// handed out since the start, and since the last global collection.
+/// Collector time (ns); the heap's size (what was live after the last
+/// global collection plus what may be allocated before the next: the
+/// meaning of `heap-size` with a collector that keeps free space in its
+/// heap); bytes allocated in all; bytes allocated since that collection.
 pub fn counters() -> [u64; 4] {
-    let since = SINCE_GLOBAL.load(Relaxed) as u64;
     [
         PAUSE_NS.load(Relaxed) + LOCAL_NS.load(Relaxed),
-        LAST_LIVE.load(Relaxed) as u64 + since,
+        (LAST_LIVE.load(Relaxed) + GLOBAL_BUDGET.load(Relaxed)) as u64,
         TOTAL_ALLOCATED.load(Relaxed),
-        since,
+        SINCE_GLOBAL.load(Relaxed) as u64,
     ]
 }
 

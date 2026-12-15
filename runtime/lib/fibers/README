@@ -1,0 +1,39 @@
+Fibers in Teramim
+=================
+
+These modules are the Fibers library (https://codeberg.org/fibers/fibers,
+mirror https://github.com/wingo/fibers), commit
+f08253bafc3026408185227f3d2e753a9493484e (2025-07-18), LGPL-3.0-or-later
+like Teramim itself; the copyright notices are in the files.
+
+Files: ../fibers.scm, this directory, ../web/server/fibers.scm.
+`events-impl.scm` is the library's `epoll.scm` (its build copies it).
+Left out: `libevent.scm`, `posix-clocks*.scm`, `config.scm.in` (see
+below) and the C extensions.
+
+What Teramim changes, each marked with a comment that starts "Teramim:":
+
+- scheduler.scm: a task runs on a native fiber (one stack each, switched
+  without copying; rvm/src/interp/fiber.rs) where the library runs it
+  under a prompt and captures a continuation when it suspends. So
+  `rewinding-for-scheduling?` is never true and the `%nesting-test`
+  switches do nothing. A turn makes no system call when tasks wait and
+  no file descriptor is waited on; the timer wheel is advanced only when
+  it holds a timer.
+- interrupts.scm: preemption is a tick of the runtime (`%tick-start!`,
+  rvm/src/runtime/asyncs.rs), not a Scheme thread per scheduler.
+- fibers.scm: scheduler threads are made with detached heaps; the
+  import of (fibers posix-clocks) is gone with its only user; an error
+  in the initial thunk of `run-fibers` is raised by `run-fibers` (the
+  library prints it and waits forever).
+- deque.scm: `dequeue-match` honours its predicate (docs/guile-bugs.md
+  G29: a choice of put and get on one channel hung).
+- events-impl.scm: the C extension is the runtime's own
+  (rvm/src/runtime/epoll.rs), loaded with `load-extension`.
+
+The unmodified library runs too (put it first on the load path): its
+`dynamic-call` of "init_fibers_epoll" finds the same primitives.
+
+Tests: tests/fibers/run.sh fetches the library's own test-suite at the
+commit above and runs it on these modules (CI); tests/diff/fibers.scm
+has Teramim's own cases.

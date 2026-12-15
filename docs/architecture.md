@@ -1368,13 +1368,8 @@ Deviations from section 10, all deliberate:
   `(rnrs base)` and `(scheme base)`. `(srfi srfi-43)`, several vectors,
   array kernels and reordered reductions are not done. `RVM_NO_AUTOPAR=1`
   turns it off.
-- **Fibers (10.7):** the scheduler is its own set of threads, not the
-  task workers; a fiber has no heap of its own (scheduler threads use
-  base heaps collected globally); no preemption (a fiber runs until it
-  waits or yields); port I/O blocks the thread; stacks have a fixed size
-  (`RVM_FIBER_STACK_WORDS`, default 128 Ki words of address space). The
-  prompt-based first version was skipped. Tested with our own cases
-  only: the Fibers test-suite was not available.
+- **Fibers (10.7):** replaced in M11: see "M11 status". (At M5 the
+  scheduler was our own Scheme, without preemption or suspending I/O.)
 - **Workers** are the default: cores minus one, plus the main thread.
   `RVM_WORKERS=0` gives the sequential runtime.
 - **Known cost:** `RVM_HEARTBEAT_US=0` (promote at every poll, a test
@@ -1872,6 +1867,20 @@ with Guile's REPL; two more suite lines EXCLUDED (source properties on
 a flonum: flonums are immediates here; `current-reader` in
 compiler.test: needs `load-thunk-from-memory`); hooks differ from
 Guile's as listed above; the suite ratchet stays in evaluator mode.
+
+**M11 status (multithreading, in progress).**
+- A task never folds its base heap into another task's heap (PR 67: the
+  abandoned-fork corruption found under GC stress); `race_point()` under
+  `RVM_SCHED_SEED` and tests/stress/par-seeds.sh in CI.
+- What a fiber swaps is one `Context` struct (PR 68).
+- **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
+  pinned commit (runtime/lib/fibers, README lists the changes), on the
+  native fiber switch: preemption from a runtime tick, suspending port
+  I/O and timers through epoll (rvm/src/runtime/epoll.rs), the web
+  server. Its own test-suite runs in CI (tests/fibers/run.sh). Still as
+  at M5: scheduler threads are not task workers and a fiber has no heap
+  of its own. Thread-local fluids follow the thread, except a binding a
+  fiber made, which follows the fiber.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in

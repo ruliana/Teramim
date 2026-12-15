@@ -260,6 +260,14 @@ Status values:
 - **Expected:** `#\c`.
 - **rvm:** `#\c`: `string-ref` reads the owner's buffer at the substring's start (tests/diff/guile-bugs.scm). Found by tests/diff/regex-offsets.scm, which has its own expected output for this reason.
 
+## G29. Fibers: a choice of put and get on one channel can hang forever (confirmed)
+
+- **Library:** Fibers (not Guile itself), commit f08253b, on Guile 3.0.9.
+- **Repro:** two fibers each `(perform-operation (choice-operation (put-operation c tag) (get-operation c)))` on the same channel `c` (tests/diff/fibers.scm, "A choice between a put and a get").
+- **Result:** hangs in 7 of 10 runs (8 of 8 with `#:hz 0`): a thread spins at 100% and the other fiber never runs. `dequeue-match` in fibers/deque.scm calls `dequeue` when the items are in the deque's tail list, ignoring the predicate, so a blocking put takes its own fiber's get (the `not-me?` filter is skipped), finds its own flag claimed and retries forever. Its no-match branch also passes a deque to `call-with-values` where a thunk belongs.
+- **Expected:** one fiber puts, the other gets.
+- **rvm:** the bundled copy (runtime/lib/fibers/deque.scm) recurses with the predicate; the same file cures the hang on Guile (8 of 8 pass).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

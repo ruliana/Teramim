@@ -35,6 +35,8 @@ jobs:
         run: tests/run-diff.sh
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
+      - name: Fibers library test-suite (fetched at the bundled commit)
+        run: tests/fibers/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
       - name: TLA+ specs (TLC)

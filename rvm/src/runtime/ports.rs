@@ -155,7 +155,7 @@ fn fx(v: Value, i: usize) -> usize {
 fn set_fx(v: Value, i: usize, x: usize) {
     o::set_raw(v, i, Value::fix(x as i64).0);
 }
-fn fd_of(p: Value) -> i32 {
+pub fn fd_of(p: Value) -> i32 {
     o::get(p, STREAM).fix_val() as i32
 }
 fn procs(p: Value) -> Value {
@@ -1498,6 +1498,11 @@ fn close_port(c: &mut Ctx, p: Value) -> R<Value> {
     }
     if flags(p) & F_OUT != 0 {
         flush(c, p)?;
+    }
+    if kind(p) == K_FILE {
+        if let Some(e) = super::posix::fdes_finalizers_first(fd_of(p)) {
+            return Err(e);
+        }
     }
     mark_closed(p);
     // SAFETY: closes the port's own descriptor, once.

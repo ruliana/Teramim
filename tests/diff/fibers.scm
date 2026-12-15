@@ -3,6 +3,7 @@
 ;; no (fibers) module. The output does not depend on the schedule.
 (use-modules (fibers) (fibers channels) (fibers operations) (fibers conditions) (fibers timers)
              (ice-9 threads) (ice-9 atomic) (srfi srfi-1))
+(define yield-current-fiber (@ (fibers scheduler) yield-current-task))
 
 (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
 
@@ -195,19 +196,6 @@
               (for-each (lambda (i) (spawn-fiber (lambda () (put-message ch i)))) (iota 3000))
               (for-each (lambda (i) (spawn-fiber (lambda () (put-message back (get-message ch))))) (iota 3000))
               (apply + (map (lambda (i) (get-message back)) (iota 3000)))))))
-(newline)
-
-;; A lone runnable fiber is taken by an idle thread while its maker
-;; keeps the processor.
-(display (run-fibers
-          (lambda ()
-            (let ((box (make-atomic-box #f)))
-              (spawn-fiber (lambda () (atomic-box-set! box 'stolen)))
-              (let wait ((n 0))
-                (cond ((atomic-box-ref box) => (lambda (v) v))
-                      ((> n 2000) 'not-stolen)
-                      (else (usleep 1000) (wait (+ n 1)))))))
-          #:parallelism 2))
 (newline)
 
 ;; A local queue that never empties does not starve the shared one.

@@ -74,6 +74,7 @@ pub fn init_runtime() {
     runtime::foreign::register(&mut b);
     runtime::posix::register(&mut b);
     runtime::sockets::register(&mut b);
+    runtime::epoll::register(&mut b);
     runtime::asyncs::register(&mut b);
     runtime::regex::register(&mut b);
     runtime::readline::register(&mut b);

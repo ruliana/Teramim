@@ -22,7 +22,7 @@ pub use value::*;
 
 use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- header
@@ -1127,7 +1127,16 @@ pub fn is_struct(v: Value) -> bool {
 
 pub const FLUID_THREAD_LOCAL: i64 = 1;
 static NEXT_FLUID: AtomicU64 = AtomicU64::new(0);
-static THREAD_LOCAL_FLUIDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Indices of the thread-local fluids: an immutable list, replaced (and
+/// the old one leaked: a reader may be in it) when one is made, which is
+/// rare. Read without a lock at every fiber switch.
+static THREAD_LOCAL_FLUIDS: AtomicPtr<Vec<usize>> = AtomicPtr::new(std::ptr::null_mut());
+static THREAD_LOCAL_PUSH: Mutex<()> = Mutex::new(());
+
+pub fn thread_local_fluids() -> &'static [usize] {
+    let p = THREAD_LOCAL_FLUIDS.load(Relaxed);
+    if p.is_null() { &[] } else { unsafe { &*p } }
+}
 
 thread_local! {
     static DYN: std::cell::Cell<*mut Vec<u64>> = const { std::cell::Cell::new(std::ptr::null_mut()) };
@@ -1145,7 +1154,7 @@ pub fn inherit_dynamic_state() -> Vec<u64> {
         let p = d.get();
         if p.is_null() { Vec::new() } else { unsafe { (*p).clone() } }
     });
-    for &i in THREAD_LOCAL_FLUIDS.lock().unwrap().iter() {
+    for &i in thread_local_fluids() {
         if i < v.len() {
             v[i] = 0;
         }
@@ -1153,14 +1162,17 @@ pub fn inherit_dynamic_state() -> Vec<u64> {
     v
 }
 
-/// Copy the thread-local fluids of `cur` into dynamic state `dst`.
+/// Give dynamic state `dst` the thread-local fluid values of `cur`
+/// (unset ones included): they belong to the thread, whatever dynamic
+/// state or fiber it switches to.
 pub fn keep_thread_locals(dst: &mut Vec<u64>, cur: &[u64]) {
-    for &i in THREAD_LOCAL_FLUIDS.lock().unwrap().iter() {
-        if i < cur.len() && cur[i] != 0 {
-            if i >= dst.len() {
-                dst.resize(i + 1, 0);
-            }
-            dst[i] = cur[i];
+    for &i in thread_local_fluids() {
+        let w = cur.get(i).copied().unwrap_or(0);
+        if i < dst.len() {
+            dst[i] = w;
+        } else if w != 0 {
+            dst.resize(i + 1, 0);
+            dst[i] = w;
         }
     }
 }
@@ -1171,7 +1183,10 @@ fn new_fluid(v: Value, init_val: Value, flags: i64) -> Value {
     init(v, 1, Value::fix(i as i64));
     init(v, 2, Value::fix(flags));
     if flags & FLUID_THREAD_LOCAL != 0 {
-        THREAD_LOCAL_FLUIDS.lock().unwrap().push(i);
+        let _g = THREAD_LOCAL_PUSH.lock().unwrap();
+        let mut l = thread_local_fluids().to_vec();
+        l.push(i);
+        THREAD_LOCAL_FLUIDS.store(Box::into_raw(Box::new(l)), SeqCst);
     }
     v
 }
@@ -1189,7 +1204,7 @@ pub fn fluid_is_thread_local(fl: Value) -> bool {
 }
 
 #[inline(always)]
-fn fluid_index(fl: Value) -> usize {
+pub fn fluid_index(fl: Value) -> usize {
     (get_raw(fl, 1) >> 2) as usize
 }
 

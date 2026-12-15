@@ -195,13 +195,19 @@ pub fn install_cps(file: &Path, env: &str, body: &str) -> Result<(), String> {
 /// (their manifests) has a cache entry, from earlier runs or from a
 /// bootstrap image.
 fn compiler_ready() -> bool {
-    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *READY.get_or_init(|| {
-        let exp = exporter();
-        let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
-        let boot = read_manifest(&manifest_path());
-        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
-    })
+    // Asked again while the answer is no: a cold start becomes ready.
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    if READY.load(Relaxed) {
+        return true;
+    }
+    let exp = exporter();
+    let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
+    let boot = read_manifest(&manifest_path());
+    let ready =
+        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env));
+    READY.store(ready, Relaxed);
+    ready
 }
 
 /// Which exporter runs: rvm itself (self-hosted, the default since M7)
@@ -270,6 +276,18 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         Some(f)
     });
+    // Cold start: stock Guile exports only the compiler. Compile the
+    // exporter's own program first, so that the exporter of `file` finds
+    // the compiler cached and compiles the modules `file` imports itself
+    // (they need not load in stock Guile).
+    if _cold.is_some() && !compiler_ready() && canon != exporter() {
+        run_exporter(true, &chain, &exporter(), "guile-user")?;
+    }
+    run_exporter(self_hosted, &chain, &canon, env)
+}
+
+fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Result<String, String> {
+    let file = canon;
     let mut cmd = if self_hosted {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         // The compiler runs with default settings: debugging and test

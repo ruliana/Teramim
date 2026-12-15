@@ -286,6 +286,64 @@ fn itimer_pair(v: &libc::itimerval) -> Value {
     o::cons(a, o::cons(b, NIL))
 }
 
+/// A thunk to run as an async of a thread once per period of the
+/// thread's processor time.
+struct Ticker {
+    id: u64,
+    intr: &'static Interrupt,
+    thunk: &'static o::Root,
+    period: Duration,
+    next: Instant,
+    clock: libc::clockid_t,
+    last_cpu: u64,
+}
+
+static TICKERS: Mutex<Vec<Ticker>> = Mutex::new(Vec::new());
+static TICK_CV: Condvar = Condvar::new();
+static TICK_ID: AtomicU64 = AtomicU64::new(1);
+
+fn cpu_ns(clock: libc::clockid_t) -> Option<u64> {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes one timespec; it fails for the clock
+    // of a thread that is gone.
+    (unsafe { libc::clock_gettime(clock, &mut ts) } == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+}
+
+/// Marks the threads whose tick is due. One thread for the process; it
+/// sleeps while nobody asked for ticks.
+fn ticker_thread() {
+    let mut g = TICKERS.lock().unwrap();
+    loop {
+        let now = Instant::now();
+        let Some(next) = g.iter().map(|k| k.next).min() else {
+            g = TICK_CV.wait(g).unwrap();
+            continue;
+        };
+        if next > now {
+            g = TICK_CV.wait_timeout(g, next - now).unwrap().0;
+            continue;
+        }
+        for k in g.iter_mut().filter(|k| k.next <= now) {
+            k.next = now + k.period;
+            // Only a thread that used most of the period is interrupted,
+            // and only if it has taken the previous tick.
+            let Some(cpu) = cpu_ns(k.clock) else { continue };
+            if cpu - k.last_cpu < k.period.as_nanos() as u64 / 2 {
+                k.last_cpu = cpu;
+                continue;
+            }
+            k.last_cpu = cpu;
+            let mut q = k.intr.queue.lock().unwrap();
+            let thunk = k.thunk.get();
+            if !q.iter().any(|r| r.get() == thunk) {
+                q.push(o::root(thunk));
+                drop(q);
+                k.intr.mark(QUEUED);
+            }
+        }
+    }
+}
+
 pub fn register(b: &mut Builder) {
     // (%system-async-mark thunk [thread]): queue only (kernel.scm).
     prim!(b, "%system-async-mark", 1, 2, 0, |c, a| {
@@ -332,6 +390,42 @@ pub fn register(b: &mut Builder) {
         let thunk = r.get();
         o::unroot(r);
         Ok(thunk)
+    });
+    // (%tick-start! period-ns thunk): from now on THUNK runs as an async
+    // of the calling thread about once per PERIOD-NS of the thread's own
+    // processor time (a thread that waits is left alone). Returns the id
+    // `%tick-stop!` takes. Fiber preemption (fibers/interrupts.scm).
+    prim!(b, "%tick-start!", 2, 2, 0, |c, a| {
+        let period = int_arg(a[0], "%tick-start!", 1)?.max(1_000) as u64;
+        let t = me().ok_or_else(|| Error::misc(Some("%tick-start!"), "not a VM thread", vec![]))?;
+        let mut clock = 0;
+        // SAFETY: the calling thread's own processor-time clock.
+        unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) };
+        crate::heap::publish(a[1]);
+        let id = TICK_ID.fetch_add(1, SeqCst);
+        let mut g = TICKERS.lock().unwrap();
+        g.push(Ticker {
+            id,
+            intr: t.intr,
+            thunk: o::root(a[1]),
+            period: Duration::from_nanos(period),
+            next: Instant::now() + Duration::from_nanos(period),
+            clock,
+            last_cpu: cpu_ns(clock).unwrap_or(0),
+        });
+        if id == 1 {
+            std::thread::Builder::new().name("ticker".into()).spawn(ticker_thread).unwrap();
+        }
+        TICK_CV.notify_all();
+        Ok(Value::fix(id as i64))
+    });
+    prim!(b, "%tick-stop!", 1, 1, 0, |c, a| {
+        let id = int_arg(a[0], "%tick-stop!", 1)? as u64;
+        let mut g = TICKERS.lock().unwrap();
+        if let Some(i) = g.iter().position(|k| k.id == id) {
+            o::unroot(g.swap_remove(i).thunk);
+        }
+        Ok(UNSPECIFIED)
     });
     // (%rvm-block-asyncs! delta): the new blocking depth.
     prim!(b, "%rvm-block-asyncs!", 1, 1, 0, |c, a| {
