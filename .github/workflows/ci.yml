@@ -53,6 +53,23 @@ jobs:
         with:
           path: ~/.cache/rvm
           key: rvm-cache-${{ hashFiles('export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
+  tsan:
+    # ThreadSanitizer build of the runtime on the threaded programs
+    # (tests/tsan.sh): any data race report fails.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile 3.0
+        run: sudo apt-get update && sudo apt-get install -y guile-3.0
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm -> /tmp/tsan
+      - name: ThreadSanitizer runs
+        run: TSAN_TARGET=/tmp/tsan tests/tsan.sh
   guile-suite:
     # Guile's own test-suite on rvm; fails when a reference pass line
     # outside tests/guile-suite/known-differences.txt stops matching.

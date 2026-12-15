@@ -83,6 +83,7 @@ pub fn init_runtime() {
 }
 
 
+#[cfg(not(feature = "tsan"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
