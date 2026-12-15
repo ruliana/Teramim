@@ -88,9 +88,6 @@
 
 (define (start-auxiliary-threads scheduler hz finished? affinities)
   (for-each (lambda (sched affinity)
-              ;; Teramim: scheduler threads allocate in heaps that only
-              ;; the global collector touches; fibers move between them.
-              (%fiber-detach-next-thread!)
               (call-with-new-thread
                (lambda ()
                  (%run-fibers sched hz finished? affinity))))

@@ -165,7 +165,6 @@ fn start() -> R<()> {
     STARTED.call_once(|| {
         let Some(lp) = WORKER_LOOP.get() else { return };
         for _ in 0..worker_count() {
-            heap::detach_next_thread();
             if let Err(e) = super::threads::spawn(lp.get()) {
                 r = Err(e);
                 return;

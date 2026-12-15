@@ -143,22 +143,17 @@ const CHILD_STACK: usize = 256 << 20;
 pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
     let root = o::root(thunk);
-    // A detached thread (a fiber scheduler) is not below this thread's
-    // heap in the heap tree: what it is handed is published to it.
-    let detached = crate::heap::detach_pending();
-    if detached {
-        crate::heap::publish(thunk);
-    }
+    // The new thread starts in a global heap of its own, not below this
+    // thread's heap: what it is handed is published to it.
+    crate::heap::publish(thunk);
     // Registration may wait for a pause to end: a blocking region.
     let t = vt::blocking_sched(Thread::new_child);
     if crate::interp::det::on() {
         crate::interp::det::spawned(&t);
     }
     let me = make_thread_object(t.intr);
-    if detached {
-        for &w in t.cx.fluids.iter() {
-            crate::heap::publish(Value(w));
-        }
+    for &w in t.cx.fluids.iter() {
+        crate::heap::publish(Value(w));
     }
     ALL.lock().unwrap().push(me.0);
     let s = Start { t, thunk: root, me };
