@@ -2018,7 +2018,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   concurrent marking (step 1: only if pauses still mattered; they are at
   Guile's level); the perf check.
 
-**M12 status (release, in progress).**
+**M12 status (release, done 2026-12-15, PRs 81 to 85).**
 
 - **Install (step 1, PR 81).** `make install` and the release archive
   put the binary, the runtime and a bootstrap image under a prefix; the
@@ -2069,6 +2069,83 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
     five hours every night: a hosted job ends after six hours, so the
     plan's "24 CPU-hours" and "24 hours" add up over nights and are not
     one run.
+- **Platforms (step 2, PR 83).** CI job `platform` runs the release
+  archive on Linux AArch64 (`ubuntu-24.04-arm`): install checks, 104 of
+  104 differential tests, the whole test-suite ratchet. It found that
+  `runtime/cvars.scm` held x86-64's values of C constants (open flags
+  differ on AArch64): 292 of them now come from the machine (`%cvar`,
+  a table built from the libc crate in `runtime/posix.rs`). Structs of
+  up to 16 bytes with an integer field now pass through the FFI on
+  AArch64; larger and all-float structs raise an error there.
+  **macOS arm64 is not done** (Claude's decision, not confirmed): 63
+  compile errors in Linux-only code (epoll, `/proc`, glibc's `regex_t`
+  layout, `MAP_FIXED_NOREPLACE`, `__errno_location`), and two design
+  points: Apple's arm64 passes variadic arguments on the stack, which
+  breaks the FFI's one-variadic-pointer call (it needs a call stub per
+  signature, which the JIT could make), and the JIT must follow
+  W^X with `MAP_JIT`. There is no macOS machine here; each CI round
+  takes about 15 minutes.
+- **Ecosystem (step 3, PR 84).** `tests/ecosystem/run.sh` (CI `test`
+  job) runs the own tests of guile-json 4.7.3, guile-lib 0.2.8.1,
+  guile-gcrypt 0.4.0, guile-sqlite3 0.1.3 and Haunt 0.3.0: 28 test
+  files, all pass. Fibers has `tests/fibers/run.sh` (11 pass, 1
+  skipped). The SRFI tests Guile ships are in the suite job.
+  guile-sqlite3 found that unsigned 64-bit arguments from 2^62 up were
+  refused (`to_ulong`, 21 callers). Not run: Haunt building a site
+  (needs guile-commonmark), libraries with C extensions.
+- **Documentation (step 5).** [manual.md](manual.md): install, what is
+  left out, what differs, settings, the cache, memory never returned.
+  `tools/guile-bug-report.sh` prints a G entry as a report for
+  bug-guile@gnu.org (26 confirmed entries; none sent).
+- **Final audit (step 6).** R1 to R12 each have tests or specs in CI
+  (property tests in rvm/tests/props.rs, 9 TLA+ specs, the suite and
+  diff ratchets). The deviation paragraphs of M2 to M7 were reread.
+  Lifted by later milestones: MMTk (removed in M7), the stock-Guile
+  default exporter (M7), frame stubs (M10), serial marking (M11). The
+  others still describe the code. Not re-verified line by line against
+  the code.
+- **Exit criteria.**
+
+  | Criterion | Result |
+  |---|---|
+  | Fresh machine, no Guile: install, script, REPL, `check-guile` | met: CI job `fresh-machine` (Ubuntu container with neither Guile nor Rust) |
+  | Three platforms at parity | 2 of 3: x86-64 and AArch64 pass the whole suite ratchet; macOS not built |
+  | Every target library passes its own tests | met for the six libraries; the SRFI suites are in Guile's suite |
+  | No crash from 24 CPU-hours of fuzzing; flat soak | not proven: longest runs 150 s locally and 60 s per PR; the nightly workflow adds up five hours a night from now on. No crash found after the fixes; soak flat after two leak fixes |
+  | Earlier exit criteria hold | the ones met before still hold; the ones missed before are still missed (below) |
+
+- **Earlier criteria on the release build** (4-vCPU cloud VM, median of
+  3 alternating runs, Guile 3.0.9 `-O3` with its JIT):
+  - Set A (bench/baselines/m12-cloud-vm-4.json): faster on 51 of 56
+    (M9: 48), geometric mean 2.15x (M9:
+    2.05x). Below 0.9x: array1 0.52x, pi 0.68x, chudnovsky 0.73x,
+    slatex 0.85x (rerun of 7). Target "none below 0.9x": missed, as in
+    M9.
+  - Set B: faster on 18 of 23, geometric mean 1.62x. Slower: hello
+    0.52x, repl 0.53x, bytevectors 0.70x, match 0.89x, rationals 0.97x.
+    Target "all but bignums": missed (M9: 20 of 23).
+  - Against the M9 baseline, tera's times are 0.93x by geometric mean
+    over the 79 programs; Guile's on the same run are 0.97x (the
+    machine). slatex is 7% and match 15% slower than at M9 on reruns
+    (match runs 70 ms).
+  - Start-up: hello 17 ms against Guile's 9 ms. Missed, as in M9.
+  - Peak RSS ratio by geometric mean: set A 4.0x, set B 2.5x (target
+    1.25x). Missed, as in M9.
+  - Parallel (bench/par/run.sh, wall s on 1/2/4 cores): parmap tera
+    0.57/0.31/0.18, Guile 0.78/0.43/0.21; futures 0.18/0.11/0.07,
+    Guile 0.22/0.13/0.07; allocating par-map 2.43/1.39/0.74, Guile
+    1.83/1.85/2.20. Wall time at or below Guile's except allocating
+    par-map on one core (as in M11). Speedup at 4 cores: parmap 3.2x
+    (Guile 3.7x), allocating par-map 3.3x (target 3.5x): missed, as in
+    M11.
+  - Guile test-suite: the ratchet holds on x86-64 and AArch64 (208
+    excluded lines).
+- **Not taken from the handed-over list:** compile-failure fallback to
+  the evaluator, compiled-mode suite ratchet, variadic primitive arity
+  printing (M10); start-up, RSS and array1 (M9); mutex cost and per-fiber
+  heaps (M11). Error message texts outside the reader still differ from
+  compiled Guile in about half of 260 probed cases; there is no ratchet
+  for them.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
