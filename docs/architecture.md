@@ -1782,7 +1782,7 @@ over RSS); array1 and narrow strings left as candidates; G21 (loop
 hoisting of box reads) stays open for M11.
 
 **M10 status (debugging and introspection, done 2026-12-15).** PRs 61
-and 65.
+and 66.
 
 | Criterion | Target | Result |
 |---|---|---|
