@@ -212,6 +212,9 @@ pub struct TaskSave {
     pub latent_head: usize,
     /// The stolen fork this entry runs (0: a fork run by its joiner).
     pub fut: u64,
+    /// Dynamic-stack depth inside the catch that runs the fork's thunk
+    /// (`%task-arm!`), usize::MAX before: a cancel throws only there.
+    pub armed: usize,
 }
 
 /// `Thread::func` while a blocking primitive runs: the top frame is the

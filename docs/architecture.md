@@ -1364,7 +1364,8 @@ Deviations from section 10, all deliberate:
   state the thread that runs them has (docs/guile-bugs.md, G9).
 - **Cancellation is cooperative:** a cancelled task stops when it next
   starts a leaf of the fork tree. An element that never terminates is
-  not interrupted if it already runs on another worker.
+  not interrupted if it already runs on another worker. (Fixed in M11:
+  see "M11 status".)
 - **Automatic parallelism covers `vector-map` with one vector** from
   `(rnrs base)` and `(scheme base)`. `(srfi srfi-43)`, several vectors,
   array kernels and reordered reductions are not done. `RVM_NO_AUTOPAR=1`
@@ -1887,6 +1888,15 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   broadcast with none do nothing. lock+unlock 60 to 32 ns (two primitive
   calls are 16 of it), signal with no waiter 164 to 9 ns (Guile 73 and
   31 ns).
+- **Cancellation interrupts:** a fork records the stolen fork its maker
+  ran (its parent); a fork is cancelled when it or an ancestor is. A
+  cancel of a running fork sends an async to every thread with a task
+  queue; each throws `%task-cancelled` if the fork it runs is cancelled
+  and its thunk is inside the catch of `%run-stolen` (`%task-arm!`), so
+  the throw never lands between the steal and the finish. Workers run
+  with asyncs unblocked. A cancelled fork stays CANCELLING after it
+  ends, so forks it made still see it. tests/diff/par-cancel.scm: an
+  element that never ends no longer keeps a worker busy.
 - **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
   pinned commit (runtime/lib/fibers, README lists the changes), on the
   native fiber switch: preemption from a runtime tick, suspending port

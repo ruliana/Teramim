@@ -1378,6 +1378,9 @@
 (define (%rvm-run-async next)
   (cond ((procedure? next) (next))
         ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
+        ;; The fork this thread runs was cancelled (rvm/src/runtime/tasks.rs):
+        ;; its run ends here; nobody waits for its result.
+        ((eq? next 'task-cancel) (if (%task-interrupt?) (throw '%task-cancelled)))
         (else
          (let ((handler (vector-ref %signal-handlers next)))
            (if (and (pair? handler) (procedure? (car handler)))
