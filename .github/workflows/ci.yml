@@ -189,8 +189,8 @@ jobs:
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
   platform:
     # The other platforms of a release (docs/final-push.md, M12): build,
-    # make the release archive around the bootstrap image, and run it
-    # with no Guile installed: the install checks, the differential
+    # make the release archive around the bootstrap image, and run it:
+    # the install checks, the differential
     # tests against recorded outputs, and the whole test-suite ratchet.
     needs: bootstrap
     strategy:
@@ -209,8 +209,10 @@ jobs:
         run: |
           tests/guile-suite/setup-locales.sh
           sudo apt-get install -y -qq libunistring-dev
-      - name: No Guile here
-        run: "! command -v guile && ! test -d /usr/share/guile"
+      # Stock Guile only because popen.test runs a program named `guile';
+      # the installed tree does not look at it (job fresh-machine has none).
+      - name: Guile for the test-suite's subprocess
+        run: sudo apt-get install -y -qq guile-3.0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
