@@ -1878,7 +1878,10 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Parallel marking:** a global collection marks alone for its first
   65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
   of processors): mark bits and line marks are atomic, an idle marker
-  takes the oldest half of a busy one's stack. Weak processing and the
+  takes the oldest half of a busy one's stack (shared only while idle
+  markers outnumber the chunks waiting, else a busy stack was shredded
+  into one-entry chunks: 1M-pair tree 29 ms on one thread, 20 to 12 ms on
+  four; gcbench longest pause 23 to 18-20 ms, Guile 20-21). Weak processing and the
   sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
   thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
   tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
