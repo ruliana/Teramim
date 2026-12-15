@@ -1881,6 +1881,12 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
   thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
   tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
+- **Locks:** a mutex's state is one atomic word (the owner); taking a
+  free one is a compare-and-swap, and unlock wakes a sleeper only when
+  one is counted. A condition variable counts its waiters: signal and
+  broadcast with none do nothing. lock+unlock 60 to 32 ns (two primitive
+  calls are 16 of it), signal with no waiter 164 to 9 ns (Guile 73 and
+  31 ns).
 - **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
   pinned commit (runtime/lib/fibers, README lists the changes), on the
   native fiber switch: preemption from a runtime tick, suspending port
