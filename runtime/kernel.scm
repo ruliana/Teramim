@@ -406,8 +406,14 @@
 (define (%rvm-abort* tag args)
   (let ((idx (%prompt-index tag)))
     (if (not idx)
-        (scm-error 'misc-error "abort-to-prompt" "Abort to unknown prompt"
-                   '() #f))
+        (if (%fiber-outer-prompt? tag)
+            ;; The prompt encloses the running fiber: leave the fiber
+            ;; for good (its unwinders run) and abort there.
+            (begin
+              (%unwind-to-depth 0)
+              (%fiber-leave tag args))
+            (scm-error 'misc-error "abort-to-prompt" "Abort to unknown prompt"
+                       '() #f)))
     (let ((k (if (%prompt-escape? idx) #f (%capture-delimited idx))))
       (if (%resumed? k)
           (%finish-resume k)

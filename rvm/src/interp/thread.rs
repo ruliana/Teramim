@@ -376,6 +376,9 @@ pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
 /// The running fiber suspends: every activation on its stack returns.
 pub const UNWIND_SUSPEND: u8 = 3;
+/// The running fiber is left for good, to abort to a prompt of the code
+/// that resumed it: every activation on its stack returns.
+pub const UNWIND_LEAVE: u8 = 4;
 
 /// VM stack size in words: `RVM_STACK_WORDS` or the default. A small
 /// stack makes property P1 (tail calls run in constant space) observable.
