@@ -450,8 +450,8 @@ units."
 scheduler, and the continuation of the current task.  The continuation
 passed to the @var{after-suspend} handler is the continuation of the
 @code{suspend-current-task} call."
-  (unless (%fiber-can-suspend?)
-    (error "Attempt to suspend fiber within continuation barrier"))
+  ;; Teramim: %fiber-suspend raises when the fiber cannot suspend (C
+  ;; frames above it, ...), saying why.
   (apply values (%fiber-suspend after-suspend)))
 
 (define %nesting-test-1? #false)
