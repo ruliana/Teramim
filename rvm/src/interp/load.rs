@@ -18,8 +18,11 @@ pub const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
 /// Guile's default load path for the pinned release.
 pub fn default_load_path() -> Vec<String> {
-    // Modules of ours that replace Guile's (ice-9 futures: section 10.5).
-    let mut v: Vec<String> = vec![format!("{}/runtime/modules", HOME)];
+    // Modules of ours that replace Guile's. `runtime/lib` holds the ones
+    // only Teramim can run ((system vm debug): they need its
+    // primitives); `runtime/modules` the ones stock Guile loads too when
+    // it exports a file (ice-9 futures: section 10.5).
+    let mut v: Vec<String> = vec![format!("{}/runtime/lib", HOME), format!("{}/runtime/modules", HOME)];
     if let Ok(p) = std::env::var("GUILE_LOAD_PATH") {
         v.extend(p.split(':').filter(|s| !s.is_empty()).map(String::from));
     }

@@ -120,7 +120,7 @@ pub fn run(prog: &mut Program) {
     find_top_procs(prog);
     let mut max_var: Var = 0;
     for c in &prog.conts {
-        if let Cont::Kargs { vars, term } = c {
+        if let Cont::Kargs { vars, term, .. } = c {
             for &v in vars {
                 max_var = max_var.max(v);
             }
@@ -183,6 +183,7 @@ impl Lower {
     fn module_prim(&mut self, m: &[&str], name: &str, k: Label) -> Term {
         let bx = self.var();
         let kref = self.add(Cont::Kargs {
+            names: Default::default(),
             vars: vec![bx],
             term: Term::Continue {
                 k,
@@ -214,7 +215,7 @@ impl Lower {
         // Continuations are built back to front.
         let r = self.var();
         let after_term = after(self, r);
-        let krecv_body = self.add(Cont::Kargs { vars: vec![r], term: after_term });
+        let krecv_body = self.add(Cont::Kargs { names: Default::default(), vars: vec![r], term: after_term });
         let krecv = self.add(Cont::Kreceive { req: 1, rest: false, k: krecv_body });
         let mut argv = Vec::new();
         let mut consts = Vec::new();
@@ -236,7 +237,7 @@ impl Lower {
             exp: Exp::Call { proc: p, args: argv },
         };
         for (v, exp) in consts.into_iter().rev() {
-            let l = self.add(Cont::Kargs { vars: vec![v], term });
+            let l = self.add(Cont::Kargs { names: Default::default(), vars: vec![v], term });
             term = Term::Continue { k: l, exp };
         }
         term
@@ -248,12 +249,14 @@ impl Lower {
     fn cached(&mut self, key: &str, k: Label, miss: impl FnOnce(&mut Self, Box<dyn Fn(&mut Self, Var) -> Term>) -> Term) -> Term {
         let c = self.var();
         let hit = self.add(Cont::Kargs {
+            names: Default::default(),
             vars: vec![],
             term: Term::Continue { k, exp: Exp::Values(vec![c]) },
         });
         let key_s = key.to_string();
         let finish: Box<dyn Fn(&mut Self, Var) -> Term> = Box::new(move |me: &mut Self, v: Var| {
             let done = me.add(Cont::Kargs {
+            names: Default::default(),
                 vars: vec![],
                 term: Term::Continue { k, exp: Exp::Values(vec![v]) },
             });
@@ -267,8 +270,9 @@ impl Lower {
             }
         });
         let miss_term = miss(self, finish);
-        let miss_l = self.add(Cont::Kargs { vars: vec![], term: miss_term });
+        let miss_l = self.add(Cont::Kargs { names: Default::default(), vars: vec![], term: miss_term });
         let test = self.add(Cont::Kargs {
+            names: Default::default(),
             vars: vec![c],
             term: Term::Branch {
                 kf: miss_l,
@@ -298,17 +302,19 @@ impl Lower {
             "class-of" if args.len() == 1 => {
                 let (c, p, r) = (self.var(), self.var(), self.var());
                 let after = kont(self, r);
-                let body = self.add(Cont::Kargs { vars: vec![r], term: after });
+                let body = self.add(Cont::Kargs { names: Default::default(), vars: vec![r], term: after });
                 let krecv = self.add(Cont::Kreceive { req: 1, rest: false, k: body });
                 let kcall = self.add(Cont::Kargs {
+            names: Default::default(),
                     vars: vec![p],
                     term: Term::Continue { k: krecv, exp: Exp::Call { proc: p, args: vec![args[0]] } },
                 });
                 let slow_term = self.module_prim(&["oop", "goops"], "class-of", kcall);
-                let slow = self.add(Cont::Kargs { vars: vec![], term: slow_term });
+                let slow = self.add(Cont::Kargs { names: Default::default(), vars: vec![], term: slow_term });
                 let fast_term = kont(self, c);
-                let fast = self.add(Cont::Kargs { vars: vec![], term: fast_term });
+                let fast = self.add(Cont::Kargs { names: Default::default(), vars: vec![], term: fast_term });
                 let test = self.add(Cont::Kargs {
+            names: Default::default(),
                     vars: vec![c],
                     term: Term::Branch { kf: slow, kt: fast, op: "heap-object?".into(), param: Sexp::Bool(false), args: vec![c] },
                 });
@@ -330,7 +336,7 @@ impl Lower {
                         vec![Arg::Var(m), Arg::Const(sym), Arg::Const(bound)],
                         |me, r| finish(me, r),
                     );
-                    let lm = me.add(Cont::Kargs { vars: vec![m], term: call });
+                    let lm = me.add(Cont::Kargs { names: Default::default(), vars: vec![m], term: call });
                     Term::Continue {
                         k: lm,
                         exp: Exp::Primcall {

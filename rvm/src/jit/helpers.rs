@@ -154,6 +154,10 @@ fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime:
         Ok(false) => unsafe { dispatch(t, nfp, nargs, u32::MAX, tail) },
         Err(e) => {
             raise_at_call(t, nfp, tail != 0);
+            // A known primitive is called without its object in the frame.
+            t.set_word(nfp, p.0);
+            t.prim_frame = nfp;
+            t.prim_nargs = nargs;
             t.err = Some(e);
             ERROR
         }
@@ -240,7 +244,11 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                     match prim_result(t, nfp, &mut nargs, p, r) {
                         Ok(true) => return RETURN,
                         Ok(false) => continue,
-                        Err(e) => raise!(e),
+                        Err(e) => {
+                            t.prim_frame = nfp;
+                            t.prim_nargs = nargs;
+                            raise!(e)
+                        }
                     }
                 }
                 o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
@@ -439,14 +447,17 @@ pub unsafe extern "C" fn arity_fill(t: *mut Thread, fp: usize, nargs: usize, req
     }
 }
 
-/// Keyword clause binding (after the `nargs >= req` check).
+/// Keyword clause binding (after the `nargs >= req` check): 0 bound,
+/// 1 raised, 2 the clause does not match (try the alternate).
 pub unsafe extern "C" fn bind_kw(t: *mut Thread, fp: usize, nargs: usize, func: u32, kw: u32, packed: u32) -> u32 {
     let t = th(t);
     let f = code::get(func);
-    let (req, opt, rest) = ((packed & 0xffff) as usize, ((packed >> 16) & 0x7fff) as usize, packed >> 31 != 0);
+    let (req, opt, rest) = ((packed & 0xffff) as usize, ((packed >> 16) & 0x3fff) as usize, packed >> 31 != 0);
+    let has_alt = packed >> 30 & 1 != 0;
     let p = t.val(fp);
-    match ops::bind_kwargs(t.stack, fp, nargs, req, opt, rest, &f.kwargs[kw as usize], p) {
-        Ok(()) => 0,
+    match ops::bind_kwargs(t.stack, fp, nargs, req, opt, rest, &f.kwargs[kw as usize], p, has_alt) {
+        Ok(true) => 0,
+        Ok(false) => 2,
         Err(e) => fail(t, e),
     }
 }

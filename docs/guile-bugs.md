@@ -244,7 +244,15 @@ Status values:
 - **Expected:** `s` is `"abλaa"`, `t` is `"bλ"`, and later writes through either show in both.
 - **rvm:** a shared substring keeps character positions in its owner and reads the owner's current buffer, so a change of representation keeps the sharing (tests/diff/string-model.scm, which has its own expected output for this reason). Found by that test.
 
-## G27. Compiled `string-ref` on a shared substring of a mutable string reads the wrong memory (confirmed)
+## G27. `stack-id` rejects a stack (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `(stack-id (make-stack #t))`
+- **Result:** `Wrong type argument in position 1: #<stack ...>`. `scm_stack_id` takes `#t`, a continuation or a frame, and has no branch for the stack objects `make-stack` returns, although the manual documents "Return the identifier given to stack by start-stack".
+- **Expected:** the stack's identifier.
+- **rvm:** returns the identifier (`#f` when the stack has none).
+
+## G28. Compiled `string-ref` on a shared substring of a mutable string reads the wrong memory (confirmed)
 
 - **Guile version:** 3.0.9
 - **Repro:** `(let ((sh (substring/shared (string-copy "abcdefgh") 2 6))) (write (list (string-ref sh 0) (string-length sh) sh)))` in a file, compiled at `-O2` (the default).

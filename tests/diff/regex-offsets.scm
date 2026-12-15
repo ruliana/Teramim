@@ -2,7 +2,7 @@
 ;; character width and of lengths around the index block size (64),
 ;; whole, shared and widened, searched from random start offsets. The
 ;; match must be where a scan of the characters finds it.
-;; Compiled Guile misreads shared substrings (docs/guile-bugs.md, G27),
+;; Compiled Guile misreads shared substrings (docs/guile-bugs.md, G28),
 ;; so the expected output is recorded; Guile's evaluator prints the same.
 (use-modules (ice-9 regex))
 (define seed 4321)

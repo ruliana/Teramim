@@ -156,47 +156,44 @@ fn ra_func(ra: u64) -> u32 {
     (ra >> 32) as u32
 }
 
-/// Place a call to the Scheme procedure `raise-exception` above the frame
-/// at `fp`, which raised at `pc` (or `RA_PC_MASK`: frame has no live
-/// slots). Returns the new frame pointer, with the callee set up.
-pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
+/// Place a call to the Scheme procedure `throw` in a new frame at
+/// `callee`, `delta` words above its caller's frame, which `ra`
+/// describes. Returns `callee`, with the call set up.
+fn place_raise(t: &mut Thread, callee: usize, delta: usize, ra: u64, e: &Error) -> Result<usize, Error> {
     // As Guile's scm_error: (throw key subr message args rest).
     let (key, rest) = e.to_key_args();
     let mut args = vec![key];
     args.extend(o::list_to_vec(rest).unwrap_or_default());
-    let name = "throw";
-    if std::env::var_os("RVM_TRACE_ERRORS").is_some() {
-        eprintln!("[raise] {} (in {:?}, pc {})", e.message(), code::get(func).name, pc & 0xffffffff);
-        if std::env::var("RVM_TRACE_ERRORS").as_deref() == Ok("2") && e.message().contains("overflow") {
-            let mut f = fp;
-            let mut names = vec![];
-            for _ in 0..80 {
-                let d = t.word(f - 2) as usize;
-                let r = t.word(f - 1);
-                if d == 0 || d > f { break; }
-                names.push(format!("{:?}", code::get(ra_func(r)).name));
-                f -= d;
-            }
-            eprintln!("[frames] {}", names.join(" < "));
-        }
-    }
-    let proc_ = match globals().lookup(name) {
+    let proc_ = match globals().lookup("throw") {
         Some(r) if o::is_procedure(r) => r,
         _ => return Err(e.clone()),
     };
-    let f = code::get(func);
-    let callee = fp + f.frame_len as usize + 2;
     if callee + 64 > t.stack_words {
         return Err(e.clone());
     }
-    t.set_word(callee - 2, (callee - fp) as u64);
-    t.set_word(callee - 1, ra(func, pc as u32) | RA_RAISE);
+    t.set_word(callee - 2, delta as u64);
+    t.set_word(callee - 1, ra);
     t.set_word(callee, proc_.0);
     for (i, a) in args.iter().enumerate() {
         t.set_word(callee + 1 + i, a.0);
     }
     t.nargs_raise = args.len();
     Ok(callee)
+}
+
+/// Raise `e` above the frame at `fp`, which raised at `pc` (or
+/// `RA_PC_MASK`: frame has no live slots).
+pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
+    let delta = code::get(func).frame_len as usize + 2;
+    place_raise(t, fp + delta, delta, ra(func, pc as u32) | RA_RAISE, e)
+}
+
+/// Raise `e` above the frame of the primitive that failed: the primitive
+/// at `p` and its `nargs` arguments, which stay on the stack as a frame
+/// (as `call_from_native` lays one out).
+fn setup_prim_raise(t: &mut Thread, p: usize, nargs: usize, e: &Error) -> Result<usize, Error> {
+    let delta = 1 + nargs + 2;
+    place_raise(t, p + delta, delta, ra(super::thread::NATIVE_TOP, nargs as u32) | RA_RAISE, e)
 }
 
 /// Run until the frame at `fp0` returns to its caller (the host or native
@@ -295,7 +292,13 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                         });
                     } else {
                         if ra_ & RA_RAISE != 0 {
-                            err_pc = RA_PC_MASK;
+                            // The frame raises again where it raised.
+                            if func == super::thread::NATIVE_TOP {
+                                t.prim_frame = fp;
+                                t.prim_nargs = (ra_ & RA_PC_MASK) as usize;
+                                func = ra_func(w!(fp - 1));
+                            }
+                            err_pc = ra_ & RA_PC_MASK;
                             break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
                         }
                         fun = code::get_in(fslots, func);
@@ -485,6 +488,8 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                                         continue;
                                     }
                                     Err(e) => {
+                                        t.prim_frame = nfp;
+                                        t.prim_nargs = nargs;
                                         err_pc = dpc;
                                         break 'run e;
                                     }
@@ -680,11 +685,18 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                             continue;
                         }
                         let spec = &fun.kwargs[kw as usize];
-                        if let Err(e) =
-                            ops::bind_kwargs(st, fp, nargs, req as usize, opt as usize, rest, spec, get!(0))
-                        {
-                            err_pc = RA_PC_MASK;
-                            break 'run e;
+                        match ops::bind_kwargs(
+                            st, fp, nargs, req as usize, opt as usize, rest, spec, get!(0), alt != NO_ALT,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                pc = alt as usize;
+                                continue;
+                            }
+                            Err(e) => {
+                                err_pc = RA_PC_MASK;
+                                break 'run e;
+                            }
                         }
                     }
                     I::Arity { req, opt, rest, alt } => {
@@ -986,6 +998,7 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
             }
         };
         // Raise `e` from the frame at fp, which stopped at err_pc.
+        let prim_frame = std::mem::take(&mut t.prim_frame);
         if func == u32::MAX {
             return Err(e);
         }
@@ -1036,7 +1049,17 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
                 limit = t.limit;
             }
         }
-        let callee = setup_raise(t, fp, func, err_pc, &e)?;
+        let callee = if prim_frame != 0 {
+            if prim_frame != fp {
+                // Not a tail call: the primitive's caller is suspended
+                // in the call.
+                t.set_word(prim_frame - 2, (prim_frame - fp) as u64);
+                t.set_word(prim_frame - 1, ra(func, err_pc as u32 + 1));
+            }
+            setup_prim_raise(t, prim_frame, t.prim_nargs, &e)?
+        } else {
+            setup_raise(t, fp, func, err_pc, &e)?
+        };
         nfp = callee;
         nargs = t.nargs_raise;
         tail = false;

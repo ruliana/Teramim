@@ -227,13 +227,18 @@ const ENT_W: usize = 5;
 fn cont_n(k: Value) -> usize {
     o::get_raw(k, 1) as usize
 }
-fn cont_m(k: Value) -> usize {
+pub(super) fn cont_m(k: Value) -> usize {
     o::get_raw(k, 2) as usize
+}
+/// The stack words of `k`. They never move or change: continuations are
+/// written once, by `capture`.
+pub(super) fn cont_slice(k: Value) -> &'static [u64] {
+    unsafe { std::slice::from_raw_parts(o::ptr(k).add(1 + CONT_HDR), cont_n(k)) }
 }
 fn cont_base(k: Value) -> usize {
     o::get_raw(k, 3) as usize
 }
-fn cont_entry(k: Value, i: usize) -> Entry {
+pub(super) fn cont_entry(k: Value, i: usize) -> Entry {
     let at = CONT_HDR + cont_n(k) + i * ENT_W;
     let ke = o::get_raw(k, at);
     Entry {
@@ -272,9 +277,6 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
     for i in 0..n {
         o::set_raw(k, CONT_HDR + i, t.word(lo + i));
     }
-    // Native frames resume in the interpreter (frames hold bytecode pcs).
-    let base = unsafe { o::ptr(k).add(1 + CONT_HDR) };
-    roots::walk_links(base, n, 0, &mut |_fp, h| unsafe { *base.add(h - 1) &= !RA_NATIVE });
     for (j, e) in t.dynstack[from..].iter_mut().enumerate() {
         let at = CONT_HDR + n + j * ENT_W;
         // A fluid binding shares a box with its copies: the value inside

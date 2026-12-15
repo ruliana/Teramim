@@ -24,7 +24,7 @@ pub fn walk_links(w: *mut u64, mut h: usize, lo: usize, visit: &mut dyn FnMut(us
 
 /// The live-slot map of a frame suspended with return address `ra`.
 #[inline]
-fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
+pub(super) fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
     let func = (ra >> 32) as u32;
     let pc = (ra & RA_PC_MASK) as u32;
     let f = code::get(func);

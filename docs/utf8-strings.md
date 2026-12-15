@@ -121,4 +121,4 @@ against the binary before the change.
 - `tests/diff/regex-offsets.scm`: match offsets of `regexp-exec` from
   random start offsets against a scan of the characters, on strings of
   every width and of lengths around the block size, whole, shared and
-  widened. Own expected output: compiled Guile fails it (G27).
+  widened. Own expected output: compiled Guile fails it (G28).

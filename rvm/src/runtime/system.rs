@@ -108,7 +108,7 @@ pub fn set_program_arguments(args: &[String]) {
 }
 
 fn supports_source_props(v: Value) -> bool {
-    v.is_heap() && !o::is_symbol(v) && !o::is_keyword(v) && !o::is_number(v)
+    v.is_heap() && !o::is_symbol(v) && !o::is_keyword(v)
 }
 
 /// A procedure's property alist: the one set on it, else its code's.
@@ -706,8 +706,6 @@ pub fn register(b: &mut Builder) {
     // libguile's C reader; boot-9.scm replaces both with ice-9/read.scm.
     prim!(b, "read", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
     prim!(b, "read-syntax", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
-    prim!(b, "frame-procedure-name", 1, 1, 0, |c, a| Ok(FALSE));
-    prim!(b, "frame-source", 1, 1, 0, |c, a| Ok(FALSE));
     prim!(b, "%set-print-r6rs-escapes!", 1, 1, 0, |c, a| {
         crate::printer::R6RS_ESCAPES.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
         Ok(o::UNSPECIFIED)

@@ -498,12 +498,19 @@ pub fn bind_kwargs(
     rest: bool,
     spec: &crate::code::KwSpec,
     proc_: Value,
-) -> R<()> {
+    has_alt: bool,
+) -> R<bool> {
     let arg = |i: usize| Value(unsafe { *st.add(fp + 1 + i) });
     let mut npos = req;
-    while npos < nargs && npos < req + opt && !o::is_keyword(arg(npos)) {
+    while npos < nargs && !o::is_keyword(arg(npos)) {
         npos += 1;
     }
+    // As Guile's kw-prelude: more positionals than the clause takes
+    // means the next clause is tried.
+    if npos > req + opt && !rest && has_alt {
+        return Ok(false);
+    }
+    let npos = npos.min(req + opt);
     let extra: Vec<Value> = (npos..nargs).map(arg).collect();
     let set = |s: S, v: Value| unsafe { *st.add(fp + s as usize) = v.0 };
     for i in npos..req + opt {
@@ -515,13 +522,11 @@ pub fn bind_kwargs(
     for &(_, s) in spec.keys.iter() {
         set(s, UNDEFINED);
     }
+    // As vm.c: (keyword-argument-error PROC MESSAGE () (KEYWORD)).
     let kwerr = |msg: &str, v: Value| {
-        Error::throw(
-            "keyword-argument-error",
-            None,
-            msg,
-            vec![v],
-            Some(vec![proc_]),
+        Error::KeyArgs(
+            o::intern("keyword-argument-error"),
+            o::list(&[proc_, o::string(msg), o::NIL, o::list(&[v])]),
         )
     };
     let mut i = 0;
@@ -546,5 +551,5 @@ pub fn bind_kwargs(
             i += 1;
         }
     }
-    Ok(())
+    Ok(true)
 }

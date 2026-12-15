@@ -50,7 +50,7 @@
                                             (endianness big) 20)
                       'no-error))))
 (newline)
-;; G27: compiled `string-ref` on a shared substring of a mutable string.
+;; G28: compiled `string-ref` on a shared substring of a mutable string.
 (let ((sh (substring/shared (string-copy "abcdefgh") 2 6)))
   (write (list (string-ref sh 0) (string-ref sh 3))))
 (newline)

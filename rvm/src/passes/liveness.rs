@@ -173,7 +173,7 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
         tmp.clear();
         cont(l).succs(&mut tmp);
         succs[i] = tmp.iter().filter_map(|s| index.get(s).copied()).collect();
-        if let Cont::Kargs { vars: vs, term } = cont(l) {
+        if let Cont::Kargs { vars: vs, term, .. } = cont(l) {
             let mut u = Vec::new();
             term.uses(&mut u);
             for v in u {

@@ -4,6 +4,7 @@
 
 pub mod bytecode;
 pub mod cache;
+pub mod debug;
 
 use crate::ir::cps::{Label, Program};
 use crate::object::Value;
@@ -101,6 +102,8 @@ pub struct Func {
     /// the `Call`/`TailCall`, the unit's cache cell). Sorted by pc. The
     /// JIT calls the binding's current procedure directly behind a guard.
     pub call_hints: Box<[(u32, Value)]>,
+    /// Debug tables, encoded (`debug::Dbg`).
+    pub dbg: Box<[u8]>,
     pub maps: StackMaps,
     /// Native entry point, null until the JIT compiles the function (J3).
     pub native: AtomicPtr<u8>,
@@ -296,6 +299,7 @@ pub fn placeholder() -> &'static Func {
             kwargs: Box::new([]),
             consts: Box::new([]),
             call_hints: Box::new([]),
+            dbg: Box::default(),
             maps: StackMaps::default(),
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),

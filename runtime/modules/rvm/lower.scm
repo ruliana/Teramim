@@ -199,6 +199,46 @@
                  (write (cons k (encode (unparse-cps v) shared written)) port)
                  (newline port))
                cps #f)
+  (emit-sources cps port)
+  (display ")\n" port))
+
+;; Source locations, which `unparse-cps' drops: one element
+;; (sources "FILE" (LABEL LINE COLUMN) ... "FILE" ...), where a location
+;; is in the file named last before it.  Debug tables are made of them
+;; (rvm/src/code/debug.rs).
+(define (emit-sources cps port)
+  (define file #f)
+  (display "(sources" port)
+  (intmap-fold
+   ;; (Not `_' for the unused seed: `match' would no longer read `_' as
+   ;; its wildcard.)
+   (lambda (k cont seed)
+     (let ((src (match cont
+                  (($ $kfun src) src)
+                  (($ $kargs _ _ ($ $continue _ src)) src)
+                  (($ $kargs _ _ ($ $branch _ _ src)) src)
+                  (($ $kargs _ _ ($ $switch _ _ src)) src)
+                  (($ $kargs _ _ ($ $prompt _ _ src)) src)
+                  (($ $kargs _ _ ($ $throw src)) src)
+                  (_ #f))))
+       (call-with-values
+           (lambda ()
+             (match src
+               (#(f line col) (values f line col))
+               (((? pair?) . _)
+                (values (assq-ref src 'filename) (assq-ref src 'line)
+                        (assq-ref src 'column)))
+               (_ (values #f #f #f))))
+         (lambda (f line col)
+           (when (and (exact-integer? line) (exact-integer? col))
+             (let ((f (if (string? f) f "")))
+               (unless (equal? f file)
+                 (set! file f)
+                 (write-char #\space port)
+                 (write f port)))
+             (write-char #\space port)
+             (write (list k line col) port))))))
+   cps #f)
   (display ")\n" port))
 
 
