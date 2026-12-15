@@ -1,0 +1,22 @@
+;; Collections with enough live objects that marking runs on several
+;; threads (more than 65,536 objects): every live object must survive,
+;; weak tables keep live keys, guardians keep what they guard.
+(define (tree d) (if (= d 0) (list d) (cons (tree (- d 1)) (tree (- d 1)))))
+(define (count t) (if (pair? (car t)) (+ (count (car t)) (count (cdr t))) 1))
+(define big (tree 18))
+(define keys (map (lambda (i) (cons i i)) (iota 200000)))
+(define table (make-weak-key-hash-table))
+(for-each (lambda (k) (hashq-set! table k (car k))) keys)
+(define g (make-guardian))
+(define guarded (map (lambda (i) (vector i)) (iota 50000)))
+(for-each g guarded)
+(define vec (make-vector 100000 #f))
+(let lp ((i 0)) (when (< i 100000) (vector-set! vec i (string-append "s" (number->string i))) (lp (+ i 1))))
+(define (churn) (let lp ((i 0) (x '())) (when (< i 200000) (lp (+ i 1) (cons i x)))))
+(let lp ((k 0)) (when (< k 3) (gc) (churn) (lp (+ k 1))))
+(display (count big)) (newline)
+(display (let lp ((ks keys) (ok 0)) (if (null? ks) ok (lp (cdr ks) (if (eqv? (hashq-ref table (car ks)) (caar ks)) (+ ok 1) ok))))) (newline)
+(display (g)) (newline)
+(display (apply + (map (lambda (v) (vector-ref v 0)) guarded))) (newline)
+(display (vector-ref vec 99999)) (newline)
+(display (length keys)) (newline)

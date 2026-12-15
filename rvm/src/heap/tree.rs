@@ -1031,9 +1031,48 @@ struct Marker {
     stack: Vec<usize>,
     only: *mut HeapRec,
     live_large: usize,
+    /// Marking with other threads (global collections that outgrow
+    /// `SOLO_WORK`): where surplus work goes. Null: marking alone.
+    shared: *const Shared,
+}
+
+/// Objects a global collection marks alone before it calls in helper
+/// threads: a small heap is done before threads would have started.
+const SOLO_WORK: usize = 1 << 16;
+
+/// Work shared by the marking threads of one global collection.
+struct Shared {
+    pool: Mutex<MarkPool>,
+    wake: std::sync::Condvar,
+    /// Idle markers (mirrors `Pool::idle` for a lock-free test).
+    idle: AtomicUsize,
+    n: usize,
+    live_large: AtomicUsize,
+}
+
+struct MarkPool {
+    chunks: Vec<Vec<usize>>,
+    idle: usize,
+}
+
+/// Threads that mark in a global collection: `RVM_GC_THREADS` or the
+/// number of processors.
+fn markers() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("RVM_GC_THREADS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+            .max(1)
+    })
 }
 
 impl Marker {
+    fn new(only: *mut HeapRec) -> Marker {
+        Marker { stack: Vec::with_capacity(1 << 12), only, live_large: 0, shared: std::ptr::null() }
+    }
+
     #[inline(always)]
     fn visit(&mut self, w: u64) {
         let a = w as usize;
@@ -1048,33 +1087,115 @@ impl Marker {
         }
     }
 
-    fn drain(&mut self) {
-        while let Some(a) = self.stack.pop() {
-            let h = unsafe { *(a as *const u64) };
-            let len = (h >> 32) as usize;
-            let bytes = 8 * (1 + len);
-            if bytes <= LOS_MIN {
-                let b = block_of(a);
-                let lm = line_marks(b);
-                let (first, last) = ((a - b) / LINE, (a - b + bytes - 1) / LINE);
-                for l in first..=last {
-                    if lm[l].load(Relaxed) == 0 {
-                        lm[l].store(1, Relaxed);
-                    }
+    /// Mark the lines of marked object `a` and visit what it points to.
+    #[inline(always)]
+    fn scan(&mut self, a: usize) {
+        let h = unsafe { *(a as *const u64) };
+        let len = (h >> 32) as usize;
+        let bytes = 8 * (1 + len);
+        if bytes <= LOS_MIN {
+            let b = block_of(a);
+            let lm = line_marks(b);
+            let (first, last) = ((a - b) / LINE, (a - b + bytes - 1) / LINE);
+            for l in first..=last {
+                if lm[l].load(Relaxed) == 0 {
+                    lm[l].store(1, Relaxed);
                 }
-            } else {
-                self.live_large += bytes;
             }
-            match object::desc(h as u16).map(|d| d.scan) {
-                Some(Scan::From(from)) => {
-                    let p = a as *const u64;
-                    for i in from..len {
-                        self.visit(unsafe { (*(p.add(1 + i) as *const AtomicU64)).load(Relaxed) });
-                    }
+        } else {
+            self.live_large += bytes;
+        }
+        match object::desc(h as u16).map(|d| d.scan) {
+            Some(Scan::From(from)) => {
+                let p = a as *const u64;
+                for i in from..len {
+                    self.visit(unsafe { (*(p.add(1 + i) as *const AtomicU64)).load(Relaxed) });
                 }
-                Some(Scan::Custom(scan)) => scan(Value(a as u64), &mut |p| self.visit(unsafe { *p })),
-                Some(Scan::None) => {}
-                None => panic!("scan of object with unknown type {}", h as u16),
+            }
+            Some(Scan::Custom(scan)) => scan(Value(a as u64), &mut |p| self.visit(unsafe { *p })),
+            Some(Scan::None) => {}
+            None => panic!("scan of object with unknown type {}", h as u16),
+        }
+    }
+
+    /// Scan until nothing is left to scan. A global collection that is
+    /// still marking after `SOLO_WORK` objects finishes with every
+    /// processor (mark bits and line marks are atomic, so two markers
+    /// never scan one object).
+    fn drain(&mut self) {
+        let mut work = if self.only.is_null() && markers() > 1 { SOLO_WORK } else { usize::MAX };
+        while let Some(a) = self.stack.pop() {
+            self.scan(a);
+            work -= 1;
+            if work == 0 && !self.stack.is_empty() {
+                self.drain_parallel();
+                return;
+            }
+        }
+    }
+
+    fn drain_parallel(&mut self) {
+        let n = markers();
+        let sh = Shared {
+            pool: Mutex::new(MarkPool { chunks: Vec::new(), idle: 0 }),
+            wake: std::sync::Condvar::new(),
+            idle: AtomicUsize::new(0),
+            n,
+            live_large: AtomicUsize::new(0),
+        };
+        let shp = &sh as *const Shared as usize;
+        std::thread::scope(|s| {
+            for _ in 1..n {
+                s.spawn(move || {
+                    let sh = unsafe { &*(shp as *const Shared) };
+                    let mut mk = Marker::new(std::ptr::null_mut());
+                    mk.shared = sh;
+                    mk.work();
+                    sh.live_large.fetch_add(mk.live_large, Relaxed);
+                });
+            }
+            self.shared = &sh;
+            self.work();
+            self.shared = std::ptr::null();
+        });
+        self.live_large += sh.live_large.load(Relaxed);
+    }
+
+    /// A marker's loop: scan its own stack, giving its oldest half away
+    /// when another marker is idle; take shared work when out of its own;
+    /// stop when every marker is idle and nothing is shared.
+    fn work(&mut self) {
+        let sh = unsafe { &*self.shared };
+        loop {
+            while let Some(a) = self.stack.pop() {
+                self.scan(a);
+                if self.stack.len() >= 2 && sh.idle.load(Relaxed) > 0 {
+                    // The oldest entries: near the roots of what is
+                    // left, the most work each.
+                    let half: Vec<usize> = self.stack.drain(..self.stack.len() / 2).collect();
+                    sh.pool.lock().unwrap().chunks.push(half);
+                    sh.wake.notify_one();
+                }
+            }
+            let mut g = sh.pool.lock().unwrap();
+            if let Some(c) = g.chunks.pop() {
+                self.stack = c;
+                continue;
+            }
+            g.idle += 1;
+            sh.idle.store(g.idle, Relaxed);
+            loop {
+                if g.idle == sh.n {
+                    sh.wake.notify_all();
+                    return;
+                }
+                if let Some(c) = g.chunks.pop() {
+                    g.idle -= 1;
+                    sh.idle.store(g.idle, Relaxed);
+                    self.stack = c;
+                    break;
+                }
+                g = sh.wake.wait(g).unwrap();
             }
         }
     }
@@ -1296,13 +1417,15 @@ fn global_collect() {
     for h in &heaps {
         clear_marks(h);
     }
-    let mut mk = Marker { stack: Vec::with_capacity(1 << 12), only: std::ptr::null_mut(), live_large: 0 };
+    let mut mk = Marker::new(std::ptr::null_mut());
     for &tp in &threads {
         (super::hooks().scan_thread)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));
     }
     (super::hooks().scan_globals)(&mut |p| mk.visit(unsafe { *p }));
     (super::hooks().scan_tasks)(&mut |p| mk.visit(unsafe { *p }));
+    let mark_start = now_ns();
     close(&mut mk);
+    let mark_ns = now_ns() - mark_start;
     let mut live = 0;
     for h in &heaps {
         h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize));
@@ -1345,9 +1468,10 @@ fn global_collect() {
     crate::runtime::asyncs::after_gc();
     if std::env::var_os("RVM_GC_TRACE").is_some() {
         eprintln!(
-            "[gc] #{} {} ms, {} MiB live, {} MiB in use, next after {} MiB{}",
+            "[gc] #{} {} ms (mark {} ms), {} MiB live, {} MiB in use, next after {} MiB{}",
             COLLECTIONS.load(Relaxed),
             (end - start) / 1_000_000,
+            mark_ns / 1_000_000,
             live >> 20,
             USED_BLOCKS.load(Relaxed) * BLOCK >> 20,
             budget >> 20,
@@ -1365,7 +1489,7 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
     *alloc_of(h) = NO_ALLOC;
     clear_marks(h);
     let mut mk =
-        Marker { stack: Vec::with_capacity(1 << 10), only: h as *const HeapRec as *mut HeapRec, live_large: 0 };
+        Marker::new(h as *const HeapRec as *mut HeapRec);
     (super::hooks().scan_task)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));
     let pinned: Vec<u64> = h.inner.lock().unwrap().pinned.clone();
     for p in pinned {

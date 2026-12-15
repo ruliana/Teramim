@@ -1874,6 +1874,13 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   abandoned-fork corruption found under GC stress); `race_point()` under
   `RVM_SCHED_SEED` and tests/stress/par-seeds.sh in CI.
 - What a fiber swaps is one `Context` struct (PR 68).
+- **Parallel marking:** a global collection marks alone for its first
+  65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
+  of processors): mark bits and line marks are atomic, an idle marker
+  takes the oldest half of a busy one's stack. Weak processing and the
+  sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
+  thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
+  tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
 - **Fibers (10.7):** the bundled `(fibers)` is the Fibers library at a
   pinned commit (runtime/lib/fibers, README lists the changes), on the
   native fiber switch: preemption from a runtime tick, suspending port
