@@ -1870,7 +1870,7 @@ a flonum: flonums are immediates here; `current-reader` in
 compiler.test: needs `load-thunk-from-memory`); hooks differ from
 Guile's as listed above; the suite ratchet stays in evaluator mode.
 
-**M11 status (multithreading, in progress).**
+**M11 status (multithreading, done 2026-12-15, PRs 67-73, 77, 78).**
 - A task never folds its base heap into another task's heap (PR 67: the
   abandoned-fork corruption found under GC stress); `race_point()` under
   `RVM_SCHED_SEED` and tests/stress/par-seeds.sh in CI.
@@ -1881,7 +1881,14 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   takes the oldest half of a busy one's stack (shared only while idle
   markers outnumber the chunks waiting, else a busy stack was shredded
   into one-entry chunks: 1M-pair tree 29 ms on one thread, 20 to 12 ms on
-  four; gcbench longest pause 23 to 18-20 ms, Guile 20-21). Weak processing and the
+  four; gcbench longest pause 23 to 18-20 ms, Guile 20-21). Sharing is
+  paid for by measurement, not by stack shape (PR 77): a marker offers
+  work at most every 64 scans, and stops while the chunks taken so far
+  average under 1,024 scans; idle markers poll before they sleep (the
+  world is stopped, the cores are free) and a share wakes only a sleeper.
+  A list keeps the stack at one or two entries: before, markers passed
+  single cells around, a futex wake each (paraffins 12.5 s against 3.7 s
+  with one marker, 1.3M context switches; now 3.9 s, M10 3.6). Weak processing and the
   sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
   thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
   tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
@@ -1961,6 +1968,53 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   the PR 67 guard. A fiber stack reserves 32 MiB of address space (was
   1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids follow the thread, except a binding a
   fiber made, which follows the fiber.
+- **A fiber runs inside its resumer's prompts** (PR 78): an
+  `abort-to-prompt` that finds its tag only in the code that resumed the
+  running fiber runs the fiber's unwinders, ends the fiber
+  (`%fiber-leave`) and continues the abort in the resumer, as in Guile,
+  where a fiber is a delimited continuation on its scheduler's stack.
+  Before, `cancel-thread` of a scheduler thread failed when it landed
+  in a fiber (upstream `run-fibers` stops its helper threads so).
+  tests/diff/fibers-cancel.scm.
+- **Exit criteria (4-vCPU cloud VM; bench/par/run.sh, wall s on 1/2/4
+  cores, tera vs Guile 3.0.9):**
+  - Coarse CPU-bound: parmap 0.66/0.37/0.19 vs 0.88/0.45/0.24; futures
+    0.22/0.13/0.08 vs 0.24/0.14/0.09. Wall time at or below Guile: met.
+    Speedup at 4 cores at least Guile's: futures 2.75x vs 2.67x met;
+    parmap 3.47x vs 3.67x missed (tera's one-core time is 25% lower, and
+    its 25 ms start-up, Guile 15 ms, is part of every run).
+  - Allocating par-map: 2.96/1.55/0.85 (Guile 2.58/2.13/2.95): 3.48x on 4
+    cores against 3.5x: missed by 0.02x (within noise).
+  - No global lock on a hot path: none found while measuring step 2;
+    `perf` is not available in the container, so the plan's perf check
+    was not done.
+  - Marking 2.5-2.8x on 4 threads at 960 MiB live; gcbench longest
+    pause 18-20 ms vs Guile 20-21 ms: met.
+  - Set A against the end of M10 (wall time, median of 3, all 56
+    programs): geomean 1.02 with the default workers, 0.99 with
+    `RVM_WORKERS=0`. The 2% bound is met with workers off and missed by
+    a hair with them on; single programs move 10-25% between runs on
+    this VM (primes 1.41x in the sweep, equal to M10 when rerun), so the
+    difference is below what it can measure. CPU time is higher where
+    collections are big: parallel marking spends 8-13% more CPU on the 7
+    heaviest programs (wall 0.87x); with `RVM_GC_THREADS=1` they are
+    0.99x of M10.
+  - Fibers: the library's suite passes (11, 1 skipped as on Guile);
+    bench/fibers ping 0.90 vs 1.31 s, spawn 2.28 vs 5.47 s, chain 0.89 vs
+    0.90 s (a tie); 10,000 echo connections: met; a fiber in an infinite
+    loop does not stall the others (preemption.scm): met.
+  - 1,000 runs with no hang: threads.test and future.test 1,000 each (0
+    bad); Fibers suite: 1,000 rounds of its 9 fast tests (0 bad); basic
+    and concurrent-web-server (64 s a round together) were not run 1,000
+    times.
+  - TLA+: every spec checks in CI, HeapTreeDynamics.tla included;
+    cancellation through asyncs is not in a spec.
+- **Not done from the plan:** fibers on the task workers with a heap per
+  fiber (10.7: scheduler threads are their own; no per-fiber heap);
+  mutex lock+unlock 32 ns against the 20 ns target (16 ns of it is two
+  primitive calls; inlining them in the compiler is the next step);
+  concurrent marking (step 1: only if pauses still mattered; they are at
+  Guile's level); the perf check.
 
 **After M6:** milestones M7 to M12 (stand-alone rvm, full test-suite
 parity, speed, debugging, multithreading, release) are planned in
