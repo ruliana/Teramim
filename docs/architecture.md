@@ -1878,7 +1878,10 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Parallel marking:** a global collection marks alone for its first
   65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
   of processors): mark bits and line marks are atomic, an idle marker
-  takes the oldest half of a busy one's stack. Weak processing and the
+  takes the oldest half of a busy one's stack (shared only while idle
+  markers outnumber the chunks waiting, else a busy stack was shredded
+  into one-entry chunks: 1M-pair tree 29 ms on one thread, 20 to 12 ms on
+  four; gcbench longest pause 23 to 18-20 ms, Guile 20-21). Weak processing and the
   sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
   thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
   tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
@@ -1932,6 +1935,14 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   schedule-dependent program, each seed always prints the same, 8
   distinct schedules. threads.test, future.test and the threaded diff
   tests pass under it.
+- **Local collections take the garbage of tasks:** in parallel mode a
+  task heap's local budget starts at 1 MiB (was 8 MiB, the same as the
+  global floor, so the global budget always ran out first: 149 global
+  collections and 0 local ones on bench/par/alloc), the global limit
+  grows by 2 MiB per task heap, and what a local collection frees no
+  longer counts toward the next global one. bench/par/alloc on 4 cores:
+  149 global collections (93 ms of stopped world) to 1 global and 1,022
+  local; 2.96 s on one core, 0.85 s on four (3.5x; Guile 2.58 / 2.95).
 - **Coarse scaling (step 2), measured:** par-map of 64 x fib 30 inside
   the program: 0.17-0.20 s on 4 cores against 0.60 s on one (3.0-3.5x);
   all 64 forks stolen, a link of the chain is stolen 0.1-0.2 ms after its

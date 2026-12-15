@@ -335,7 +335,9 @@ static TASK_HEAPS: AtomicUsize = AtomicUsize::new(0);
 /// Parallel mode: stores take the barrier (native code tests this byte).
 static PAR: AtomicBool = AtomicBool::new(false);
 
-const LOCAL_MIN: usize = 8 << 20;
+/// Local budget floor: small, so a task collects its own garbage before
+/// it ends and merges it into a heap only a global collection reaches.
+const LOCAL_MIN: usize = 1 << 20;
 
 /// Depth of the base heap of a worker thread: below everything, so a
 /// store of one of its objects anywhere else publishes it (the barrier
@@ -477,11 +479,13 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     TOTAL_ALLOCATED.fetch_add(bytes as u64, Relaxed);
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
-    if g > GLOBAL_BUDGET.load(Relaxed) {
+    let par = PAR.load(Relaxed);
+    let limit = GLOBAL_BUDGET.load(Relaxed) + if par { TASK_HEAPS.load(Relaxed) * LOCAL_MIN * 2 } else { 0 };
+    if g > limit {
         if !GLOBAL_REQ.swap(true, Relaxed) {
             poll_flag(thread_of(m)).store(1, Relaxed);
         }
-    } else if PAR.load(Relaxed) && l > h.budget.load(Relaxed) {
+    } else if par && l > h.budget.load(Relaxed) {
         poll_flag(thread_of(m)).store(1, Relaxed);
     }
 }
@@ -1051,6 +1055,8 @@ struct Shared {
     wake: std::sync::Condvar,
     /// Idle markers (mirrors `Pool::idle` for a lock-free test).
     idle: AtomicUsize,
+    /// Chunks in the pool not taken yet.
+    pending: AtomicUsize,
     n: usize,
     live_large: AtomicUsize,
 }
@@ -1145,6 +1151,7 @@ impl Marker {
             pool: Mutex::new(MarkPool { chunks: Vec::new(), idle: 0 }),
             wake: std::sync::Condvar::new(),
             idle: AtomicUsize::new(0),
+            pending: AtomicUsize::new(0),
             n,
             live_large: AtomicUsize::new(0),
         };
@@ -1174,16 +1181,20 @@ impl Marker {
         loop {
             while let Some(a) = self.stack.pop() {
                 self.scan(a);
-                if self.stack.len() >= 2 && sh.idle.load(Relaxed) > 0 {
+                // Share only while idle markers outnumber the chunks
+                // waiting for them: otherwise the stack is shredded.
+                if self.stack.len() >= 2 && sh.idle.load(Relaxed) > sh.pending.load(Relaxed) {
                     // The oldest entries: near the roots of what is
                     // left, the most work each.
                     let half: Vec<usize> = self.stack.drain(..self.stack.len() / 2).collect();
                     sh.pool.lock().unwrap().chunks.push(half);
+                    sh.pending.fetch_add(1, Relaxed);
                     sh.wake.notify_one();
                 }
             }
             let mut g = sh.pool.lock().unwrap();
             if let Some(c) = g.chunks.pop() {
+                sh.pending.fetch_sub(1, Relaxed);
                 self.stack = c;
                 continue;
             }
@@ -1195,6 +1206,7 @@ impl Marker {
                     return;
                 }
                 if let Some(c) = g.chunks.pop() {
+                    sh.pending.fetch_sub(1, Relaxed);
                     g.idle -= 1;
                     sh.idle.store(g.idle, Relaxed);
                     self.stack = c;
@@ -1504,7 +1516,11 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
     if check_enabled() {
         check_local(tp, h);
     }
+    let since = h.since_gc.load(Relaxed);
     let live = sweep(h);
+    // What this collection reclaimed no longer counts toward a global one.
+    let freed = since.saturating_sub(live);
+    let _ = SINCE_GLOBAL.fetch_update(Relaxed, Relaxed, |g| Some(g.saturating_sub(freed)));
     h.since_gc.store(0, Relaxed);
     h.budget.store(LOCAL_MIN.max(live * 2), Relaxed);
     LOCAL_GCS.fetch_add(1, Relaxed);
