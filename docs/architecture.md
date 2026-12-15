@@ -1932,6 +1932,14 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   schedule-dependent program, each seed always prints the same, 8
   distinct schedules. threads.test, future.test and the threaded diff
   tests pass under it.
+- **Local collections take the garbage of tasks:** in parallel mode a
+  task heap's local budget starts at 1 MiB (was 8 MiB, the same as the
+  global floor, so the global budget always ran out first: 149 global
+  collections and 0 local ones on bench/par/alloc), the global limit
+  grows by 2 MiB per task heap, and what a local collection frees no
+  longer counts toward the next global one. bench/par/alloc on 4 cores:
+  149 global collections (93 ms of stopped world) to 1 global and 1,022
+  local; 2.96 s on one core, 0.85 s on four (3.5x; Guile 2.58 / 2.95).
 - **Coarse scaling (step 2), measured:** par-map of 64 x fib 30 inside
   the program: 0.17-0.20 s on 4 cores against 0.60 s on one (3.0-3.5x);
   all 64 forks stolen, a link of the chain is stolen 0.1-0.2 ms after its

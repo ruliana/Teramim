@@ -335,7 +335,9 @@ static TASK_HEAPS: AtomicUsize = AtomicUsize::new(0);
 /// Parallel mode: stores take the barrier (native code tests this byte).
 static PAR: AtomicBool = AtomicBool::new(false);
 
-const LOCAL_MIN: usize = 8 << 20;
+/// Local budget floor: small, so a task collects its own garbage before
+/// it ends and merges it into a heap only a global collection reaches.
+const LOCAL_MIN: usize = 1 << 20;
 
 /// Depth of the base heap of a worker thread: below everything, so a
 /// store of one of its objects anywhere else publishes it (the barrier
@@ -477,11 +479,13 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     TOTAL_ALLOCATED.fetch_add(bytes as u64, Relaxed);
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
-    if g > GLOBAL_BUDGET.load(Relaxed) {
+    let par = PAR.load(Relaxed);
+    let limit = GLOBAL_BUDGET.load(Relaxed) + if par { TASK_HEAPS.load(Relaxed) * LOCAL_MIN * 2 } else { 0 };
+    if g > limit {
         if !GLOBAL_REQ.swap(true, Relaxed) {
             poll_flag(thread_of(m)).store(1, Relaxed);
         }
-    } else if PAR.load(Relaxed) && l > h.budget.load(Relaxed) {
+    } else if par && l > h.budget.load(Relaxed) {
         poll_flag(thread_of(m)).store(1, Relaxed);
     }
 }
@@ -1504,7 +1508,11 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
     if check_enabled() {
         check_local(tp, h);
     }
+    let since = h.since_gc.load(Relaxed);
     let live = sweep(h);
+    // What this collection reclaimed no longer counts toward a global one.
+    let freed = since.saturating_sub(live);
+    let _ = SINCE_GLOBAL.fetch_update(Relaxed, Relaxed, |g| Some(g.saturating_sub(freed)));
     h.since_gc.store(0, Relaxed);
     h.budget.store(LOCAL_MIN.max(live * 2), Relaxed);
     LOCAL_GCS.fetch_add(1, Relaxed);
