@@ -33,6 +33,8 @@ jobs:
         run: cargo test --release --features check --manifest-path rvm/Cargo.toml --test props p13
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: Abandoned forks under 200 scheduler seeds
+        run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
       - name: TLA+ specs (TLC)

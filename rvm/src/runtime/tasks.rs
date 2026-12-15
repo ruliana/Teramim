@@ -670,22 +670,23 @@ pub fn register(b: &mut Builder) {
         let t = me();
         let s = t.tasks.pop().expect("%task-finish! without a task");
         promote_rest(t);
-        // Store the result before the task's heap is merged into the
+        // Finish the future before the task's heap is merged into the
         // future's: once merged, the future's heap may become a leaf and
-        // its task may collect it, and until the store only this thread's
-        // stack refers to the result. The store needs no barrier (the
-        // merge puts both in one heap) unless the future is published.
+        // its task may collect it (the future too, if its joiner gave up
+        // on it), and until the store only this thread's stack refers to
+        // the result. The store needs no barrier (the merge puts both in
+        // one heap) unless the future is published.
         if !heap::is_published(a[0]) {
             o::set_raw(a[0], F_VALUE, a[1].0);
         } else {
             o::set(a[0], F_VALUE, a[1]);
         }
+        o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
         heap::task_end(s.heap);
         t.fluids = s.fluids;
         t.latent_base = s.latent_base;
         t.latent_head = s.latent_head;
         set_latent_n(t);
-        o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
         if WAITERS.load(SeqCst) > 0 {
             notify_event();
         }

@@ -658,12 +658,15 @@ fn merge(c: &HeapRec) -> *mut HeapRec {
 }
 
 /// While the current heap is its parent's only child, fold it into the
-/// parent: the task continues there.
+/// parent: the task continues there. Never past the task's base heap:
+/// the parent of the base belongs to the task that made the fork, even
+/// when the base is its only child (that task is between two merges of
+/// `finish_task`, having abandoned the fork).
 fn collapse(m: &mut VmMutator) {
     loop {
         let h = heap_of(m);
         let p = h.parent.load(Relaxed);
-        if p.is_null() || h.children.load(SeqCst) != 0 {
+        if std::ptr::eq(h, m.base as *const HeapRec) || p.is_null() || h.children.load(SeqCst) != 0 {
             return;
         }
         let p = find(p);
@@ -727,28 +730,53 @@ pub fn detach_pending() -> bool {
     DETACH_NEXT.with(|d| d.get())
 }
 
+/// Under the seeded scheduler (`RVM_SCHED_SEED`): a point between two
+/// steps that other threads can see apart. Sleeps at random, so a test
+/// run with many seeds lets another thread in.
+fn race_point() {
+    static SEED: OnceLock<Option<u64>> = OnceLock::new();
+    thread_local! {
+        static RNG: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    let Some(seed) = *SEED.get_or_init(|| std::env::var("RVM_SCHED_SEED").ok().and_then(|s| s.parse().ok())) else {
+        return;
+    };
+    let r = RNG.with(|c| {
+        // xorshift64*; the thread's first draw mixes in its address.
+        let mut x = c.get();
+        if x == 0 {
+            x = seed ^ (c as *const _ as u64) | 1;
+        }
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        c.set(x);
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32
+    });
+    if r % 2 == 0 {
+        std::thread::sleep(std::time::Duration::from_micros(r % 400));
+    }
+}
+
 /// The task whose base heap is `m.base` is over: merge its heaps, from
 /// the current one up to the base, into the base's parent. A base that
 /// has no parent (a thread's root heap) stays.
 fn finish_task(m: &mut VmMutator) {
-    let base = m.base as *mut HeapRec;
-    let stop = unsafe {
-        if (*base).uf.load(SeqCst).is_null() { find_or_null((*base).parent.load(Relaxed)) } else { find(base) }
-    };
+    let base = m.base as *const HeapRec;
     loop {
         let h = heap_of(m);
-        if std::ptr::eq(h, stop) || h.parent.load(Relaxed).is_null() {
+        if h.parent.load(Relaxed).is_null() {
             return;
         }
         save(m);
         retire_all(h);
         let p = merge(h);
         install(m, p);
+        race_point();
+        if std::ptr::eq(h, base) {
+            return;
+        }
     }
-}
-
-fn find_or_null(h: *mut HeapRec) -> *mut HeapRec {
-    if h.is_null() { h } else { find(h) }
 }
 
 pub fn enter_native() {
