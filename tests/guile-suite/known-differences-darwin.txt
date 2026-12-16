@@ -1,0 +1,31 @@
+# Known differences on macOS, added to known-differences.txt.  Only things
+# the operating system cannot or does not do, each checked on a macOS
+# runner.  Anything that is a tera bug does not go here.
+
+## macOS has no such facility
+# abstract AF_UNIX addresses (a leading NUL in the path) exist only on Linux
+PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: accept abstract
+PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: bind abstract
+PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: connect abstract
+PASS: 00-socket.test: AF_UNIX/SOCK_STREAM: listen abstract
+# a descriptor that stands for a symlink itself needs O_PATH, which macOS lacks
+PASS: filesys.test: readlink: port representing a symlink
+# sched_getaffinity / sched_setaffinity do not exist on macOS
+PASS: posix.test: affinity: getaffinity
+PASS: posix.test: affinity: setaffinity
+
+## The test itself only runs on Linux/glibc (UNRESOLVED elsewhere in Guile)
+# throws unresolved unless the host is glibc
+PASS: posix.test: crypt: crypt invalid salt on glibc
+# lists /proc/self/fd
+PASS: posix.test: spawn: ls /proc/self/fd
+
+## Apple's locale data differs from glibc's
+# fr_FR collation on macOS is byte order (strcoll ignores accents and case rules)
+PASS: i18n.test: text collation (French): char-locale-ci<>?
+PASS: i18n.test: text collation (French): char-locale<?
+PASS: i18n.test: text collation (French): string-locale-ci<>?
+PASS: i18n.test: text collation (French): string-locale<?
+# fr_FR.ISO8859-1 currency symbol is "Eu", glibc's is "EUR"
+PASS: i18n.test: monetary-amount->locale-string: French: integer
+PASS: i18n.test: monetary-amount->locale-string: French: positive inexact zero
