@@ -33,7 +33,7 @@ groups (`tests/guile-suite/known-differences.txt` lists every line):
 | Guile bugs fixed here | 2 | Tests that expect the bug. |
 | VM stack accounting | 1 | A test of Guile's own stack limit arithmetic. |
 
-Also not there: Windows and macOS.
+Also not there: Windows. macOS arm64 builds and runs (docs/macos-arm64.md); it is not a ratchet platform.
 
 ## What behaves differently
 

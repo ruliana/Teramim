@@ -2077,14 +2077,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   a table built from the libc crate in `runtime/posix.rs`). Structs of
   up to 16 bytes with an integer field now pass through the FFI on
   AArch64; larger and all-float structs raise an error there.
-  **macOS arm64 is not done** (Claude's decision, not confirmed): 63
-  compile errors in Linux-only code (epoll, `/proc`, glibc's `regex_t`
-  layout, `MAP_FIXED_NOREPLACE`, `__errno_location`), and two design
-  points: Apple's arm64 passes variadic arguments on the stack, which
-  breaks the FFI's one-variadic-pointer call (it needs a call stub per
-  signature, which the JIT could make), and the JIT must follow
-  W^X with `MAP_JIT`. There is no macOS machine here; each CI round
-  takes about 15 minutes.
+  macOS arm64 was done afterwards: docs/macos-arm64.md.
 - **Ecosystem (step 3, PR 84).** `tests/ecosystem/run.sh` (CI `test`
   job) runs the own tests of guile-json 4.7.3, guile-lib 0.2.8.1,
   guile-gcrypt 0.4.0, guile-sqlite3 0.1.3 and Haunt 0.3.0: 28 test
@@ -2109,7 +2102,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   | Criterion | Result |
   |---|---|
   | Fresh machine, no Guile: install, script, REPL, `check-guile` | met: CI job `fresh-machine` (Ubuntu container with neither Guile nor Rust) |
-  | Three platforms at parity | 2 of 3: x86-64 and AArch64 pass the whole suite ratchet; macOS not built |
+  | Three platforms at parity | 3 of 3 since docs/macos-arm64.md: x86-64 and AArch64 pass the whole suite ratchet; macOS arm64 builds, passes the differential tests and 99.9% of the lines of six Guile test files (not a ratchet) |
   | Every target library passes its own tests | met for the six libraries; the SRFI suites are in Guile's suite |
   | No crash from 24 CPU-hours of fuzzing; flat soak | not proven: longest runs 150 s locally and 60 s per PR; the nightly workflow adds up five hours a night from now on. No crash found after the fixes; soak flat after two leak fixes |
   | Earlier exit criteria hold | the ones met before still hold; the ones missed before are still missed (below) |
