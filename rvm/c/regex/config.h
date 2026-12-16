@@ -10,7 +10,7 @@
 #include <errno.h>
 #include <wchar.h>
 #include <wctype.h>
-#include <uchar.h>
+#include "uchar.h"
 #include <sys/types.h>
 
 #define _REGEX_AVOID_UCHAR_H 1

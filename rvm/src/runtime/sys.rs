@@ -135,3 +135,22 @@ pub fn cpu_ns(clock: ThreadClock) -> Option<u64> {
         (r == 0).then(|| (us(info.user_time) + us(info.system_time)) * 1000)
     }
 }
+
+/// `readlinkat(fd, "")`: the target of the symbolic link a descriptor
+/// stands for. Darwin cannot read a link through a descriptor, so the
+/// descriptor's path (`F_GETPATH`) is read instead: a regular file's
+/// gives EINVAL, as on Linux.
+pub unsafe fn readlink_fd(fd: c_int, buf: *mut u8, len: usize) -> isize {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::readlinkat(fd, c"".as_ptr(), buf as *mut _, len)
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut path = [0 as libc::c_char; libc::PATH_MAX as usize];
+        if libc::fcntl(fd, libc::F_GETPATH, path.as_mut_ptr()) < 0 {
+            return -1;
+        }
+        libc::readlink(path.as_ptr(), buf as *mut _, len)
+    }
+}

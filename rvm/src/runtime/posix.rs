@@ -706,7 +706,7 @@ pub fn register(b: &mut Builder) {
         // SAFETY: the buffer is PATH_MAX bytes; an empty path names the descriptor itself.
         let n = match target(a[0], "readlink", 1)? {
             Target::Path(p) => unsafe { libc::readlink(p.as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
-            Target::Fd(fd) => unsafe { libc::readlinkat(fd, c"".as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
+            Target::Fd(fd) => unsafe { super::sys::readlink_fd(fd, buf.as_mut_ptr(), buf.len()) as _ },
         };
         if n < 0 {
             return Err(errno_err("readlink", vec![a[0]]));

@@ -8,5 +8,5 @@ accepts (`(|x)`, empty alternatives), so tera brings its own.
 
 `libc-config.h`, `cdefs.h`, `intprops*.h`, `attribute.h`, `gettext.h`,
 `stdcountof.h`, `stdckdint.h`, `dynarray.h`, `malloc/`, `verify.h` are
-gnulib's support files, unchanged. The only local files are `config.h`
+gnulib's support files, unchanged. The only local files are `config.h`, `uchar.h`
 and `tera_regex.c`.
