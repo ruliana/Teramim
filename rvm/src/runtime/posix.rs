@@ -270,7 +270,9 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
             }
         }
         for fd in open {
-            if fd > 2 {
+            // Only descriptors that are open now: the listing's own is not
+            // (macOS fails the spawn on closing one that is not open).
+            if fd > 2 && libc::fcntl(fd, libc::F_GETFD) != -1 {
                 libc::posix_spawn_file_actions_addclose(&mut fa, fd);
             }
         }
