@@ -54,9 +54,9 @@ export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"
 
 `SHA256SUMS` on the release page has the checksums.
 
-- **Linux:** the binaries are built on Ubuntu 24.04. They need its
-  glibc and `libunistring.so.5` (Debian and Ubuntu package
-  `libunistring5`). On an older system, [build from source](#build-from-source).
+- **Linux:** the binaries are built on Ubuntu 24.04. They need glibc
+  2.35 or later, `libunistring.so.5` and `libcrypt.so.1` (Debian and
+  Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
   `xattr -dr com.apple.quarantine tera-1.0.0-aarch64-apple-darwin`.

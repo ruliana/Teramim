@@ -1,0 +1,43 @@
+# Releasing Teramim
+
+A version tag publishes a GitHub Release. The tag runs all of CI
+(`.github/workflows/ci.yml`). When every job passes, job `release`
+publishes:
+
+- `tera-VERSION-TARGET.tar.gz` for `x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`, the archives
+  that jobs `fresh-machine`, `platform` and `macos` unpacked and tested
+  (an installed tree under `tera-VERSION-TARGET/`)
+- `tera.rvi`, the bootstrap image, for `make install IMAGE=tera.rvi`
+  on a machine without Guile
+- `SHA256SUMS`
+
+## Cut a release
+
+1. Set `version` in `rvm/Cargo.toml` (and the `rvm` entry of
+   `rvm/Cargo.lock`) and merge to main. `tera --version` prints it.
+2. Tag main with that version and push the tag:
+
+       git checkout main && git pull
+       git tag v1.0.0 && git push origin v1.0.0
+
+3. The Release appears when the run finishes (about an hour), at
+   https://github.com/ruliana/teramim/releases.
+
+A tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag that
+does not match the version fails job `release`. A failed run publishes
+nothing: fix the cause, delete the tag (`git push origin :v1.0.0`) and
+tag again.
+
+## Platform notes
+
+- Linux builds come from Ubuntu 24.04. They need glibc 2.35 or later
+  (the 2.39 symbols Rust's standard library uses are weak), and
+  `libunistring.so.5` and `libcrypt.so.1`.
+- The macOS build links libunistring statically and needs macOS 15
+  (Homebrew's `libunistring.a` targets it). It is signed ad hoc with the
+  hardened runtime and the JIT entitlement (`tools/codesign-macos.sh`),
+  not notarized: notarizing needs a Developer ID (`CODESIGN_IDENTITY`)
+  and is not set up.
+- Archives that CI builds on pull requests are kept for one day; only a
+  tag publishes them.
