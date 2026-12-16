@@ -1,23 +1,35 @@
 name: macos-probe
-# Temporary: fast macOS build feedback while porting.
+# Temporary: fast macOS feedback while porting (the image of an earlier run).
 on:
   pull_request:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+          run-id: 49796742613
+          github-token: ${{ github.token }}
       - run: brew install libunistring
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rvm
       - name: Build
-        run: cargo build --release --manifest-path rvm/Cargo.toml 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/build.txt; test ${PIPESTATUS[0]} -eq 0
-        shell: bash
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Release archive
+        run: |
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf build/tera-*.tar.gz
+      - name: Install checks and differential tests
+        if: always()
+        run: tests/install-check.sh /tmp/tera 2>&1 | tee /tmp/install.txt
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-build-log
-          path: /tmp/build.txt
+          name: macos-install-log
+          path: /tmp/install.txt
