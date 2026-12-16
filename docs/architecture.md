@@ -845,8 +845,8 @@ where the two differ, this is current.
   second and a half. Not solved either.
 - **Knobs:** `RVM_JIT_DUMP=1` prints bytecode and call hints of each
   compiled function (`=2` adds the Cranelift IR), `RVM_JIT_DISASM=1` the
-  machine code, `RVM_JIT_TIMES=1` the time, the IR size and the
-  process RSS per function,
+  machine code, `RVM_JIT_TIMES=1` the time and the IR size
+  per function,
   `RVM_PERF_MAP=1` writes a perf map.
 - **Tried and dropped:** `opt_level=speed` (no gain), the `fastalloc`
   register allocator (crashes), frame pointers off (crashes), a warm-up

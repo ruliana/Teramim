@@ -190,8 +190,7 @@ fn compile_now(j: &mut codegen::Jit, id: u32) {
     let dt = t0.elapsed().as_nanos() as u64;
     JIT_NS.fetch_add(dt, Relaxed);
     if std::env::var_os("RVM_JIT_TIMES").is_some() {
-        let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
-        eprintln!("[jit] {} instrs {} us {} MB", f.code.len(), dt / 1000, rss);
+        eprintln!("[jit] {} instrs {} us", f.code.len(), dt / 1000);
     }
     match r {
         Ok((wrapper, body)) => {

@@ -614,11 +614,13 @@ pub fn init() {
             BASE as *mut libc::c_void,
             SIZE,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
             -1,
             0,
         )
     };
+    // The address is a hint the kernel honours when the range is free
+    // (MAP_FIXED_NOREPLACE does not exist on macOS); anywhere else is an error.
     assert!(p as usize == BASE, "cannot reserve the heap address range");
 }
 

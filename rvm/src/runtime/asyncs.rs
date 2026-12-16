@@ -203,10 +203,10 @@ static HANDLING: [AtomicBool; NSIG] = [const { AtomicBool::new(false) }; NSIG];
 extern "C" fn take_signal(sig: libc::c_int) {
     // Async-signal-safe: one write, errno preserved.
     unsafe {
-        let e = *libc::__errno_location();
+        let e = *super::sys::errno_ptr();
         let b = sig as u8;
         libc::write(PIPE_W.load(SeqCst), &b as *const u8 as *const _, 1);
-        *libc::__errno_location() = e;
+        *super::sys::errno_ptr() = e;
     }
 }
 
@@ -238,7 +238,7 @@ fn start_delivery() -> R<()> {
         return Ok(());
     }
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    if unsafe { super::sys::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
         return Err(super::system::sys_error("sigaction", std::io::Error::last_os_error(), vec![]));
     }
     let r = fds[0];
@@ -299,20 +299,13 @@ struct Ticker {
     thunk: &'static o::Root,
     period: Duration,
     next: Instant,
-    clock: libc::clockid_t,
+    clock: super::sys::ThreadClock,
     last_cpu: u64,
 }
 
 static TICKERS: Mutex<Vec<Ticker>> = Mutex::new(Vec::new());
 static TICK_CV: Condvar = Condvar::new();
 static TICK_ID: AtomicU64 = AtomicU64::new(1);
-
-fn cpu_ns(clock: libc::clockid_t) -> Option<u64> {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: clock_gettime writes one timespec; it fails for the clock
-    // of a thread that is gone.
-    (unsafe { libc::clock_gettime(clock, &mut ts) } == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
-}
 
 /// Marks the threads whose tick is due. One thread for the process; it
 /// sleeps while nobody asked for ticks.
@@ -332,7 +325,7 @@ fn ticker_thread() {
             k.next = now + k.period;
             // Only a thread that used most of the period is interrupted,
             // and only if it has taken the previous tick.
-            let Some(cpu) = cpu_ns(k.clock) else { continue };
+            let Some(cpu) = super::sys::cpu_ns(k.clock) else { continue };
             if cpu - k.last_cpu < k.period.as_nanos() as u64 / 2 {
                 k.last_cpu = cpu;
                 continue;
@@ -407,9 +400,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%tick-start!", 2, 2, 0, |c, a| {
         let period = int_arg(a[0], "%tick-start!", 1)?.max(1_000) as u64;
         let t = me().ok_or_else(|| Error::misc(Some("%tick-start!"), "not a VM thread", vec![]))?;
-        let mut clock = 0;
-        // SAFETY: the calling thread's own processor-time clock.
-        unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) };
+        let clock = super::sys::thread_clock();
         crate::heap::publish(a[1]);
         let id = TICK_ID.fetch_add(1, SeqCst);
         let mut g = TICKERS.lock().unwrap();
@@ -420,7 +411,7 @@ pub fn register(b: &mut Builder) {
             period: Duration::from_nanos(period),
             next: Instant::now() + Duration::from_nanos(period),
             clock,
-            last_cpu: cpu_ns(clock).unwrap_or(0),
+            last_cpu: super::sys::cpu_ns(clock).unwrap_or(0),
         });
         if id == 1 {
             std::thread::Builder::new().name("ticker".into()).spawn(ticker_thread).unwrap();

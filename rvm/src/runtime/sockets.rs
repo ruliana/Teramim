@@ -117,7 +117,10 @@ fn inet6(addr: [u8; 16], port: i64, flowinfo: u64, scope: u64) -> Sockaddr {
 /// A path of any length, NUL bytes included (Linux's abstract sockets).
 fn unix(path: &[u8]) -> Sockaddr {
     let mut bytes = vec![0u8; (SUN_PATH + path.len() + 1).max(std::mem::size_of::<libc::sockaddr_un>())];
-    bytes[..2].copy_from_slice(&(libc::AF_UNIX as libc::sa_family_t).to_ne_bytes());
+    // SAFETY: an all-zero sockaddr_un is valid; its family sits where the system puts it.
+    let mut head: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    head.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    bytes[..SUN_PATH].copy_from_slice(unsafe { std::slice::from_raw_parts(&head as *const _ as *const u8, SUN_PATH) });
     bytes[SUN_PATH..SUN_PATH + path.len()].copy_from_slice(path);
     Sockaddr { bytes, len: (SUN_PATH + path.len()) as libc::socklen_t }
 }
@@ -208,7 +211,8 @@ impl Storage {
 
 /// socket.c's _scm_from_sockaddr.
 fn from_sockaddr(raw: &[u8], len: usize, who: &str) -> R<Value> {
-    let fam = libc::sa_family_t::from_ne_bytes([raw[0], raw[1]]) as i32;
+    // SAFETY: the bytes are at least a `sockaddr` long (the storage is larger).
+    let fam = unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const libc::sockaddr) }.sa_family as i32;
     let f = Value::fix(fam as i64);
     match fam {
         libc::AF_INET => {
@@ -305,8 +309,6 @@ fn no_such(who: &str, what: &str, arg: Value) -> Error {
 // ---------------------------------------------------------------- registration
 
 pub fn register(b: &mut Builder) {
-    constants();
-
     prim!(b, "socket", 3, 3, ALLOCATES, |_c, a| {
         let (fam, style, proto) = (int_arg(a[0], "socket", 1)?, int_arg(a[1], "socket", 2)?, int_arg(a[2], "socket", 3)?);
         // SAFETY: socket(2).
@@ -414,7 +416,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 1, "accept")? as i32;
         let mut addr = Storage::new();
         // SAFETY: accept4(2) fills the address storage.
-        let new = syscall(|| unsafe { libc::accept4(fd, addr.ptr(), &mut addr.len, flags) })?;
+        let new = syscall(|| unsafe { super::sys::accept4(fd, addr.ptr(), &mut addr.len, flags) })?;
         if new < 0 {
             // A non-blocking socket with no connection waiting.
             if matches!(errno(), libc::EAGAIN) {
@@ -852,105 +854,11 @@ pub fn register(b: &mut Builder) {
         Ok(Value::fix(rv as i64))
     });
     b.end_extension();
-    for (name, v) in [
-        ("%sizeof-struct-pollfd", std::mem::size_of::<libc::pollfd>() as i64),
-        ("POLLIN", libc::POLLIN as i64),
-        ("POLLPRI", libc::POLLPRI as i64),
-        ("POLLOUT", libc::POLLOUT as i64),
-        ("POLLRDHUP", libc::POLLRDHUP as i64),
-        ("POLLERR", libc::POLLERR as i64),
-        ("POLLHUP", libc::POLLHUP as i64),
-        ("POLLNVAL", libc::POLLNVAL as i64),
-    ] {
-        super::define_extension_value("scm_init_poll", name, Value::fix(v));
+    super::define_extension_value("scm_init_poll", "%sizeof-struct-pollfd", Value::fix(std::mem::size_of::<libc::pollfd>() as i64));
+    for name in ["POLLIN", "POLLPRI", "POLLOUT", "POLLRDHUP", "POLLERR", "POLLHUP", "POLLNVAL"] {
+        if let Some(v) = super::posix::cvar(name) {
+            super::define_extension_value("scm_init_poll", name, Value::fix(v));
+        }
     }
 }
 
-/// The constants socket.c and net_db.c define.
-fn constants() {
-    use libc::*;
-    let ints: &[(&'static str, i64)] = &[
-        ("AF_UNSPEC", AF_UNSPEC as i64),
-        ("AF_UNIX", AF_UNIX as i64),
-        ("AF_INET", AF_INET as i64),
-        ("AF_INET6", AF_INET6 as i64),
-        ("PF_UNSPEC", PF_UNSPEC as i64),
-        ("PF_UNIX", PF_UNIX as i64),
-        ("PF_INET", PF_INET as i64),
-        ("PF_INET6", PF_INET6 as i64),
-        ("INADDR_ANY", INADDR_ANY as i64),
-        ("IN6ADDR_ANY", 0),
-        ("INADDR_BROADCAST", INADDR_BROADCAST as i64),
-        ("INADDR_NONE", INADDR_NONE as i64),
-        ("INADDR_LOOPBACK", INADDR_LOOPBACK as i64),
-        ("IN6ADDR_LOOPBACK", 1),
-        ("SOCK_STREAM", SOCK_STREAM as i64),
-        ("SOCK_DGRAM", SOCK_DGRAM as i64),
-        ("SOCK_SEQPACKET", SOCK_SEQPACKET as i64),
-        ("SOCK_RAW", SOCK_RAW as i64),
-        ("SOCK_RDM", SOCK_RDM as i64),
-        ("SOCK_CLOEXEC", SOCK_CLOEXEC as i64),
-        ("SOCK_NONBLOCK", SOCK_NONBLOCK as i64),
-        ("SOL_SOCKET", SOL_SOCKET as i64),
-        ("IPPROTO_IP", IPPROTO_IP as i64),
-        ("IPPROTO_IPV6", IPPROTO_IPV6 as i64),
-        ("IPPROTO_TCP", IPPROTO_TCP as i64),
-        ("IPPROTO_UDP", IPPROTO_UDP as i64),
-        ("SO_DEBUG", SO_DEBUG as i64),
-        ("SO_REUSEADDR", SO_REUSEADDR as i64),
-        ("SO_TYPE", SO_TYPE as i64),
-        ("SO_ERROR", SO_ERROR as i64),
-        ("SO_DONTROUTE", SO_DONTROUTE as i64),
-        ("SO_BROADCAST", SO_BROADCAST as i64),
-        ("SO_SNDBUF", SO_SNDBUF as i64),
-        ("SO_RCVBUF", SO_RCVBUF as i64),
-        ("SO_KEEPALIVE", SO_KEEPALIVE as i64),
-        ("SO_OOBINLINE", SO_OOBINLINE as i64),
-        ("SO_NO_CHECK", SO_NO_CHECK as i64),
-        ("SO_PRIORITY", SO_PRIORITY as i64),
-        ("SO_LINGER", SO_LINGER as i64),
-        ("SO_REUSEPORT", SO_REUSEPORT as i64),
-        ("SO_RCVTIMEO", SO_RCVTIMEO as i64),
-        ("SO_SNDTIMEO", SO_SNDTIMEO as i64),
-        ("MSG_DONTWAIT", MSG_DONTWAIT as i64),
-        ("MSG_OOB", MSG_OOB as i64),
-        ("MSG_PEEK", MSG_PEEK as i64),
-        ("MSG_DONTROUTE", MSG_DONTROUTE as i64),
-        ("TCP_NODELAY", TCP_NODELAY as i64),
-        ("TCP_CORK", TCP_CORK as i64),
-        ("IP_ADD_MEMBERSHIP", IP_ADD_MEMBERSHIP as i64),
-        ("IP_DROP_MEMBERSHIP", IP_DROP_MEMBERSHIP as i64),
-        ("IP_MULTICAST_TTL", IP_MULTICAST_TTL as i64),
-        ("IP_MULTICAST_IF", IP_MULTICAST_IF as i64),
-        ("IPV6_V6ONLY", IPV6_V6ONLY as i64),
-        ("AI_PASSIVE", AI_PASSIVE as i64),
-        ("AI_CANONNAME", AI_CANONNAME as i64),
-        ("AI_NUMERICHOST", AI_NUMERICHOST as i64),
-        ("AI_NUMERICSERV", AI_NUMERICSERV as i64),
-        ("AI_V4MAPPED", AI_V4MAPPED as i64),
-        ("AI_ALL", AI_ALL as i64),
-        ("AI_ADDRCONFIG", AI_ADDRCONFIG as i64),
-        ("EAI_BADFLAGS", EAI_BADFLAGS as i64),
-        ("EAI_NONAME", EAI_NONAME as i64),
-        ("EAI_AGAIN", EAI_AGAIN as i64),
-        ("EAI_FAIL", EAI_FAIL as i64),
-        ("EAI_FAMILY", EAI_FAMILY as i64),
-        ("EAI_SOCKTYPE", EAI_SOCKTYPE as i64),
-        ("EAI_SERVICE", EAI_SERVICE as i64),
-        ("EAI_MEMORY", EAI_MEMORY as i64),
-        ("EAI_SYSTEM", EAI_SYSTEM as i64),
-        ("EAI_OVERFLOW", EAI_OVERFLOW as i64),
-        // glibc's extensions, which Guile defines where they exist.
-        ("EAI_NODATA", -5),
-        ("EAI_ADDRFAMILY", -9),
-        ("EAI_INPROGRESS", -100),
-        ("EAI_CANCELED", -101),
-        ("EAI_NOTCANCELED", -102),
-        ("EAI_ALLDONE", -103),
-        ("EAI_INTR", -104),
-        ("EAI_IDN_ENCODE", -105),
-    ];
-    for &(name, v) in ints {
-        super::define_value(name, super::numbers::from_i128(v as i128).expect("an integer"));
-    }
-}

@@ -136,7 +136,7 @@ pub fn locale_bytes(s: &str) -> Vec<u8> {
 pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
     let codeset = unsafe {
         let p = match l {
-            Some(l) => libc::nl_langinfo_l(libc::CODESET, l),
+            Some(l) => super::sys::nl_langinfo_l(libc::CODESET, l),
             None => libc::nl_langinfo(libc::CODESET),
         };
         CStr::from_ptr(p).to_string_lossy().into_owned()
@@ -204,7 +204,7 @@ const NL_ITEMS: &[(&str, i32)] = &[
 fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
     let p = unsafe {
         match l {
-            Some(l) => libc::nl_langinfo_l(item as libc::nl_item, l),
+            Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
             None => libc::nl_langinfo(item as libc::nl_item),
         }
     };

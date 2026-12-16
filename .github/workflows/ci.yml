@@ -249,3 +249,34 @@ jobs:
         with:
           name: guile-suite-${{ matrix.os }}
           path: /tmp/gsuite
+
+  macos:
+    # macOS arm64 (docs/macos-arm64.md): build, release archive around the
+    # bootstrap image, install checks and the differential tests.
+    needs: bootstrap
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+      - name: libunistring
+        run: brew install libunistring
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Release archive
+        run: |
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf build/tera-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tera-macos
+          path: build/tera-*.tar.gz
+      - name: Script, REPL, moved tree, differential tests
+        run: tests/install-check.sh /tmp/tera
