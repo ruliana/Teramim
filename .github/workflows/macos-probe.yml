@@ -1,0 +1,58 @@
+name: macos-probe
+# Temporary: macOS investigation (image of an earlier main run).
+on:
+  pull_request:
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [diffs, suite]
+    runs-on: macos-15
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+          run-id: 49825461558
+          github-token: ${{ github.token }}
+      - name: libunistring, GNU coreutils
+        run: |
+          brew install libunistring coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Release archive
+        run: |
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf build/tera-*.tar.gz
+      - name: The five skipped programs
+        if: matrix.job == 'diffs'
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/out; export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          { locale -a | head -50; echo ---; locale; } > /tmp/out/locales.txt 2>&1
+          for t in i18n i18n-locales numbers-corner read-line-runs regex; do
+            /tmp/tera/bin/tera tests/diff/$t.scm > /tmp/out/$t.actual 2> /tmp/out/$t.err
+            tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded
+            diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff
+          done
+      - name: The whole Guile suite
+        if: matrix.job == 'suite'
+        continue-on-error: true
+        run: |
+          RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gs 2>&1 | tee /tmp/gs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-${{ matrix.job }}
+          path: |
+            /tmp/out
+            /tmp/gs.txt
+            /tmp/gs/*.err
+            /tmp/gs/missing.txt
