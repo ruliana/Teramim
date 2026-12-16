@@ -13,6 +13,11 @@ use crate::object::{self as o, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
 
+fn is_fifo(fd: i32) -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
+}
+
 fn errno_err(who: &str) -> Error {
     sys_error(who, std::io::Error::last_os_error(), vec![])
 }
@@ -812,7 +817,15 @@ pub fn register(b: &mut Builder) {
         let mut out = Vec::new();
         for (i, set) in sets.iter().enumerate() {
             // A descriptor that hung up or failed is readable and writable: the next call reports it.
-            let ready: Vec<Value> = set.iter().filter(|&&(_, k, ev, buffered)| buffered || fds[k].revents & (ev | libc::POLLHUP | libc::POLLERR) != 0).map(|&(x, ..)| x).collect();
+            let ready: Vec<Value> = set
+                .iter()
+                .filter(|&&(_, k, ev, buffered)| {
+                    // macOS sets POLLPRI on a pipe that has data to read; a pipe has no exceptional condition.
+                    let ev = if ev == libc::POLLPRI && is_fifo(fds[k].fd) { 0 } else { ev };
+                    buffered || fds[k].revents & (ev | libc::POLLHUP | libc::POLLERR) != 0
+                })
+                .map(|&(x, ..)| x)
+                .collect();
             out.push(if o::is_vector(a[i]) { o::vector(&ready) } else { o::list(&ready) });
         }
         Ok(o::list(&out))
