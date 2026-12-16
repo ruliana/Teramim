@@ -1,41 +1,244 @@
 # Teramim
 
-## Rust VM for Guile CPS
+[![CI](https://github.com/ruliana/teramim/actions/workflows/ci.yml/badge.svg)](https://github.com/ruliana/teramim/actions/workflows/ci.yml)
 
-An alternate Guile backend: stock Guile compiles Scheme to CPS, and a Rust VM
-runs it. See [docs/architecture.md](docs/architecture.md) and
-[docs/milestone-1.md](docs/milestone-1.md). Every change follows
-[docs/principles.md](docs/principles.md): keep the codebase lean, and
-make the special case the normal case.
+**Guile 3.0.9, reimplemented in Rust.** Teramim runs Guile Scheme
+programs unchanged, and on most programs it runs them faster than Guile.
+The command is `tera`. It takes `guile`'s options and installs nothing
+named `guile`, so the two can live on the same machine.
 
-    cd rvm && cargo build --release
-    rvm/target/release/tera tests/diff/fib.scm
-    tests/run-diff.sh      # differential tests against stock Guile
-    RVM_OPT_LEVEL=2 tests/run-diff.sh   # same, at Guile -O2 (default is -O3)
-    bench/run.sh           # speed vs Guile
+```sh
+tera hello.scm          # run a script
+tera                    # REPL, with Guile's debugger
+tera -c '(display 42)'  # evaluate an expression
+```
 
-The command is `tera` and takes `guile`'s options (`tera --help`);
-`tools/tera-guild` has the `guild` commands that make sense here.
-
-A build in the source tree needs Guile 3.0.9 installed: it borrows
-Guile's modules, and stock Guile compiles the compiler the first time.
+- **Guile's own Scheme code on a new VM:** psyntax, `boot-9`, the
+  compiler and the standard library are Guile's. Teramim replaces
+  libguile and Guile's bytecode VM, plus a few modules tied to them
+  ([runtime/](runtime)).
+- **Faster:** an interpreter plus a [Cranelift](https://cranelift.dev)
+  JIT. 51 of 56 r7rs-benchmarks programs are faster than Guile with its
+  JIT, 2.15x by geometric mean ([numbers](#performance)).
+- **Parallel:** futures, `par-map` and threads run on a work-stealing
+  scheduler with per-task heaps and a garbage collector that marks in
+  parallel. Fibers is bundled.
+- **Compatible:** 99.5% of Guile's own test suite matches, and the rest
+  is listed line by line. guile-json, guile-lib, guile-gcrypt,
+  guile-sqlite3 and Haunt pass their own tests.
+- **Self-hosted:** `eval`, `compile`, the REPL, backtraces, `,break`,
+  `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
+- **Runs on** Linux x86-64, Linux AArch64 and macOS arm64.
 
 ## Install
 
-    make install PREFIX=$HOME/.local     # default /usr/local; DESTDIR is honoured
-    make dist                            # build/tera-VERSION-TARGET.tar.gz
+Download the archive for your machine from the
+[latest release](https://github.com/ruliana/teramim/releases/latest),
+unpack it anywhere and run `bin/tera`. The tree needs no Guile and can
+be moved.
 
-`make install` lays out `bin/tera`, `bin/tera-guild`, `share/tera`
-(the runtime, Guile's modules, the bootstrap image) and the site
-directory `share/guile/site/3.0`, which is Guile's own, so libraries
-installed for Guile under the same prefix are found. Nothing named
-`guile` or `guild` is installed. The installed tree needs no Guile and
-can be moved; a release archive is that tree. The first run of a user
-takes the compiler from the image (a few seconds); compiled code is
-kept in `~/.cache/rvm`.
+```sh
+# Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.0.0-x86_64-unknown-linux-gnu/bin:$PATH"
+tera --version
+```
 
-On a machine without Guile, build with an image from a release:
-`make install IMAGE=tera.rvi`.
+```sh
+# macOS arm64, version 15 or later
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.0.0-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"
+```
+
+`SHA256SUMS` on the release page has the checksums.
+
+- **Linux:** the binaries are built on Ubuntu 24.04. They need its
+  glibc and `libunistring.so.5` (Debian and Ubuntu package
+  `libunistring5`). On an older system, [build from source](#build-from-source).
+- **macOS:** the binary is signed ad hoc, not notarized. If you
+  downloaded it with a browser, clear the quarantine flag first:
+  `xattr -dr com.apple.quarantine tera-1.0.0-aarch64-apple-darwin`.
+- **First run:** takes a few seconds (about 7 s on a 4-core VM): the
+  compiler is unpacked from the bundled image into `~/.cache/rvm`. The
+  first use of a large module that is not in the image (Fibers, for
+  example) compiles it once, which can take tens of seconds. Later runs
+  load from the cache.
+- Libraries installed for Guile under the same prefix
+  (`PREFIX/share/guile/site/3.0`) are found. `GUILE_LOAD_PATH` and `-L`
+  work as in Guile.
+
+Windows is not supported.
+
+## Try it
+
+A script:
+
+```scheme
+;; fib.scm
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(display (fib 30))
+(newline)
+```
+
+```console
+$ tera fib.scm
+832040
+```
+
+Parallel map, on all cores:
+
+```scheme
+(use-modules (ice-9 threads))
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(display (par-map fib '(30 31 32 33)))   ; (832040 1346269 2178309 3524578)
+```
+
+Fibers and channels, with no installation step:
+
+```scheme
+(use-modules (fibers) (fibers channels))
+(run-fibers
+  (lambda ()
+    (let ((ch (make-channel)))
+      (spawn-fiber (lambda () (put-message ch "hello from a fiber")))
+      (display (get-message ch)))))
+```
+
+Errors print Guile's backtrace, and the REPL has Guile's debugger:
+
+```console
+$ tera
+scheme@(guile-user)> (define (f x) (car x))
+scheme@(guile-user)> (f 5)
+ice-9/boot-9.scm:1685:16: In procedure raise-exception:
+In procedure car: Wrong type argument in position 1 (expecting pair): 5
+
+Entering a new prompt.  Type `,bt' for a backtrace or `,q' to continue.
+scheme@(guile-user) [1]> ,bt
+In current input:
+     1:14  1 (f 5)
+In ice-9/boot-9.scm:
+  1685:16  0 (raise-exception _ #:continuable? _)
+```
+
+Anything in the [Guile manual](https://www.gnu.org/software/guile/manual/)
+works the same way, except what is listed under
+[Compatibility](#compatibility).
+
+## Performance
+
+Measured on a 4-vCPU cloud VM against Guile 3.0.9 with its JIT
+(`compile-file -O3`). Wall time including start-up, warm caches, median
+of 3 alternating runs. Raw data:
+[bench/baselines/m12-cloud-vm-4.json](bench/baselines/m12-cloud-vm-4.json).
+
+| | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
+|---|---|---|---|---|
+| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 51 | 2.15x | 4.0x |
+| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 18 | 1.62x | 2.5x |
+
+- Largest gains: `sumfp` 12.1x, `fibfp` 10.2x, `nucleic` 7.9x, `ctak` 6.9x.
+- Slower than Guile: `array1` 0.52x, `pi` 0.68x, `chudnovsky` 0.69x,
+  `slatex` 0.82x (set A); `hello` 0.46x, `repl` 0.53x, `bytevectors`
+  0.70x, `match` 0.78x, `rationals` 0.98x (set B).
+- Parallel `par-map`, 1 to 4 cores: 0.57 s to 0.18 s (Guile: 0.78 s to
+  0.21 s).
+
+Reproduce with `bench/harness.py run --set AB` (set A needs
+`bench/fetch-r7rs.sh`). These are one machine and one set of runs:
+on a shared VM single programs move by 10% or more between runs.
+
+## Why not use Teramim
+
+- **Memory.** Peak resident memory is 4.0x Guile's on the r7rs set and
+  2.5x on set B. Symbols and code compiled at run time are never freed.
+  Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
+  [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
+- **Start-up.** `hello world` takes 17 to 19 ms against Guile's 9 ms.
+  For many short-lived processes, Guile is faster.
+- **No C extensions.** There is no libguile, so extensions written in C
+  against `libguile.h` do not load. Bindings through `(system foreign)`
+  work.
+- **No Guile bytecode.** `.go` files are neither loaded nor written.
+  Teramim has its own compiled form, cached in `~/.cache/rvm`.
+- **Young.** Guile has decades of use. Teramim was tested against
+  Guile's test suite, differential tests, fuzzers and soak runs, but not
+  against years of real programs.
+- **macOS** needs version 15 or later, and the binary is not notarized.
+
+## Compatibility
+
+Guile's test suite has 42,948 result lines that pass on Guile 3.0.9.
+On Linux x86-64 and AArch64 Teramim matches all but 208 (99.52%). CI
+fails on any new difference. Every one of the 208 is in one of these
+groups ([full list](tests/guile-suite/known-differences.txt)):
+
+| Group | Lines | What it means |
+|---|---|---|
+| Guile bytecode and ELF | 107 | `.go` files, `load-thunk-from-memory` and the assembler's output |
+| Guile object layout | 83 | `(system base types)`, `%string-dump`: code that looks inside libguile's objects |
+| C API | 15 | no libguile |
+| Guile bugs fixed here | 2 | tests that expect the bug |
+| VM stack accounting | 1 | Guile's own stack limit arithmetic |
+
+On macOS arm64, 42,735 lines match (99.50%): the same 208, plus 15
+lines where macOS differs from Linux (no abstract Unix sockets, CPU
+affinity or `O_PATH`; glibc-only tests; Apple's French locale). See
+[docs/macos-arm64.md](docs/macos-arm64.md).
+
+Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
+Bugs found in Guile itself, and what Teramim does about each (G1 to
+G35): [docs/guile-bugs.md](docs/guile-bugs.md).
+
+## How it works
+
+Guile's compiler turns Scheme into CPS. Teramim's exporter
+([export/](export)) writes that CPS out, and a Rust compiler
+([rvm/](rvm)) turns it into its own register bytecode. The VM runs the
+bytecode and JIT-compiles hot code with Cranelift.
+
+The runtime is Rust: numbers (fixnums, self-tagged flonums, bignums and rationals via
+[dashu](https://crates.io/crates/dashu)), UTF-8 strings with a sampled
+index for `string-ref`, ports, threads and a work-stealing scheduler,
+and a heap-tree garbage collector that marks in parallel. Guile 3.0.9
+compiles the compiler once, to build the bootstrap image. From then on,
+Teramim compiles everything itself, including its own compiler.
+
+Design and decisions: [docs/architecture.md](docs/architecture.md).
+Rules every change follows: [docs/principles.md](docs/principles.md).
+
+## Build from source
+
+You need Rust 1.85 or later, a C compiler and libunistring
+(`libunistring-dev` on Debian/Ubuntu, `brew install libunistring` on
+macOS). For the bootstrap image you need either Guile 3.0.9 installed,
+or the `tera.rvi` image from a release.
+
+```sh
+git clone https://github.com/ruliana/teramim && cd teramim
+make install PREFIX=$HOME/.local               # with Guile 3.0.9 installed
+make install PREFIX=$HOME/.local IMAGE=tera.rvi  # without Guile
+```
+
+`make install` lays out `bin/tera`, `bin/tera-guild` (the `guild`
+commands that apply), `share/tera` and Guile's site directory under
+`PREFIX` (default `/usr/local`; `DESTDIR` is honoured). `make dist`
+builds a release archive in `build/`.
+
+Working on Teramim itself: [CLAUDE.md](CLAUDE.md) has the test loop.
+`make check` runs the differential tests.
+
+## Documentation
+
+- [docs/manual.md](docs/manual.md): user manual: differences from Guile, settings, the code cache
+- [docs/architecture.md](docs/architecture.md): design, milestones and their results
+- [docs/guile-bugs.md](docs/guile-bugs.md): bugs found in Guile 3.0.9
+- [docs/macos-arm64.md](docs/macos-arm64.md): the macOS port
+- [docs/memory-plan.md](docs/memory-plan.md): where memory goes
+- [docs/utf8-strings.md](docs/utf8-strings.md): the string representation
+- [docs/releasing.md](docs/releasing.md): how to cut a release
 
 ## License
 
@@ -46,6 +249,6 @@ General Public License in [COPYING](COPYING). Copyright (C) 2026 Ronie
 Uliana. Before 2026-12-08 the repository was MIT-licensed.
 
 Files copied or adapted from Guile 3.0.9 keep their original copyright
-notices. Guile's own test-suite (GPL) is downloaded by
+notices. Guile's own test suite (GPL) is downloaded by
 `tests/guile-suite/fetch.sh` for testing only and is not part of the
 repository or of any package.
