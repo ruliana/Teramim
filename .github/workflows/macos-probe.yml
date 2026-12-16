@@ -59,6 +59,10 @@ jobs:
           /tmp/tera/bin/tera probe/repl6.scm > /tmp/out/repl6.stdout 2> /tmp/out/repl6.stderr || true
           cp /tmp/repl6-child.log /tmp/out/ || true
           /tmp/tera/bin/tera probe/repl7.scm > /tmp/out/repl7.stdout 2> /tmp/out/repl7.stderr || true
+          /tmp/tera/bin/tera probe/repl8.scm > /tmp/out/repl8.stdout 2> /tmp/out/repl8.stderr || true
+          cp /tmp/repl8-child.log /tmp/out/ || true
+          /tmp/tera/bin/tera probe/repl9.scm > /tmp/out/repl9.stdout 2> /tmp/out/repl9.stderr || true
+          cp /tmp/repl9-child.log /tmp/out/ || true
           /tmp/tera/bin/tera probe/repl4.scm > /tmp/out/repl4.stdout 2> /tmp/out/repl4.stderr || true
           /tmp/tera/bin/tera probe/repl2.scm > /tmp/out/repl2.stdout 2> /tmp/out/repl2.stderr || true
           /tmp/tera/bin/tera probe/flush.scm > /tmp/out/flush.stdout 2> /tmp/out/flush.stderr || true

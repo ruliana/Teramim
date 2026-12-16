@@ -2091,6 +2091,13 @@
     ((module-ref (resolve-module '(system repl debug)) 'print-frames)
      (list->vector (list-tail (list-head (vector->list frames) end) (min first end)))
      port)))
+;; backtrace.c: the message of an error, as `thread-handler` and the REPL print it.
+(define (display-error frame port subr message args rest)
+  (if subr
+      (begin (display "In procedure " port) (display subr port) (display ": " port)))
+  (if message (apply simple-format port message (or args '())))
+  (newline port)
+  (force-output port))
 (define* (backtrace #:optional highlights)
   (let ((port (current-output-port))
         (stack (make-stack #t 1)))
