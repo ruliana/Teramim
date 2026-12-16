@@ -209,6 +209,113 @@ Teramim compiles everything itself, including its own compiler.
 Design and decisions: [docs/architecture.md](docs/architecture.md).
 Rules every change follows: [docs/principles.md](docs/principles.md).
 
+## How Teramim was built
+
+Teramim was written by AI agents (Claude), directed by me, Ronie
+Uliana, with no human code review. I had two questions.
+
+### 1. Is rewriting software cheap now, if the tests are good?
+
+The bet: an AI can rewrite a large system if something checks every step
+without a person. Teramim had four kinds of checks:
+
+- **Guile's own test suite** as a ratchet: 42,948 result lines that
+  pass on Guile. CI fails on any line that stops matching.
+- **Differential tests:** 109 programs whose output must equal what
+  Guile printed.
+- **Property tests:** the computer generates thousands of random
+  programs and checks that Teramim gives the same answer as Guile, or as
+  a simpler model, every time ([rvm/tests/props.rs](rvm/tests/props.rs)).
+- **TLA+ specifications:** precise models of the concurrent parts
+  (collector, scheduler, threads), where a tool checks every possible
+  order of events before any of it is coded ([spec/](spec), 9 models).
+
+What happened:
+
+- **About a week of work.** The first plan was merged on 2026-12-06 and
+  1.0.0 on 2026-12-16, with a five-day pause in between. That covered 89
+  merged pull requests, about 42,000 lines of Rust and 5,000 of
+  Scheme of its own.
+- **Rewrites inside the rewrite were cheap too.** I approved moving every
+  string from UTF-32 to UTF-8. That changed the string layout under the
+  whole VM, and it was merged 1 hour 51 minutes later
+  ([docs/utf8-strings.md](docs/utf8-strings.md)). The macOS port went
+  from a map of 129 compile errors to passing the whole test suite in
+  one day.
+- **The checks caught what review would likely have missed.** The
+  `Asyncs` TLA+ model found that asyncs left queued after one of them
+  throws were stranded. The `HeapTreeDynamics` model reproduces a heap
+  corruption that a stress test had hit only once. A property test
+  found that `(- 0 0.0)` gave `0.0` instead of `-0.0`.
+- **Guile itself got tested.** Comparing two implementations found 35
+  places where Guile 3.0.9 is wrong ([docs/guile-bugs.md](docs/guile-bugs.md)).
+- **What the tests did not demand stayed weak.** Nothing failed a build
+  on memory or start-up time, and those are the two worst numbers.
+
+### 2. Should we always reach for the state of the art?
+
+The bet: AIs know the research literature, so trying the best known
+technique costs little, as long as tests and benchmarks decide whether
+it stays. Guile uses the Boehm collector and one heap shared by all
+threads. Teramim's parallel runtime follows
+[MPL](https://github.com/MPLLang/mpl), a research compiler for parallel
+ML:
+
+- **A heap per task, arranged as a tree** that mirrors fork and join.
+  A task collects its own heap without stopping the others. A join
+  appends the child's blocks to the parent's, with no copying.
+- **Adapted to mutation.** MPL relies on ML rarely mutating data. Scheme
+  mutates pairs, vectors and hash tables everywhere. MPL checks pointer
+  loads with a read barrier. Teramim instead pins an object when a store
+  makes it visible to another task, so single-threaded code pays nothing.
+- **A deep-immutable bit** in each object header, set at construction,
+  marks data that can be shared or copied between tasks freely.
+- **Heartbeat scheduling:** a fork costs a push and a pop until a timer
+  promotes it to a real task, so fine-grained parallel code needs no
+  tuning.
+- **Purity inference:** when the compiler proves a function has no side
+  effects, `vector-map` over it runs in parallel by itself.
+- **Kept Guile's semantics:** raw Guile threads, mutexes and
+  continuations behave as in Guile. Raw threads were first fitted into
+  the task tree. That did not fit (13,352 pins in one benchmark), so each
+  now starts in a global heap of its own, and pins dropped to 0.
+
+Result on 4 cores: `par-map` with allocation runs 3.3x faster than on
+one core, while Guile's gets slower (1.83 s to 2.20 s). The target was
+3.5x. Speed-up past 4 cores is not measured.
+
+### What I learned
+
+- **AIs reason well locally, so they patch.** Given a failing test, an AI
+  adds an `if` for the case that failed. After enough of those the code
+  turns brittle. Things improved once I wrote down principles every
+  change must follow ([docs/principles.md](docs/principles.md)): keep
+  the codebase lean, and make the special case the normal case.
+- **[Make the special case the normal case](https://human-free-zone.bloggo.blog/posts/make-the-special-case-the-normal-case)
+  gave the AI a local trigger for global reasoning.** An `if` that names
+  one failing case is a signal to stop and ask which assumption of the
+  general path made the case special. Every bug-fix PR states that
+  assumption, the move, and how many conditionals it added and removed.
+  Examples:
+  - *Heap corruption under `par-map`* (PR 67). The assumption was "a
+    heap that is its parent's only child was split off by the same task".
+    The fix changed the general rule and deleted a branch that only the
+    bug could reach.
+  - *The collector audit* (PRs 74 to 79). Two encodings for a global heap,
+    ownership by convention, and a three-step finish that relied on
+    comments for its order were each replaced by one representation. The
+    `DETACHED` special case disappeared.
+  - *Cancelling a thread that runs a fiber* (PR 78). The assumption was
+    "a prompt around running code is on the thread's dynamic stack". The
+    fiber's dynamic stack now includes its resumer's, so no
+    fiber-specific cancel path was needed.
+  - *Regex on macOS.* Instead of a macOS branch around Apple's
+    `regcomp`, every platform now uses the gnulib regex that Guile uses.
+    The result is one engine with the same answers everywhere.
+
+  It did not stop every patch. Some fixes still add an `if`, kept in one
+  place with a comment saying why the general path could not absorb it.
+
 ## Build from source
 
 You need Rust 1.85 or later, a C compiler and libunistring
