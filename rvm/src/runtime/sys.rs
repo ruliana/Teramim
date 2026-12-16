@@ -154,3 +154,47 @@ pub unsafe fn readlink_fd(fd: c_int, buf: *mut u8, len: usize) -> isize {
         libc::readlink(path.as_ptr(), buf as *mut _, len)
     }
 }
+
+/// A codeset name as glibc spells it, which is how Guile and its callers
+/// know it: Apple's `ISO8859-1` is `ISO-8859-1`, its `US-ASCII` glibc's
+/// `ANSI_X3.4-1968`.
+pub fn codeset(raw: &str) -> String {
+    if let Some(n) = raw.strip_prefix("ISO8859-") {
+        return format!("ISO-8859-{n}");
+    }
+    if raw == "US-ASCII" {
+        return "ANSI_X3.4-1968".into();
+    }
+    raw.into()
+}
+
+/// The names the C library may know the locale `name` by: the name itself,
+/// then, for `lang_TERRITORY.codeset`, the codeset in Apple's spelling
+/// (glibc takes `fr_FR.utf8` and `fr_FR.iso88591`, Apple `fr_FR.UTF-8` and
+/// `fr_FR.ISO8859-1`).
+pub fn locale_names(name: &std::ffi::CStr) -> Vec<std::ffi::CString> {
+    let mut names = vec![name.to_owned()];
+    let s = name.to_string_lossy();
+    if let Some((lang, rest)) = s.split_once('.') {
+        let (cs, modifier) = rest.split_once('@').map_or((rest, ""), |(c, m)| (c, m));
+        let key: String = cs.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        let apple = if key == "utf8" {
+            Some("UTF-8".to_string())
+        } else if let Some(n) = key.strip_prefix("iso8859") {
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("ISO8859-{n}"))
+        } else if key == "usascii" || key == "ascii" {
+            Some("US-ASCII".to_string())
+        } else {
+            key.strip_prefix("koi8").filter(|n| matches!(*n, "r" | "u")).map(|n| format!("KOI8-{}", n.to_ascii_uppercase()))
+        };
+        if let Some(a) = apple {
+            let full = if modifier.is_empty() { format!("{lang}.{a}") } else { format!("{lang}.{a}@{modifier}") };
+            if let Ok(c) = std::ffi::CString::new(full) {
+                if c.as_c_str() != name {
+                    names.push(c);
+                }
+            }
+        }
+    }
+    names
+}

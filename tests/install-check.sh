@@ -12,6 +12,12 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
 tera=$prefix/bin/tera
 check "no guile, guild in the prefix" "$(ls "$prefix/bin" | grep -c -x -e guile -e guild)" 0
+if [ "$(uname)" = Darwin ]; then
+  # Self-contained, and under the hardened runtime with the JIT's entitlement.
+  check "no library outside the system" "$(otool -L "$tera" | tail -n +2 | grep -c -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/')" 0
+  check "hardened runtime" "$(codesign -dv "$tera" 2>&1 | grep -c 'flags=.*runtime')" 1
+  check "JIT entitlement" "$(codesign -d --entitlements - "$tera" 2>&1 | grep -c 'allow-unsigned-executable-memory')" 1
+fi
 # The first run takes the compiler from the image in the prefix.
 check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/diff/recorded/fib.scm.out)"
 check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1

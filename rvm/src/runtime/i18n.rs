@@ -121,7 +121,7 @@ fn string_case(a: &[Value], who: &str, to: Case) -> R<Value> {
 /// reads text (scm_to_locale_string); a character the codeset lacks
 /// becomes `?`.
 pub fn locale_bytes(s: &str) -> Vec<u8> {
-    let codeset = unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy().into_owned();
+    let codeset = super::sys::codeset(&unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy());
     let mut out = Vec::new();
     for c in s.chars() {
         if !super::ports::enc::encode(&codeset, c, &mut out) {
@@ -139,7 +139,7 @@ pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
             Some(l) => super::sys::nl_langinfo_l(libc::CODESET, l),
             None => libc::nl_langinfo(libc::CODESET),
         };
-        CStr::from_ptr(p).to_string_lossy().into_owned()
+        super::sys::codeset(&CStr::from_ptr(p).to_string_lossy())
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -219,6 +219,9 @@ fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
             _ => "unspecified",
         });
     }
+    if is_item(item, &["CODESET"]) {
+        return o::string(&super::sys::codeset(&String::from_utf8_lossy(b)));
+    }
     locale_text(b, l)
 }
 
@@ -252,7 +255,21 @@ pub fn register(b: &mut Builder) {
             }
             _ => std::ptr::null_mut(),
         };
-        let h = unsafe { libc::newlocale(mask, name.as_ptr(), base) };
+        // newlocale consumes its base only when it succeeds.
+        let mut h = std::ptr::null_mut();
+        for n in super::sys::locale_names(&name) {
+            let b = if base.is_null() { base } else { unsafe { libc::duplocale(base) } };
+            h = unsafe { libc::newlocale(mask, n.as_ptr(), b) };
+            if !h.is_null() {
+                break;
+            }
+            if !b.is_null() {
+                unsafe { libc::freelocale(b) };
+            }
+        }
+        if !base.is_null() {
+            unsafe { libc::freelocale(base) };
+        }
         if h.is_null() {
             let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             return Err(Error::throw("system-error", Some("make-locale"), "Failed to install locale", vec![], Some(vec![Value::fix(errno as i64)])));

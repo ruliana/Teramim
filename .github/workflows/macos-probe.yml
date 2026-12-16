@@ -38,7 +38,7 @@ jobs:
           mkdir -p /tmp/out; export LANG=C.UTF-8 LC_ALL=C.UTF-8
           { locale -a | head -50; echo ---; locale; } > /tmp/out/locales.txt 2>&1
           for t in i18n i18n-locales numbers-corner read-line-runs regex; do
-            /tmp/tera/bin/tera tests/diff/$t.scm > /tmp/out/$t.actual 2> /tmp/out/$t.err
+            /tmp/tera/bin/tera tests/diff/$t.scm > /tmp/out/$t.actual 2> /tmp/out/$t.err || true
             tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded
             diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff || true
           done

@@ -1144,7 +1144,17 @@ pub fn register(b: &mut Builder) {
     prim!(b, "setlocale", 1, 2, ALLOCATES, |c, a| {
         let cat = int_arg(a[0], "setlocale", 1)? as i32;
         let r = match a.get(1) {
-            Some(v) if *v != o::UNDEFINED => unsafe { libc::setlocale(cat, cstr(*v, "setlocale", 2)?.as_ptr()) },
+            Some(v) if *v != o::UNDEFINED => {
+                let name = cstr(*v, "setlocale", 2)?;
+                let mut r = std::ptr::null_mut();
+                for n in super::sys::locale_names(&name) {
+                    r = unsafe { libc::setlocale(cat, n.as_ptr()) };
+                    if !r.is_null() {
+                        break;
+                    }
+                }
+                r
+            }
             _ => unsafe { libc::setlocale(cat, std::ptr::null()) },
         };
         if r.is_null() {

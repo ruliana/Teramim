@@ -53,12 +53,20 @@ fn link_unistring() {
         "/usr/local/lib",
         "/opt/homebrew/lib",
     ];
+    // macOS has no libunistring of its own, and Homebrew's directory is
+    // not where a user's machine has one: link it into the binary.
+    let macos = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|t| t == "macos");
     for d in dirs {
         let Ok(rd) = std::fs::read_dir(d) else { continue };
         let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
+        if macos && names.iter().any(|n| n == "libunistring.a") {
+            println!("cargo:rustc-link-search=native={}", d);
+            println!("cargo:rustc-link-lib=static=unistring");
+            println!("cargo:rustc-link-lib=iconv");
+            return;
+        }
         if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
-            // Apple's linker does not look in Homebrew's directory.
             println!("cargo:rustc-link-search=native={}", d);
             break;
         }
@@ -70,14 +78,6 @@ fn link_unistring() {
     println!("cargo:rustc-link-lib=dylib=unistring");
 }
 
-/// The C constants libguile defines (errno and signal numbers, open and
-/// socket flags, ...), as this machine's headers have them. Guile defines
-/// a name when its headers do (`#ifdef`); so does this: the list file has the
-/// names, a C program prints each defined one with its value, and the
-/// table goes to OUT_DIR (src/runtime/posix.rs: C constants;
-/// src/runtime/i18n.rs: langinfo items). One list of
-/// names for every platform. The build machine is the machine the binary
-/// is for, so the program can be run.
 fn probe_constants(list: &str, out_name: &str, table: &str) {
     use std::io::Write;
     println!("cargo:rerun-if-changed={list}");
