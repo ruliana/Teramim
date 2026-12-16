@@ -39,7 +39,7 @@ jobs:
           { locale -a | head -50; echo ---; locale; } > /tmp/out/locales.txt 2>&1
           for t in i18n i18n-locales numbers-corner read-line-runs regex; do
             /tmp/tera/bin/tera tests/diff/$t.scm > /tmp/out/$t.actual 2> /tmp/out/$t.err || true
-            tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded
+            if [ -f tests/diff/$t.scm.expected ]; then cp tests/diff/$t.scm.expected /tmp/out/$t.recorded; else tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded; fi
             diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff || true
           done
       - name: REPL server
@@ -49,6 +49,8 @@ jobs:
           mkdir -p /tmp/out
           /tmp/tera/bin/tera probe/repl.scm > /tmp/out/repl.stdout 2> /tmp/out/repl.stderr || true
           cp /tmp/repl-child.log /tmp/out/ || true
+          /tmp/tera/bin/tera probe/iconv.scm > /tmp/out/iconv.stdout 2> /tmp/out/iconv.stderr || true
+          /tmp/tera/bin/tera probe/flush.scm > /tmp/out/flush.stdout 2> /tmp/out/flush.stderr || true
       - name: The whole Guile suite
         if: matrix.job == 'suite'
         continue-on-error: true

@@ -5,5 +5,8 @@
 	<!-- The JIT writes machine code into memory it then makes executable. -->
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
+	<!-- The foreign function interface loads whatever library a program names. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
 </dict>
 </plist>

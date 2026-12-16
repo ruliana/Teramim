@@ -16,6 +16,12 @@ if [ "$(uname)" = Darwin ]; then
   # Self-contained, and under the hardened runtime with the JIT's entitlement.
   check "no library outside the system" "$(otool -L "$tera" | tail -n +2 | grep -c -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/')" 0
   check "hardened runtime" "$(codesign -dv "$tera" 2>&1 | grep -c 'flags=.*runtime')" 1
+  # Library validation would refuse a library that is not Apple's or ours.
+  lib=$(mktemp -d /tmp/tera-lib-XXXXXX)
+  echo 'int tera_answer(void) { return 42; }' >"$lib/a.c"
+  cc -dynamiclib -o "$lib/libanswer.dylib" "$lib/a.c" && codesign -s - "$lib/libanswer.dylib" 2>/dev/null
+  check "a foreign library of the user's" "$("$tera" -c "(use-modules (system foreign-library)) (display ((foreign-library-function \"$lib/libanswer.dylib\" \"tera_answer\" #:return-type int)))" 2>&1)" 42
+  rm -rf "$lib"
   check "JIT entitlement" "$(codesign -d --entitlements - "$tera" 2>&1 | grep -c 'allow-unsigned-executable-memory')" 1
 fi
 # The first run takes the compiler from the image in the prefix.
