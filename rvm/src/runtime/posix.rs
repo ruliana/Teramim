@@ -639,15 +639,15 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
         let fmt = locale_cstr(a[0], "strftime", 1)?;
-        let tm = vector_tm(a[1], "strftime")?;
+        let mut tm = vector_tm(a[1], "strftime")?;
+        // The zone's name goes in the structure, as libguile's bdtime2c does.
         let zone = o::get(a[1], 10);
-        let zone = if o::is_string(zone) { Some(o::string_to_rust(zone)) } else { None };
+        let zone = if o::is_string(zone) { CString::new(o::string_to_rust(zone)).ok() } else { None };
+        tm.tm_zone = zone.as_ref().map_or(std::ptr::null(), |z| z.as_ptr());
         let mut cap = 256;
         loop {
             let mut buf = vec![0u8; cap];
-            let n = with_zone(zone.clone(), || unsafe {
-                libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm)
-            });
+            let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm) };
             if n > 0 || cap > 1 << 16 || fmt.as_bytes().is_empty() {
                 return Ok(super::i18n::locale_text(&buf[..n], None));
             }
