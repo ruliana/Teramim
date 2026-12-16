@@ -9,6 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install libunistring
+      - name: mmap probe
+        run: cc -o /tmp/mp tools/mmap-probe.c && /tmp/mp | tee /tmp/mmap.txt
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -20,4 +22,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-build-log
-          path: /tmp/build.txt
+          path: |
+            /tmp/build.txt
+            /tmp/mmap.txt
