@@ -890,8 +890,6 @@ unsafe extern "C" {
     // returned like this struct on the SysV ABI), as libguile uses them.
     #[link_name = "clog"]
     fn c_clog(z: CDouble) -> CDouble;
-    #[link_name = "clog10"]
-    fn c_clog10(z: CDouble) -> CDouble;
 }
 
 fn clog(re: f64, im: f64) -> (f64, f64) {
@@ -968,8 +966,9 @@ fn log10(v: Value) -> R<Value> {
     let log10e = std::f64::consts::LOG10_E;
     Ok(match num(v, "log10", 1)? {
         Num::C(re, im) => {
-            let r = unsafe { c_clog10(CDouble { re, im }) };
-            val(Num::C(r.re, r.im))
+            // glibc's clog10, which macOS lacks: log10 of the modulus, the
+            // argument over ln 10.
+            val(Num::C(re.hypot(im).log10(), im.atan2(re) * log10e))
         }
         Num::I(0) => return Err(Error::overflow("log10")),
         n @ (Num::F(_) | Num::I(_)) => {

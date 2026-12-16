@@ -252,7 +252,6 @@ unsafe extern "C" {
     fn getnetent() -> *mut Netent;
     fn setnetent(stay: libc::c_int);
     fn endnetent();
-    fn __h_errno_location() -> *mut libc::c_int;
     fn inet_pton(family: libc::c_int, src: *const libc::c_char, dst: *mut libc::c_void) -> libc::c_int;
     fn inet_ntop(family: libc::c_int, src: *const libc::c_void, dst: *mut libc::c_char, size: libc::socklen_t) -> *const libc::c_char;
     fn getprotoent() -> *mut libc::protoent;
@@ -646,7 +645,7 @@ pub fn register(b: &mut Builder) {
         if entry.is_null() {
             // net_db.c's scm_resolv_error.
             // SAFETY: h_errno of this thread.
-            let h = unsafe { *__h_errno_location() };
+            let h = unsafe { *super::sys::h_errno_ptr() };
             let key = match h {
                 1 => "host-not-found",
                 2 => "try-again",
