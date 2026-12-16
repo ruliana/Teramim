@@ -262,8 +262,10 @@ jobs:
         with:
           name: bootstrap-image
           path: /tmp/image
-      - name: libunistring
-        run: brew install libunistring
+      - name: libunistring, GNU coreutils (the test scripts use timeout)
+        run: |
+          brew install libunistring coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
