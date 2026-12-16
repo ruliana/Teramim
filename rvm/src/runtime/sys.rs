@@ -17,15 +17,23 @@ pub fn errno_ptr() -> *mut c_int {
     }
 }
 
-/// The address of the calling thread's `h_errno` (glibc: `__h_errno_location`,
-/// Darwin: `__h_errno`).
+/// The address of `h_errno` (glibc: a per-thread one behind
+/// `__h_errno_location`; Darwin: the plain global).
 pub fn h_errno_ptr() -> *mut c_int {
-    unsafe extern "C" {
-        #[cfg_attr(target_os = "linux", link_name = "__h_errno_location")]
-        #[cfg_attr(target_os = "macos", link_name = "__h_errno")]
-        fn h_errno() -> *mut c_int;
+    #[cfg(target_os = "linux")]
+    unsafe {
+        unsafe extern "C" {
+            fn __h_errno_location() -> *mut c_int;
+        }
+        __h_errno_location()
     }
-    unsafe { h_errno() }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            static mut h_errno: c_int;
+        }
+        &raw mut h_errno
+    }
 }
 
 /// `pipe2(2)`; Darwin has no such call, so the flags are set after the
