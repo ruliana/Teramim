@@ -62,6 +62,8 @@ fn link_unistring() {
             // By path: ld64 prefers a dylib of the same name in any directory.
             println!("cargo:rustc-link-arg={}/libunistring.a", d);
             println!("cargo:rustc-link-lib=iconv");
+            // Its locale-name lookup reads the user's preferences.
+            println!("cargo:rustc-link-lib=framework=CoreFoundation");
             return;
         }
     }
