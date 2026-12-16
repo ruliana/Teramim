@@ -643,7 +643,7 @@ pub fn register(b: &mut Builder) {
         // The zone's name goes in the structure, as libguile's bdtime2c does.
         let zone = o::get(a[1], 10);
         let zone = if o::is_string(zone) { CString::new(o::string_to_rust(zone)).ok() } else { None };
-        tm.tm_zone = zone.as_ref().map_or(std::ptr::null(), |z| z.as_ptr());
+        tm.tm_zone = zone.as_ref().map_or(std::ptr::null(), |z| z.as_ptr()) as _;
         let mut cap = 256;
         loop {
             let mut buf = vec![0u8; cap];
