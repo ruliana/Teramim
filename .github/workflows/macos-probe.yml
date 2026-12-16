@@ -14,7 +14,7 @@ jobs:
         with:
           workspaces: rvm
       - name: Build
-        run: cargo build --release --manifest-path rvm/Cargo.toml --message-format=short 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/build.txt; test ${PIPESTATUS[0]} -eq 0
+        run: cargo build --release --manifest-path rvm/Cargo.toml 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee /tmp/build.txt; test ${PIPESTATUS[0]} -eq 0
         shell: bash
       - if: always()
         uses: actions/upload-artifact@v4
