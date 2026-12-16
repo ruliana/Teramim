@@ -9,6 +9,7 @@
        (bind srv sockaddr)
        (close-fdes 2)
        (dup2 (open-fdes "/tmp/repl-child.log" (logior O_WRONLY O_CREAT O_TRUNC) #o644) 2)
+       (setvbuf (current-error-port) 'none)
        (catch #t (lambda () (run-server srv)) (lambda a (format (current-error-port) "child died: ~s\n" a) (primitive-exit 3)))
        (primitive-exit 0)))
   (pid

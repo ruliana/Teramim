@@ -277,7 +277,9 @@ pub fn register(b: &mut Builder) {
                 // newlocale consumes its base: start from a copy.
                 unsafe { libc::duplocale(if h.is_null() { -1isize as libc::locale_t } else { h }) }
             }
-            _ => std::ptr::null_mut(),
+            // Without a base every other category is "C", whatever the global locale
+            // is. glibc does that by itself; Apple's newlocale copies the global one.
+            _ => unsafe { libc::newlocale(libc::LC_ALL_MASK, c"C".as_ptr(), std::ptr::null_mut()) },
         };
         // newlocale consumes its base only when it succeeds.
         let mut h = std::ptr::null_mut();
