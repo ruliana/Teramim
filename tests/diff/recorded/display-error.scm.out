@@ -1,0 +1,6 @@
+0
+In procedure foo: bad 1 in "x"
+no subr
+In procedure bar: 7
+In thread:
+In procedure foo: went wrong: 42

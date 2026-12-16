@@ -35,7 +35,7 @@ needs 1 to 4 and probably 5. Without J2 I expect about 1.6x to 2x
 ## 1. Where the memory goes (measured)
 
 Method: `/proc/PID/smaps` sampled every 5 ms, each mapping counted by
-kind. The GC heap is the reserved range at `0x100_0000_0000`. "anon" is
+kind. The GC heap is the reserved range at `0x10_0000_0000` (`0x100_0000_0000` on macOS). "anon" is
 the Rust allocator (mimalloc) plus thread stacks. Guile 3.0.9 runs
 `-O3` `.go` files. The machine is the 4-vCPU cloud VM. Totals below are
 the sampler's peak; the baseline's `ru_maxrss` numbers are a few MB

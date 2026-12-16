@@ -35,6 +35,7 @@ fn main() {
     println!("cargo:rustc-env=RVM_HOST_TYPE={}", host_type());
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
     link_unistring();
+    build_regex();
     probe_constants("cvars.txt", "cvars.rs", "CVARS");
     probe_constants("langinfo.txt", "langinfo.rs", "NL_ITEMS");
 }
@@ -52,12 +53,25 @@ fn link_unistring() {
         "/usr/local/lib",
         "/opt/homebrew/lib",
     ];
+    // macOS has no libunistring of its own, and Homebrew's directory is
+    // not where a user's machine has one: link it into the binary.
+    let macos = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|t| t == "macos");
+    if macos {
+        // Any directory with the archive: another may hold only the dylib.
+        if let Some(d) = dirs.iter().find(|d| std::path::Path::new(d).join("libunistring.a").exists()) {
+            // By path: ld64 prefers a dylib of the same name in any directory.
+            println!("cargo:rustc-link-arg={}/libunistring.a", d);
+            println!("cargo:rustc-link-lib=iconv");
+            // Its locale-name lookup reads the user's preferences.
+            println!("cargo:rustc-link-lib=framework=CoreFoundation");
+            return;
+        }
+    }
     for d in dirs {
         let Ok(rd) = std::fs::read_dir(d) else { continue };
         let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
-            // Apple's linker does not look in Homebrew's directory.
             println!("cargo:rustc-link-search=native={}", d);
             break;
         }
@@ -69,14 +83,6 @@ fn link_unistring() {
     println!("cargo:rustc-link-lib=dylib=unistring");
 }
 
-/// The C constants libguile defines (errno and signal numbers, open and
-/// socket flags, ...), as this machine's headers have them. Guile defines
-/// a name when its headers do (`#ifdef`); so does this: the list file has the
-/// names, a C program prints each defined one with its value, and the
-/// table goes to OUT_DIR (src/runtime/posix.rs: C constants;
-/// src/runtime/i18n.rs: langinfo items). One list of
-/// names for every platform. The build machine is the machine the binary
-/// is for, so the program can be run.
 fn probe_constants(list: &str, out_name: &str, table: &str) {
     use std::io::Write;
     println!("cargo:rerun-if-changed={list}");
@@ -128,4 +134,17 @@ fn host_type() -> String {
         o => o,
     };
     format!("{}-{}-{}{}", p[0], p[1], os, if p.len() > 3 { format!("-{}", p[3]) } else { String::new() })
+}
+
+/// gnulib's regex (c/regex/README.md): the same engine on every platform.
+fn build_regex() {
+    let dir = Path::new("c/regex");
+    let mut cc = cc::Build::new();
+    cc.include(dir).define("HAVE_CONFIG_H", None).define("_GNU_SOURCE", None).warnings(false).opt_level(2);
+    for f in ["regex.c", "localeinfo.c", "tera_regex.c", "malloc/dynarray_at_failure.c", "malloc/dynarray_emplace_enlarge.c",
+              "malloc/dynarray_finalize.c", "malloc/dynarray_resize.c", "malloc/dynarray_resize_clear.c"] {
+        cc.file(dir.join(f));
+    }
+    cc.compile("tera_regex");
+    println!("cargo:rerun-if-changed=c/regex");
 }

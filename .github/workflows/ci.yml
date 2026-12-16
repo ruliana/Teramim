@@ -252,19 +252,22 @@ jobs:
 
   macos:
     # macOS arm64 (docs/macos-arm64.md): build, release archive around the
-    # bootstrap image, install checks and the differential tests.
+    # bootstrap image, install checks, the differential tests and the
+    # test-suite ratchet (known-differences-darwin.txt).
     needs: bootstrap
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: bootstrap-image
           path: /tmp/image
-      - name: libunistring, GNU coreutils (the test scripts use timeout)
+      # Stock Guile only because popen.test runs a program named `guile'.
+      - name: libunistring, GNU coreutils (the test scripts use timeout), Guile
         run: |
-          brew install libunistring coreutils
+          brew install libunistring coreutils guile
+          ls -l /opt/homebrew/lib/libunistring* /opt/homebrew/opt/libunistring/lib/ || true
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -280,5 +283,19 @@ jobs:
         with:
           name: tera-macos
           path: build/tera-*.tar.gz
+      - name: Cache Guile source
+        uses: actions/cache@v4
+        with:
+          path: tests/guile-suite/src
+          key: guile-3.0.9-src
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Test-suite ratchet
+        if: always()
+        run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite
+      - name: Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guile-suite-macos
+          path: /tmp/gsuite

@@ -6,7 +6,7 @@
       them (lines that pass in some runs only are printed to stderr).
   gsuite.py nonpass OUT > guile-nonpass.txt
       Stock Guile's own FAIL, XFAIL, UNRESOLVED, ERROR... lines.
-  gsuite.py compare REFERENCE OUT [--known KNOWN] [--missing FILE]
+  gsuite.py compare REFERENCE OUT [--known KNOWN]... [--missing FILE]
       Reference pass lines rvm does not match.  With --known, exits 1 if
       a line outside the known-difference list stopped matching (the
       ratchet), and lists known lines that match now.
@@ -120,7 +120,7 @@ def cmd_nonpass(out):
         print(line)
 
 
-def cmd_compare(ref_path, out, known_path=None, missing_path=None, files=None):
+def cmd_compare(ref_path, out, known_paths=(), missing_path=None, files=None):
     """FILES (NAME.test...) restricts the comparison to those test files."""
     def only(c):
         if not files:
@@ -142,9 +142,13 @@ def cmd_compare(ref_path, out, known_path=None, missing_path=None, files=None):
         with open(missing_path, 'w', encoding='utf-8') as f:
             for line in sorted(missing.elements()):
                 f.write(line + '\n')
-    if not known_path:
+    if not known_paths:
         return 0
-    known, bucket_of = read_known(known_path)
+    known, bucket_of = collections.Counter(), {}
+    for path in known_paths:
+        k, b = read_known(path)
+        known += k
+        bucket_of.update(b)
     known = only(known)
     new = missing - known
     fixed = known - missing
@@ -186,10 +190,11 @@ def main(argv):
         return 0
     if cmd == 'compare':
         args = argv[2:]
-        known = missing = None
-        if '--known' in args:
+        known = []
+        missing = None
+        while '--known' in args:
             i = args.index('--known')
-            known = args[i + 1]
+            known.append(args[i + 1])
             del args[i:i + 2]
         if '--missing' in args:
             i = args.index('--missing')

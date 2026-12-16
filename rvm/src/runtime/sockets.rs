@@ -13,6 +13,11 @@ use crate::object::{self as o, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
 
+fn is_fifo(fd: i32) -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
+}
+
 fn errno_err(who: &str) -> Error {
     sys_error(who, std::io::Error::last_os_error(), vec![])
 }
@@ -307,6 +312,13 @@ fn no_such(who: &str, what: &str, arg: Value) -> Error {
 
 // ---------------------------------------------------------------- registration
 
+/// A socket option that is a yes or no.
+fn is_flag_option(level: i32, name: i32) -> bool {
+    (level == libc::SOL_SOCKET
+        && [libc::SO_REUSEADDR, libc::SO_KEEPALIVE, libc::SO_BROADCAST, libc::SO_OOBINLINE, libc::SO_DONTROUTE, libc::SO_DEBUG].contains(&name))
+        || (level == libc::IPPROTO_TCP && name == libc::TCP_NODELAY)
+}
+
 pub fn register(b: &mut Builder) {
     prim!(b, "socket", 3, 3, ALLOCATES, |_c, a| {
         let (fam, style, proto) = (int_arg(a[0], "socket", 1)?, int_arg(a[1], "socket", 2)?, int_arg(a[2], "socket", 3)?);
@@ -341,6 +353,9 @@ pub fn register(b: &mut Builder) {
             o::cons(Value::fix(val[0]), Value::fix(val[1]))
         } else if level == libc::SOL_SOCKET && name == libc::SO_LINGER {
             o::cons(Value::fix(ints[0] as i64), Value::fix(ints[1] as i64))
+        } else if is_flag_option(level, name) {
+            // BSD answers with the option's bit (TCP_NODELAY is 4), Linux with 1.
+            Value::fix((ints[0] != 0) as i64)
         } else {
             Value::fix(ints[0] as i64)
         })
@@ -749,8 +764,12 @@ pub fn register(b: &mut Builder) {
         let who = "select";
         // Each set is a list or a vector of ports and descriptors, and
         // comes back in the same shape.
+        // One entry per descriptor, whatever sets it is in: macOS poll answers
+        // through kqueue, where two entries for one descriptor and filter
+        // replace each other and the first never reports.
         let mut fds: Vec<libc::pollfd> = Vec::new();
-        let mut sets: Vec<Vec<(Value, usize)>> = Vec::new();
+        // (item, entry, events it asked, buffered already)
+        let mut sets: Vec<Vec<(Value, usize, i16, bool)>> = Vec::new();
         let mut ready_now = false;
         for (i, events) in [libc::POLLIN, libc::POLLOUT, libc::POLLPRI].into_iter().enumerate() {
             let items = if o::is_vector(a[i]) { (0..o::len_of(a[i])).map(|k| o::get(a[i], k)).collect() } else { super::proper_list(a[i], who, i + 1)? };
@@ -765,8 +784,17 @@ pub fn register(b: &mut Builder) {
                 let (_, unread, room) = if ports::is_port(x) { ports::poll_state(x) } else { (false, 0, 0) };
                 let buffered = (i == 0 && unread > 0) || (i == 1 && room > 1);
                 ready_now |= buffered;
-                fds.push(libc::pollfd { fd, events, revents: if buffered { events } else { 0 } });
-                set.push((x, fds.len() - 1));
+                let at = match fds.iter().position(|f| f.fd == fd) {
+                    Some(at) => {
+                        fds[at].events |= events;
+                        at
+                    }
+                    None => {
+                        fds.push(libc::pollfd { fd, events, revents: 0 });
+                        fds.len() - 1
+                    }
+                };
+                set.push((x, at, events, buffered));
             }
             sets.push(set);
         }
@@ -780,18 +808,24 @@ pub fn register(b: &mut Builder) {
                 ((secs * 1000.0) + usecs / 1000.0).ceil().max(0.0) as i32
             }
         };
-        let buffered: Vec<i16> = fds.iter().map(|f| f.revents).collect();
-        // SAFETY: poll(2) on the local array.
-        let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
         // SAFETY: poll(2) on the local array. A signal ends it with EINTR,
         // which the caller sees, as in Guile.
+        let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
         if crate::interp::thread::blocking(|| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
             return Err(errno_err(who));
         }
         let mut out = Vec::new();
         for (i, set) in sets.iter().enumerate() {
             // A descriptor that hung up or failed is readable and writable: the next call reports it.
-            let ready: Vec<Value> = set.iter().filter(|&&(_, k)| (fds[k].revents | buffered[k]) & (fds[k].events | libc::POLLHUP | libc::POLLERR) != 0).map(|&(x, _)| x).collect();
+            let ready: Vec<Value> = set
+                .iter()
+                .filter(|&&(_, k, ev, buffered)| {
+                    // macOS sets POLLPRI on a pipe that has data to read; a pipe has no exceptional condition.
+                    let ev = if ev == libc::POLLPRI && is_fifo(fds[k].fd) { 0 } else { ev };
+                    buffered || fds[k].revents & (ev | libc::POLLHUP | libc::POLLERR) != 0
+                })
+                .map(|&(x, ..)| x)
+                .collect();
             out.push(if o::is_vector(a[i]) { o::vector(&ready) } else { o::list(&ready) });
         }
         Ok(o::list(&out))

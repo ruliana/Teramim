@@ -203,6 +203,13 @@ fn encode_with(p: &Pair, c: char, out: &mut Vec<u8>) -> bool {
     if r != 0 {
         return false;
     }
-    out.extend_from_slice(&buf[..buf.len() - outleft]);
+    let bytes = &buf[..buf.len() - outleft];
+    // Apple's iconv replaces a character the encoding lacks (Á becomes
+    // `'A` in ISO-8859-7) and counts none, and `iconvctl` does not stop
+    // it: what does not read back as the same character was not encoded.
+    if cfg!(target_os = "macos") && !matches!(decode_with(p, bytes), Decoded::Char(d) if d == c) {
+        return false;
+    }
+    out.extend_from_slice(bytes);
     true
 }

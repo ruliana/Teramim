@@ -38,9 +38,14 @@ use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
 
-// 1 TiB: macOS does not honour a hint at 64 GiB (its first 4 GiB and the
-// regions after the binary are taken; it answers with another address).
+// 64 GiB, which fits the 39-bit address space of some AArch64 kernels. On
+// macOS it is 1 TiB: a hint at 64 GiB is not honoured (the first 4 GiB and
+// the regions after the binary are taken; it answers with another
+// address), and its address space is 47 bits.
+#[cfg(target_os = "macos")]
 const BASE: usize = 0x100_0000_0000;
+#[cfg(not(target_os = "macos"))]
+const BASE: usize = 0x10_0000_0000;
 const SIZE: usize = 1 << 38;
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;

@@ -1,57 +1,68 @@
 # macOS arm64
 
-Status 2026-12-16: tera builds and runs on macOS arm64 (macos-15 runner,
-CI job `macos`). Linux x86-64 and AArch64 are unchanged.
+Status 2026-12-16: tera works on macOS arm64 (macos-15 runner, CI job
+`macos`). Linux x86-64 and AArch64 are unchanged and pass the same tests.
 
-## What was measured
+The job runs, on the installed tree: `tests/install-check.sh` (no library
+outside the system, hardened runtime with the JIT entitlement, a user's
+dylib loads, script/REPL/`-c`/site directory/moved tree), the whole
+differential suite, and the whole Guile suite against the same reference
+as Linux (`tests/guile-suite/check.sh`: ratchet, with
+`known-differences.txt` and `known-differences-darwin.txt`).
+
+## Results
 
 | | Result |
 |---|---|
-| Build, `main` before the port | 129 compile errors in 8 files, then 3 link errors |
-| Build now | green, no `cfg` for any constant list |
-| Differential tests (`tests/install-check.sh`, 105 programs) | 101 pass; 4 skipped (below) |
-| Guile test files `posix filesys socket ports strings numbers` | 29513 of 29533 reference lines match (99.93%); the 20 others: 13 excluded object-layout lines on every platform, 7 Linux-only tests |
-| Full Guile suite ratchet | not run on macOS: the reference and the known differences are Linux's |
+| Differential tests | all pass, none skipped. Three have a macOS recording (`tests/diff/recorded-darwin/`) because Apple's C library gives another answer, each checked by hand (below) |
+| Guile suite | 42735 of 42948 reference lines match (99.50%), the same bar as Linux's known differences plus the 15 lines in `known-differences-darwin.txt` |
+| AArch64 FFI structs | `tests/diff/ffi-structs.scm`, same recording on x86-64, AArch64 Linux and macOS |
 
-The 7 Linux-only lines: `getaffinity`/`setaffinity` (Guile defines them
-only where the system has `sched_getaffinity`, as here), `ls /proc/self/fd`,
-`readlink` of a port (reads `/proc`), glibc's `crypt` salt error and glibc's
-`mkdtemp` message.
+## What is genuinely different on macOS
 
-`tests/diff/skip-darwin.txt` lists the 4 differential tests skipped on
-macOS because the C library answers differently (locale data, `regcomp`
-error texts, `iconv` transliteration, the last digit of `ctan`).
+`known-differences-darwin.txt` holds only lines the operating system
+cannot or does not do:
+
+- Abstract `AF_UNIX` addresses, `sched_getaffinity`/`sched_setaffinity` and
+  `O_PATH` do not exist on macOS.
+- Guile's own tests for glibc's `crypt` salt error and `ls /proc/self/fd`
+  only run on Linux/glibc (they are `unresolved` elsewhere in Guile).
+- Apple's `fr_FR` locale: collation is byte order (4 text-collation lines),
+  and the ISO-8859-1 currency symbol is "Eu", not "EUR" (2 lines).
+
+The three macOS recordings: `i18n` (Apple's C locale has an empty
+`CRNCYSTR`; glibc has "-"), `i18n-locales` ("Eu"; Apple capitalizes French
+weekday names), `numbers-corner` (Apple's `ctan` is more accurate in the
+last digit).
 
 ## What was wrong, and the fix for each cause
 
 | Cause | Fix |
 |---|---|
-| A table of glibc constants (77 errors; and hard-coded glibc values for `nl_langinfo` items, which compiled but answered wrongly) | `build.rs` writes a C program with one `#ifdef` per name (`rvm/cvars.txt`, `rvm/langinfo.txt`), runs it, and generates the tables. Guile's rule, one list for every platform. |
-| epoll (22) | `runtime/epoll.rs` keeps the epoll interface the Fibers library expects; on macOS a kqueue backend sits behind it. Not the `polling` crate: the library's interface is epoll's (a descriptor, flags, a bytevector of events), and `polling` hides the descriptor. |
-| Linux-only calls (`pipe2`, `accept4`, per-thread CPU clock, `errno`, `h_errno`, `nl_langinfo_l`) | `runtime/sys.rs`: one function each, the system's own where it exists, the fallback where not (`pipe` and `fcntl`; Mach `thread_info` for the CPU clock). |
-| `sendfile`, `O_PATH`, `clog10` | A read/write loop everywhere; `fstatat`; the formula everywhere. |
-| Integer widths, `RLIMIT_*` names | `as _`; the names come from the probe. |
-| glibc struct layouts (`regex_t`, `sockaddr` family byte) | `re_nsub` offset per system (one constant); the family is read through `libc::sockaddr`. |
-| Variadic calls in the FFI (broken on Apple: variadic arguments go on the stack) | On AArch64 the foreign function is called through a plain C function type with every register argument; only x86-64 keeps the variadic type (it needs `%al`). No call stubs. |
-| `posix_spawn` failed on closing a descriptor that was not open | Close only descriptors for which `fcntl(F_GETFD)` succeeds. |
-| Heap reserve at a 64 GiB hint: macOS answers with another address | The range starts at 1 TiB (`heap/tree.rs`). |
-| `fork`: the child unlocked the JIT lock, which named the parent's waiting threads; macOS traps in libdispatch when waking a thread that does not exist | The child starts the JIT and ticker locks and condition variables over (`jit::Paused::child`). Linux woke nothing there. |
-| `libunistring` is in Homebrew's directory, which Apple's linker does not search | `build.rs` emits the search path. |
+| A table of glibc constants | `build.rs` writes a C program with one `#ifdef` per name (`rvm/cvars.txt`, `rvm/langinfo.txt`), runs it, and generates the tables. |
+| epoll | `runtime/epoll.rs` keeps the epoll interface the Fibers library expects; on macOS a kqueue backend sits behind it. |
+| Linux-only calls (`pipe2`, `accept4`, per-thread CPU clock, `errno`, `h_errno`, `nl_langinfo_l`) | `runtime/sys.rs`: one function each, the system's own where it exists. |
+| Apple's `regcomp` is not glibc's (rejects `(|x)`, which Guile's Elisp lexer uses; other error texts) | Guile uses gnulib's regex on every platform; it is vendored in `rvm/c/regex` and built by `build.rs` with a `tera_` prefix. Same engine and answers on all systems. |
+| Locale and codeset spellings (`fr_FR.iso88591`, `ISO-8859-1`) | `sys::locale_names` and `sys::codeset` map glibc's spellings to the system's. |
+| `langinfo.h` lacks GROUPING, MON_*, INT_* ... | `sys::lconv_item` reads them from `localeconv` under `uselocale`. |
+| `newlocale` with no base copies the global locale | `make-locale` always starts from "C". |
+| Apple's `iconv` transliterates silently (an A with acute becomes `'A`) | `encode_with` accepts a conversion only if it reads back to the same character. |
+| `mkdtemp` with no `X`s creates the directory; BSD `getsockopt` returns the option bit; `readlink` of a descriptor | `mkdtemp` needs six `X`s; flag options are normalized to 0/1; `F_GETPATH`. |
+| `strftime` zone | `tm_zone` is set from the zone name, not through the environment. |
+| macOS `poll` answers through kqueue: two entries for one descriptor replace each other | `select` makes one `pollfd` per descriptor (the REPL server's test puts the socket in the read and exceptional sets). |
+| Variadic calls in the FFI (Apple: variadic arguments go on the stack) | On AArch64 the foreign function is called through a plain C function type. |
+| FFI structs by value on AArch64 (HFA in float registers, up to 16 bytes in integer registers, larger by address, indirect result in x8, stack copies) | `Plan` in `runtime/foreign.rs`, for calls and for callbacks. |
+| Apple packs narrow stack arguments by size | `stack_place` in `foreign.rs`. |
+| `posix_spawn` closing a descriptor that was not open | Close only descriptors for which `fcntl(F_GETFD)` succeeds. |
+| Heap reserve at a 64 GiB hint | The range starts at 1 TiB on macOS (`heap/tree.rs`). |
+| `fork`: the child unlocked a lock with waiters of the parent; macOS traps in libdispatch | The child starts the JIT and ticker locks over (`jit::Paused::child`). |
+| A dying thread's handler called `display-error`, which did not exist (all platforms) | Added; `tests/diff/display-error.scm`. |
+| Notarized, hardened-runtime binaries refuse JIT memory and unknown dylibs | `tools/codesign-macos.sh` signs with the runtime flag and `tools/macos-entitlements.plist` (`allow-unsigned-executable-memory`, `disable-library-validation`); `make install` runs it. Checked in `install-check.sh`. |
+| `libunistring` is Homebrew's and not on a user's machine | `build.rs` links `libunistring.a` into the binary by path (ld64 prefers a dylib). `install-check.sh` fails on any library outside `/usr/lib` and `/System`. |
 
-## What is left
+## Limits
 
-- A macOS ratchet needs its own reference and known-differences files:
-  a full suite run on a macOS runner, then `triage.py`.
-- The JIT writes code with `mprotect` (W^X by remapping), which is fine for
-  an unsigned local build. A notarized, hardened-runtime binary needs the
-  `allow-unsigned-executable-memory` entitlement or `MAP_JIT` with
-  `pthread_jit_write_protect_np`. Not done.
-- The release archive on macOS links Homebrew's `libunistring` dynamically
-  (`make dist` does not bundle it).
-- Struct arguments larger than 16 bytes and all-float structs in the FFI
-  are refused on AArch64 (as before), Apple included.
-- Apple stack arguments beyond the eight registers are packed by size, not
-  in 8-byte slots: a foreign call with more than eight integer arguments
-  whose stack arguments are narrower than 8 bytes gets them wrong.
-- Heap range at 1 TiB needs a 41-bit address space: fine on 48-bit Linux,
-  not on kernels with 39 bits.
+- The heap range starts at 1 TiB, so it needs an address space of more than 40 bits (macOS arm64 gives 47; some Linux kernels give 39).
+- Notarization itself (an Apple Developer ID) is outside the repository:
+  `CODESIGN_IDENTITY=... make install` signs with it.
+- French collation needs a different implementation than `strcoll` (CoreFoundation or ICU) to match glibc.

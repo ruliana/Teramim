@@ -15,18 +15,20 @@ tmp=$(mktemp -d)
 export RVM_CACHE="$tmp/cache"
 pass=0; fail=0
 for f in "$@"; do
-  # The C library's own texts and numerics differ on macOS (tests/diff/skip-darwin.txt).
-  if [ "$(uname)" = Darwin ] && grep -q "^$(basename "$f") " tests/diff/skip-darwin.txt; then
-    echo "skip $f (C library differs on macOS)"; continue
-  fi
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
   # and the compiler disagree in places (docs/guile-bugs.md).
   # (guild is in guile-3.0-dev; compile through guile itself.)
   rec="tests/diff/recorded/$(basename "$f").out"
-  if [ -f "$f.expected" ]; then
+  # The C library's own data differs on macOS (Apple's locales, libm's last
+  # digits): what a program prints there is recorded in recorded-darwin.
+  darwin=
+  if [ "$(uname)" = Darwin ] && [ -f "tests/diff/recorded-darwin/$(basename "$f").out" ]; then
+    darwin=1; rec="tests/diff/recorded-darwin/$(basename "$f").out"
+  fi
+  if [ -z "$darwin" ] && [ -f "$f.expected" ]; then
     # rvm-only behavior: the expected output is recorded.
     cp "$f.expected" "$tmp/expected"; e1=0
-  elif [ -n "$DIFF_RECORDED" ]; then
+  elif [ -n "$DIFF_RECORDED" ] || [ -n "$darwin" ]; then
     # No Guile on this machine: Guile's output recorded by --record.
     [ -f "$rec" ] || { echo "no recorded output for $f"; fail=$((fail+1)); continue; }
     tail -n +2 "$rec" >"$tmp/expected"; e1=$(head -1 "$rec")

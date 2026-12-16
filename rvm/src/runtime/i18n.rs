@@ -121,7 +121,7 @@ fn string_case(a: &[Value], who: &str, to: Case) -> R<Value> {
 /// reads text (scm_to_locale_string); a character the codeset lacks
 /// becomes `?`.
 pub fn locale_bytes(s: &str) -> Vec<u8> {
-    let codeset = unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy().into_owned();
+    let codeset = super::sys::codeset(&unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy());
     let mut out = Vec::new();
     for c in s.chars() {
         if !super::ports::enc::encode(&codeset, c, &mut out) {
@@ -139,7 +139,7 @@ pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
             Some(l) => super::sys::nl_langinfo_l(libc::CODESET, l),
             None => libc::nl_langinfo(libc::CODESET),
         };
-        CStr::from_ptr(p).to_string_lossy().into_owned()
+        super::sys::codeset(&CStr::from_ptr(p).to_string_lossy())
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -167,22 +167,46 @@ pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
 
 include!(concat!(env!("OUT_DIR"), "/langinfo.rs"));
 
+/// The items glibc's nl_langinfo answers that another system keeps
+/// elsewhere (`sys::lconv_item`); the ones its langinfo.h lacks get a
+/// number of ours.
+const LCONV_ITEMS: &[&str] = &[
+    "GROUPING", "MON_GROUPING", "INT_CURR_SYMBOL", "MON_DECIMAL_POINT", "MON_THOUSANDS_SEP", "POSITIVE_SIGN",
+    "NEGATIVE_SIGN", "INT_FRAC_DIGITS", "FRAC_DIGITS", "P_CS_PRECEDES", "P_SEP_BY_SPACE", "N_CS_PRECEDES",
+    "N_SEP_BY_SPACE", "P_SIGN_POSN", "N_SIGN_POSN", "INT_P_CS_PRECEDES", "INT_P_SEP_BY_SPACE", "INT_N_CS_PRECEDES",
+    "INT_N_SEP_BY_SPACE", "INT_P_SIGN_POSN", "INT_N_SIGN_POSN",
+];
+const LCONV_BASE: i64 = 0x7000_0000;
+
+/// (name, number) of every item this system has, its own and ours.
+fn items() -> impl Iterator<Item = (&'static str, i64)> {
+    let ours = LCONV_ITEMS.iter().enumerate().filter(|(_, n)| !NL_ITEMS.iter().any(|(m, _)| m == *n)).map(|(i, n)| (*n, LCONV_BASE + i as i64));
+    NL_ITEMS.iter().copied().chain(ours)
+}
+
 /// Whether `item` is one of the nl_items called `names` on this system.
 fn is_item(item: i32, names: &[&str]) -> bool {
-    NL_ITEMS.iter().any(|&(n, v)| v == item as i64 && names.contains(&n))
+    items().any(|(n, v)| v == item as i64 && names.contains(&n))
 }
 
 fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
-    let p = unsafe {
-        match l {
-            Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
-            None => libc::nl_langinfo(item as libc::nl_item),
+    let own;
+    let b: &[u8] = if item as i64 >= LCONV_BASE {
+        let name = LCONV_ITEMS[(item as i64 - LCONV_BASE) as usize];
+        own = super::sys::lconv_item(name, l).unwrap_or_default();
+        &own
+    } else {
+        let p = unsafe {
+            match l {
+                Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
+                None => libc::nl_langinfo(item as libc::nl_item),
+            }
+        };
+        if p.is_null() {
+            return FALSE;
         }
+        unsafe { CStr::from_ptr(p) }.to_bytes()
     };
-    if p.is_null() {
-        return FALSE;
-    }
-    let b = unsafe { CStr::from_ptr(p) }.to_bytes();
     if is_item(item, &["GROUPING", "MON_GROUPING"]) {
         // A list of group sizes; a final 0 means "repeat the last".
         let mut items = Vec::new();
@@ -219,6 +243,9 @@ fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
             _ => "unspecified",
         });
     }
+    if is_item(item, &["CODESET"]) {
+        return o::string(&super::sys::codeset(&String::from_utf8_lossy(b)));
+    }
     locale_text(b, l)
 }
 
@@ -232,7 +259,7 @@ pub fn register(b: &mut Builder) {
         })
     });
     b.begin_extension("scm_init_i18n");
-    for &(name, v) in NL_ITEMS {
+    for (name, v) in items() {
         super::define_extension_value("scm_init_i18n", name, Value::fix(v));
     }
     super::define_extension_value("scm_init_i18n", "%global-locale", o::alloc_immortal_object(ty(), 1, Value(0)));
@@ -250,9 +277,25 @@ pub fn register(b: &mut Builder) {
                 // newlocale consumes its base: start from a copy.
                 unsafe { libc::duplocale(if h.is_null() { -1isize as libc::locale_t } else { h }) }
             }
-            _ => std::ptr::null_mut(),
+            // Without a base every other category is "C", whatever the global locale
+            // is. glibc does that by itself; Apple's newlocale copies the global one.
+            _ => unsafe { libc::newlocale(libc::LC_ALL_MASK, c"C".as_ptr(), std::ptr::null_mut()) },
         };
-        let h = unsafe { libc::newlocale(mask, name.as_ptr(), base) };
+        // newlocale consumes its base only when it succeeds.
+        let mut h = std::ptr::null_mut();
+        for n in super::sys::locale_names(&name) {
+            let b = if base.is_null() { base } else { unsafe { libc::duplocale(base) } };
+            h = unsafe { libc::newlocale(mask, n.as_ptr(), b) };
+            if !h.is_null() {
+                break;
+            }
+            if !b.is_null() {
+                unsafe { libc::freelocale(b) };
+            }
+        }
+        if !base.is_null() {
+            unsafe { libc::freelocale(base) };
+        }
         if h.is_null() {
             let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             return Err(Error::throw("system-error", Some("make-locale"), "Failed to install locale", vec![], Some(vec![Value::fix(errno as i64)])));

@@ -18,6 +18,8 @@ TERA=${TERA:-rvm/target/release/tera}
 mkdir -p "$prefix/bin" "$prefix/share/tera" "$prefix/share/guile/site/3.0"
 # Through a temporary name: a running tera keeps its old file.
 cp "$TERA" "$prefix/bin/tera.new" && chmod 755 "$prefix/bin/tera.new" && mv "$prefix/bin/tera.new" "$prefix/bin/tera"
+# macOS: the hardened runtime, with the JIT's entitlement, before anything runs it.
+[ "$(uname)" = Darwin ] && tools/codesign-macos.sh "$prefix/bin/tera"
 cp tools/tera-guild "$prefix/bin/tera-guild" && chmod 755 "$prefix/bin/tera-guild"
 rm -rf "$prefix/share/tera/runtime" "$prefix/share/tera/export" "$prefix/share/tera/guile" "$prefix/lib/tera"
 cp -R runtime export "$prefix/share/tera/"

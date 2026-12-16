@@ -807,6 +807,7 @@ dependencies = [
 name = "rvm"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",

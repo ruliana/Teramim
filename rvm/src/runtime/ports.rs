@@ -309,7 +309,7 @@ static CONV_FLUID: OnceLock<&'static o::Root> = OnceLock::new();
 fn locale_encoding() -> String {
     // SAFETY: nl_langinfo returns a NUL-terminated string.
     let cs = unsafe { std::ffi::CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) };
-    cs.to_string_lossy().into_owned()
+    super::sys::codeset(&cs.to_string_lossy())
 }
 
 /// The encoding a new port gets: `%default-port-encoding', where #f

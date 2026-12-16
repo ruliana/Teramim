@@ -639,15 +639,15 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
         let fmt = locale_cstr(a[0], "strftime", 1)?;
-        let tm = vector_tm(a[1], "strftime")?;
+        let mut tm = vector_tm(a[1], "strftime")?;
+        // The zone's name goes in the structure, as libguile's bdtime2c does.
         let zone = o::get(a[1], 10);
-        let zone = if o::is_string(zone) { Some(o::string_to_rust(zone)) } else { None };
+        let zone = if o::is_string(zone) { CString::new(o::string_to_rust(zone)).ok() } else { None };
+        tm.tm_zone = zone.as_ref().map_or(std::ptr::null(), |z| z.as_ptr()) as _;
         let mut cap = 256;
         loop {
             let mut buf = vec![0u8; cap];
-            let n = with_zone(zone.clone(), || unsafe {
-                libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm)
-            });
+            let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut _, cap, fmt.as_ptr(), &tm) };
             if n > 0 || cap > 1 << 16 || fmt.as_bytes().is_empty() {
                 return Ok(super::i18n::locale_text(&buf[..n], None));
             }
@@ -706,7 +706,7 @@ pub fn register(b: &mut Builder) {
         // SAFETY: the buffer is PATH_MAX bytes; an empty path names the descriptor itself.
         let n = match target(a[0], "readlink", 1)? {
             Target::Path(p) => unsafe { libc::readlink(p.as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
-            Target::Fd(fd) => unsafe { libc::readlinkat(fd, c"".as_ptr(), buf.as_mut_ptr() as *mut _, buf.len()) },
+            Target::Fd(fd) => unsafe { super::sys::readlink_fd(fd, buf.as_mut_ptr(), buf.len()) as _ },
         };
         if n < 0 {
             return Err(errno_err("readlink", vec![a[0]]));
@@ -1059,6 +1059,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
         let t = cstr(a[0], "mkdtemp", 1)?;
         let mut buf = t.into_bytes_with_nul();
+        // POSIX wants six X's at the end; BSD's mkdtemp makes the directory
+        // of that very name when there are none.
+        if !buf[..buf.len() - 1].ends_with(b"XXXXXX") {
+            unsafe { *super::sys::errno_ptr() = libc::EINVAL };
+            return Err(errno_err("mkdtemp", a.to_vec()));
+        }
         let r = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut _) };
         if r.is_null() {
             return Err(errno_err("mkdtemp", a.to_vec()));
@@ -1144,7 +1150,17 @@ pub fn register(b: &mut Builder) {
     prim!(b, "setlocale", 1, 2, ALLOCATES, |c, a| {
         let cat = int_arg(a[0], "setlocale", 1)? as i32;
         let r = match a.get(1) {
-            Some(v) if *v != o::UNDEFINED => unsafe { libc::setlocale(cat, cstr(*v, "setlocale", 2)?.as_ptr()) },
+            Some(v) if *v != o::UNDEFINED => {
+                let name = cstr(*v, "setlocale", 2)?;
+                let mut r = std::ptr::null_mut();
+                for n in super::sys::locale_names(&name) {
+                    r = unsafe { libc::setlocale(cat, n.as_ptr()) };
+                    if !r.is_null() {
+                        break;
+                    }
+                }
+                r
+            }
             _ => unsafe { libc::setlocale(cat, std::ptr::null()) },
         };
         if r.is_null() {
