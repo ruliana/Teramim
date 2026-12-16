@@ -59,8 +59,8 @@ fn link_unistring() {
     if macos {
         // Any directory with the archive: another may hold only the dylib.
         if let Some(d) = dirs.iter().find(|d| std::path::Path::new(d).join("libunistring.a").exists()) {
-            println!("cargo:rustc-link-search=native={}", d);
-            println!("cargo:rustc-link-lib=static=unistring");
+            // By path: ld64 prefers a dylib of the same name in any directory.
+            println!("cargo:rustc-link-arg={}/libunistring.a", d);
             println!("cargo:rustc-link-lib=iconv");
             return;
         }
