@@ -40,7 +40,7 @@ jobs:
           for t in i18n i18n-locales numbers-corner read-line-runs regex; do
             /tmp/tera/bin/tera tests/diff/$t.scm > /tmp/out/$t.actual 2> /tmp/out/$t.err
             tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded
-            diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff
+            diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff || true
           done
       - name: The whole Guile suite
         if: matrix.job == 'suite'
@@ -56,3 +56,23 @@ jobs:
             /tmp/gs.txt
             /tmp/gs/*.err
             /tmp/gs/missing.txt
+  gnulib:
+    runs-on: macos-15
+    steps:
+      - run: brew install autoconf automake
+      - name: gnulib regex testdir
+        run: |
+          git clone -q --depth 1 https://github.com/coreutils/gnulib.git /tmp/gnulib
+          /tmp/gnulib/gnulib-tool --create-testdir --dir=/tmp/rx --source-base=lib regex > /tmp/gl.log 2>&1 || true
+          tail -5 /tmp/gl.log
+          make -C /tmp/rx -j4 > /tmp/rx-make.log 2>&1 || true
+          mkdir -p /tmp/glout
+          cp /tmp/rx/config.h /tmp/glout/
+          ls /tmp/rx/gllib/*.o | xargs -n1 basename > /tmp/glout/objects.txt
+          tar -C /tmp/rx -czf /tmp/glout/gllib.tar.gz gllib
+          cp /tmp/gl.log /tmp/rx-make.log /tmp/glout/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-gnulib
+          path: /tmp/glout
