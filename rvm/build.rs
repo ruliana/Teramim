@@ -56,6 +56,8 @@ fn link_unistring() {
         let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
+            // Apple's linker does not look in Homebrew's directory.
+            println!("cargo:rustc-link-search=native={}", d);
             break;
         }
         if let Some(n) = names.iter().find(|n| n.starts_with("libunistring.so.")) {
