@@ -204,10 +204,13 @@ type CFnF = ffn!(f64);
 // class of each (System V x86-64).
 #[repr(C)]
 struct II(u64, u64);
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 struct FF(f64, f64);
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 struct IF(u64, f64);
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 struct FI(f64, u64);
 
@@ -588,7 +591,8 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
                 macro_rules! big {
                     ($n:literal) => {{
                         let r = call!(ffn!(Big<$n>));
-                        ret_words.copy_from_slice(&r.0[..ret_words.len()]);
+                        let n = ret_words.len();
+                        ret_words.copy_from_slice(&r.0[..n]);
                     }};
                 }
                 match ret_words.len() {
