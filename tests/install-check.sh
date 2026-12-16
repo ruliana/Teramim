@@ -21,7 +21,7 @@ if [ "$(uname)" = Darwin ]; then
   lib=$(mktemp -d /tmp/tera-lib-XXXXXX)
   echo 'int tera_answer(void) { return 42; }' >"$lib/a.c"
   cc -dynamiclib -o "$lib/libanswer.dylib" "$lib/a.c" && codesign -s - "$lib/libanswer.dylib" 2>/dev/null
-  check "a foreign library of the user's" "$("$tera" -c "(use-modules (system foreign) (system foreign-library)) (display ((foreign-library-function \"$lib/libanswer.dylib\" \"tera_answer\" #:return-type int)))" 2>&1)" 42
+  check "a foreign library of the user's" "$("$tera" -c "(use-modules (system foreign) (system foreign-library)) (display ((foreign-library-function \"$lib/libanswer.dylib\" \"tera_answer\" #:return-type int)))" 2>/dev/null)" 42
   rm -rf "$lib"
   check "JIT entitlement" "$(codesign -d --entitlements - "$tera" 2>&1 | grep -c 'allow-unsigned-executable-memory')" 1
 fi

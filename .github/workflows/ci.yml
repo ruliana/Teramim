@@ -267,6 +267,7 @@ jobs:
       - name: libunistring, GNU coreutils (the test scripts use timeout), Guile
         run: |
           brew install libunistring coreutils guile
+          ls -l /opt/homebrew/lib/libunistring* /opt/homebrew/opt/libunistring/lib/ || true
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
