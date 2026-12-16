@@ -15,6 +15,10 @@ tmp=$(mktemp -d)
 export RVM_CACHE="$tmp/cache"
 pass=0; fail=0
 for f in "$@"; do
+  # The C library's own texts and numerics differ on macOS (tests/diff/skip-darwin.txt).
+  if [ "$(uname)" = Darwin ] && grep -q "^$(basename "$f") " tests/diff/skip-darwin.txt; then
+    echo "skip $f (C library differs on macOS)"; continue
+  fi
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
   # and the compiler disagree in places (docs/guile-bugs.md).
   # (guild is in guile-3.0-dev; compile through guile itself.)

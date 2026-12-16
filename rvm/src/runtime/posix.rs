@@ -261,7 +261,7 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
         for i in 0..3 {
             libc::posix_spawn_file_actions_adddup2(&mut fa, slots[i], i as i32);
         }
-        let mut open: Vec<i32> = std::fs::read_dir("/proc/self/fd")
+        let mut open: Vec<i32> = std::fs::read_dir("/dev/fd")
             .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
             .unwrap_or_default();
         for &s in &slots {
@@ -270,7 +270,9 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
             }
         }
         for fd in open {
-            if fd > 2 {
+            // Only descriptors that are open now: the listing's own is not
+            // (macOS fails the spawn on closing one that is not open).
+            if fd > 2 && libc::fcntl(fd, libc::F_GETFD) != -1 {
                 libc::posix_spawn_file_actions_addclose(&mut fa, fd);
             }
         }
@@ -305,60 +307,19 @@ fn target(v: Value, who: &str, pos: usize) -> R<Target> {
 
 // ------------------------------------------------------------ C constants
 
-macro_rules! cvars {
-    ($($n:ident),* $(,)?) => { &[$((stringify!($n), libc::$n as i64)),*] };
-}
+include!(concat!(env!("OUT_DIR"), "/cvars.rs"));
 
-/// The C constants runtime/cvars.scm defines, as this machine has them;
-/// sorted by name.
-static CVARS: &[(&str, i64)] = cvars![
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, AT_EACCESS, AT_EMPTY_PATH, AT_NO_AUTOMOUNT, AT_REMOVEDIR,
-    AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, E2BIG, EACCES, EADDRINUSE, EADDRNOTAVAIL, EADV, EAFNOSUPPORT,
-    EAGAIN, EALREADY, EBADE, EBADF, EBADFD, EBADMSG, EBADR, EBADRQC, EBADSLT, EBFONT, EBUSY, ECANCELED,
-    ECHILD, ECHRNG, ECOMM, ECONNABORTED, ECONNREFUSED, ECONNRESET, EDEADLK, EDEADLOCK, EDESTADDRREQ,
-    EDOM, EDOTDOT, EDQUOT, EEXIST, EFAULT, EFBIG, EHOSTDOWN, EHOSTUNREACH, EHWPOISON, EIDRM, EILSEQ,
-    EINPROGRESS, EINTR, EINVAL, EIO, EISCONN, EISDIR, EISNAM, EKEYEXPIRED, EKEYREJECTED, EKEYREVOKED,
-    EL2HLT, EL2NSYNC, EL3HLT, EL3RST, ELIBACC, ELIBBAD, ELIBEXEC, ELIBMAX, ELIBSCN, ELNRNG, ELOOP,
-    EMEDIUMTYPE, EMFILE, EMLINK, EMSGSIZE, EMULTIHOP, ENAMETOOLONG, ENAVAIL, ENETDOWN, ENETRESET,
-    ENETUNREACH, ENFILE, ENOANO, ENOBUFS, ENOCSI, ENODATA, ENODEV, ENOENT, ENOEXEC, ENOKEY, ENOLCK,
-    ENOLINK, ENOMEDIUM, ENOMEM, ENOMSG, ENONET, ENOPKG, ENOPROTOOPT, ENOSPC, ENOSR, ENOSTR, ENOSYS,
-    ENOTBLK, ENOTCONN, ENOTDIR, ENOTEMPTY, ENOTNAM, ENOTRECOVERABLE, ENOTSOCK, ENOTSUP, ENOTTY, ENOTUNIQ,
-    ENXIO, EOPNOTSUPP, EOVERFLOW, EOWNERDEAD, EPERM, EPFNOSUPPORT, EPIPE, EPROTO, EPROTONOSUPPORT,
-    EPROTOTYPE, ERANGE, EREMCHG, EREMOTE, EREMOTEIO, ERESTART, ERFKILL, EROFS, ESHUTDOWN, ESOCKTNOSUPPORT,
-    ESPIPE, ESRCH, ESRMNT, ESTALE, ESTRPIPE, ETIME, ETIMEDOUT, ETOOMANYREFS, ETXTBSY, EUCLEAN, EUNATCH,
-    EUSERS, EWOULDBLOCK, EXDEV, EXFULL, EXIT_FAILURE, EXIT_SUCCESS, FD_CLOEXEC, F_DUPFD, F_GETFD,
-    F_GETFL, F_GETOWN, F_OK, F_SETFD, F_SETFL, F_SETOWN, INADDR_ANY, INADDR_BROADCAST, INADDR_LOOPBACK,
-    INADDR_NONE, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_V6ONLY, IP_ADD_MEMBERSHIP,
-    IP_DROP_MEMBERSHIP, IP_MULTICAST_IF, IP_MULTICAST_TTL, ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL,
-    LC_ADDRESS, LC_ALL, LC_COLLATE, LC_CTYPE, LC_IDENTIFICATION, LC_MEASUREMENT, LC_MESSAGES, LC_MONETARY,
-    LC_NAME, LC_NUMERIC, LC_PAPER, LC_TELEPHONE, LC_TIME, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN, MSG_DONTROUTE,
-    MSG_DONTWAIT, MSG_OOB, MSG_PEEK, O_APPEND, O_ASYNC, O_CLOEXEC, O_CREAT, O_DIRECT, O_DIRECTORY,
-    O_EXCL, O_LARGEFILE, O_NDELAY, O_NOATIME, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_PATH, O_RDONLY,
-    O_RDWR, O_SYNC, O_TMPFILE, O_TRUNC, O_WRONLY, PF_INET, PF_INET6, PF_UNIX, PF_UNSPEC, PIPE_BUF,
-    PRIO_PGRP, PRIO_PROCESS, PRIO_USER, R_OK, SA_NOCLDSTOP, SA_RESTART, SEEK_CUR, SEEK_END, SEEK_SET,
-    SIGABRT, SIGALRM, SIGBUS, SIGCHLD, SIGCONT, SIGFPE, SIGHUP, SIGILL, SIGINT, SIGIO, SIGIOT, SIGKILL,
-    SIGPIPE, SIGPOLL, SIGPROF, SIGPWR, SIGQUIT, SIGSEGV, SIGSTKFLT, SIGSTKSZ, SIGSTOP, SIGSYS, SIGTERM,
-    SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGUSR2, SIGVTALRM, SIGWINCH, SIGXCPU, SIGXFSZ,
-    SIG_DFL, SIG_IGN, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET,
-    SOCK_STREAM, SOL_SOCKET, SO_BROADCAST, SO_DEBUG, SO_DONTROUTE, SO_ERROR, SO_KEEPALIVE, SO_LINGER,
-    SO_NO_CHECK, SO_OOBINLINE, SO_PRIORITY, SO_RCVBUF, SO_RCVTIMEO, SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF,
-    SO_SNDTIMEO, SO_TYPE, TCP_CORK, TCP_NODELAY, WNOHANG, WUNTRACED, W_OK, X_OK,
-];
-
-/// `(%cvar name)`: the value of a variable libguile defines in C.
-fn cvar(name: &str) -> Option<Value> {
-    if name == "%host-type" {
-        let vendor = if cfg!(target_arch = "x86_64") { "pc" } else { "unknown" };
-        return Some(o::string(&format!("{}-{}-linux-gnu", std::env::consts::ARCH, vendor)));
-    }
-    let i = CVARS.binary_search_by(|e| e.0.as_bytes().cmp(name.as_bytes())).ok()?;
-    Some(super::numbers::from_i128(CVARS[i].1 as i128).unwrap())
+/// A C constant by name, where this machine's headers define it.
+pub fn cvar(name: &str) -> Option<i64> {
+    CVARS.iter().find(|e| e.0 == name).map(|e| e.1)
 }
 
 pub fn register(b: &mut Builder) {
-    prim!(b, "%cvar", 1, 1, 0, |_c, a| {
-        o::symbol_name(a[0]).and_then(cvar).ok_or_else(|| Error::wrong_type("%cvar", 1, "name of a C constant", a[0]))
-    });
+    // Guile defines a constant where the system headers do (build.rs).
+    for &(name, v) in CVARS {
+        super::define_value(name, super::numbers::from_i128(v as i128).unwrap());
+    }
+    super::define_value("%host-type", o::string(env!("RVM_HOST_TYPE")));
     T_DIR.get_or_init(|| {
         o::register_type(o::TypeDesc {
             name: "directory-stream",
@@ -456,15 +417,15 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "getpriority", 2, 2, 0, |c, a| {
-        let r = unsafe { libc::getpriority(int_arg(a[0], "getpriority", 1)? as u32, int_arg(a[1], "getpriority", 2)? as u32) };
+        let r = unsafe { libc::getpriority(int_arg(a[0], "getpriority", 1)? as _, int_arg(a[1], "getpriority", 2)? as _) };
         Ok(fix(r as i64))
     });
     prim!(b, "setpriority", 3, 3, 0, |c, a| {
         check(
             unsafe {
                 libc::setpriority(
-                    int_arg(a[0], "setpriority", 1)? as u32,
-                    int_arg(a[1], "setpriority", 2)? as u32,
+                    int_arg(a[0], "setpriority", 1)? as _,
+                    int_arg(a[1], "setpriority", 2)? as _,
                     int_arg(a[2], "setpriority", 3)? as i32,
                 )
             },
@@ -486,12 +447,15 @@ pub fn register(b: &mut Builder) {
         let jit = crate::jit::pause();
         // SAFETY: fork(2); the child continues on this thread alone.
         let pid = crate::interp::thread::exclusive(|| unsafe { libc::fork() });
-        drop(jit);
+        if pid == Some(0) {
+            jit.child();
+        } else {
+            drop(jit);
+        }
         match pid {
             None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
             Some(-1) => Err(errno_err(who, vec![])),
             Some(0) => {
-                crate::jit::after_fork();
                 super::threads::after_fork();
                 super::asyncs::after_fork();
                 Ok(fix(0))
@@ -614,7 +578,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "sethostname", 1, 1, 0, |c, a| {
         let s = str_arg(a[0], "sethostname", 1)?;
-        check(unsafe { libc::sethostname(s.as_ptr() as *const _, s.len()) }, "sethostname", a)?;
+        check(unsafe { libc::sethostname(s.as_ptr() as *const _, s.len() as _) }, "sethostname", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "getrlimit", 1, 1, ALLOCATES, |c, a| {
@@ -861,12 +825,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
         let who = "statat";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
-        let nofollow = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
-        let fl = libc::O_PATH | libc::O_CLOEXEC | if nofollow != 0 { libc::O_NOFOLLOW } else { 0 };
-        let fd = check(unsafe { libc::openat(d, p.as_ptr(), fl) }, who, a)?;
-        let m = super::system::fd_metadata(fd);
-        unsafe { libc::close(fd) };
-        m.map(|m| super::system::stat_vector(&m)).map_err(|e| sys_error(who, e, a.to_vec()))
+        let flags = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
+        // SAFETY: an all-zero stat is valid; fstatat fills it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::fstatat(d, p.as_ptr(), &mut st, flags) }, who, a)?;
+        Ok(super::system::stat_vector_c(&st))
     });
     prim!(b, "mkdirat", 2, 3, 0, |c, a| {
         let who = "mkdirat";
@@ -948,11 +911,16 @@ pub fn register(b: &mut Builder) {
         let (out, inp) = (fd_of(a[0], who, 1)?, fd_of(a[1], who, 2)?);
         let count = int_arg(a[2], who, 3)? as usize;
         let mut off = opt_int(a, 3, who, -1)? as libc::off_t;
-        let offp = if off < 0 { std::ptr::null_mut() } else { &mut off as *mut libc::off_t };
-        // filesys.c: keep going until COUNT bytes went out or the input ends.
+        // filesys.c: keep going until COUNT bytes went out or the input
+        // ends. A read and a write loop on every system: Linux's sendfile
+        // is not Darwin's, and Guile has this loop for systems without one.
+        let mut buf = vec![0u8; 64 * 1024];
         let mut total = 0usize;
         while total < count {
-            let r = unsafe { libc::sendfile(out, inp, offp, count - total) };
+            let n = buf.len().min(count - total);
+            let r = unsafe {
+                if off < 0 { libc::read(inp, buf.as_mut_ptr() as *mut _, n) } else { libc::pread(inp, buf.as_mut_ptr() as *mut _, n, off) }
+            };
             if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
@@ -961,6 +929,20 @@ pub fn register(b: &mut Builder) {
             }
             if r == 0 {
                 break;
+            }
+            let mut sent = 0usize;
+            while sent < r as usize {
+                let w = unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) };
+                if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                if w < 0 {
+                    return Err(errno_err(who, a.to_vec()));
+                }
+                sent += w as usize;
+            }
+            if off >= 0 {
+                off += r as libc::off_t;
             }
             total += r as usize;
         }
@@ -980,9 +962,12 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("setgroups", 1, "vector", a[0]));
         }
         let g: Vec<libc::gid_t> = (0..o::len_of(a[0])).map(|i| int_arg(o::get(a[0], i), "setgroups", 1).map(|x| x as libc::gid_t)).collect::<R<_>>()?;
-        check(unsafe { libc::setgroups(g.len(), g.as_ptr()) }, "setgroups", a)?;
+        check(unsafe { libc::setgroups(g.len() as _, g.as_ptr()) }, "setgroups", a)?;
         Ok(UNSPECIFIED)
     });
+    // Guile defines these where the system has sched_getaffinity.
+    #[cfg(target_os = "linux")]
+    {
     prim!(b, "getaffinity", 1, 1, ALLOCATES, |c, a| {
         // SAFETY: the set is plain bits, filled by the call.
         let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
@@ -1007,8 +992,9 @@ pub fn register(b: &mut Builder) {
         check(unsafe { libc::sched_setaffinity(int_arg(a[0], "setaffinity", 1)? as i32, std::mem::size_of::<libc::cpu_set_t>(), &set) }, "setaffinity", a)?;
         Ok(UNSPECIFIED)
     });
+    }
     prim!(b, "crypt", 2, 2, ALLOCATES, |c, a| {
-        #[link(name = "crypt")]
+        #[cfg_attr(target_os = "linux", link(name = "crypt"))]
         unsafe extern "C" {
             fn crypt(key: *const libc::c_char, salt: *const libc::c_char) -> *mut libc::c_char;
         }
@@ -1067,7 +1053,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%pipe", 1, 1, ALLOCATES, |c, a| {
         let mut fds = [0i32; 2];
-        check(unsafe { libc::pipe2(fds.as_mut_ptr(), int_arg(a[0], "pipe", 1)? as i32) }, "pipe", a)?;
+        check(unsafe { super::sys::pipe2(fds.as_mut_ptr(), int_arg(a[0], "pipe", 1)? as i32) }, "pipe", a)?;
         Ok(o::cons(fix(fds[0] as i64), fix(fds[1] as i64)))
     });
     prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
@@ -1111,7 +1097,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "directory-stream?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], dir_type()))));
     prim!(b, "readdir", 1, 1, ALLOCATES, |c, a| {
         let d = dir_arg(a[0], "readdir")?;
-        unsafe { *libc::__errno_location() = 0 };
+        unsafe { *super::sys::errno_ptr() = 0 };
         let e = unsafe { libc::readdir(d) };
         if e.is_null() {
             if std::io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
@@ -1233,25 +1219,18 @@ pub fn register(b: &mut Builder) {
     let _ = NIL;
 }
 
-fn rlimit_resource(v: Value) -> R<libc::__rlimit_resource_t> {
-    let name = o::symbol_name(v).unwrap_or("");
-    let r = match name {
-        "as" => libc::RLIMIT_AS,
-        "core" => libc::RLIMIT_CORE,
-        "cpu" => libc::RLIMIT_CPU,
-        "data" => libc::RLIMIT_DATA,
-        "fsize" => libc::RLIMIT_FSIZE,
-        "memlock" => libc::RLIMIT_MEMLOCK,
-        "msgqueue" => libc::RLIMIT_MSGQUEUE,
-        "nice" => libc::RLIMIT_NICE,
-        "nofile" => libc::RLIMIT_NOFILE,
-        "nproc" => libc::RLIMIT_NPROC,
-        "rss" => libc::RLIMIT_RSS,
-        "rtprio" => libc::RLIMIT_RTPRIO,
-        "sigpending" => libc::RLIMIT_SIGPENDING,
-        "stack" => libc::RLIMIT_STACK,
-        _ if v.is_fix() => v.fix_val() as libc::__rlimit_resource_t,
-        _ => return Err(Error::wrong_type("getrlimit", 1, "resource", v)),
-    };
-    Ok(r)
+/// The type of getrlimit's resource argument: glibc's enum, Darwin's int.
+#[cfg(target_os = "linux")]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(target_os = "macos")]
+type RlimitResource = libc::c_int;
+
+fn rlimit_resource(v: Value) -> R<RlimitResource> {
+    // `RLIMIT_<NAME>` where the system has it (Guile: where the headers do).
+    let named = o::symbol_name(v).and_then(|n| cvar(&format!("RLIMIT_{}", n.to_uppercase())));
+    match named {
+        Some(r) => Ok(r as RlimitResource),
+        None if v.is_fix() => Ok(v.fix_val() as RlimitResource),
+        None => Err(Error::wrong_type("getrlimit", 1, "resource", v)),
+    }
 }

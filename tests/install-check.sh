@@ -4,7 +4,8 @@
 # differential tests against Guile's recorded outputs.
 # Usage: tests/install-check.sh PREFIX     (PREFIX holds bin/tera)
 cd "$(dirname "$0")/.." || exit 2
-prefix=$(cd "${1:?usage: tests/install-check.sh PREFIX}" && pwd)
+# Physical paths: tera reports where its executable really is (macOS's /tmp is a link).
+prefix=$(cd "${1:?usage: tests/install-check.sh PREFIX}" && pwd -P)
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export RVM_CACHE=$(mktemp -d /tmp/tera-install-XXXXXX)
 fail=0
@@ -23,7 +24,7 @@ echo '(define-module (sitelib hello) #:export (hello)) (define (hello) "from sit
 check "module from the site directory" "$("$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null)" "from site"
 rm -rf "$prefix/share/guile/site/3.0/sitelib"
 # The tree can be moved: a copy elsewhere runs with a cache of its own.
-moved=$(mktemp -d /tmp/tera-moved-XXXXXX)
+moved=$(cd "$(mktemp -d /tmp/tera-moved-XXXXXX)" && pwd -P)
 cp -R "$prefix/." "$moved/"
 check "moved tree" "$(RVM_CACHE=$moved/cache "$moved/bin/tera" -c '(display (%library-dir))' 2>/dev/null)" "$moved/share/tera/guile/3.0"
 rm -rf "$moved"

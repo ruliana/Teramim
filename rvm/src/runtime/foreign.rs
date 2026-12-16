@@ -176,8 +176,27 @@ const NINT: usize = 8;
 const NFP: usize = 8;
 const NSTACK: usize = 16;
 
-type CFn = unsafe extern "C" fn(u64, ...) -> u64;
-type CFnF = unsafe extern "C" fn(u64, ...) -> f64;
+// The type a foreign function is called through: every register an
+// argument can go in, then sixteen stack words. System V x86-64 needs
+// the variadic form: its caller sets `%al` (vector registers used), which
+// a variadic callee such as printf reads. AArch64 has no such byte; on
+// Apple's, a variadic call would put every argument but the first on the
+// stack, where a plain callee does not look. So it is called as plain C.
+#[cfg(target_arch = "x86_64")]
+macro_rules! ffn {
+    ($r:ty) => { unsafe extern "C" fn(u64, ...) -> $r };
+}
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! ffn {
+    ($r:ty) => {
+        unsafe extern "C" fn(
+            u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64, f64, f64,
+            u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64,
+        ) -> $r
+    };
+}
+type CFn = ffn!(u64);
+type CFnF = ffn!(f64);
 
 // A struct of two eightbytes comes back in two registers, chosen by the
 // class of each (System V x86-64).
@@ -416,26 +435,26 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
         }
         let (a, b) = match ret_class.as_ref().and_then(|c| c.as_deref()) {
             Some([false, false]) => {
-                let r = call!(unsafe extern "C" fn(u64, ...) -> II);
+                let r = call!(ffn!(II));
                 (r.0, r.1)
             }
             Some([true, true]) => {
-                let r = call!(unsafe extern "C" fn(u64, ...) -> FF);
+                let r = call!(ffn!(FF));
                 (r.0.to_bits(), r.1.to_bits())
             }
             Some([false, true]) => {
-                let r = call!(unsafe extern "C" fn(u64, ...) -> IF);
+                let r = call!(ffn!(IF));
                 (r.0, r.1.to_bits())
             }
             Some([true, false]) => {
-                let r = call!(unsafe extern "C" fn(u64, ...) -> FI);
+                let r = call!(ffn!(FI));
                 (r.0.to_bits(), r.1)
             }
             Some([true]) => (call!(CFnF).to_bits(), 0),
             _ if code == FLOAT || code == DOUBLE => (call!(CFnF).to_bits(), 0),
             _ => (call!(CFn), 0),
         };
-        (a, b, *libc::__errno_location())
+        (a, b, *super::sys::errno_ptr())
     };
     if native {
         crate::interp::thread::leave_native();

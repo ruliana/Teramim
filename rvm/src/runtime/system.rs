@@ -186,47 +186,101 @@ pub(crate) fn fd_metadata(fd: i32) -> std::io::Result<std::fs::Metadata> {
     std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) }).metadata()
 }
 
-pub(crate) fn stat_vector(m: &std::fs::Metadata) -> Value {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        let ft = m.file_type();
-        let ty = if ft.is_dir() {
-            "directory"
-        } else if ft.is_symlink() {
-            "symlink"
-        } else if ft.is_file() {
-            "regular"
-        } else if ft.is_block_device() {
-            "block-special"
-        } else if ft.is_char_device() {
-            "char-special"
-        } else if ft.is_fifo() {
-            "fifo"
-        } else if ft.is_socket() {
-            "socket"
-        } else {
-            "unknown"
+/// The fields of a `stat` result, from std's `Metadata` or from C's `struct stat`
+/// (`fstatat` on a descriptor-relative name has no std counterpart).
+struct Stat {
+    dev: i64,
+    ino: i64,
+    mode: u32,
+    nlink: i64,
+    uid: i64,
+    gid: i64,
+    rdev: i64,
+    size: i64,
+    times: [(i64, i64); 3],
+    blksize: i64,
+    blocks: i64,
+}
+
+impl Stat {
+    fn of(m: &std::fs::Metadata) -> Stat {
+        use std::os::unix::fs::MetadataExt;
+        Stat {
+            dev: m.dev() as i64,
+            ino: m.ino() as i64,
+            mode: m.mode(),
+            nlink: m.nlink() as i64,
+            uid: m.uid() as i64,
+            gid: m.gid() as i64,
+            rdev: m.rdev() as i64,
+            size: m.size() as i64,
+            times: [(m.atime(), m.atime_nsec()), (m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec())],
+            blksize: m.blksize() as i64,
+            blocks: m.blocks() as i64,
+        }
+    }
+
+    fn of_c(st: &libc::stat) -> Stat {
+        Stat {
+            dev: st.st_dev as i64,
+            ino: st.st_ino as i64,
+            mode: st.st_mode as u32,
+            nlink: st.st_nlink as i64,
+            uid: st.st_uid as i64,
+            gid: st.st_gid as i64,
+            rdev: st.st_rdev as i64,
+            size: st.st_size as i64,
+            times: [
+                (st.st_atime as i64, st.st_atime_nsec as i64),
+                (st.st_mtime as i64, st.st_mtime_nsec as i64),
+                (st.st_ctime as i64, st.st_ctime_nsec as i64),
+            ],
+            blksize: st.st_blksize as i64,
+            blocks: st.st_blocks as i64,
+        }
+    }
+
+    fn vector(&self) -> Value {
+        let ty = match self.mode & libc::S_IFMT as u32 {
+            x if x == libc::S_IFDIR as u32 => "directory",
+            x if x == libc::S_IFLNK as u32 => "symlink",
+            x if x == libc::S_IFREG as u32 => "regular",
+            x if x == libc::S_IFBLK as u32 => "block-special",
+            x if x == libc::S_IFCHR as u32 => "char-special",
+            x if x == libc::S_IFIFO as u32 => "fifo",
+            x if x == libc::S_IFSOCK as u32 => "socket",
+            _ => "unknown",
         };
         let f = |x: i64| Value::fix(x);
         o::vector(&[
-            f(m.dev() as i64),
-            f(m.ino() as i64),
-            f(m.mode() as i64),
-            f(m.nlink() as i64),
-            f(m.uid() as i64),
-            f(m.gid() as i64),
-            f(m.rdev() as i64),
-            f(m.size() as i64),
-            f(m.atime()),
-            f(m.mtime()),
-            f(m.ctime()),
-            f(m.blksize() as i64),
-            f(m.blocks() as i64),
+            f(self.dev),
+            f(self.ino),
+            f(self.mode as i64),
+            f(self.nlink),
+            f(self.uid),
+            f(self.gid),
+            f(self.rdev),
+            f(self.size),
+            f(self.times[0].0),
+            f(self.times[1].0),
+            f(self.times[2].0),
+            f(self.blksize),
+            f(self.blocks),
             sym(ty),
-            f((m.mode() & 0o7777) as i64),
-            f(m.atime_nsec()),
-            f(m.mtime_nsec()),
-            f(m.ctime_nsec()),
+            f((self.mode & 0o7777) as i64),
+            f(self.times[0].1),
+            f(self.times[1].1),
+            f(self.times[2].1),
         ])
+    }
+}
+
+pub(crate) fn stat_vector(m: &std::fs::Metadata) -> Value {
+    Stat::of(m).vector()
+}
+
+pub(crate) fn stat_vector_c(st: &libc::stat) -> Value {
+    Stat::of_c(st).vector()
 }
 
 pub(crate) fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {

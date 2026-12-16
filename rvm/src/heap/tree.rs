@@ -38,7 +38,9 @@ use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
 
-const BASE: usize = 0x10_0000_0000;
+// 1 TiB: macOS does not honour a hint at 64 GiB (its first 4 GiB and the
+// regions after the binary are taken; it answers with another address).
+const BASE: usize = 0x100_0000_0000;
 const SIZE: usize = 1 << 38;
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;
@@ -614,11 +616,13 @@ pub fn init() {
             BASE as *mut libc::c_void,
             SIZE,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
             -1,
             0,
         )
     };
+    // The address is a hint the kernel honours when the range is free
+    // (MAP_FIXED_NOREPLACE does not exist on macOS); anywhere else is an error.
     assert!(p as usize == BASE, "cannot reserve the heap address range");
 }
 

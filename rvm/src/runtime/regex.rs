@@ -52,20 +52,17 @@ fn regexp_error(who: &str, msg: String, rest: Value) -> Error {
 
 const REG_BASIC: i64 = 0;
 
-/// `re_nsub` of glibc's `regex_t` (the libc crate keeps the field private).
+/// Where `re_nsub` sits in the C library's `regex_t` (the libc crate keeps
+/// the field private): after glibc's six pointer-sized fields, or after
+/// Darwin's `int` magic.
+#[cfg(target_os = "linux")]
+const RE_NSUB: usize = 48;
+#[cfg(target_os = "macos")]
+const RE_NSUB: usize = 8;
+
 fn re_nsub(rx: *const libc::regex_t) -> usize {
-    #[repr(C)]
-    struct Glibc {
-        buffer: *mut libc::c_void,
-        allocated: libc::size_t,
-        used: libc::size_t,
-        syntax: libc::c_ulong,
-        fastmap: *mut libc::c_char,
-        translate: *mut libc::c_char,
-        re_nsub: libc::size_t,
-    }
-    const _: () = assert!(std::mem::size_of::<Glibc>() <= std::mem::size_of::<libc::regex_t>());
-    unsafe { (*(rx as *const Glibc)).re_nsub }
+    const _: () = assert!(RE_NSUB + std::mem::size_of::<usize>() <= std::mem::size_of::<libc::regex_t>());
+    unsafe { std::ptr::read_unaligned((rx as *const u8).add(RE_NSUB) as *const usize) }
 }
 
 pub fn register(b: &mut Builder) {

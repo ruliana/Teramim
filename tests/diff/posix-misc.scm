@@ -19,6 +19,7 @@
 (define t (string-copy "abcdef"))
 (string-xcopy! t 0 "xyz" 1 4)(display t)(newline)
 (let ((p (pipe))) (display "piped" (cdr p)) (close-port (cdr p)) (display (read-line (car p))) (newline))
-(display (stat:type (lstat "/proc/self")))(newline)
+(let ((l (string-append (or (getenv "TMPDIR") "/tmp") "/posix-misc-link-" (number->string (getpid)))))
+  (symlink "/" l) (display (stat:type (lstat l))) (newline) (delete-file l))
 (let ((d (opendir "/"))) (display (string? (readdir d))) (closedir d) (newline))
 (display (strerror 2))(newline)

@@ -136,7 +136,7 @@ pub fn locale_bytes(s: &str) -> Vec<u8> {
 pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
     let codeset = unsafe {
         let p = match l {
-            Some(l) => libc::nl_langinfo_l(libc::CODESET, l),
+            Some(l) => super::sys::nl_langinfo_l(libc::CODESET, l),
             None => libc::nl_langinfo(libc::CODESET),
         };
         CStr::from_ptr(p).to_string_lossy().into_owned()
@@ -165,46 +165,17 @@ pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
     o::string_from_chars(&out)
 }
 
-/// glibc nl_item values for the items whose result is not a string.
-const GROUPING: i32 = 0x10002;
-const MON_GROUPING: i32 = 0x40004;
-const INT_FRAC_DIGITS: i32 = 0x40007;
-const FRAC_DIGITS: i32 = 0x40008;
-const BOOL_ITEMS: [i32; 8] = [0x40009, 0x4000a, 0x4000b, 0x4000c, 0x40010, 0x40011, 0x40012, 0x40013];
-const SIGN_ITEMS: [i32; 4] = [0x4000d, 0x4000e, 0x40014, 0x40015];
+include!(concat!(env!("OUT_DIR"), "/langinfo.rs"));
 
-/// The nl_item constants Guile defines (i18n.c `define_langinfo_items`).
-const NL_ITEMS: &[(&str, i32)] = &[
-    ("CODESET", 14),
-    ("ABDAY_1", 0x20000), ("ABDAY_2", 0x20001), ("ABDAY_3", 0x20002), ("ABDAY_4", 0x20003),
-    ("ABDAY_5", 0x20004), ("ABDAY_6", 0x20005), ("ABDAY_7", 0x20006),
-    ("DAY_1", 0x20007), ("DAY_2", 0x20008), ("DAY_3", 0x20009), ("DAY_4", 0x2000a),
-    ("DAY_5", 0x2000b), ("DAY_6", 0x2000c), ("DAY_7", 0x2000d),
-    ("ABMON_1", 0x2000e), ("ABMON_2", 0x2000f), ("ABMON_3", 0x20010), ("ABMON_4", 0x20011),
-    ("ABMON_5", 0x20012), ("ABMON_6", 0x20013), ("ABMON_7", 0x20014), ("ABMON_8", 0x20015),
-    ("ABMON_9", 0x20016), ("ABMON_10", 0x20017), ("ABMON_11", 0x20018), ("ABMON_12", 0x20019),
-    ("MON_1", 0x2001a), ("MON_2", 0x2001b), ("MON_3", 0x2001c), ("MON_4", 0x2001d),
-    ("MON_5", 0x2001e), ("MON_6", 0x2001f), ("MON_7", 0x20020), ("MON_8", 0x20021),
-    ("MON_9", 0x20022), ("MON_10", 0x20023), ("MON_11", 0x20024), ("MON_12", 0x20025),
-    ("AM_STR", 0x20026), ("PM_STR", 0x20027), ("D_T_FMT", 0x20028), ("D_FMT", 0x20029),
-    ("T_FMT", 0x2002a), ("T_FMT_AMPM", 0x2002b), ("ERA", 0x2002c), ("ERA_YEAR", 0x2002d),
-    ("ERA_D_FMT", 0x2002e), ("ALT_DIGITS", 0x2002f), ("ERA_D_T_FMT", 0x20030), ("ERA_T_FMT", 0x20031),
-    ("INT_CURR_SYMBOL", 0x40000), ("MON_DECIMAL_POINT", 0x40002),
-    ("MON_THOUSANDS_SEP", 0x40003), ("MON_GROUPING", MON_GROUPING), ("POSITIVE_SIGN", 0x40005),
-    ("NEGATIVE_SIGN", 0x40006), ("INT_FRAC_DIGITS", INT_FRAC_DIGITS), ("FRAC_DIGITS", FRAC_DIGITS),
-    ("P_CS_PRECEDES", 0x40009), ("P_SEP_BY_SPACE", 0x4000a), ("N_CS_PRECEDES", 0x4000b),
-    ("N_SEP_BY_SPACE", 0x4000c), ("P_SIGN_POSN", 0x4000d), ("N_SIGN_POSN", 0x4000e),
-    ("CRNCYSTR", 0x4000f), ("INT_P_CS_PRECEDES", 0x40010), ("INT_P_SEP_BY_SPACE", 0x40011),
-    ("INT_N_CS_PRECEDES", 0x40012), ("INT_N_SEP_BY_SPACE", 0x40013), ("INT_P_SIGN_POSN", 0x40014),
-    ("INT_N_SIGN_POSN", 0x40015),
-    ("RADIXCHAR", 0x10000), ("THOUSEP", 0x10001), ("GROUPING", GROUPING),
-    ("YESEXPR", 0x50000), ("NOEXPR", 0x50001),
-];
+/// Whether `item` is one of the nl_items called `names` on this system.
+fn is_item(item: i32, names: &[&str]) -> bool {
+    NL_ITEMS.iter().any(|&(n, v)| v == item as i64 && names.contains(&n))
+}
 
 fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
     let p = unsafe {
         match l {
-            Some(l) => libc::nl_langinfo_l(item as libc::nl_item, l),
+            Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
             None => libc::nl_langinfo(item as libc::nl_item),
         }
     };
@@ -212,7 +183,7 @@ fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
         return FALSE;
     }
     let b = unsafe { CStr::from_ptr(p) }.to_bytes();
-    if item == GROUPING || item == MON_GROUPING {
+    if is_item(item, &["GROUPING", "MON_GROUPING"]) {
         // A list of group sizes; a final 0 means "repeat the last".
         let mut items = Vec::new();
         let mut i = 0;
@@ -232,13 +203,13 @@ fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
         return l;
     }
     let first = b.first().copied().unwrap_or(0);
-    if item == INT_FRAC_DIGITS || item == FRAC_DIGITS {
+    if is_item(item, &["INT_FRAC_DIGITS", "FRAC_DIGITS"]) {
         return if first == 127 { FALSE } else { Value::fix(first as i64) };
     }
-    if BOOL_ITEMS.contains(&item) {
+    if is_item(item, &["P_CS_PRECEDES", "P_SEP_BY_SPACE", "N_CS_PRECEDES", "N_SEP_BY_SPACE", "INT_P_CS_PRECEDES", "INT_P_SEP_BY_SPACE", "INT_N_CS_PRECEDES", "INT_N_SEP_BY_SPACE"]) {
         return Value::bool(first != 0);
     }
-    if SIGN_ITEMS.contains(&item) {
+    if is_item(item, &["P_SIGN_POSN", "N_SIGN_POSN", "INT_P_SIGN_POSN", "INT_N_SIGN_POSN"]) {
         return o::intern(match first {
             0 => "parenthesize",
             1 => "sign-before",
@@ -262,7 +233,7 @@ pub fn register(b: &mut Builder) {
     });
     b.begin_extension("scm_init_i18n");
     for &(name, v) in NL_ITEMS {
-        super::define_extension_value("scm_init_i18n", name, Value::fix(v as i64));
+        super::define_extension_value("scm_init_i18n", name, Value::fix(v));
     }
     super::define_extension_value("scm_init_i18n", "%global-locale", o::alloc_immortal_object(ty(), 1, Value(0)));
 
