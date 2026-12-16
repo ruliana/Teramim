@@ -36,6 +36,9 @@ flate2 = "1"
 # The line editor of (ice-9 readline).
 rustyline = { version = "19.0.0", default-features = false }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 shuttle = "0.9"

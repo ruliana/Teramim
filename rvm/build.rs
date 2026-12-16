@@ -35,6 +35,7 @@ fn main() {
     println!("cargo:rustc-env=RVM_HOST_TYPE={}", host_type());
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
     link_unistring();
+    build_regex();
     probe_constants("cvars.txt", "cvars.rs", "CVARS");
     probe_constants("langinfo.txt", "langinfo.rs", "NL_ITEMS");
 }
@@ -128,4 +129,17 @@ fn host_type() -> String {
         o => o,
     };
     format!("{}-{}-{}{}", p[0], p[1], os, if p.len() > 3 { format!("-{}", p[3]) } else { String::new() })
+}
+
+/// gnulib's regex (c/regex/README.md): the same engine on every platform.
+fn build_regex() {
+    let dir = Path::new("c/regex");
+    let mut cc = cc::Build::new();
+    cc.include(dir).define("HAVE_CONFIG_H", None).define("_GNU_SOURCE", None).warnings(false).opt_level(2);
+    for f in ["regex.c", "localeinfo.c", "tera_regex.c", "malloc/dynarray_at_failure.c", "malloc/dynarray_emplace_enlarge.c",
+              "malloc/dynarray_finalize.c", "malloc/dynarray_resize.c", "malloc/dynarray_resize_clear.c"] {
+        cc.file(dir.join(f));
+    }
+    cc.compile("tera_regex");
+    println!("cargo:rerun-if-changed=c/regex");
 }

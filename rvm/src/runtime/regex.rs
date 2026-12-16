@@ -1,10 +1,10 @@
-//! POSIX regular expressions (libguile/regex-posix.c) on the C library's
-//! regcomp/regexec, as Guile does, so the dialect matches (leftmost-
-//! longest, back-references, POSIX classes).
+//! POSIX regular expressions (libguile/regex-posix.c) on gnulib's regcomp/
+//! regexec (c/regex), the code of glibc's, so the dialect matches Guile on
+//! Linux (leftmost-longest, back-references, POSIX classes) on every
+//! platform: Apple's regcomp rejects patterns such as `(|x)`.
 //!
-//! A regexp object is pointer-free and holds a pointer to a boxed
-//! `regex_t`. The box is never freed (no finalizers yet): compiled
-//! regexps leak when collected, like gensyms.
+//! A regexp object is pointer-free and holds a pointer to a heap
+//! `regex_t`, freed by a finalizer.
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, Value};
@@ -18,9 +18,9 @@ fn ty() -> u16 {
     *T_REGEXP.get().unwrap()
 }
 
-fn rx_of(v: Value, who: &str) -> R<*mut libc::regex_t> {
+fn rx_of(v: Value, who: &str) -> R<*mut Regex> {
     if o::is(v, ty()) {
-        Ok(o::get_raw(v, 0) as *mut libc::regex_t)
+        Ok(o::get_raw(v, 0) as *mut Regex)
     } else {
         Err(Error::wrong_type(who, 1, "regexp", v))
     }
@@ -35,9 +35,9 @@ fn install_locale() {
     });
 }
 
-fn error_message(code: i32, rx: *const libc::regex_t) -> String {
+fn error_message(code: i32, rx: *const Regex) -> String {
     let mut buf = vec![0u8; 256];
-    let n = unsafe { libc::regerror(code, rx, buf.as_mut_ptr() as *mut _, buf.len()) };
+    let n = unsafe { tera_regerror(code, rx, buf.as_mut_ptr() as *mut _, buf.len()) };
     buf.truncate(n.saturating_sub(1).min(buf.len()));
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -51,18 +51,43 @@ fn regexp_error(who: &str, msg: String, rest: Value) -> Error {
 }
 
 const REG_BASIC: i64 = 0;
+const REG_EXTENDED: i32 = 1;
+const REG_NOSUB: i32 = 8;
+const REG_NOMATCH: i32 = 1;
 
-/// Where `re_nsub` sits in the C library's `regex_t` (the libc crate keeps
-/// the field private): after glibc's six pointer-sized fields, or after
-/// Darwin's `int` magic.
-#[cfg(target_os = "linux")]
-const RE_NSUB: usize = 48;
-#[cfg(target_os = "macos")]
-const RE_NSUB: usize = 8;
+/// gnulib's `regex_t`, opaque: `tera_regex_size` bytes, aligned for pointers.
+#[repr(C, align(16))]
+struct Regex([u8; 0]);
 
-fn re_nsub(rx: *const libc::regex_t) -> usize {
-    const _: () = assert!(RE_NSUB + std::mem::size_of::<usize>() <= std::mem::size_of::<libc::regex_t>());
-    unsafe { std::ptr::read_unaligned((rx as *const u8).add(RE_NSUB) as *const usize) }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Match {
+    so: isize,
+    eo: isize,
+}
+
+unsafe extern "C" {
+    fn tera_regex_size() -> usize;
+    fn tera_regex_nsub(rx: *const Regex) -> usize;
+    fn tera_regoff_size() -> usize;
+    fn tera_regmatch_size() -> usize;
+    fn tera_regcomp(rx: *mut Regex, pat: *const libc::c_char, cflags: i32) -> i32;
+    fn tera_regexec(rx: *const Regex, s: *const libc::c_char, n: usize, m: *mut Match, eflags: i32) -> i32;
+    fn tera_regerror(code: i32, rx: *const Regex, buf: *mut libc::c_char, len: usize) -> usize;
+    fn tera_regfree(rx: *mut Regex);
+}
+
+fn re_nsub(rx: *const Regex) -> usize {
+    unsafe { tera_regex_nsub(rx) }
+}
+
+fn new_regex() -> *mut Regex {
+    unsafe {
+        assert!(tera_regoff_size() == 8 && tera_regmatch_size() == std::mem::size_of::<Match>());
+        let p = libc::calloc(1, tera_regex_size()) as *mut Regex;
+        assert!(!p.is_null() && p as usize % 16 == 0);
+        p
+    }
 }
 
 pub fn register(b: &mut Builder) {
@@ -79,22 +104,21 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("make-regexp", 1, "string", a[0]));
         }
         install_locale();
-        let mut cflags = libc::REG_EXTENDED;
+        let mut cflags = REG_EXTENDED;
         for (i, f) in a[1..].iter().enumerate() {
             let f = super::int_arg(*f, "make-regexp", i + 2)?;
             if f == REG_BASIC {
-                cflags &= !libc::REG_EXTENDED;
+                cflags &= !REG_EXTENDED;
             } else {
                 cflags |= f as i32;
             }
         }
         let pat = CString::new(o::string_to_rust(a[0])).map_err(|_| Error::wrong_type("make-regexp", 1, "string", a[0]))?;
-        let rx: Box<libc::regex_t> = Box::new(unsafe { std::mem::zeroed() });
-        let rx = Box::into_raw(rx);
-        let st = unsafe { libc::regcomp(rx, pat.as_ptr(), cflags & !libc::REG_NOSUB) };
+        let rx = new_regex();
+        let st = unsafe { tera_regcomp(rx, pat.as_ptr(), cflags & !REG_NOSUB) };
         if st != 0 {
             let msg = error_message(st, rx);
-            drop(unsafe { Box::from_raw(rx) });
+            unsafe { libc::free(rx as *mut _) };
             return Err(regexp_error("make-regexp", msg, o::list(&[a[0]])));
         }
         let v = o::alloc_object(ty(), 1, Value::fix(0));
@@ -127,15 +151,15 @@ pub fn register(b: &mut Builder) {
             let start = byte_of(offset);
             let cs = CString::new(&text[start..]).unwrap();
             let n = re_nsub(rx) + 1;
-            let mut m = vec![libc::regmatch_t { rm_so: -1, rm_eo: -1 }; n];
-            let st = unsafe { libc::regexec(rx, cs.as_ptr(), n, m.as_mut_ptr(), flags) };
-            if st == libc::REG_NOMATCH {
+            let mut m = vec![Match { so: -1, eo: -1 }; n];
+            let st = unsafe { tera_regexec(rx, cs.as_ptr(), n, m.as_mut_ptr(), flags) };
+            if st == REG_NOMATCH {
                 return Ok(None);
             }
             if st != 0 {
                 return Err(Some(st));
             }
-            Ok(Some(m.iter().map(|r| if r.rm_so < 0 { (-1, -1) } else { (char_of(start + r.rm_so as usize) as i64, char_of(start + r.rm_eo as usize) as i64) }).collect::<Vec<_>>()))
+            Ok(Some(m.iter().map(|r| if r.so < 0 { (-1, -1) } else { (char_of(start + r.so as usize) as i64, char_of(start + r.eo as usize) as i64) }).collect::<Vec<_>>()))
         });
         let m = match found {
             // The string goes to regexec as a C string (strings.c).
@@ -154,9 +178,9 @@ pub fn register(b: &mut Builder) {
 
 /// Finalizer of a compiled regexp.
 fn free_regex(p: usize) {
-    let rx = p as *mut libc::regex_t;
+    let rx = p as *mut Regex;
     unsafe {
-        libc::regfree(rx);
-        drop(Box::from_raw(rx));
+        tera_regfree(rx);
+        libc::free(rx as *mut _);
     }
 }
