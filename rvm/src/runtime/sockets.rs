@@ -307,6 +307,13 @@ fn no_such(who: &str, what: &str, arg: Value) -> Error {
 
 // ---------------------------------------------------------------- registration
 
+/// A socket option that is a yes or no.
+fn is_flag_option(level: i32, name: i32) -> bool {
+    (level == libc::SOL_SOCKET
+        && [libc::SO_REUSEADDR, libc::SO_KEEPALIVE, libc::SO_BROADCAST, libc::SO_OOBINLINE, libc::SO_DONTROUTE, libc::SO_DEBUG].contains(&name))
+        || (level == libc::IPPROTO_TCP && name == libc::TCP_NODELAY)
+}
+
 pub fn register(b: &mut Builder) {
     prim!(b, "socket", 3, 3, ALLOCATES, |_c, a| {
         let (fam, style, proto) = (int_arg(a[0], "socket", 1)?, int_arg(a[1], "socket", 2)?, int_arg(a[2], "socket", 3)?);
@@ -341,6 +348,9 @@ pub fn register(b: &mut Builder) {
             o::cons(Value::fix(val[0]), Value::fix(val[1]))
         } else if level == libc::SOL_SOCKET && name == libc::SO_LINGER {
             o::cons(Value::fix(ints[0] as i64), Value::fix(ints[1] as i64))
+        } else if is_flag_option(level, name) {
+            // BSD answers with the option's bit (TCP_NODELAY is 4), Linux with 1.
+            Value::fix((ints[0] != 0) as i64)
         } else {
             Value::fix(ints[0] as i64)
         })

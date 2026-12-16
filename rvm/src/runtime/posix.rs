@@ -1059,6 +1059,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
         let t = cstr(a[0], "mkdtemp", 1)?;
         let mut buf = t.into_bytes_with_nul();
+        // POSIX wants six X's at the end; BSD's mkdtemp makes the directory
+        // of that very name when there are none.
+        if !buf[..buf.len() - 1].ends_with(b"XXXXXX") {
+            unsafe { *super::sys::errno_ptr() = libc::EINVAL };
+            return Err(errno_err("mkdtemp", a.to_vec()));
+        }
         let r = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut _) };
         if r.is_null() {
             return Err(errno_err("mkdtemp", a.to_vec()));

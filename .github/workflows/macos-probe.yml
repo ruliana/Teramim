@@ -20,7 +20,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: libunistring, GNU coreutils
         run: |
-          brew install libunistring coreutils
+          brew install libunistring coreutils guile
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -42,6 +42,13 @@ jobs:
             tail -n +2 tests/diff/recorded/$t.scm.out > /tmp/out/$t.recorded
             diff /tmp/out/$t.recorded /tmp/out/$t.actual > /tmp/out/$t.diff || true
           done
+      - name: REPL server
+        if: matrix.job == 'diffs'
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/out
+          /tmp/tera/bin/tera probe/repl.scm > /tmp/out/repl.stdout 2> /tmp/out/repl.stderr || true
+          cp /tmp/repl-child.log /tmp/out/ || true
       - name: The whole Guile suite
         if: matrix.job == 'suite'
         continue-on-error: true
