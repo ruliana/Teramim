@@ -363,13 +363,51 @@ fn valid_type(t: Value, ret: bool) -> bool {
     t.is_fix() && (if ret { 0..=10 } else { 1..=10 }).contains(&t.fix_val())
 }
 
+/// Size in bytes of a scalar or struct type.
+fn size_of_type(t: Value) -> R<usize> {
+    Ok(layout(t, "pointer->procedure")?.0)
+}
+
+/// Apple's AArch64 convention packs stack arguments by their own size and
+/// alignment; every other one gives each a slot of eight bytes (System V
+/// x86-64, AAPCS64 elsewhere).
+const PACKED_STACK: bool = cfg!(target_vendor = "apple");
+
+/// Put an argument on the stack area (`stack`, `used` bytes taken) and
+/// return the bytes taken after it; None when it does not fit. A scalar
+/// is `pieces[0]`, the low `size` bytes of its word; a struct is its
+/// eightbytes, each on a slot of eight.
+fn stack_place(stack: &mut [u64; NSTACK], used: usize, strukt: bool, size: usize, pieces: &[(bool, u64)]) -> Option<usize> {
+    let bytes = unsafe { std::slice::from_raw_parts_mut(stack.as_mut_ptr() as *mut u8, NSTACK * 8) };
+    if strukt || !PACKED_STACK {
+        let at = used.next_multiple_of(8);
+        let end = at + 8 * pieces.len();
+        if end > bytes.len() {
+            return None;
+        }
+        for (i, (_, bits)) in pieces.iter().enumerate() {
+            bytes[at + 8 * i..at + 8 * i + 8].copy_from_slice(&bits.to_ne_bytes());
+        }
+        return Some(end);
+    }
+    let size = size.clamp(1, 8);
+    let at = used.next_multiple_of(size);
+    if at + size > bytes.len() {
+        return None;
+    }
+    bytes[at..at + size].copy_from_slice(&pieces[0].1.to_ne_bytes()[..size]);
+    Some(at + size)
+}
+
 /// (%ffi-call fptr return-type arg-types return-errno? args): the
 /// result, or (result . errno).
 fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) -> R<Value> {
     let mut ints = [0u64; NINT];
     let mut fps = [0f64; NFP];
     let mut stack = [0u64; NSTACK];
-    let (mut ni, mut nf, mut ns) = (0, 0, 0);
+    // Bytes of the stack area used so far.
+    let mut sb = 0usize;
+    let (mut ni, mut nf) = (0, 0);
     // A struct returned through memory: the caller passes where.
     let ret_class = if is_struct_type(rt) { Some(classify(rt)?) } else { None };
     let ret_size = if is_struct_type(rt) { layout(rt, "pointer->procedure")?.0 } else { 0 };
@@ -400,11 +438,8 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
                     ni += 1;
                 }
             }
-        } else if ns + pieces.len() <= NSTACK {
-            for (_, bits) in pieces {
-                stack[ns] = bits;
-                ns += 1;
-            }
+        } else if let Some(end) = stack_place(&mut stack, sb, is_struct_type(t), size_of_type(t)?, &pieces) {
+            sb = end;
         } else {
             return Err(Error::misc(Some("make-foreign-function"), "too many arguments: ~a", vec![Value::fix(args.len() as i64)]));
         }
