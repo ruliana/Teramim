@@ -759,8 +759,12 @@ pub fn register(b: &mut Builder) {
         let who = "select";
         // Each set is a list or a vector of ports and descriptors, and
         // comes back in the same shape.
+        // One entry per descriptor, whatever sets it is in: macOS poll answers
+        // through kqueue, where two entries for one descriptor and filter
+        // replace each other and the first never reports.
         let mut fds: Vec<libc::pollfd> = Vec::new();
-        let mut sets: Vec<Vec<(Value, usize)>> = Vec::new();
+        // (item, entry, events it asked, buffered already)
+        let mut sets: Vec<Vec<(Value, usize, i16, bool)>> = Vec::new();
         let mut ready_now = false;
         for (i, events) in [libc::POLLIN, libc::POLLOUT, libc::POLLPRI].into_iter().enumerate() {
             let items = if o::is_vector(a[i]) { (0..o::len_of(a[i])).map(|k| o::get(a[i], k)).collect() } else { super::proper_list(a[i], who, i + 1)? };
@@ -775,8 +779,17 @@ pub fn register(b: &mut Builder) {
                 let (_, unread, room) = if ports::is_port(x) { ports::poll_state(x) } else { (false, 0, 0) };
                 let buffered = (i == 0 && unread > 0) || (i == 1 && room > 1);
                 ready_now |= buffered;
-                fds.push(libc::pollfd { fd, events, revents: if buffered { events } else { 0 } });
-                set.push((x, fds.len() - 1));
+                let at = match fds.iter().position(|f| f.fd == fd) {
+                    Some(at) => {
+                        fds[at].events |= events;
+                        at
+                    }
+                    None => {
+                        fds.push(libc::pollfd { fd, events, revents: 0 });
+                        fds.len() - 1
+                    }
+                };
+                set.push((x, at, events, buffered));
             }
             sets.push(set);
         }
@@ -790,18 +803,16 @@ pub fn register(b: &mut Builder) {
                 ((secs * 1000.0) + usecs / 1000.0).ceil().max(0.0) as i32
             }
         };
-        let buffered: Vec<i16> = fds.iter().map(|f| f.revents).collect();
-        // SAFETY: poll(2) on the local array.
-        let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
         // SAFETY: poll(2) on the local array. A signal ends it with EINTR,
         // which the caller sees, as in Guile.
+        let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
         if crate::interp::thread::blocking(|| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
             return Err(errno_err(who));
         }
         let mut out = Vec::new();
         for (i, set) in sets.iter().enumerate() {
             // A descriptor that hung up or failed is readable and writable: the next call reports it.
-            let ready: Vec<Value> = set.iter().filter(|&&(_, k)| (fds[k].revents | buffered[k]) & (fds[k].events | libc::POLLHUP | libc::POLLERR) != 0).map(|&(x, _)| x).collect();
+            let ready: Vec<Value> = set.iter().filter(|&&(_, k, ev, buffered)| buffered || fds[k].revents & (ev | libc::POLLHUP | libc::POLLERR) != 0).map(|&(x, ..)| x).collect();
             out.push(if o::is_vector(a[i]) { o::vector(&ready) } else { o::list(&ready) });
         }
         Ok(o::list(&out))

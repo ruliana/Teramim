@@ -56,16 +56,19 @@ fn link_unistring() {
     // macOS has no libunistring of its own, and Homebrew's directory is
     // not where a user's machine has one: link it into the binary.
     let macos = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|t| t == "macos");
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
-        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        names.sort();
-        if macos && names.iter().any(|n| n == "libunistring.a") {
+    if macos {
+        // Any directory with the archive: another may hold only the dylib.
+        if let Some(d) = dirs.iter().find(|d| std::path::Path::new(d).join("libunistring.a").exists()) {
             println!("cargo:rustc-link-search=native={}", d);
             println!("cargo:rustc-link-lib=static=unistring");
             println!("cargo:rustc-link-lib=iconv");
             return;
         }
+    }
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
         if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
             println!("cargo:rustc-link-search=native={}", d);
             break;
