@@ -802,7 +802,8 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
     // Per argument: how many parameters it takes, or 0 for a stack copy.
     let mut counts = Vec::new();
     let mut plans = Vec::new();
-    for &t in ats {
+    let mut skips: Vec<(usize, usize)> = Vec::new();
+    for (i_arg, &t) in ats.iter().enumerate() {
         if !is_struct_type(t) {
             sig.params.push(abi(t));
             counts.push(1);
@@ -823,12 +824,25 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
             counts.push(p.pieces.len());
             nf += nsse;
             ni += p.pieces.len() - nsse;
-        } else {
+        } else if cfg!(target_arch = "x86_64") {
             sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructArgument(p.size.next_multiple_of(8) as u32)));
             counts.push(0);
-            if cfg!(not(target_arch = "x86_64")) {
-                if nsse > 0 { nf = NFP } else { ni = NINT }
+        } else {
+            // AAPCS64 copies it to the stack and leaves the registers of its
+            // class unused, which Cranelift cannot say for a struct. So: the
+            // unused registers as parameters nothing reads, then the words
+            // of the copy as parameters of that class, which land on the stack.
+            let float = nsse > 0;
+            let (left, ty) = if float { (NFP - nf, F64) } else { (NINT - ni, I64) };
+            for _ in 0..left {
+                sig.params.push(AbiParam::new(ty));
             }
+            for _ in 0..p.size.div_ceil(8) {
+                sig.params.push(AbiParam::new(ty));
+            }
+            counts.push(0);
+            skips.push((i_arg, left));
+            if float { nf = NFP } else { ni = NINT }
         }
         plans.push(Some(p));
     }
@@ -859,7 +873,22 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
                     }
                     b.ins().stack_addr(I64, copy, 0)
                 }
-                _ => params.next().unwrap(),
+                None => params.next().unwrap(),
+                Some(p) => match skips.iter().find(|s| s.0 == i) {
+                    // A struct copied to the stack (AAPCS64).
+                    Some(&(_, left)) => {
+                        for _ in 0..left {
+                            params.next();
+                        }
+                        let copy = slot(&mut b, p.size.div_ceil(8));
+                        for j in 0..p.size.div_ceil(8) {
+                            let v = params.next().unwrap();
+                            b.ins().stack_store(I64, v, copy, 8 * j as i32);
+                        }
+                        b.ins().stack_addr(I64, copy, 0)
+                    }
+                    None => params.next().unwrap(),
+                },
             };
             b.ins().stack_store(I64, word, argv, 8 * i as i32);
         }
