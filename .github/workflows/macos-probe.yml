@@ -49,8 +49,11 @@ jobs:
           mkdir -p /tmp/out
           /tmp/tera/bin/tera probe/repl.scm > /tmp/out/repl.stdout 2> /tmp/out/repl.stderr || true
           cp /tmp/repl-child.log /tmp/out/ || true
+          cc -o /tmp/iconvp probe/iconv.c -liconv && /tmp/iconvp > /tmp/out/iconv-c.txt 2>&1 || true
           cc -o /tmp/langinfo probe/langinfo.c && /tmp/langinfo > /tmp/out/langinfo.txt 2>&1 || true
           /tmp/tera/bin/tera probe/iconv.scm > /tmp/out/iconv.stdout 2> /tmp/out/iconv.stderr || true
+          /tmp/tera/bin/tera probe/repl3.scm > /tmp/out/repl3.stdout 2> /tmp/out/repl3.stderr || true
+          cp /tmp/repl3-child.log /tmp/out/ || true
           /tmp/tera/bin/tera probe/repl2.scm > /tmp/out/repl2.stdout 2> /tmp/out/repl2.stderr || true
           /tmp/tera/bin/tera probe/flush.scm > /tmp/out/flush.stdout 2> /tmp/out/flush.stderr || true
       - name: The whole Guile suite

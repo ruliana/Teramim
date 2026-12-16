@@ -198,3 +198,54 @@ pub fn locale_names(name: &std::ffi::CStr) -> Vec<std::ffi::CString> {
     }
     names
 }
+
+/// Apple's `langinfo.h` has no GROUPING, MON_GROUPING or monetary items,
+/// which glibc answers through `nl_langinfo`: the data is in `localeconv`.
+/// The bytes `nl_langinfo` would give for the item called `name` in the
+/// locale `loc` (the global one for None); None where the system's
+/// `nl_langinfo` has the item itself.
+#[cfg(target_os = "macos")]
+pub fn lconv_item(name: &str, loc: Option<libc::locale_t>) -> Option<Vec<u8>> {
+    // SAFETY: localeconv's structure and strings are read before the
+    // locale is put back; they belong to the locale.
+    unsafe {
+        let old = loc.map(|l| libc::uselocale(l));
+        let lc = &*libc::localeconv();
+        let s = |p: *const libc::c_char| std::ffi::CStr::from_ptr(p).to_bytes().to_vec();
+        // A char field is a one-character string; zero is the empty one.
+        let c = |v: libc::c_char| if v == 0 { Vec::new() } else { vec![v as u8] };
+        let r = match name {
+            "GROUPING" => Some(s(lc.grouping)),
+            "MON_GROUPING" => Some(s(lc.mon_grouping)),
+            "INT_CURR_SYMBOL" => Some(s(lc.int_curr_symbol)),
+            "MON_DECIMAL_POINT" => Some(s(lc.mon_decimal_point)),
+            "MON_THOUSANDS_SEP" => Some(s(lc.mon_thousands_sep)),
+            "POSITIVE_SIGN" => Some(s(lc.positive_sign)),
+            "NEGATIVE_SIGN" => Some(s(lc.negative_sign)),
+            "INT_FRAC_DIGITS" => Some(c(lc.int_frac_digits)),
+            "FRAC_DIGITS" => Some(c(lc.frac_digits)),
+            "P_CS_PRECEDES" => Some(c(lc.p_cs_precedes)),
+            "P_SEP_BY_SPACE" => Some(c(lc.p_sep_by_space)),
+            "N_CS_PRECEDES" => Some(c(lc.n_cs_precedes)),
+            "N_SEP_BY_SPACE" => Some(c(lc.n_sep_by_space)),
+            "P_SIGN_POSN" => Some(c(lc.p_sign_posn)),
+            "N_SIGN_POSN" => Some(c(lc.n_sign_posn)),
+            "INT_P_CS_PRECEDES" => Some(c(lc.int_p_cs_precedes)),
+            "INT_P_SEP_BY_SPACE" => Some(c(lc.int_p_sep_by_space)),
+            "INT_N_CS_PRECEDES" => Some(c(lc.int_n_cs_precedes)),
+            "INT_N_SEP_BY_SPACE" => Some(c(lc.int_n_sep_by_space)),
+            "INT_P_SIGN_POSN" => Some(c(lc.int_p_sign_posn)),
+            "INT_N_SIGN_POSN" => Some(c(lc.int_n_sign_posn)),
+            _ => None,
+        };
+        if let Some(old) = old {
+            libc::uselocale(old);
+        }
+        r
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn lconv_item(_name: &str, _loc: Option<libc::locale_t>) -> Option<Vec<u8>> {
+    None
+}

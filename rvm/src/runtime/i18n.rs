@@ -167,22 +167,46 @@ pub fn locale_text(b: &[u8], l: Option<libc::locale_t>) -> Value {
 
 include!(concat!(env!("OUT_DIR"), "/langinfo.rs"));
 
+/// The items glibc's nl_langinfo answers that another system keeps
+/// elsewhere (`sys::lconv_item`); the ones its langinfo.h lacks get a
+/// number of ours.
+const LCONV_ITEMS: &[&str] = &[
+    "GROUPING", "MON_GROUPING", "INT_CURR_SYMBOL", "MON_DECIMAL_POINT", "MON_THOUSANDS_SEP", "POSITIVE_SIGN",
+    "NEGATIVE_SIGN", "INT_FRAC_DIGITS", "FRAC_DIGITS", "P_CS_PRECEDES", "P_SEP_BY_SPACE", "N_CS_PRECEDES",
+    "N_SEP_BY_SPACE", "P_SIGN_POSN", "N_SIGN_POSN", "INT_P_CS_PRECEDES", "INT_P_SEP_BY_SPACE", "INT_N_CS_PRECEDES",
+    "INT_N_SEP_BY_SPACE", "INT_P_SIGN_POSN", "INT_N_SIGN_POSN",
+];
+const LCONV_BASE: i64 = 0x7000_0000;
+
+/// (name, number) of every item this system has, its own and ours.
+fn items() -> impl Iterator<Item = (&'static str, i64)> {
+    let ours = LCONV_ITEMS.iter().enumerate().filter(|(_, n)| !NL_ITEMS.iter().any(|(m, _)| m == *n)).map(|(i, n)| (*n, LCONV_BASE + i as i64));
+    NL_ITEMS.iter().copied().chain(ours)
+}
+
 /// Whether `item` is one of the nl_items called `names` on this system.
 fn is_item(item: i32, names: &[&str]) -> bool {
-    NL_ITEMS.iter().any(|&(n, v)| v == item as i64 && names.contains(&n))
+    items().any(|(n, v)| v == item as i64 && names.contains(&n))
 }
 
 fn langinfo(item: i32, l: Option<libc::locale_t>) -> Value {
-    let p = unsafe {
-        match l {
-            Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
-            None => libc::nl_langinfo(item as libc::nl_item),
+    let own;
+    let b: &[u8] = if item as i64 >= LCONV_BASE {
+        let name = LCONV_ITEMS[(item as i64 - LCONV_BASE) as usize];
+        own = super::sys::lconv_item(name, l).unwrap_or_default();
+        &own
+    } else {
+        let p = unsafe {
+            match l {
+                Some(l) => super::sys::nl_langinfo_l(item as libc::nl_item, l),
+                None => libc::nl_langinfo(item as libc::nl_item),
+            }
+        };
+        if p.is_null() {
+            return FALSE;
         }
+        unsafe { CStr::from_ptr(p) }.to_bytes()
     };
-    if p.is_null() {
-        return FALSE;
-    }
-    let b = unsafe { CStr::from_ptr(p) }.to_bytes();
     if is_item(item, &["GROUPING", "MON_GROUPING"]) {
         // A list of group sizes; a final 0 means "repeat the last".
         let mut items = Vec::new();
@@ -235,7 +259,7 @@ pub fn register(b: &mut Builder) {
         })
     });
     b.begin_extension("scm_init_i18n");
-    for &(name, v) in NL_ITEMS {
+    for (name, v) in items() {
         super::define_extension_value("scm_init_i18n", name, Value::fix(v));
     }
     super::define_extension_value("scm_init_i18n", "%global-locale", o::alloc_immortal_object(ty(), 1, Value(0)));
