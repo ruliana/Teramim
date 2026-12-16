@@ -820,12 +820,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
         let who = "statat";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
-        let nofollow = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
-        let fl = libc::O_PATH | libc::O_CLOEXEC | if nofollow != 0 { libc::O_NOFOLLOW } else { 0 };
-        let fd = check(unsafe { libc::openat(d, p.as_ptr(), fl) }, who, a)?;
-        let m = super::system::fd_metadata(fd);
-        unsafe { libc::close(fd) };
-        m.map(|m| super::system::stat_vector(&m)).map_err(|e| sys_error(who, e, a.to_vec()))
+        let flags = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
+        // SAFETY: an all-zero stat is valid; fstatat fills it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::fstatat(d, p.as_ptr(), &mut st, flags) }, who, a)?;
+        Ok(super::system::stat_vector_c(&st))
     });
     prim!(b, "mkdirat", 2, 3, 0, |c, a| {
         let who = "mkdirat";
@@ -1222,24 +1221,11 @@ type RlimitResource = libc::__rlimit_resource_t;
 type RlimitResource = libc::c_int;
 
 fn rlimit_resource(v: Value) -> R<RlimitResource> {
-    let name = o::symbol_name(v).unwrap_or("");
-    let r = match name {
-        "as" => libc::RLIMIT_AS,
-        "core" => libc::RLIMIT_CORE,
-        "cpu" => libc::RLIMIT_CPU,
-        "data" => libc::RLIMIT_DATA,
-        "fsize" => libc::RLIMIT_FSIZE,
-        "memlock" => libc::RLIMIT_MEMLOCK,
-        "msgqueue" => libc::RLIMIT_MSGQUEUE,
-        "nice" => libc::RLIMIT_NICE,
-        "nofile" => libc::RLIMIT_NOFILE,
-        "nproc" => libc::RLIMIT_NPROC,
-        "rss" => libc::RLIMIT_RSS,
-        "rtprio" => libc::RLIMIT_RTPRIO,
-        "sigpending" => libc::RLIMIT_SIGPENDING,
-        "stack" => libc::RLIMIT_STACK,
-        _ if v.is_fix() => v.fix_val() as RlimitResource,
-        _ => return Err(Error::wrong_type("getrlimit", 1, "resource", v)),
-    };
-    Ok(r)
+    // `RLIMIT_<NAME>` where the system has it (Guile: where the headers do).
+    let named = o::symbol_name(v).and_then(|n| cvar(&format!("RLIMIT_{}", n.to_uppercase())));
+    match named {
+        Some(r) => Ok(r as RlimitResource),
+        None if v.is_fix() => Ok(v.fix_val() as RlimitResource),
+        None => Err(Error::wrong_type("getrlimit", 1, "resource", v)),
+    }
 }
