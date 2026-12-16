@@ -54,6 +54,7 @@ jobs:
           /tmp/tera/bin/tera probe/iconv.scm > /tmp/out/iconv.stdout 2> /tmp/out/iconv.stderr || true
           /tmp/tera/bin/tera probe/repl3.scm > /tmp/out/repl3.stdout 2> /tmp/out/repl3.stderr || true
           cp /tmp/repl3-child.log /tmp/out/ || true
+          /tmp/tera/bin/tera probe/repl4.scm > /tmp/out/repl4.stdout 2> /tmp/out/repl4.stderr || true
           /tmp/tera/bin/tera probe/repl2.scm > /tmp/out/repl2.stdout 2> /tmp/out/repl2.stderr || true
           /tmp/tera/bin/tera probe/flush.scm > /tmp/out/flush.stdout 2> /tmp/out/flush.stderr || true
       - name: The whole Guile suite

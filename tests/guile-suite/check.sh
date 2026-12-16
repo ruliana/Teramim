@@ -17,5 +17,7 @@ if [ -e "$out/STOP" ]; then
   for name in $(cat "$out/STOP"); do cat "$out/$name.cmp"; done
   exit 1
 fi
+# macOS: also what only the platform answers differently (see the file).
+darwin=; [ "$(uname)" = Darwin ] && darwin="--known $here/known-differences-darwin.txt"
 python3 "$here/gsuite.py" compare "$here/reference.txt" "$out" \
-  --known "$here/known-differences.txt" --missing "$out/missing.txt" ${1:+--files "$@"}
+  --known "$here/known-differences.txt" $darwin --missing "$out/missing.txt" ${1:+--files "$@"}

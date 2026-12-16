@@ -16,26 +16,6 @@ unsafe extern "C" {
     fn iconv(cd: IconvT, inbuf: *mut *mut c_char, inleft: *mut usize, outbuf: *mut *mut c_char, outleft: *mut usize) -> usize;
 }
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn iconvctl(cd: IconvT, request: c_int, arg: *mut c_void) -> c_int;
-}
-
-/// Apple's iconv replaces a character the target lacks (é becomes `'e`)
-/// where glibc's gives EILSEQ, which is what Guile's conversion
-/// strategies expect: turn the replacing off.
-fn strict(cd: IconvT) {
-    #[cfg(target_os = "macos")]
-    // SAFETY: ICONV_SET_TRANSLITERATE (2) and ICONV_SET_DISCARD_ILSEQ (4) read an int.
-    unsafe {
-        let mut off: c_int = 0;
-        iconvctl(cd, 2, &mut off as *mut c_int as *mut c_void);
-        iconvctl(cd, 4, &mut off as *mut c_int as *mut c_void);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cd;
-}
-
 struct Pair {
     name: String,
     /// Port encoding to UTF-8.
@@ -90,8 +70,6 @@ fn open(name: &str) -> Option<Box<Pair>> {
         unsafe { iconv_close(input) };
         return None;
     }
-    strict(input);
-    strict(output);
     Some(Box::new(Pair {
         name: name.to_string(),
         input,
@@ -225,6 +203,13 @@ fn encode_with(p: &Pair, c: char, out: &mut Vec<u8>) -> bool {
     if r != 0 {
         return false;
     }
-    out.extend_from_slice(&buf[..buf.len() - outleft]);
+    let bytes = &buf[..buf.len() - outleft];
+    // Apple's iconv replaces a character the encoding lacks (Á becomes
+    // `'A` in ISO-8859-7) and counts none, and `iconvctl` does not stop
+    // it: what does not read back as the same character was not encoded.
+    if cfg!(target_os = "macos") && !matches!(decode_with(p, bytes), Decoded::Char(d) if d == c) {
+        return false;
+    }
+    out.extend_from_slice(bytes);
     true
 }

@@ -19,13 +19,16 @@ for f in "$@"; do
   # and the compiler disagree in places (docs/guile-bugs.md).
   # (guild is in guile-3.0-dev; compile through guile itself.)
   rec="tests/diff/recorded/$(basename "$f").out"
-  # The C library's own data differs on macOS (Apple's C locale, libm's last
+  # The C library's own data differs on macOS (Apple's locales, libm's last
   # digits): what a program prints there is recorded in recorded-darwin.
-  [ "$(uname)" = Darwin ] && [ -f "tests/diff/recorded-darwin/$(basename "$f").out" ] && rec="tests/diff/recorded-darwin/$(basename "$f").out"
-  if [ -f "$f.expected" ]; then
+  darwin=
+  if [ "$(uname)" = Darwin ] && [ -f "tests/diff/recorded-darwin/$(basename "$f").out" ]; then
+    darwin=1; rec="tests/diff/recorded-darwin/$(basename "$f").out"
+  fi
+  if [ -z "$darwin" ] && [ -f "$f.expected" ]; then
     # rvm-only behavior: the expected output is recorded.
     cp "$f.expected" "$tmp/expected"; e1=0
-  elif [ -n "$DIFF_RECORDED" ] || [ "$rec" != "tests/diff/recorded/$(basename "$f").out" ]; then
+  elif [ -n "$DIFF_RECORDED" ] || [ -n "$darwin" ]; then
     # No Guile on this machine: Guile's output recorded by --record.
     [ -f "$rec" ] || { echo "no recorded output for $f"; fail=$((fail+1)); continue; }
     tail -n +2 "$rec" >"$tmp/expected"; e1=$(head -1 "$rec")
