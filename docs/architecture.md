@@ -2102,7 +2102,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   | Criterion | Result |
   |---|---|
   | Fresh machine, no Guile: install, script, REPL, `check-guile` | met: CI job `fresh-machine` (Ubuntu container with neither Guile nor Rust) |
-  | Three platforms at parity | 3 of 3 since docs/macos-arm64.md: x86-64 and AArch64 pass the whole suite ratchet; macOS arm64 builds, passes the differential tests and 99.9% of the lines of six Guile test files (not a ratchet) |
+  | Three platforms at parity | 3 of 3 since docs/macos-arm64.md: x86-64 and AArch64 pass the whole suite ratchet; macOS arm64 passes the differential tests and the whole Guile suite ratchet (docs/macos-arm64.md) |
   | Every target library passes its own tests | met for the six libraries; the SRFI suites are in Guile's suite |
   | No crash from 24 CPU-hours of fuzzing; flat soak | not proven: longest runs 150 s locally and 60 s per PR; the nightly workflow adds up five hours a night from now on. No crash found after the fixes; soak flat after two leak fixes |
   | Earlier exit criteria hold | the ones met before still hold; the ones missed before are still missed (below) |
