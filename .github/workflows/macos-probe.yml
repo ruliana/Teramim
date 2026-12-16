@@ -1,0 +1,22 @@
+name: macos-probe
+# Temporary: collects the macOS arm64 build errors for docs/macos-arm64.md.
+on:
+  push:
+    branches: [claude/project-thread-pnxn5c]
+jobs:
+  probe:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install libunistring || true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build (errors)
+        run: |
+          uname -a; sysctl hw.pagesize
+          cargo build --release --manifest-path rvm/Cargo.toml --message-format=short 2>&1 | tee /tmp/build.txt || true
+          cargo check --tests --manifest-path rvm/Cargo.toml --message-format=short 2>&1 | tee /tmp/check-tests.txt || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-errors
+          path: /tmp/*.txt
