@@ -41,9 +41,14 @@ jobs:
             echo "-- to a file"; $t $f >/tmp/o1.txt 2>/tmp/e1.txt; cat /tmp/o1.txt /tmp/e1.txt
             echo "-- to a file, timeout"; timeout 60 $t $f >/tmp/o2.txt 2>/tmp/e2.txt; cat /tmp/o2.txt /tmp/e2.txt
             echo "-- to a file, 5 times"; for i in 1 2 3 4 5; do $t $f >/tmp/o3.txt 2>&1; cat /tmp/o3.txt; done
-            echo "-- diag x5"; for i in 1 2 3 4 5; do $t tools/fork-probe2.scm 2>&1; echo; done
+            echo "-- diag x5"; for i in 1 2 3 4 5 6 7 8; do $t tools/fork-probe2.scm 2>&1; echo; done
             echo "-- stdin from /dev/null, to a file"; $t $f >/tmp/o4.txt 2>&1 </dev/null; cat /tmp/o4.txt
           } 2>&1 | tee /tmp/fork.txt
+      - name: Crash reports
+        if: always()
+        continue-on-error: true
+        run: |
+          sleep 5; mkdir -p /tmp/crash; cp ~/Library/Logs/DiagnosticReports/*.ips /tmp/crash/ 2>&1 || true; ls -la ~/Library/Logs/DiagnosticReports /tmp/crash 2>&1 | tee /tmp/crash.txt
       - name: Some of Guile's test files
         if: always()
         continue-on-error: true
@@ -56,5 +61,7 @@ jobs:
             /tmp/install.txt
             /tmp/gs.txt
             /tmp/fork.txt
+            /tmp/crash.txt
+            /tmp/crash/*
             /tmp/gs/*.err
             /tmp/gs/ports.test.out
