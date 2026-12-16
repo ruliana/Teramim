@@ -1,5 +1,4 @@
 i18n-locales.scm locale data (fr_FR separators, codesets) differ from glibc
-i18n.scm nl_langinfo of the C locale differs from glibc
 numbers-corner.scm libm's ctan last digit
 read-line-runs.scm iconv transliteration of an unmappable character (? vs ')
 regex.scm regcomp's error texts

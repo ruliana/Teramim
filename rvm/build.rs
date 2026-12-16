@@ -35,7 +35,8 @@ fn main() {
     println!("cargo:rustc-env=RVM_HOST_TYPE={}", host_type());
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
     link_unistring();
-    probe_cvars();
+    probe_constants("cvars.txt", "cvars.rs", "CVARS");
+    probe_constants("langinfo.txt", "langinfo.rs", "NL_ITEMS");
 }
 
 /// libunistring (src/runtime/unicode.rs).  Machines that have the library
@@ -70,21 +71,22 @@ fn link_unistring() {
 
 /// The C constants libguile defines (errno and signal numbers, open and
 /// socket flags, ...), as this machine's headers have them. Guile defines
-/// a name when its headers do (`#ifdef`); so does this: cvars.txt lists the
+/// a name when its headers do (`#ifdef`); so does this: the list file has the
 /// names, a C program prints each defined one with its value, and the
-/// table goes to OUT_DIR/cvars.rs (src/runtime/posix.rs). One list of
+/// table goes to OUT_DIR (src/runtime/posix.rs: C constants;
+/// src/runtime/i18n.rs: langinfo items). One list of
 /// names for every platform. The build machine is the machine the binary
 /// is for, so the program can be run.
-fn probe_cvars() {
+fn probe_constants(list: &str, out_name: &str, table: &str) {
     use std::io::Write;
-    println!("cargo:rerun-if-changed=cvars.txt");
+    println!("cargo:rerun-if-changed={list}");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let names = std::fs::read_to_string("cvars.txt").unwrap();
+    let names = std::fs::read_to_string(list).unwrap();
     let mut c = String::from("#define _GNU_SOURCE 1\n#define _DARWIN_C_SOURCE 1\n");
     for h in [
         "stdio.h", "errno.h", "fcntl.h", "signal.h", "unistd.h", "limits.h", "locale.h", "poll.h", "netdb.h",
         "sys/types.h", "sys/stat.h", "sys/socket.h", "sys/resource.h", "sys/wait.h", "sys/time.h", "sys/un.h",
-        "netinet/in.h", "netinet/tcp.h", "arpa/inet.h",
+        "netinet/in.h", "netinet/tcp.h", "arpa/inet.h", "langinfo.h",
     ] {
         c += &format!("#include <{}>\n", h);
     }
@@ -93,16 +95,16 @@ fn probe_cvars() {
         c += &format!("#ifdef {n}\n  printf(\"{n} %lld\\n\", (long long)({n}));\n#endif\n");
     }
     c += "  return 0;\n}\n";
-    let src = out.join("cvars.c");
+    let src = out.join(format!("{out_name}.c"));
     std::fs::write(&src, c).unwrap();
-    let exe = out.join("cvars-probe");
+    let exe = out.join(format!("{out_name}-probe"));
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let st = std::process::Command::new(&cc).arg("-o").arg(&exe).arg(&src).status().expect("cannot run the C compiler");
     assert!(st.success(), "the C constants probe does not compile");
     let run = std::process::Command::new(&exe).output().expect("cannot run the C constants probe");
     assert!(run.status.success(), "the C constants probe failed");
-    let mut f = std::fs::File::create(out.join("cvars.rs")).unwrap();
-    writeln!(f, "static CVARS: &[(&str, i64)] = &[").unwrap();
+    let mut f = std::fs::File::create(out.join(out_name)).unwrap();
+    writeln!(f, "static {table}: &[(&str, i64)] = &[").unwrap();
     for l in String::from_utf8(run.stdout).unwrap().lines() {
         let (n, v) = l.split_once(' ').unwrap();
         writeln!(f, "    (\"{n}\", {v}),").unwrap();
