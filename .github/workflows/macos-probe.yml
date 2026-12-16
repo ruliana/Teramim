@@ -31,8 +31,14 @@ jobs:
       - name: Install checks and differential tests
         if: always()
         run: tests/install-check.sh /tmp/tera 2>&1 | tee /tmp/install.txt
+      - name: Some of Guile's test files
+        if: always()
+        continue-on-error: true
+        run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gs posix.test filesys.test socket.test ports.test strings.test numbers.test 2>&1 | tee /tmp/gs.txt
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: macos-install-log
-          path: /tmp/install.txt
+          path: |
+            /tmp/install.txt
+            /tmp/gs.txt
