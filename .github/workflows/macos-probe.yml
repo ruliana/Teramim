@@ -31,6 +31,12 @@ jobs:
       - name: Install checks and differential tests
         if: always()
         run: tests/install-check.sh /tmp/tera 2>&1 | tee /tmp/install.txt
+      - name: Fork with line buffering
+        if: always()
+        continue-on-error: true
+        run: |
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          /tmp/tera/bin/tera tests/diff/fork-line-buffer.scm 2>&1 | tee /tmp/fork.txt
       - name: Some of Guile's test files
         if: always()
         continue-on-error: true
@@ -42,5 +48,6 @@ jobs:
           path: |
             /tmp/install.txt
             /tmp/gs.txt
+            /tmp/fork.txt
             /tmp/gs/*.err
             /tmp/gs/ports.test.out
