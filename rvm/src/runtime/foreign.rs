@@ -9,9 +9,11 @@
 //! libffi: integer and pointer arguments go in the integer registers,
 //! float and double ones in the vector registers, the rest on the stack
 //! in order, which is what the System V x86-64 and AAPCS64 ABIs do for
-//! scalars. A struct by value is its eightbytes, classified by the
-//! System V x86-64 rules (`classify`); other machines refuse struct
-//! types. `procedure->pointer` makes a C function with Cranelift
+//! scalars. A struct by value follows the System V x86-64 rules (`classify`:
+//! its eightbytes in integer or vector registers, or memory) or the
+//! AAPCS64 ones (`arm_shape`: a homogeneous float aggregate in vector
+//! registers, up to 16 bytes in integer registers, larger by reference).
+//! `procedure->pointer` makes a C function with Cranelift
 //! (`trampoline`) that calls back into the interpreter (`callback`).
 
 use super::numbers;
@@ -223,7 +225,14 @@ fn fields(t: Value, base: usize, out: &mut Vec<(usize, usize, bool)>) -> R<usize
     let (size, align) = layout(t, "pointer->procedure")?;
     let start = base.next_multiple_of(align.max(1));
     if !is_struct_type(t) {
-        out.push((start, size, t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE | COMPLEX_FLOAT | COMPLEX_DOUBLE)));
+        let code = if t.is_fix() { t.fix_val() } else { -1 };
+        if code == COMPLEX_FLOAT || code == COMPLEX_DOUBLE {
+            // Two floats of the base type.
+            out.push((start, size / 2, true));
+            out.push((start + size / 2, size / 2, true));
+        } else {
+            out.push((start, size, matches!(code, FLOAT | DOUBLE)));
+        }
         return Ok(start + size);
     }
     let mut off = start;
@@ -238,20 +247,11 @@ fn fields(t: Value, base: usize, out: &mut Vec<(usize, usize, bool)>) -> R<usize
 /// How a struct travels (System V x86-64): per eightbyte, true for the
 /// vector registers and false for the integer ones; None when it is
 /// larger than two eightbytes and goes through memory.
+#[cfg(target_arch = "x86_64")]
 fn classify(t: Value) -> R<Option<Vec<bool>>> {
     let (size, _) = layout(t, "pointer->procedure")?;
     let mut fs = Vec::new();
     fields(t, 0, &mut fs)?;
-    if !cfg!(target_arch = "x86_64") {
-        // AAPCS64: a struct of up to 16 bytes with an integer field
-        // travels as integer words, like x86-64's integer class. Larger
-        // ones go by reference and all-float ones one member per vector
-        // register: neither is built.
-        if size > 16 || fs.iter().all(|f| f.2) {
-            return Err(Error::unsupported("this struct type in pointer->procedure on this machine"));
-        }
-        return Ok(Some(vec![false; size.div_ceil(8)]));
-    }
     if size > 16 {
         return Ok(None);
     }
@@ -266,17 +266,64 @@ fn classify(t: Value) -> R<Option<Vec<bool>>> {
     Ok(Some(sse))
 }
 
-/// How a value of type `t` travels: per eightbyte, whether it is for a
-/// vector register; whether registers may carry it; its size.
-fn shape(t: Value) -> R<(Vec<bool>, bool, usize)> {
-    if !is_struct_type(t) {
-        return Ok((vec![t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE)], true, 8));
+/// How a struct travels (AAPCS64).
+#[cfg(not(target_arch = "x86_64"))]
+enum Arm {
+    /// A homogeneous float aggregate of one to four members, each in a
+    /// vector register: (offset, size) of each.
+    Hfa(Vec<(usize, usize)>),
+    /// Up to 16 bytes: this many integer registers.
+    Words(usize),
+    /// Larger: a copy, and the address of it where the struct would be;
+    /// a returned one goes where x8 points.
+    Memory,
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn arm_shape(t: Value) -> R<Arm> {
+    let (size, _) = layout(t, "pointer->procedure")?;
+    let mut fs = Vec::new();
+    fields(t, 0, &mut fs)?;
+    if !fs.is_empty() && fs.len() <= 4 && fs.iter().all(|f| f.2 && f.1 == fs[0].1) {
+        return Ok(Arm::Hfa(fs.iter().map(|f| (f.0, f.1)).collect()));
     }
+    Ok(if size > 16 { Arm::Memory } else { Arm::Words(size.div_ceil(8)) })
+}
+
+/// How a struct travels: the pieces that go in registers, each (vector
+/// register?, offset, size) in the struct; whether registers may carry it
+/// (else it is copied on the stack, and a returned one goes where the
+/// caller says); whether it goes by reference (AAPCS64's larger structs:
+/// a register or stack word holds the address of a copy).
+struct Plan {
+    pieces: Vec<(bool, usize, usize)>,
+    regs: bool,
+    by_ref: bool,
+    size: usize,
+}
+
+fn plan(t: Value) -> R<Plan> {
     let size = layout(t, "pointer->procedure")?.0;
-    Ok(match classify(t)? {
-        Some(sse) => (sse, true, size),
-        None => (vec![false; size.div_ceil(8)], false, size),
-    })
+    let eightbytes = |sse: &[bool]| sse.iter().enumerate().map(|(i, &f)| (f, 8 * i, (size - 8 * i).min(8))).collect::<Vec<_>>();
+    #[cfg(target_arch = "x86_64")]
+    return Ok(match classify(t)? {
+        Some(sse) => Plan { pieces: eightbytes(&sse), regs: true, by_ref: false, size },
+        None => Plan { pieces: eightbytes(&vec![false; size.div_ceil(8)]), regs: false, by_ref: false, size },
+    });
+    #[cfg(not(target_arch = "x86_64"))]
+    return Ok(match arm_shape(t)? {
+        Arm::Hfa(ms) => Plan { pieces: ms.into_iter().map(|(o, s)| (true, o, s)).collect(), regs: true, by_ref: false, size },
+        Arm::Words(n) => Plan { pieces: eightbytes(&vec![false; n]), regs: true, by_ref: false, size },
+        Arm::Memory => Plan { pieces: Vec::new(), regs: true, by_ref: true, size },
+    });
+}
+
+/// The bits of `size` bytes at `offset` in a struct's eightbytes.
+fn piece_bits(words: &[u64], offset: usize, size: usize) -> u64 {
+    let mut b = [0u8; 8];
+    let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, words.len() * 8) };
+    b[..size].copy_from_slice(&bytes[offset..offset + size]);
+    u64::from_ne_bytes(b)
 }
 
 /// The `size` bytes at `addr` as eightbytes, zero padded.
@@ -399,6 +446,20 @@ fn stack_place(stack: &mut [u64; NSTACK], used: usize, strukt: bool, size: usize
     Some(at + size)
 }
 
+/// A struct returned by value through memory on AArch64 (x8): a Rust
+/// function returning this does the same, with room for the biggest.
+#[cfg(not(target_arch = "x86_64"))]
+#[repr(C)]
+struct Big<const N: usize>([u64; N]);
+/// A homogeneous float aggregate comes back in d0..d3.
+#[cfg(not(target_arch = "x86_64"))]
+#[repr(C)]
+struct Hfa4(f64, f64, f64, f64);
+
+/// The most eightbytes of a struct returned by value through memory.
+#[cfg(not(target_arch = "x86_64"))]
+const BIG_MAX: usize = 512;
+
 /// (%ffi-call fptr return-type arg-types return-errno? args): the
 /// result, or (result . errno).
 fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) -> R<Value> {
@@ -408,24 +469,41 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
     // Bytes of the stack area used so far.
     let mut sb = 0usize;
     let (mut ni, mut nf) = (0, 0);
-    // A struct returned through memory: the caller passes where.
-    let ret_class = if is_struct_type(rt) { Some(classify(rt)?) } else { None };
-    let ret_size = if is_struct_type(rt) { layout(rt, "pointer->procedure")?.0 } else { 0 };
+    // Copies of structs passed by reference, alive for the call.
+    let mut copies: Vec<Vec<u64>> = Vec::new();
+    // A struct returned by value.
+    let ret_plan = if is_struct_type(rt) { Some(plan(rt)?) } else { None };
+    let ret_size = ret_plan.as_ref().map_or(0, |p| p.size);
     let mut ret_words = vec![0u64; ret_size.div_ceil(8)];
-    if let Some(None) = ret_class {
+    #[cfg(target_arch = "x86_64")]
+    if ret_plan.as_ref().is_some_and(|p| !p.regs) {
+        // The caller passes where, in the first integer register.
         ints[0] = ret_words.as_mut_ptr() as u64;
         ni = 1;
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    if ret_plan.as_ref().is_some_and(|p| p.by_ref) && ret_words.len() > BIG_MAX {
+        return Err(Error::misc(Some("make-foreign-function"), "struct returned by value is too large: ~a bytes", vec![Value::fix(ret_size as i64)]));
+    }
     for (i, (&t, &v)) in ats.iter().zip(args).enumerate() {
-        // The eightbytes of the argument, each for a vector register or
-        // not; `regs`: whether it may travel in registers.
-        let (sse, regs, size) = shape(t)?;
-        let words = if is_struct_type(t) {
-            struct_words(ptr_arg(v, "pointer->procedure", i + 1)?, size)
+        // What goes in registers: (vector register?, bits) each; the
+        // struct's eightbytes if it goes on the stack instead.
+        let strukt = is_struct_type(t);
+        let (pieces, mem, regs, by_value): (Vec<(bool, u64)>, Vec<(bool, u64)>, bool, bool) = if strukt {
+            let p = plan(t)?;
+            let words = struct_words(ptr_arg(v, "pointer->procedure", i + 1)?, p.size);
+            if p.by_ref {
+                copies.push(words);
+                let r = vec![(false, copies.last().unwrap().as_ptr() as u64)];
+                (r.clone(), r, true, false)
+            } else {
+                let pieces = p.pieces.iter().map(|&(f, off, sz)| (f, piece_bits(&words, off, sz))).collect();
+                (pieces, words.iter().map(|&w| (false, w)).collect(), p.regs, true)
+            }
         } else {
-            vec![arg_bits(t, v, i + 1)?.1]
+            let b = arg_bits(t, v, i + 1)?;
+            (vec![b], vec![b], true, false)
         };
-        let pieces: Vec<(bool, u64)> = sse.into_iter().zip(words).collect();
         let nsse = pieces.iter().filter(|p| p.0).count();
         // All of an argument is in registers, or all of it on the stack.
         if regs && nf + nsse <= NFP && ni + pieces.len() - nsse <= NINT {
@@ -438,8 +516,17 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
                     ni += 1;
                 }
             }
-        } else if let Some(end) = stack_place(&mut stack, sb, is_struct_type(t), size_of_type(t)?, &pieces) {
+        } else if let Some(end) = stack_place(&mut stack, sb, by_value, size_of_type(t)?.min(8), &mem) {
             sb = end;
+            // AAPCS64: a struct that went on the stack leaves the
+            // registers of its class unavailable to the arguments after it.
+            if by_value && cfg!(not(target_arch = "x86_64")) {
+                if nsse > 0 {
+                    nf = NFP;
+                } else {
+                    ni = NINT;
+                }
+            }
         } else {
             return Err(Error::misc(Some("make-foreign-function"), "too many arguments: ~a", vec![Value::fix(args.len() as i64)]));
         }
@@ -449,7 +536,7 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
     // While C runs, collections do not wait for this thread; a callback
     // (`callback`) leaves native code for as long as it runs Scheme.
     let native = crate::interp::thread::enter_native();
-    let (raw, raw2, e) = unsafe {
+    let (bits, e) = unsafe {
         macro_rules! call {
             ($t:ty) => {{
                 let f: $t = std::mem::transmute(fptr as usize);
@@ -468,28 +555,66 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
                 r
             }};
         }
-        let (a, b) = match ret_class.as_ref().and_then(|c| c.as_deref()) {
-            Some([false, false]) => {
+        // The registers a struct comes back in, in the order of its pieces.
+        let mut bits = [0u64; 4];
+        match ret_plan.as_ref() {
+            #[cfg(target_arch = "x86_64")]
+            Some(p) if p.regs => match p.pieces.iter().map(|x| x.0).collect::<Vec<_>>().as_slice() {
+                [false, false] => {
+                    let r = call!(ffn!(II));
+                    bits[..2].copy_from_slice(&[r.0, r.1]);
+                }
+                [true, true] => {
+                    let r = call!(ffn!(FF));
+                    bits[..2].copy_from_slice(&[r.0.to_bits(), r.1.to_bits()]);
+                }
+                [false, true] => {
+                    let r = call!(ffn!(IF));
+                    bits[..2].copy_from_slice(&[r.0, r.1.to_bits()]);
+                }
+                [true, false] => {
+                    let r = call!(ffn!(FI));
+                    bits[..2].copy_from_slice(&[r.0.to_bits(), r.1]);
+                }
+                [true] => bits[0] = call!(CFnF).to_bits(),
+                _ => bits[0] = call!(CFn),
+            },
+            #[cfg(target_arch = "x86_64")]
+            Some(_) => {
+                call!(CFn);
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Some(p) if p.by_ref => {
+                macro_rules! big {
+                    ($n:literal) => {{
+                        let r = call!(ffn!(Big<$n>));
+                        ret_words.copy_from_slice(&r.0[..ret_words.len()]);
+                    }};
+                }
+                match ret_words.len() {
+                    ..=4 => big!(4),
+                    ..=8 => big!(8),
+                    ..=16 => big!(16),
+                    ..=32 => big!(32),
+                    ..=64 => big!(64),
+                    ..=128 => big!(128),
+                    _ => big!(512),
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Some(p) if p.pieces.first().is_some_and(|x| x.0) => {
+                let r = call!(ffn!(Hfa4));
+                bits = [r.0.to_bits(), r.1.to_bits(), r.2.to_bits(), r.3.to_bits()];
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Some(_) => {
                 let r = call!(ffn!(II));
-                (r.0, r.1)
+                bits[..2].copy_from_slice(&[r.0, r.1]);
             }
-            Some([true, true]) => {
-                let r = call!(ffn!(FF));
-                (r.0.to_bits(), r.1.to_bits())
-            }
-            Some([false, true]) => {
-                let r = call!(ffn!(IF));
-                (r.0, r.1.to_bits())
-            }
-            Some([true, false]) => {
-                let r = call!(ffn!(FI));
-                (r.0.to_bits(), r.1)
-            }
-            Some([true]) => (call!(CFnF).to_bits(), 0),
-            _ if code == FLOAT || code == DOUBLE => (call!(CFnF).to_bits(), 0),
-            _ => (call!(CFn), 0),
-        };
-        (a, b, *super::sys::errno_ptr())
+            None if code == FLOAT || code == DOUBLE => bits[0] = call!(CFnF).to_bits(),
+            None => bits[0] = call!(CFn),
+        }
+        (bits, *super::sys::errno_ptr())
     };
     if native {
         crate::interp::thread::leave_native();
@@ -500,14 +625,16 @@ fn ffi_call(fptr: u64, rt: Value, ats: &[Value], errno: bool, args: &[Value]) ->
         o::unroot(thrown);
         return Err(Error::KeyArgs(o::car(v).unwrap(), o::cdr(v).unwrap()));
     }
-    let v = match ret_class {
-        Some(None) => struct_value(&ret_words, ret_size),
-        Some(Some(_)) => {
-            let n = ret_words.len();
-            ret_words.copy_from_slice(&[raw, raw2][..n]);
+    let v = match ret_plan {
+        Some(p) => {
+            // Each register's bytes go where its piece sits in the struct.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(ret_words.as_mut_ptr() as *mut u8, ret_words.len() * 8) };
+            for (j, &(_, off, sz)) in p.pieces.iter().enumerate().filter(|_| p.regs) {
+                bytes[off..off + sz].copy_from_slice(&bits[j].to_ne_bytes()[..sz]);
+            }
             struct_value(&ret_words, ret_size)
         }
-        None => result(rt, raw),
+        None => result(rt, bits[0]),
     };
     Ok(if errno { o::cons(v, Value::fix(e as i64)) } else { v })
 }
@@ -651,44 +778,55 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
         .0;
     let cc = module.isa().default_call_conv();
     let fcfg = module.isa().frontend_config();
-    // The signature. A struct is one parameter per eightbyte when the
-    // registers left can carry all of it, else a copy on the stack.
+    // The signature. A struct is one parameter per piece when the
+    // registers left can carry all of it, else a copy on the stack (or,
+    // on AAPCS64, the address of one).
+    let piece_type = |vector: bool, size: usize| if !vector { I64 } else if size == 4 { F32 } else { F64 };
     let mut sig = Signature::new(cc);
-    let ret_shape = if rt == Value::fix(VOID) { None } else { Some(shape(rt).map_err(|e| e.message())?) };
-    let ret_memory = matches!(ret_shape, Some((_, false, _)));
+    let ret_plan = if is_struct_type(rt) { Some(plan(rt).map_err(|e| e.message())?) } else { None };
+    let ret_memory = ret_plan.as_ref().is_some_and(|p| !p.regs || p.by_ref);
     let (mut ni, mut nf) = (0, 0);
     if ret_memory {
         // Cranelift hands the address back as the convention asks.
         sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructReturn));
         ni = 1;
-    } else if let Some((sse, _, _)) = &ret_shape {
-        if is_struct_type(rt) {
-            sig.returns.extend(sse.iter().map(|&f| AbiParam::new(if f { F64 } else { I64 })));
-        } else {
-            sig.returns.push(abi(rt));
-        }
+    } else if let Some(p) = &ret_plan {
+        sig.returns.extend(p.pieces.iter().map(|&(f, _, sz)| AbiParam::new(piece_type(f, sz))));
+    } else if rt != Value::fix(VOID) {
+        sig.returns.push(abi(rt));
     }
     // Per argument: how many parameters it takes, or 0 for a stack copy.
     let mut counts = Vec::new();
+    let mut plans = Vec::new();
     for &t in ats {
-        let (sse, regs, size) = shape(t).map_err(|e| e.message())?;
-        let nsse = sse.iter().filter(|&&f| f).count();
-        let fits = nf + nsse <= NFP && ni + sse.len() - nsse <= NINT;
         if !is_struct_type(t) {
             sig.params.push(abi(t));
             counts.push(1);
-        } else if regs && fits {
-            sig.params.extend(sse.iter().map(|&f| AbiParam::new(if f { F64 } else { I64 })));
-            counts.push(sse.len());
-        } else {
-            sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructArgument(size.next_multiple_of(8) as u32)));
-            counts.push(0);
+            plans.push(None);
+            let float = t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE);
+            if float { nf += 1 } else { ni += 1 }
             continue;
         }
-        if fits {
+        let p = plan(t).map_err(|e| e.message())?;
+        let nsse = p.pieces.iter().filter(|x| x.0).count();
+        let fits = nf + nsse <= NFP && ni + p.pieces.len() - nsse <= NINT;
+        if p.by_ref {
+            sig.params.push(AbiParam::new(I64));
+            counts.push(0);
+            ni += 1;
+        } else if p.regs && fits {
+            sig.params.extend(p.pieces.iter().map(|&(f, _, sz)| AbiParam::new(piece_type(f, sz))));
+            counts.push(p.pieces.len());
             nf += nsse;
-            ni += sse.len() - nsse;
+            ni += p.pieces.len() - nsse;
+        } else {
+            sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructArgument(p.size.next_multiple_of(8) as u32)));
+            counts.push(0);
+            if cfg!(not(target_arch = "x86_64")) {
+                if nsse > 0 { nf = NFP } else { ni = NINT }
+            }
         }
+        plans.push(Some(p));
     }
     let mut ctx = module.make_context();
     ctx.func.signature = sig.clone();
@@ -705,17 +843,19 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
         let argv = slot(&mut b, ats.len());
         let mut params = b.block_params(block).to_vec().into_iter();
         let sret = if ret_memory { params.next() } else { None };
-        for (i, (&t, &n)) in ats.iter().zip(&counts).enumerate() {
+        for (i, ((&_t, &n), p)) in ats.iter().zip(&counts).zip(&plans).enumerate() {
             // `callback` reads a scalar's word by its type, and a
             // struct's word as the address of its bytes.
-            let word = if !is_struct_type(t) || n == 0 {
-                params.next().unwrap()
-            } else {
-                let copy = slot(&mut b, n);
-                for j in 0..n {
-                    b.ins().stack_store(I64, params.next().unwrap(), copy, 8 * j as i32);
+            let word = match p {
+                Some(p) if n > 0 => {
+                    let copy = slot(&mut b, p.size.div_ceil(8));
+                    for &(_, off, _) in &p.pieces {
+                        let v = params.next().unwrap();
+                        b.ins().stack_store(I64, v, copy, off as i32);
+                    }
+                    b.ins().stack_addr(I64, copy, 0)
                 }
-                b.ins().stack_addr(I64, copy, 0)
+                _ => params.next().unwrap(),
             };
             b.ins().stack_store(I64, word, argv, 8 * i as i32);
         }
@@ -730,12 +870,12 @@ fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
         let ret = slot(&mut b, 2);
         let rp = sret.unwrap_or_else(|| b.ins().stack_addr(I64, ret, 0));
         b.ins().call_indirect(sr, f, &[ix, ap, rp]);
-        let vals: Vec<_> = sig
-            .returns
-            .iter()
-            .enumerate()
-            .map(|(j, r)| b.ins().stack_load(I64, r.value_type, ret, 8 * j as i32))
-            .collect();
+        // A struct comes back piece by piece from where `callback` left it.
+        let offsets: Vec<i32> = match &ret_plan {
+            Some(p) if !ret_memory => p.pieces.iter().map(|x| x.1 as i32).collect(),
+            _ => (0..sig.returns.len() as i32).map(|j| 8 * j).collect(),
+        };
+        let vals: Vec<_> = sig.returns.iter().zip(offsets).map(|(r, off)| b.ins().stack_load(I64, r.value_type, ret, off)).collect();
         b.ins().return_(&vals);
         b.finalize(fcfg);
     }
