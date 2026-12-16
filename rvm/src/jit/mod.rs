@@ -124,7 +124,7 @@ fn workers() -> usize {
     *N.get_or_init(|| std::env::var("RVM_JIT_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(2).max(1))
 }
 
-struct Queue {
+pub struct Queue {
     pending: Vec<u32>,
     workers: usize,
     idle: usize,
@@ -156,23 +156,39 @@ fn worker() {
     }
 }
 
-/// Hold the compilers still (across `fork`: the child gets them between
+/// The compilers held still (across `fork`: the child gets them between
 /// two functions).
-pub fn pause() -> impl Drop {
-    struct Paused(#[allow(dead_code)] std::sync::MutexGuard<'static, Queue>, #[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
-    impl Drop for Paused {
-        fn drop(&mut self) {}
-    }
+pub struct Paused(std::sync::MutexGuard<'static, Queue>, #[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+pub fn pause() -> Paused {
     let still = COMPILING.write().unwrap_or_else(|e| e.into_inner());
     Paused(QUEUE.lock().unwrap_or_else(|e| e.into_inner()), still)
 }
 
-/// In a forked child the compiler threads are gone: the next request
-/// starts one.
-pub fn after_fork() {
-    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    q.workers = 0;
-    q.idle = 0;
+impl Paused {
+    /// In a forked child the compiler threads are gone: the next request
+    /// starts one. The locks and the condition variable still name them
+    /// as waiters, and waking such a waiter fails (on macOS it traps in
+    /// libdispatch), so they start over, and the guards are never dropped.
+    pub fn child(mut self) {
+        let pending = std::mem::take(&mut self.0.pending);
+        std::mem::forget(self);
+        // SAFETY: the child has one thread; these statics are plain memory,
+        // and nothing else refers to them.
+        unsafe {
+            reset(&raw const QUEUE, Mutex::new(Queue { pending, workers: 0, idle: 0 }));
+            reset(&raw const QUEUE_CV, std::sync::Condvar::new());
+            reset(&raw const COMPILING, std::sync::RwLock::new(()));
+        }
+    }
+}
+
+/// Replace `*p` without running its destructor.
+///
+/// # Safety
+/// No other thread uses `*p`.
+pub unsafe fn reset<T>(p: *const T, v: T) {
+    unsafe { std::ptr::write(p.cast_mut(), v) }
 }
 
 /// Compile function `id` and publish its entry point. Functions the JIT

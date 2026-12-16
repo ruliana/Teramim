@@ -447,12 +447,15 @@ pub fn register(b: &mut Builder) {
         let jit = crate::jit::pause();
         // SAFETY: fork(2); the child continues on this thread alone.
         let pid = crate::interp::thread::exclusive(|| unsafe { libc::fork() });
-        drop(jit);
+        if pid == Some(0) {
+            jit.child();
+        } else {
+            drop(jit);
+        }
         match pid {
             None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
             Some(-1) => Err(errno_err(who, vec![])),
             Some(0) => {
-                crate::jit::after_fork();
                 super::threads::after_fork();
                 super::asyncs::after_fork();
                 Ok(fix(0))

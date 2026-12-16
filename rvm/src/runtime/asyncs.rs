@@ -275,6 +275,15 @@ pub fn after_fork() {
     if PIPE_W.swap(-1, SeqCst) >= 0 {
         let _ = start_delivery();
     }
+    // The ticker thread is gone, and so are the tickers of the parent's
+    // threads; its condition variable names it as a waiter (waking a
+    // waiter that does not exist traps on macOS), so it starts over.
+    // SAFETY: the child has one thread.
+    unsafe {
+        crate::jit::reset(&raw const TICK_CV, Condvar::new());
+        crate::jit::reset(&raw const TICKERS, Mutex::new(Vec::new()));
+    }
+    TICK_ID.store(1, SeqCst);
 }
 
 fn sig_arg(v: Value, who: &str) -> R<usize> {
