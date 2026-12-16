@@ -42,3 +42,5 @@ jobs:
           path: |
             /tmp/install.txt
             /tmp/gs.txt
+            /tmp/gs/*.err
+            /tmp/gs/ports.test.out
