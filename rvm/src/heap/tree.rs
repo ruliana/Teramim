@@ -38,7 +38,9 @@ use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
 
-const BASE: usize = 0x10_0000_0000;
+// 1 TiB: macOS does not honour a hint at 64 GiB (its first 4 GiB and the
+// regions after the binary are taken; it answers with another address).
+const BASE: usize = 0x100_0000_0000;
 const SIZE: usize = 1 << 38;
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;
