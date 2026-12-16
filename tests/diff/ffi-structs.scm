@@ -10,12 +10,12 @@
 
 (define cz (list double double))
 (define (c2 a b) (make-c-struct cz (list a b)))
-(show ((fn "cconj" cz (list cz)) (c2 3.0 4.0)) cz)
+(show ((fn "conj" cz (list cz)) (c2 3.0 4.0)) cz)
 (write ((fn "cabs" double (list cz)) (c2 3.0 4.0))) (newline)
 (show ((fn "csqrt" cz (list cz)) (c2 -4.0 0.0)) cz)
 (show ((fn "cexp" cz (list cz)) (c2 0.0 0.0)) cz)
 (define cf (list float float))
-(show ((fn "cconjf" cf (list cf)) (make-c-struct cf '(3.0 4.0))) cf)
+(show ((fn "conjf" cf (list cf)) (make-c-struct cf '(3.0 4.0))) cf)
 (write ((fn "cabsf" float (list cf)) (make-c-struct cf '(3.0 4.0)))) (newline)
 
 ;; Callbacks, through pointer->procedure.
