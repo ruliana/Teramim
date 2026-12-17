@@ -327,6 +327,14 @@ Status values:
 - **Expected:** `run-fibers` returns once no scheduler of the group has a runnable fiber or a pending timeout (the manual's words for `#:drain?`).
 - **rvm:** fixed in the bundled copy (runtime/lib/fibers/scheduler.scm `scheduler-group-idle?`): each scheduler counts its turns in an atomic box, odd while a turn runs or a timer is pending; the group is idle when every count is even, every run queue is empty and no count changed between two reads. A scheduler that finds `finished?` true wakes its peers. Test: tests/diff/fibers.scm.
 
+## G37. Guile's test 00-repl-server.test races the server it tests (confirmed)
+
+- **Guile version:** 3.0.9 (test-suite/tests/00-repl-server.test, "HTTP inter-protocol attack").
+- **Repro:** in that test, write the request line, `(sleep 1)`, then the headers, as a client that is descheduled in the middle of `write-request` would (sockets are unbuffered: one `write` per piece).
+- **Result:** `ERROR: ... HTTP inter-protocol attack - arguments: ((system-error "fport_write" "~A" ("Broken pipe") (32)))` on stock Guile and on rvm. The server closes the socket as soon as it has the request line, which is the behaviour under test, but the test writes the request outside its `catch` of `EPIPE`. Seen once in CI on macOS (busy runner).
+- **Expected:** a pass: the server closed the connection.
+- **rvm:** tests/guile-suite/patches/00-repl-server.patch moves the write inside the `catch`; fetch.sh applies it.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

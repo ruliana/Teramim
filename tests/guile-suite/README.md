@@ -3,8 +3,10 @@
 The ground truth for "compatible with Guile" (docs/final-push.md, M7).
 
 - `fetch.sh` unpacks Guile 3.0.9's `test-suite/` into `src/` (pinned
-  tarball, checked by SHA-256). `setup-locales.sh` generates the locales
-  the tests use (Debian and Ubuntu).
+  tarball, checked by SHA-256) and applies `patches/*.patch`, fixes of
+  races in Guile's tests themselves (each one in docs/guile-bugs.md).
+  `setup-locales.sh` generates the locales the tests use (Debian and
+  Ubuntu).
 - `run.sh OUT [guile|rvm] [NAME.test...]` runs each test file in its own
   process and temporary directory with `driver.scm`, which loads the file
   with the full reporter, as `check-guile` does. Per-file time limit
