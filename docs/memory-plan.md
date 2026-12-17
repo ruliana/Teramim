@@ -419,6 +419,16 @@ Not recommended: J3, J4, H5, H6, H7, B2.
   RSS is unchanged, time unchanged within noise; after a dead 240 MB
   burst a program falls to 45 MB (main stays at 490 MB).
   `tests/soak/give-back.scm` checks it in CI.
+- **H3 fix** (PR 95): the one-cycle delay made programs that refill
+  blocks in a changing order fault pages in at every cycle (browse 413k
+  minor faults instead of 16k; array1 4.0 s instead of 2.5 s). Blocks now
+  go back after a second of being free.
+- **H1** (PR 95): pairs are two words with tag 011 and no header; pin
+  bits moved to a side table (one bit per 8 bytes, next to the mark bits;
+  5 metadata blocks per chunk instead of 3). Against PR 93 on 14
+  programs: time 0.86x geomean (part of it the H3 fix), RSS 0.96x;
+  earley 2308 to 1560 MB, nboyer 855 to 657 MB, mperm 1744 to 1350 MB,
+  all three 17 to 20% faster.
 - **B5** (PR 93): the compiler threads already started on the first
   request. New: each compiler thread returns its free allocator pages
   after every function (`mi_collect`): slatex 213 to 163 MB, compiler

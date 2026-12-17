@@ -118,7 +118,16 @@ prerequisite for the GC, so they are scheduled first in M2 (M2.1). The
 ## 3. VM core
 
 - **Values:** 64-bit tagged word. Low-bit tags: fixnum (62-bit, same range
-  as Guile), immediates (char, bool, `'()`, unspecified, eof), heap pointer.
+  as Guile), immediates (char, bool, `'()`, unspecified, eof), heap pointer,
+  pair pointer. Since H1 of docs/memory-plan.md (2026-12-17) tag 011 marks
+  a pair: the word is the address of its car plus 3, and a pair is its two
+  words, car and cdr, with no header (as in Chez Scheme). `object::header`
+  answers a pair's constant header, so code that dispatches on types is
+  unchanged; payload word i of any object is at `object::payload(v) + 8i`
+  (branch-free: `(v & !7) + 8 - ((v & 2) << 2)`). The value word of a pair
+  lies in its car's 8-byte granule, so mark bits, blocks and owners are
+  found from it as from any address. Pairs are never read-only nor deeply
+  immutable.
 - **Flonums: float self-tagging** (decided 2026-12-06;
   [Melançon, Serrano, Feeley, OOPSLA 2025](https://arxiv.org/abs/2411.16544)).
   A double keeps all 64 bits and its own exponent bits serve as the tag, so
@@ -287,11 +296,12 @@ Immix blocks, which non-moving Immix cannot compact: graphs keeps about
 2.3 GB (Guile: 0.7 and 1.1 GB).
 
 Free blocks go back to the system (H3 of docs/memory-plan.md): at the end
-of a global collection, blocks that were free at the end of the previous
-one and not taken since are `madvise`d away, except as many as the next
-budget may fill. The delay keeps a program that empties and refills the
-same blocks from faulting its pages in again; the budget keeps a growing
-heap from doing so. MemBalancer's square-root rule was measured against
+of a global collection, blocks that have been free at the end of every
+collection for a second and not taken since are `madvise`d away, except
+as many as the next budget may fill. The delay keeps a program that
+empties and refills blocks from faulting their pages in again at every
+cycle (a one-cycle delay did: browse took 25 times the faults, array1 and
+deriv lost 30%); the budget keeps a growing heap from doing so. MemBalancer's square-root rule was measured against
 the rule above and lost (docs/memory-plan.md, section 5).
 
 ## 5. Multithreading groundwork
@@ -982,8 +992,9 @@ mutable one is pinned.
 
 A second header bit next to the literal read-only bit: `F_DEEP`
 ("deeply immutable": this object and everything reachable from it never
-changes). Bit 19; bits 20 to 23 are reserved for the collector (pinned,
-forwarded, and two spare).
+changes). Bit 19; bits 20 to 23 are reserved for the collector (all spare:
+pin bits moved to a side table, one bit per 8 bytes beside the mark bits,
+when pairs lost their header).
 
 - **Set at construction, O(1):** the constructor sets it when the object
   is itself immutable and every field is an immediate or already deep.
@@ -1392,7 +1403,7 @@ cores, timing noise about 10%.
 
 Deviations from section 10, all deliberate:
 - **No publish by copy (10.3).** The collector does not move objects, so
-  a pin is one header bit and a list entry; copying would add forwarding
+  a pin is one side-table bit and a list entry; copying would add forwarding
   to `eq?` and the hash tables for no gain. Every published object is
   pinned, deep or not. P14 runs with a pin forced on every store instead.
   `F_DEEP` is maintained as in 10.4; nothing is copied on its account.
