@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/teramim-dark.svg">
+    <img src="assets/logo/teramim-light.svg" alt="Teramim logo" width="128">
+  </picture>
+</p>
+
 # Teramim
 
 [![CI](https://github.com/ruliana/teramim/actions/workflows/ci.yml/badge.svg)](https://github.com/ruliana/teramim/actions/workflows/ci.yml)
