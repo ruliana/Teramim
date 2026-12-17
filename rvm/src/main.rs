@@ -84,6 +84,18 @@ pub fn init_runtime() {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Return the calling thread's free allocator pages to the system now
+/// (mimalloc otherwise keeps them a while for reuse).
+pub fn release_free_memory() {
+    #[cfg(not(feature = "tsan"))]
+    unsafe {
+        unsafe extern "C" {
+            fn mi_collect(force: bool);
+        }
+        mi_collect(true)
+    }
+}
+
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 fn main() {

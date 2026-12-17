@@ -286,6 +286,14 @@ Immix blocks, which non-moving Immix cannot compact: graphs keeps about
 600 MB resident where Guile needs 58 MB, and mperm and earley run in about
 2.3 GB (Guile: 0.7 and 1.1 GB).
 
+Free blocks go back to the system (H3 of docs/memory-plan.md): at the end
+of a global collection, blocks that were free at the end of the previous
+one and not taken since are `madvise`d away, except as many as the next
+budget may fill. The delay keeps a program that empties and refills the
+same blocks from faulting its pages in again; the budget keeps a growing
+heap from doing so. MemBalancer's square-root rule was measured against
+the rule above and lost (docs/memory-plan.md, section 5).
+
 ## 5. Multithreading groundwork
 
 Guile semantics: native threads sharing one mutable heap, mutexes, atomic
