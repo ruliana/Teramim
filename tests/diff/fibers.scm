@@ -161,6 +161,16 @@
                         (iota 100)))
             #:drain? #t)
 (display counter) (newline)
+;; ... also those on peer schedulers, sleeping on a peer's timer
+;; (docs/guile-bugs.md G36).
+(set! counter 0)
+(run-fibers (lambda ()
+              (for-each (lambda (i)
+                          (spawn-fiber (lambda () (sleep 0.02) (with-mutex m (set! counter (+ counter i))))
+                                       #:parallel? #t))
+                        (iota 100)))
+            #:drain? #t #:parallelism 4)
+(display counter) (newline)
 
 ;; Deep recursion inside a fiber, across a wait.
 (display (run-fibers

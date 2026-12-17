@@ -1,0 +1,22 @@
+diff --git a/tests/concurrent-web-server.scm b/tests/concurrent-web-server.scm
+index b6c4016..5966885 100644
+--- a/tests/concurrent-web-server.scm
++++ b/tests/concurrent-web-server.scm
+@@ -71,6 +71,17 @@
+ (call-with-new-thread
+  (lambda ()
+    (run-server handler #:port 8080)))
++;; Teramim: wait until the server listens; the test raced its thread
++;; and failed with "Connection refused" (tests/fibers/run.sh).
++(let wait ((tries 0))
++  (unless (false-if-exception
++           (let ((s (socket PF_INET SOCK_STREAM 0)))
++             (connect s AF_INET INADDR_LOOPBACK 8080)
++             (close-port s)
++             #t))
++    (when (< tries 1000)
++      (usleep 10000)
++      (wait (1+ tries)))))
+ 
+ (call-with-values
+     (lambda ()
