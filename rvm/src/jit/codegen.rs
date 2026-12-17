@@ -486,10 +486,10 @@ fn lazy_def(in_reg: &[bool], ins: I) -> Option<S> {
 
 // What is known of the value in a slot (`type_facts`).
 const K_FIX: u8 = 1;
+/// A pointer to an object with a header (not a pair).
 const K_HEAP: u8 = 2;
+/// A pair (always mutable: Guile has no read-only pairs).
 const K_PAIR: u8 = 4;
-/// A pair that is not read-only.
-const K_MPAIR: u8 = 8;
 const K_VEC: u8 = 16;
 /// A vector that is not read-only.
 const K_MVEC: u8 = 32;
@@ -571,8 +571,9 @@ fn type_facts(f: &Func) -> Vec<u8> {
                 I::Call { .. } | I::CallK { .. } | I::SetCode { .. } => {}
                 I::Br1 { op, neg, a, t } => {
                     let k = match op {
-                        B1::HeapObject => K_HEAP,
-                        B1::Pair => K_HEAP | K_PAIR,
+                        // A header object or a pair: nothing a guard can use.
+                        B1::HeapObject => 0,
+                        B1::Pair => K_PAIR,
                         B1::Vector => K_HEAP | K_VEC,
                         B1::Struct => K_HEAP | K_STRUCT,
                         B1::Fixnum => K_FIX,
@@ -583,7 +584,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                 I::Add { d, .. } | I::Sub { d, .. } | I::AddImm { d, .. } | I::SubImm { d, .. } => set(&mut out, d, 0),
                 I::Op1 { op, d, a } => {
                     let (ka, kd) = match op {
-                        O1::Car | O1::Cdr => (K_HEAP | K_PAIR, 0),
+                        O1::Car | O1::Cdr => (K_PAIR, 0),
                         O1::VectorLength => (K_HEAP | K_VEC, K_FIX),
                         O1::StructVtable => (K_HEAP | K_STRUCT, 0),
                         O1::TagFixnum | O1::StringLength | O1::CharToInteger => (0, K_FIX),
@@ -596,7 +597,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                 I::Op2 { op, d, a, b } => {
                     let (ka, kb, kd) = match op {
                         O2::VectorRef => (K_HEAP | K_VEC, K_FIX, 0),
-                        O2::Cons => (0, 0, K_HEAP | K_PAIR | K_MPAIR),
+                        O2::Cons => (0, 0, K_PAIR),
                         O2::MakeVector => (0, 0, K_HEAP | K_VEC | K_MVEC),
                         _ => (0, 0, 0),
                     };
@@ -617,7 +618,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                 }
                 I::Set2 { op, a, .. } => {
                     if matches!(op, O2Set::SetCar | O2Set::SetCdr) {
-                        learn(&mut out, a, K_HEAP | K_PAIR | K_MPAIR);
+                        learn(&mut out, a, K_PAIR);
                     }
                 }
                 I::Set3 { op, a, b, .. } => match op {
@@ -634,7 +635,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                     OISet::FreeSet | OISet::PairSet => {}
                 },
                 I::MakeClosure { d, .. } => set(&mut out, d, K_HEAP),
-                I::MakePairEnv { d } => set(&mut out, d, K_HEAP | K_PAIR | K_MPAIR),
+                I::MakePairEnv { d } => set(&mut out, d, K_PAIR),
                 _ => out.fill(0),
             }
             successors(f, pc, &mut succs);
@@ -1525,6 +1526,14 @@ impl<'a> Gen<'a> {
         p
     }
 
+    /// A new pair (`object::cons`): two words and no header.
+    fn new_pair(&mut self, car: CV, cdr: CV) -> CV {
+        let p = self.alloc(2);
+        self.b.ins().store(mf(), car, p, 0);
+        self.b.ins().store(mf(), cdr, p, 8);
+        self.b.ins().bor_imm_s(p, o::PAIR_TAG as i64)
+    }
+
     // ---- inline fast paths (optimization pass 1) ----
 
     /// Continue in a new block when `c` holds, else go to `slow`.
@@ -1548,9 +1557,16 @@ impl<'a> Gen<'a> {
         self.guard(x, slow);
     }
 
+    /// `x` is a pair: its pointer tag (a pair has no header).
+    fn is_pair(&mut self, x: CV) -> CV {
+        let t = self.b.ins().band_imm_s(x, 7);
+        self.b.ins().icmp_imm_s(IntCC::Equal, t, o::PAIR_TAG as i64)
+    }
+
     /// `x` (a heap pointer) has type `ty` (and is mutable if `mutable`):
     /// one compare against the header in memory.
     fn has_type(&mut self, x: CV, ty: u16, mutable: bool) -> CV {
+        debug_assert!(ty != o::T_PAIR, "pairs have no header: is_pair");
         if mutable {
             // Type and the read-only flag: header bits 0 to 16.
             let hd = self.b.ins().load(I32, mf(), x, 0);
@@ -1568,6 +1584,10 @@ impl<'a> Gen<'a> {
         if k & has != 0 {
             return;
         }
+        if ty == o::T_PAIR {
+            let c = self.is_pair(x);
+            return self.guard(c, slow);
+        }
         if k & K_HEAP == 0 {
             self.heap_guard(x, slow);
         }
@@ -1578,6 +1598,10 @@ impl<'a> Gen<'a> {
     /// Guard that `x` is a heap object of type `ty` (and mutable if
     /// `mutable`).
     fn type_guard(&mut self, x: CV, ty: u16, mutable: bool, slow: Block) {
+        if ty == o::T_PAIR {
+            let c = self.is_pair(x);
+            return self.guard(c, slow);
+        }
         self.heap_guard(x, slow);
         let c = self.has_type(x, ty, mutable);
         self.guard(c, slow);
@@ -1694,6 +1718,11 @@ impl<'a> Gen<'a> {
     fn capture_deep(&mut self, x: CV, y: CV) {
         let clear = self.blk();
         let done = self.blk();
+        // A pair is never deep.
+        let pair = self.is_pair(y);
+        let hd = self.blk();
+        self.b.ins().brif(pair, clear, &[], hd, &[]);
+        self.sw(hd);
         self.heap_guard(y, done);
         let hy = self.b.ins().load(I64, mf(), y, 0);
         let d = self.b.ins().band_imm_s(hy, o::F_DEEP as i64);
@@ -1726,7 +1755,7 @@ impl<'a> Gen<'a> {
         Some(match op {
             O1::Car | O1::Cdr => {
                 self.type_guard_k(self.kx, K_PAIR, x, o::T_PAIR, false, slow);
-                let off = if op == O1::Car { 8 } else { 16 };
+                let off = if op == O1::Car { 0 } else { 8 } - o::PAIR_TAG as i32;
                 self.load_field(x, off)
             }
             O1::VarRef | O1::VarRefChecked => {
@@ -1968,7 +1997,7 @@ impl<'a> Gen<'a> {
                 let a = self.payload_addr(x, i);
                 self.load_field(a, 0)
             }
-            O2::Cons => self.new_obj(o::T_PAIR, 0, &[x, y]),
+            O2::Cons => self.new_pair(x, y),
             O2::Logand | O2::Logior | O2::Logxor | O2::Logsub => {
                 let g = self.not_both_fix(x, y);
                 self.guard_zero(g, slow);
@@ -2049,7 +2078,7 @@ impl<'a> Gen<'a> {
     fn fast_opi(&mut self, op: OI, x: CV, imm: i64, slow: Block) -> Option<CV> {
         Some(match op {
             OI::FreeRef => self.load_field(x, (8 * (2 + imm)) as i32),
-            OI::PairRef => self.load_field(x, (8 * (1 + imm)) as i32),
+            OI::PairRef => self.load_field(x, (8 * imm - o::PAIR_TAG as i64) as i32),
             OI::StructRefImm => {
                 // The header length counts the vtable word.
                 self.type_guard_k(self.kx, K_STRUCT, x, o::T_STRUCT, false, slow);
@@ -2353,10 +2382,10 @@ impl<'a> Gen<'a> {
         let ok = match ins {
             I::Set2 { op: op @ (O2Set::SetCar | O2Set::SetCdr), a, b } => {
                 let (x, y) = (self.ld(a), self.ld(b));
-                self.type_guard_k(self.fact(a), K_MPAIR, x, o::T_PAIR, true, slow);
+                self.type_guard_k(self.fact(a), K_PAIR, x, o::T_PAIR, true, slow);
                 let i = (op == O2Set::SetCdr) as i64;
                 let iv = self.iconst(I64, i);
-                let addr = self.b.ins().iadd_imm_s(x, 8 * (1 + i));
+                let addr = self.b.ins().iadd_imm_s(x, 8 * i - o::PAIR_TAG as i64);
                 self.barrier_store(x, iv, addr, y);
                 true
             }
@@ -2443,7 +2472,9 @@ impl<'a> Gen<'a> {
                 };
                 let w = word.unwrap();
                 let iv = self.iconst(I64, w);
-                let addr = self.b.ins().iadd_imm_s(x, 8 * (1 + w));
+                // Payload word `w`: after the header, or of a pair (no header).
+                let off = if op == OISet::PairSet { 8 * w - o::PAIR_TAG as i64 } else { 8 * (1 + w) };
+                let addr = self.b.ins().iadd_imm_s(x, off);
                 self.barrier_store(x, iv, addr, y);
                 true
             }
@@ -2474,7 +2505,11 @@ impl<'a> Gen<'a> {
             g.b.ins().icmp_imm_s(IntCC::Equal, m, (v.0 | mask) as i64)
         };
         let ty = match op {
-            B1::Pair => o::T_PAIR,
+            B1::Pair => {
+                let c = self.is_pair(x);
+                self.b.ins().brif(c, yes, &[], no, &[]);
+                return true;
+            }
             B1::Vector => o::T_VECTOR,
             B1::Struct => o::T_STRUCT,
             B1::Variable => o::T_VARIABLE,
@@ -2496,6 +2531,10 @@ impl<'a> Gen<'a> {
                     B1::Nil => masked(self, o::LISP_FALSE_MASK, o::NIL),
                     B1::Undefined => self.b.ins().icmp_imm_s(IntCC::Equal, x, o::UNDEFINED.0 as i64),
                     B1::HeapObject => {
+                        let c = self.is_pair(x);
+                        let other = self.blk();
+                        self.b.ins().brif(c, yes, &[], other, &[]);
+                        self.sw(other);
                         self.heap_guard(x, no);
                         self.b.ins().jump(yes, &[]);
                         return true;
@@ -2777,13 +2816,15 @@ impl<'a> Gen<'a> {
                 // A test the facts already answer is a jump.
                 let k = self.fact(a);
                 let known = match op {
-                    B1::HeapObject if k & K_HEAP != 0 => Some(true),
+                    B1::HeapObject if k & (K_HEAP | K_PAIR) != 0 => Some(true),
                     B1::Pair if k & K_PAIR != 0 => Some(true),
                     B1::Vector if k & K_VEC != 0 => Some(true),
                     B1::Struct if k & K_STRUCT != 0 => Some(true),
                     B1::Fixnum if k & K_FIX != 0 => Some(true),
                     B1::HeapObject | B1::Pair | B1::Vector | B1::Struct if k & K_FIX != 0 => Some(false),
-                    B1::Fixnum | B1::Null | B1::Nil | B1::Char if k & K_HEAP != 0 => Some(false),
+                    B1::Fixnum | B1::Null | B1::Nil | B1::Char if k & (K_HEAP | K_PAIR) != 0 => Some(false),
+                    B1::Vector | B1::Struct if k & K_PAIR != 0 => Some(false),
+                    B1::Pair if k & K_HEAP != 0 => Some(false),
                     _ => None,
                 };
                 if let Some(v) = known {
@@ -3225,7 +3266,7 @@ impl<'a> Gen<'a> {
             }
             I::MakePairEnv { d } => {
                 let fv = self.iconst(I64, FALSE.0 as i64);
-                let v = self.new_obj(o::T_PAIR, 0, &[fv, fv]);
+                let v = self.new_pair(fv, fv);
                 self.st(d, v);
                 fallthrough!();
             }

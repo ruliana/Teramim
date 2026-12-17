@@ -2,7 +2,9 @@
 //! descriptor table, and the layouts of the core types. This is the only
 //! module that knows core layouts; everything else uses the accessors here.
 //!
-//! Every heap object is a header word followed by `len` payload words:
+//! Every heap object but a pair is a header word followed by `len`
+//! payload words (a pair is its two payload words, and its pointer tag
+//! says it is a pair: `value.rs`):
 //!
 //! ```text
 //!   word 0   header: bits 0-15 type id, 16-23 flags, 32-63 payload words
@@ -36,8 +38,8 @@ pub const F_APPLICABLE: u64 = 1 << 17;
 /// changes (docs/architecture.md, 10.4). Reserved; set from M3.2 (G1).
 #[allow(dead_code)]
 pub const F_DEEP: u64 = 1 << 19;
-/// Bits 20-23 are reserved for the collector (bit 20: pinned, see
-/// `heap::tree::F_PINNED`; three spare). New flags go in bits 24-31.
+/// Bits 20-23 are reserved for the collector (spare: pin bits are in a
+/// side table, since pairs have no header). New flags go in bits 24-31.
 #[allow(dead_code)]
 pub const F_GC_RESERVED: u64 = 0xf << 20;
 
@@ -89,14 +91,29 @@ pub fn closure_init_free(c: Value, i: usize, x: Value) {
     set(c, 1 + i, x);
 }
 
+/// The header word of an object that has one (not a pair).
 #[inline(always)]
 pub fn ptr(v: Value) -> *mut u64 {
-    debug_assert!(v.is_heap());
+    debug_assert!(v.is_heap() && !v.is_pair());
     v.0 as *mut u64
 }
 
+/// Address of payload word 0: after the header, or the car of a pair
+/// (the pair tag 3 becomes -8 + 8 = 0 here, branch-free).
+#[inline(always)]
+pub fn payload(v: Value) -> *mut u64 {
+    debug_assert!(v.is_heap());
+    ((v.0 & !7) + 8 - ((v.0 & 2) << 2)) as *mut u64
+}
+
+/// What a pair's header would be: it has none.
+pub const PAIR_HEADER: u64 = T_PAIR as u64 | 2 << 32;
+
 #[inline(always)]
 pub fn header(v: Value) -> u64 {
+    if v.is_pair() {
+        return PAIR_HEADER;
+    }
     unsafe { (*(ptr(v) as *const AtomicU64)).load(Relaxed) }
 }
 
@@ -127,7 +144,7 @@ pub fn is_mut(v: Value, t: u16) -> bool {
 /// it; the JIT's equivalent is `codegen::load_field`.
 #[inline(always)]
 pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
-    unsafe { &*(ptr(v).add(1 + i) as *const AtomicU64) }
+    unsafe { &*(payload(v).add(i) as *const AtomicU64) }
 }
 
 /// Payload word `i` as a value. Relaxed atomic load: same instruction as a
@@ -233,7 +250,7 @@ pub fn scan_object(v: Value, f: &mut dyn FnMut(*mut u64)) {
     match desc(h as u16).map(|d| d.scan) {
         Some(Scan::From(from)) => {
             for i in from..len {
-                f(unsafe { ptr(v).add(1 + i) });
+                f(unsafe { payload(v).add(i) });
             }
         }
         Some(Scan::Custom(scan)) => scan(v, f),
@@ -316,14 +333,16 @@ pub fn alloc_object(ty: u16, len: usize, fill: Value) -> Value {
 
 #[inline(always)]
 pub fn cons(a: Value, b: Value) -> Value {
-    let v = new_obj(T_PAIR, 0, 2);
-    init(v, 0, a);
-    init(v, 1, b);
-    v
+    let p = heap::alloc_words(2);
+    unsafe {
+        *p = a.0;
+        *p.add(1) = b.0;
+    }
+    Value(p as u64 | PAIR_TAG)
 }
 #[inline(always)]
 pub fn is_pair(v: Value) -> bool {
-    is(v, T_PAIR)
+    v.is_pair()
 }
 pub fn car(v: Value) -> Option<Value> {
     if is_pair(v) { Some(get(v, 0)) } else { None }
@@ -1331,7 +1350,8 @@ static LITERAL_PAIRS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// Build an immortal literal (used by the CPS loader for constants).
 /// Literals never move, so code can embed them directly.
 pub fn literal_pair(a: Value, b: Value) -> Value {
-    let v = new_immortal(T_PAIR, 0, 2);
+    let p = heap::alloc_immortal_words(2);
+    let v = Value(p as u64 | PAIR_TAG);
     init(v, 0, a);
     init(v, 1, b);
     LITERAL_PAIRS.lock().unwrap().push(v);
@@ -1408,8 +1428,8 @@ pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
         f(r.0.as_ptr());
     }
     for &p in LITERAL_PAIRS.lock().unwrap().iter() {
-        f(unsafe { ptr(p).add(1) });
-        f(unsafe { ptr(p).add(2) });
+        f(payload(p));
+        f(unsafe { payload(p).add(1) });
     }
 }
 

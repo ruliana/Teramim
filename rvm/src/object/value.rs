@@ -3,12 +3,13 @@
 //! A `Value` is a 64-bit tagged word (low three bits):
 //!   - `000` heap pointer (objects are 8-aligned; the word is the address
 //!     of the object's header)
+//!   - `011` pair: the address of its car, plus 3. A pair is two words,
+//!     car and cdr, with no header (docs/memory-plan.md, H1)
 //!   - `x01` fixnum, 62-bit signed payload (same range as Guile)
 //!   - `010` special constant (`#f`, `#t`, `'()`, ...)
 //!   - `100` character
 //!   - `110`, `111` self-tagged flonum (two-tag variant of float
 //!     self-tagging, Melançon, Serrano, Feeley, OOPSLA 2025)
-//!   - `011` free
 //!
 //! Flonum encoding: rotate the IEEE bits left by 5, add 7. The double is
 //! immediate when the result's low bits are `110` or `111`, that is when
@@ -26,6 +27,8 @@ pub const FIX_MIN: i64 = -(1 << 61);
 pub const FIX_MAX: i64 = (1 << 61) - 1;
 
 const SPECIAL: u64 = 2;
+/// Tag of a pair pointer.
+pub const PAIR_TAG: u64 = 3;
 // The three values Scheme and Elisp take for false or for the empty
 // list are numbered so that each test is one OR and one compare, as in
 // Guile: #f = 0, #nil = 1, () = 3, and 2 is not a value.
@@ -65,9 +68,14 @@ impl Value {
     pub fn fits_fix(i: i64) -> bool {
         (FIX_MIN..=FIX_MAX).contains(&i)
     }
+    /// A pointer to heap memory: an object with a header, or a pair.
     #[inline(always)]
     pub fn is_heap(self) -> bool {
-        self.0 & 7 == 0 && self.0 != 0
+        (self.0 & 7 == 0 && self.0 != 0) || self.0 & 7 == PAIR_TAG
+    }
+    #[inline(always)]
+    pub fn is_pair(self) -> bool {
+        self.0 & 7 == PAIR_TAG
     }
     #[inline(always)]
     pub fn bool(b: bool) -> Value {

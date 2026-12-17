@@ -31,7 +31,7 @@
 
 use super::Mutator as VmMutator;
 use super::handshake::Handshake;
-use crate::object::{self, Scan, Value};
+use crate::object::{self, Scan, Value, PAIR_TAG};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock};
@@ -52,10 +52,13 @@ const BLOCK: usize = 1 << 15;
 const LINE: usize = 256;
 const BLOCKS: usize = CHUNK / BLOCK;
 const LINES: usize = BLOCK / LINE;
-const META_BLOCKS: usize = 3;
+const META_BLOCKS: usize = 5;
 const MARK_BYTES_PER_BLOCK: usize = BLOCK / 64;
 const LINE_OFF: usize = CHUNK / 64;
 const BMETA_OFF: usize = LINE_OFF + CHUNK / LINE;
+/// Pin bits, one per 8 bytes like the mark bits (a pair has no header to
+/// hold one).
+const PIN_OFF: usize = BMETA_OFF + BLOCKS * 32;
 /// Objects above this size get their own blocks.
 const LOS_MIN: usize = BLOCK / 2;
 /// Payload capacity of the first chunk of a run.
@@ -79,7 +82,7 @@ struct BlockMeta {
 }
 
 const _: () = assert!(std::mem::size_of::<BlockMeta>() <= 32);
-const _: () = assert!(BMETA_OFF + BLOCKS * 32 <= META_BLOCKS * BLOCK);
+const _: () = assert!(PIN_OFF + CHUNK / 64 <= META_BLOCKS * BLOCK);
 
 #[inline(always)]
 fn in_region(a: usize) -> bool {
@@ -108,6 +111,25 @@ fn mark_cell(a: usize) -> (&'static AtomicU64, u64) {
     let c = chunk_of(a);
     let i = (a - c) / 8;
     (unsafe { &*((c + (i / 64) * 8) as *const AtomicU64) }, 1u64 << (i % 64))
+}
+
+/// The pin bit of the object at value word `a`.
+#[inline(always)]
+fn pin_cell(a: usize) -> (&'static AtomicU64, u64) {
+    let c = chunk_of(a);
+    let i = (a - c) / 8;
+    (unsafe { &*((c + PIN_OFF + (i / 64) * 8) as *const AtomicU64) }, 1u64 << (i % 64))
+}
+
+#[inline(always)]
+fn is_pinned(a: usize) -> bool {
+    let (c, m) = pin_cell(a);
+    c.load(Relaxed) & m != 0
+}
+
+fn unpin(a: usize) {
+    let (c, m) = pin_cell(a);
+    c.fetch_and(!m, Relaxed);
 }
 
 #[inline(always)]
@@ -152,17 +174,19 @@ struct Pool {
     /// Chunks that may have a free block (stale entries are skipped).
     avail: Vec<u32>,
     free_blocks: usize,
-    /// Per chunk: blocks free since the end of the last global collection
-    /// (`decommit`), and blocks whose pages were given back.
+    /// Per chunk: blocks free at the end of every global collection since
+    /// `since` and not taken (`decommit`), and blocks whose pages were
+    /// given back.
     idle: Vec<u128>,
     gone: Vec<u128>,
+    since: u64,
 }
 
 const HUGE: u128 = 1;
 const ALL_FREE: u128 = !0u128 << META_BLOCKS;
 
 static POOL: Mutex<Pool> =
-    Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0, idle: Vec::new(), gone: Vec::new() });
+    Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0, idle: Vec::new(), gone: Vec::new(), since: 0 });
 /// Blocks handed out and not returned.
 static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
@@ -299,12 +323,21 @@ impl Pool {
         USED_BLOCKS.fetch_sub(n * (BLOCKS - META_BLOCKS), Relaxed);
     }
 
-    /// At the end of a global collection: give back the pages of blocks
-    /// that stayed free for a whole cycle, beyond the `keep` free blocks
-    /// the next cycle may fill. Without the delay a program that frees
-    /// and refills the same blocks faults every page in again (array1
-    /// lost 30% that way); without `keep`, so does a growing heap.
-    fn decommit(&mut self, keep: usize) {
+    /// At the end of a global collection (at `now` ns): give back the
+    /// pages of blocks that stayed free for `IDLE_NS`, beyond the `keep`
+    /// free blocks the next cycle may fill. A delay of one cycle made a
+    /// program that frees and refills blocks in a changing order fault
+    /// pages in at every cycle (browse: 25 times as many faults, 15%
+    /// slower); a program that refills the same blocks, every cycle
+    /// (array1 lost 30% that way). Without `keep` a growing heap would.
+    fn decommit(&mut self, keep: usize, now: u64) {
+        if now.saturating_sub(self.since) < IDLE_NS {
+            for ci in 0..self.chunks.len() {
+                self.idle[ci] &= self.chunks[ci];
+            }
+            return;
+        }
+        self.since = now;
         let committed: usize = (0..self.chunks.len())
             .filter(|&ci| self.chunks[ci] != HUGE)
             .map(|ci| (self.chunks[ci] & !self.gone[ci]).count_ones() as usize)
@@ -330,6 +363,9 @@ impl Pool {
         }
     }
 }
+
+/// How long a free block stays untouched before its pages go back.
+const IDLE_NS: u64 = 1_000_000_000;
 
 /// Free the pages and drop their contents (on macOS only `MADV_FREE`
 /// frees).
@@ -752,7 +788,7 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
 
 fn unpin_all(pinned: &mut Vec<u64>) {
     for &o in pinned.iter() {
-        unsafe { (*(o as *const AtomicU64)).fetch_and(!F_PINNED, Relaxed) };
+        unpin(o as usize);
     }
     pinned.clear();
 }
@@ -956,9 +992,11 @@ pub fn task_collapse() {
 
 // ---------------------------------------------------------------- barrier
 
-/// Pinned: reachable from outside its heap's subtree (10.3). Set once,
-/// cleared when its heap merges into a global heap.
-pub const F_PINNED: u64 = 1 << 20;
+// Pinned (`is_pinned`): reachable from outside its heap's subtree (10.3).
+// Set once, cleared when its heap merges into a global heap or the object
+// dies (a global collection unpins the dead before it sweeps), so the pin
+// bits of a free block are zero and a fresh block needs no clearing
+// (clearing them faulted in 64 KiB of side table per chunk: browse 10%).
 
 static PINS: AtomicU64 = AtomicU64::new(0);
 
@@ -975,7 +1013,7 @@ fn barrier_slow(obj: Value, x: Value) {
     if !in_region(xa) {
         return;
     }
-    if object::header(x) & F_PINNED != 0 {
+    if is_pinned(xa) {
         return;
     }
     if pin_all() {
@@ -984,7 +1022,7 @@ fn barrier_slow(obj: Value, x: Value) {
     let oa = obj.0 as usize;
     let mut above = 0;
     if in_region(oa) {
-        if object::header(obj) & F_PINNED == 0 {
+        if !is_pinned(oa) {
             if block_of(oa) == block_of(xa) {
                 return;
             }
@@ -1029,7 +1067,7 @@ pub fn fiber_shared(f: Value) -> bool {
         return false;
     }
     let m = super::current();
-    object::header(f) & F_PINNED != 0
+    is_pinned(f.0 as usize)
         || m.is_null()
         || !in_region(f.0 as usize)
         || find(owner(f.0 as usize)) != heap_of(unsafe { &*m }) as *const HeapRec as *mut HeapRec
@@ -1037,7 +1075,7 @@ pub fn fiber_shared(f: Value) -> bool {
 
 /// Whether other tasks may hold `v` (it is pinned).
 pub fn is_published(v: Value) -> bool {
-    v.is_heap() && object::header(v) & F_PINNED != 0
+    v.is_heap() && in_region(v.0 as usize) && is_pinned(v.0 as usize)
 }
 
 /// Publish `x`: pin it and everything in the heap reachable from it.
@@ -1055,8 +1093,8 @@ pub fn pin(x: Value, above: i64) {
     let mut stack = vec![x.0];
     let mut batch: Vec<(usize, u64)> = Vec::new();
     while let Some(a) = stack.pop() {
-        let hdr = unsafe { &*(a as *const AtomicU64) };
-        if hdr.load(Relaxed) & F_PINNED != 0 {
+        let (cell, bit) = pin_cell(a as usize);
+        if cell.load(Relaxed) & bit != 0 {
             continue;
         }
         let h = owner(a as usize);
@@ -1067,13 +1105,13 @@ pub fn pin(x: Value, above: i64) {
         if d as i64 <= above {
             continue;
         }
-        if hdr.fetch_or(F_PINNED, SeqCst) & F_PINNED != 0 {
+        if cell.fetch_or(bit, SeqCst) & bit != 0 {
             continue;
         }
         batch.push((h as usize, a));
         let mut visit = |p: *mut u64| {
             let w = unsafe { (*(p as *const AtomicU64)).load(Relaxed) };
-            if w & 7 == 0 && w != 0 && in_region(w as usize) {
+            if Value(w).is_heap() && in_region(w as usize) {
                 stack.push(w);
             }
         };
@@ -1187,10 +1225,12 @@ impl Marker {
         Marker { stack: Vec::with_capacity(1 << 12), only, live_large: 0, shared: std::ptr::null() }
     }
 
+    /// `w` is a value word; a pair's is in the granule of its car, so
+    /// it finds the pair's mark bit and block like any address.
     #[inline(always)]
     fn visit(&mut self, w: u64) {
         let a = w as usize;
-        if w & 7 != 0 || !in_region(a) {
+        if !Value(w).is_heap() || !in_region(a) {
             return;
         }
         if !self.only.is_null() && owner(a) != self.only {
@@ -1201,9 +1241,24 @@ impl Marker {
         }
     }
 
-    /// Mark the lines of marked object `a` and visit what it points to.
+    /// Mark the lines of marked object `a` (a value word) and visit what
+    /// it points to.
     #[inline(always)]
     fn scan(&mut self, a: usize) {
+        if Value(a as u64).is_pair() {
+            let p = a - PAIR_TAG as usize;
+            let b = block_of(p);
+            let lm = line_marks(b);
+            for l in [(p - b) / LINE, (p - b + 15) / LINE] {
+                if lm[l].load(Relaxed) == 0 {
+                    lm[l].store(1, Relaxed);
+                }
+            }
+            let p = p as *const AtomicU64;
+            self.visit(unsafe { (*p).load(Relaxed) });
+            self.visit(unsafe { (*p.add(1)).load(Relaxed) });
+            return;
+        }
         let h = unsafe { *(a as *const u64) };
         let len = (h >> 32) as usize;
         let bytes = 8 * (1 + len);
@@ -1386,7 +1441,7 @@ impl super::WeakTracer for Marker {
         // a pinned one may be in use by another task right now (its
         // entries are pinned too, so they stay).
         self.only.is_null()
-            || (in_region(v.0 as usize) && owner(v.0 as usize) == self.only && object::header(v) & F_PINNED == 0)
+            || (in_region(v.0 as usize) && owner(v.0 as usize) == self.only && !is_pinned(v.0 as usize))
     }
 }
 
@@ -1593,7 +1648,10 @@ fn global_collect() {
     let mark_ns = now_ns() - mark_start;
     let mut live = 0;
     for h in &heaps {
-        h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize));
+        h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize) || {
+            unpin(p as usize);
+            false
+        });
         *alloc_of(h) = NO_ALLOC;
         let l = sweep(h);
         h.since_gc.store(0, Relaxed);
@@ -1625,7 +1683,7 @@ fn global_collect() {
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
     let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
     GLOBAL_BUDGET.store(budget, Relaxed);
-    POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK));
+    POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK), end);
     SINCE_GLOBAL.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, Relaxed);
@@ -1724,7 +1782,7 @@ fn check_local(tp: usize, h: &HeapRec) {
     (super::hooks().scan_task)(tp as *mut u8, &mut |p| roots.push(unsafe { *p }));
     (super::hooks().scan_globals)(&mut |p| roots.push(unsafe { *p }));
     for w in roots {
-        if w & 7 == 0 && in_region(w as usize) {
+        if Value(w).is_heap() && in_region(w as usize) {
             stack.push((w as usize, 0));
         }
     }
@@ -1739,7 +1797,7 @@ fn check_local(tp: usize, h: &HeapRec) {
             continue;
         }
         if owner(a) == me && !is_marked(a) {
-            let hdr = |x: usize| if x == 0 { 0 } else { unsafe { *(x as *const u64) } };
+            let hdr = |x: usize| if x == 0 { 0 } else { object::header(Value(x as u64)) };
             eprintln!(
                 "[check] unmarked {:#x} (type {}) referred to by {:#x} (type {}, {}, pinned {})",
                 a,
@@ -1755,7 +1813,7 @@ fn check_local(tp: usize, h: &HeapRec) {
                 } else {
                     "other heap"
                 },
-                hdr(from) & F_PINNED != 0
+                from != 0 && in_region(from) && is_pinned(from)
             );
             if from != 0 && std::env::var_os("RVM_HEAP_CHECK_SHOW").is_some() {
                 let mut t = crate::printer::to_string(Value(from as u64), true);
@@ -1781,7 +1839,7 @@ fn check_local(tp: usize, h: &HeapRec) {
         let v = Value(a as u64);
         let mut visit = |p: *mut u64| {
             let w = unsafe { *p };
-            if w & 7 == 0 && in_region(w as usize) {
+            if Value(w).is_heap() && in_region(w as usize) {
                 stack.push((w as usize, a));
             }
         };
