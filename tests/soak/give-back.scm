@@ -16,10 +16,12 @@
               (if (= i 10000000) acc (loop (+ i 1) (cons i acc)))))
 (define peak (rss-kb))
 (set! big #f)
-;; Allocate short-lived data for several collections.
+;; Allocate short-lived data for three seconds (blocks go back once
+;; they have been free for a second).
+(define stop (+ (get-internal-real-time) (* 3 internal-time-units-per-second)))
 (define kept
   (let loop ((i 0) (acc '()))
-    (if (< i 60000000)
+    (if (or (< (modulo i 1000000) 999999) (< (get-internal-real-time) stop))
         (loop (+ i 1) (if (= 0 (modulo i 1000)) '() (cons i acc)))
         (length acc))))
 (define after (rss-kb))
