@@ -55,6 +55,8 @@ jobs:
         run: tests/fuzz/cache.sh 60
       - name: Soak (120 s)
         run: rvm/target/release/tera tests/soak/soak.scm 120
+      - name: Dead memory goes back to the system
+        run: rvm/target/release/tera tests/soak/give-back.scm
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
