@@ -54,8 +54,7 @@ pre code { white-space: pre; }
   border-bottom: 1px solid var(--rule);
 }
 .brand { font: 600 1.15rem var(--serif); text-decoration: none; display: flex; align-items: center; gap: 0.5rem; }
-.mark { font-family: var(--mono); font-weight: 400; color: var(--ink-2); letter-spacing: -0.05em; }
-.mark i { font-style: normal; color: var(--accent); font-weight: 700; }
+.logo { display: block; }
 .top nav { display: flex; gap: 1.3rem; font-size: 0.92rem; }
 .top nav a { text-decoration: none; color: var(--ink-2); }
 .top nav a:hover { color: var(--ink); }
