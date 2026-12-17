@@ -325,7 +325,7 @@ Status values:
 - **Repro:** `tests/diff/repl-server-http.scm`. The client connects to a REPL server and sends an HTTP request in four writes, 30 ms apart. Guile prints `(error "Broken pipe")`.
 - **Cause:** the guard against HTTP inter-protocol attacks (CVE-2016-8606, `check-for-http-request` in `module/system/repl/server.scm`) reads the first line, drains only the input that has already arrived, and closes the socket. Closing a socket that still has unread input resets the connection. A client that is still sending its request then gets EPIPE or ECONNRESET partway through the request.
 - **Effect on Guile's own test:** `00-repl-server.test` ("HTTP inter-protocol attack") sends the request outside its `catch`, so it fails whenever the server closes before the client finishes writing. Stock Guile failed it 1 time in 25 on the 4-core VM with the CPUs busy (it reported UNRESOLVED). Teramim failed it once on the macOS CI runner (run 49976144789), with `fport_write` "Broken pipe".
-- **rvm:** fixed in `runtime/lib/system/repl/server.scm`, which is Guile's module with one change: `drain-input-and-close` reads until the input pauses for 0.1 s, ends, or 1 s has passed, and only then closes.
+- **rvm:** fixed in `runtime/lib/system/repl/server.scm`, which is Guile's module with one change: `drain-input-and-close` first shuts the socket down for writing, so the client reads end of file while its writes still arrive, then reads the input until it ends or 1 s has passed, and only then closes. A first version that stopped draining when the input paused for 0.1 s still failed on the macOS runner.
 
 ## Not bugs (checked and found to match the spec)
 

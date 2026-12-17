@@ -1,11 +1,12 @@
 ;;; Repl server
 ;;;
 ;;; Guile 3.0.9's module (module/system/repl/server.scm), with one change
-;;; for Teramim: `drain-input-and-close' reads the client's input until it
-;;; pauses before closing (docs/guile-bugs.md, G36).  Guile's drains only
-;;; what has arrived; closing a TCP socket with unread input resets the
-;;; connection, so an HTTP client still sending its request got EPIPE or
-;;; ECONNRESET in the middle of it, and Guile's own test of this guard
+;;; for Teramim: `drain-input-and-close' shuts the socket down for writing
+;;; and reads the client's input until it ends (or for a second) before
+;;; closing (docs/guile-bugs.md, G36).  Guile's drains only what has
+;;; arrived; closing a socket with unread input resets the connection, so
+;;; an HTTP client still sending its request got EPIPE or ECONNRESET in
+;;; the middle of it, and Guile's own test of this guard
 ;;; (00-repl-server.test) failed when the server was quick.
 
 ;; Copyright (C) 2003,2010,2011,2014,2016,2019,2021 Free Software Foundation, Inc.
@@ -212,27 +213,32 @@ their previous values upon normal or non-local exit from THUNK."
           (set-port-column! port saved-column))))))
 
 (define (drain-input-and-close socket)
-  "Drain input from SOCKET using ISO-8859-1 encoding until it pauses for
-0.1 s, ends, or 1 s has passed, and then close it.  Return the drained
-input as a string."
+  "Tell the client SOCKET's conversation is over (shutdown for writing),
+drain its input using ISO-8859-1 encoding until it ends or a second has
+passed, and then close it.  Return the drained input as a string."
   (define deadline (+ (get-internal-real-time) internal-time-units-per-second))
-  (define (input-soon?)
-    (or (char-ready? socket)
-        (and (< (get-internal-real-time) deadline)
-             (pair? (car (select (list socket) '() '() 0 100000))))))
+  (define (time-left-us)
+    (max 0 (quotient (* (- deadline (get-internal-real-time)) 1000000)
+                     internal-time-units-per-second)))
   (dynamic-wind
     (lambda ()
       ;; Enable full buffering mode on the socket to allow
       ;; 'get-bytevector-some' to return non-trivial chunks.
       (setvbuf socket 'block))
     (lambda ()
+      (catch 'system-error (lambda () (shutdown socket 1)) (const #f))
       (let loop ((chunks '()))
-        (let ((result (and (input-soon?)
-                           (get-bytevector-some socket))))
-          (if (bytevector? result)
-              (loop (cons (bytevector->string result "ISO-8859-1")
-                          chunks))
-              (string-concatenate-reverse chunks)))))
+        (define (done) (string-concatenate-reverse chunks))
+        (cond
+         ((char-ready? socket)
+          (let ((result (get-bytevector-some socket)))
+            (if (bytevector? result)
+                (loop (cons (bytevector->string result "ISO-8859-1") chunks))
+                (done))))
+         ((zero? (time-left-us)) (done))
+         (else
+          (select (list socket) '() '() 0 (time-left-us))
+          (loop chunks)))))
     (lambda ()
       ;; Close the socket even in case of an exception.
       (close-port socket))))

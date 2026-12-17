@@ -33,7 +33,7 @@
 
 (write (send-slowly '("GET / HTTP/1.1\r\n" "Host: localhost\r\n" "User-Agent: x\r\n" "\r\n")))
 (newline)
-;; The server closes once the client pauses: then reading ends.
+;; The server has shut its side down: reading ends.
 (write (catch 'system-error
          (lambda () (eof-object? (peek-char s)))
          (lambda args 'reset)))
