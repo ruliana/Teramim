@@ -1318,7 +1318,8 @@ impl Marker {
         };
         let shp = &sh as *const Shared as usize;
         std::thread::scope(|s| {
-            for _ in 1..n {
+            // Signals stay with the threads that run Scheme code.
+            crate::runtime::asyncs::with_signals_blocked(|| for _ in 1..n {
                 s.spawn(move || {
                     let sh = unsafe { &*(shp as *const Shared) };
                     let mut mk = Marker::new(std::ptr::null_mut());
@@ -1326,7 +1327,7 @@ impl Marker {
                     mk.work();
                     sh.live_large.fetch_add(mk.live_large, Relaxed);
                 });
-            }
+            });
             self.shared = &sh;
             self.work();
             self.shared = std::ptr::null();

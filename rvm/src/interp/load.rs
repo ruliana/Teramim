@@ -771,9 +771,9 @@ fn file_key(st: &Stamp, kernel: bool) -> String {
 }
 
 /// Decoded compiled units of `file`, if a valid cache entry exists.
-/// A cache file mapped read-only for the time it is decoded (cache files
-/// are replaced by rename, never rewritten in place). Reading it into a
-/// buffer copied every byte through fresh anonymous pages.
+/// A cache file mapped read-only (cache files are replaced by rename,
+/// never rewritten in place). Reading it into a buffer copied every byte
+/// through fresh anonymous pages.
 struct Mapped(&'static [u8]);
 
 impl Mapped {
@@ -791,6 +791,14 @@ impl Mapped {
             return None;
         }
         Some(Mapped(unsafe { std::slice::from_raw_parts(p as *const u8, len) }))
+    }
+
+    /// Map the file for good (see `load_code`), its pages dropped.
+    fn keep(self) {
+        if !self.0.is_empty() {
+            unsafe { libc::madvise(self.0.as_ptr() as *mut libc::c_void, self.0.len(), libc::MADV_DONTNEED) };
+        }
+        std::mem::forget(self);
     }
 
     /// The entry's content, if its checksum holds.
@@ -825,8 +833,16 @@ fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::ca
         body = &rest[end + 1..];
     }
     match crate::code::cache::decode(body) {
-        Ok(u) => {
+        Ok(mut u) => {
             touch(&path);
+            // Function bodies are decoded from the file when first run:
+            // it stays mapped (cache files are replaced by rename, so its
+            // bytes never change), and its pages read so far are dropped.
+            let body: &'static [u8] = unsafe { std::slice::from_raw_parts(body.as_ptr(), body.len()) };
+            bytes.keep();
+            for x in u.iter_mut() {
+                x.set_source(body);
+            }
             Some(u)
         }
         Err(e) => {
@@ -1009,7 +1025,7 @@ pub fn start_prefetch(program: Option<&str>) {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     for _ in 0..n {
         let q = queue.clone();
-        std::thread::spawn(move || loop {
+        let _ = crate::runtime::asyncs::helper_thread("prefetch", move || loop {
             let k = {
                 let mut q = q.lock().unwrap();
                 if q.is_empty() {

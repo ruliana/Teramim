@@ -147,7 +147,7 @@ pub fn procedure_name(v: Value) -> Value {
 pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
     use crate::code::bytecode::{I, NO_ALT};
     if o::is_closure(p) {
-        let f = crate::code::get(o::closure_code(p));
+        let f = crate::code::full(o::closure_code(p));
         let mut pc = f.code.iter().position(|i| matches!(i, I::Arity { .. } | I::ArityKw { .. }))?;
         let mut clauses = Vec::new();
         loop {

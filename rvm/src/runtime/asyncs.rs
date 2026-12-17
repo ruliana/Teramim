@@ -222,6 +222,33 @@ pub fn block_signals() {
     }
 }
 
+/// Run `f` with every signal blocked in the calling thread. A thread
+/// inherits its creator's mask, so a thread started inside `f` begins
+/// with signals blocked: signals stay with the threads that run Scheme
+/// code even when one of them starts a helper (a compiler thread from
+/// the VM thread, marking threads from a collecting thread). A helper
+/// that unblocked them could take a signal whose disposition another
+/// thread had just reset to the default (statprof's SIGPROF on macOS,
+/// which sends it to the thread using the CPU: the process died).
+pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY: plain signal-mask calls on local storage.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, &mut old);
+        let r = f();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        r
+    }
+}
+
+/// Start a thread that runs no Scheme code: signals blocked from its
+/// first instruction (`with_signals_blocked`).
+pub fn helper_thread<F: FnOnce() + Send + 'static>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<()>> {
+    with_signals_blocked(|| std::thread::Builder::new().name(name.into()).spawn(f))
+}
+
 /// Undo `block_signals` in a thread that runs Scheme code.
 pub fn unblock_signals() {
     // SAFETY: as above.
@@ -242,10 +269,7 @@ fn start_delivery() -> R<()> {
         return Err(super::system::sys_error("sigaction", std::io::Error::last_os_error(), vec![]));
     }
     let r = fds[0];
-    std::thread::Builder::new()
-        .name("signal delivery".into())
-        .spawn(move || {
-            block_signals();
+    helper_thread("signal delivery", move || {
             loop {
                 let mut b = 0u8;
                 let n = unsafe { libc::read(r, &mut b as *mut u8 as *mut _, 1) };
@@ -423,7 +447,7 @@ pub fn register(b: &mut Builder) {
             last_cpu: super::sys::cpu_ns(clock).unwrap_or(0),
         });
         if id == 1 {
-            std::thread::Builder::new().name("ticker".into()).spawn(ticker_thread).unwrap();
+            helper_thread("ticker", ticker_thread).unwrap();
         }
         TICK_CV.notify_all();
         Ok(Value::fix(id as i64))
