@@ -4,7 +4,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'assets/logo/**', 'bench/baselines/m12-cloud-vm-4.json', '.github/workflows/pages.yml']
+    paths: ['site/**', 'assets/logo/**', 'bench/baselines/2026-12-17-cloud-vm-4.json', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
         run: |
           mkdir -p _site
           cp site/* _site/
-          cp bench/baselines/m12-cloud-vm-4.json _site/bench.json
+          cp bench/baselines/2026-12-17-cloud-vm-4.json _site/bench.json
           cp assets/logo/favicon.svg _site/favicon.svg
           cp assets/logo/teramim.svg _site/logo.svg
           cp assets/logo/teramim-light.png _site/logo.png
