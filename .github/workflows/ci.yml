@@ -33,6 +33,10 @@ jobs:
         run: cargo test --release --features check --manifest-path rvm/Cargo.toml --test props p13
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: Differential tests with every function compiled on first call
+        run: RVM_JIT_THRESHOLD=1 RVM_JIT_SYNC=1 tests/run-diff.sh
+      - name: JIT IR size ratchet
+        run: tests/jit-ir.sh
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
       - name: Deterministic scheduler replays (RVM_DET_SEED)
