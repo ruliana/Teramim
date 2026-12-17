@@ -1,0 +1,6 @@
+Teramim objects do not have libguile's layout; (system base types) cannot decode them
+Teramim objects do not have libguile's layout; (system base types) cannot decode them
+Teramim objects do not have libguile's layout; (system base types) cannot decode them
+Teramim objects do not have libguile's layout; (system base types) cannot decode them
+Teramim objects do not have libguile's layout; (system base types) cannot decode them
+(#t 42 #f #t)

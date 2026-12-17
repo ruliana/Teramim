@@ -1859,7 +1859,8 @@ and 66.
   free variables of a closure are left out.
 - **`runtime/lib`** holds modules that only Teramim loads and is first
   on its load path: `(system vm debug)`, `(system vm frame)`,
-  `(ice-9 readline)`. `runtime/modules` is also read by stock Guile at
+  `(ice-9 readline)`, `(system base types)` (its interface only:
+  `scm->object` raises, since no object here has libguile's layout). `runtime/modules` is also read by stock Guile at
   stage 0. A replacement exports what Guile's module exports, with the
   same kinds (records where Guile has records), because Guile's own
   modules are compiled against it.

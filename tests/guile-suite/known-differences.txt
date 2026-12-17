@@ -125,7 +125,7 @@ PASS: vm.test: load-thunk-from-memory: wrong byte order
 
 ## Guile object layout (EXCLUDED)
 # a flonum is an immediate here: it has no identity to hang source properties on
-# reads Guile heap objects through the FFI
+# reads Guile heap objects through the FFI (here scm->object raises; it segfaulted before)
 # reads %string-dump and %symbol-dump: stringbuf sharing, copy-on-write, Latin-1/UCS-4 storage and hashes of libguile strings
 # classes of smob types that exist only inside libguile
 # classes that exist because of what ran before the test: record types of the compiler modules the evaluator loads while expanding (test-suite lib), and one nameless vtable of libguile
