@@ -1,0 +1,2065 @@
+{
+ "meta": {
+  "cpus": 4,
+  "date": "2026-12-17T11:13:42Z",
+  "machine": "vm",
+  "runs": 3,
+  "rvm": "/home/user/teramim/rvm/target/release/tera"
+ },
+ "programs": {
+  "ack": {
+   "guile": {
+    "exit": 0,
+    "median": 4.6092,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     4.4443,
+     4.6092,
+     4.8723
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.9643,
+    "ok": true,
+    "rss_kb": 27120,
+    "times": [
+     4.9418,
+     4.9643,
+     5.6729
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 84
+  },
+  "alists": {
+   "guile": {
+    "exit": 0,
+    "median": 1.0087,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.9672,
+     1.0566,
+     1.0087
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.9167,
+    "ok": true,
+    "rss_kb": 37688,
+    "times": [
+     1.1142,
+     0.9167,
+     0.844
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 14
+  },
+  "array1": {
+   "guile": {
+    "exit": 0,
+    "median": 1.7397,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     1.9358,
+     1.7267,
+     1.7397
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.4483,
+    "ok": true,
+    "rss_kb": 86720,
+    "times": [
+     4.7788,
+     4.0688,
+     4.4483
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 59
+  },
+  "bignum-factorial": {
+   "guile": {
+    "exit": 0,
+    "median": 0.4538,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.4394,
+     0.4538,
+     0.4878
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.1739,
+    "ok": true,
+    "rss_kb": 34364,
+    "times": [
+     0.1739,
+     0.1996,
+     0.1637
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 7
+  },
+  "browse": {
+   "guile": {
+    "exit": 0,
+    "median": 9.4527,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     9.4527,
+     9.7976,
+     9.1287
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.572,
+    "ok": true,
+    "rss_kb": 55848,
+    "times": [
+     3.572,
+     3.6095,
+     3.5693
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 285
+  },
+  "bv2string": {
+   "guile": {
+    "exit": 0,
+    "median": 2.6924,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     2.6924,
+     2.4515,
+     2.9124
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.2542,
+    "ok": true,
+    "rss_kb": 53364,
+    "times": [
+     1.2542,
+     1.2519,
+     1.4371
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 29
+  },
+  "bytevectors": {
+   "guile": {
+    "exit": 0,
+    "median": 0.0851,
+    "ok": true,
+    "rss_kb": 30236,
+    "times": [
+     0.0851,
+     0.0771,
+     0.0975
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.1095,
+    "ok": true,
+    "rss_kb": 45656,
+    "times": [
+     0.1095,
+     0.1163,
+     0.0999
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 1
+  },
+  "callcc-generators": {
+   "guile": {
+    "exit": 0,
+    "median": 1.8904,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     1.8904,
+     1.745,
+     2.094
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.6897,
+    "ok": true,
+    "rss_kb": 45496,
+    "times": [
+     0.6264,
+     0.9216,
+     0.6897
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 22
+  },
+  "cat": {
+   "guile": {
+    "exit": 0,
+    "median": 14.0995,
+    "ok": true,
+    "rss_kb": 16288,
+    "times": [
+     14.0995,
+     13.7301,
+     15.6126
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.422,
+    "ok": true,
+    "rss_kb": 33832,
+    "times": [
+     4.6516,
+     4.1351,
+     4.422
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 133
+  },
+  "chudnovsky": {
+   "guile": {
+    "exit": 0,
+    "median": 0.2377,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.2377,
+     0.2794,
+     0.2361
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.345,
+    "ok": true,
+    "rss_kb": 35560,
+    "times": [
+     0.3021,
+     0.345,
+     0.3456
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 8
+  },
+  "closures": {
+   "guile": {
+    "exit": 0,
+    "median": 1.1777,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     1.1777,
+     1.2095,
+     1.1497
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.9243,
+    "ok": true,
+    "rss_kb": 40304,
+    "times": [
+     0.9243,
+     1.0872,
+     0.7067
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 10
+  },
+  "compiler": {
+   "guile": {
+    "exit": 0,
+    "median": 5.4899,
+    "ok": true,
+    "rss_kb": 19784,
+    "times": [
+     5.4899,
+     5.8709,
+     5.339
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.4081,
+    "ok": true,
+    "rss_kb": 347248,
+    "times": [
+     4.4619,
+     4.4081,
+     4.3098
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 223
+  },
+  "conform": {
+   "guile": {
+    "exit": 0,
+    "median": 7.5213,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     7.3974,
+     7.5213,
+     7.9395
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.7437,
+    "ok": true,
+    "rss_kb": 53124,
+    "times": [
+     4.7437,
+     5.2712,
+     4.6944
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 136
+  },
+  "cpstak": {
+   "guile": {
+    "exit": 0,
+    "median": 39.0324,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     37.5759,
+     39.0324,
+     40.1296
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 9.5263,
+    "ok": true,
+    "rss_kb": 38040,
+    "times": [
+     9.338,
+     9.5263,
+     10.057
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 1170
+  },
+  "ctak": {
+   "guile": {
+    "exit": 0,
+    "median": 311.9798,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     303.0331,
+     311.9798,
+     318.6942
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 55.4373,
+    "ok": true,
+    "rss_kb": 44344,
+    "times": [
+     56.9672,
+     50.1161,
+     55.4373
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 8471
+  },
+  "deriv": {
+   "guile": {
+    "exit": 0,
+    "median": 12.999,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     12.999,
+     12.7855,
+     13.9876
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.1614,
+    "ok": true,
+    "rss_kb": 44828,
+    "times": [
+     3.1614,
+     3.1064,
+     3.1674
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 333
+  },
+  "destruc": {
+   "guile": {
+    "exit": 0,
+    "median": 5.906,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     5.9455,
+     5.8318,
+     5.906
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.3168,
+    "ok": true,
+    "rss_kb": 56300,
+    "times": [
+     3.3168,
+     3.1869,
+     3.4173
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 167
+  },
+  "diviter": {
+   "guile": {
+    "exit": 0,
+    "median": 10.2147,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     10.2147,
+     10.3924,
+     9.8485
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.2117,
+    "ok": true,
+    "rss_kb": 45564,
+    "times": [
+     2.3043,
+     2.2117,
+     2.1448
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 328
+  },
+  "divrec": {
+   "guile": {
+    "exit": 0,
+    "median": 12.0494,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     12.4566,
+     12.0494,
+     11.8985
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.9532,
+    "ok": true,
+    "rss_kb": 51196,
+    "times": [
+     4.0081,
+     3.8624,
+     3.9532
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 333
+  },
+  "dynamic": {
+   "guile": {
+    "exit": 0,
+    "median": 7.6658,
+    "ok": true,
+    "rss_kb": 19044,
+    "times": [
+     7.6658,
+     8.8155,
+     7.6082
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.8753,
+    "ok": true,
+    "rss_kb": 124600,
+    "times": [
+     5.8753,
+     6.5032,
+     5.3498
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 170
+  },
+  "earley": {
+   "guile": {
+    "exit": 0,
+    "median": 11.0775,
+    "ok": true,
+    "rss_kb": 1159316,
+    "times": [
+     11.1382,
+     11.0775,
+     10.5451
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.3752,
+    "ok": true,
+    "rss_kb": 1580152,
+    "times": [
+     2.34,
+     2.4909,
+     2.3752
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 191
+  },
+  "exceptions": {
+   "guile": {
+    "exit": 0,
+    "median": 3.0201,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     2.8405,
+     3.0419,
+     3.0201
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.9529,
+    "ok": true,
+    "rss_kb": 37348,
+    "times": [
+     1.9529,
+     2.4784,
+     1.9044
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 35
+  },
+  "fft": {
+   "guile": {
+    "exit": 0,
+    "median": 4.7575,
+    "ok": true,
+    "rss_kb": 22848,
+    "times": [
+     4.7575,
+     4.9824,
+     4.6819
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.7765,
+    "ok": true,
+    "rss_kb": 39952,
+    "times": [
+     0.8393,
+     0.7765,
+     0.7438
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 75
+  },
+  "fib": {
+   "guile": {
+    "exit": 0,
+    "median": 9.3802,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     8.8098,
+     9.7423,
+     9.3802
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.7619,
+    "ok": true,
+    "rss_kb": 24864,
+    "times": [
+     5.7619,
+     6.4402,
+     5.5483
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 83
+  },
+  "fibc": {
+   "guile": {
+    "exit": 0,
+    "median": 204.0646,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     204.0646,
+     193.8751,
+     205.3644
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 29.3342,
+    "ok": true,
+    "rss_kb": 40208,
+    "times": [
+     27.973,
+     31.0667,
+     29.3342
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 4316
+  },
+  "fibfp": {
+   "guile": {
+    "exit": 0,
+    "median": 21.8275,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     22.2226,
+     21.0603,
+     21.8275
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.1861,
+    "ok": true,
+    "rss_kb": 32956,
+    "times": [
+     2.3954,
+     2.1861,
+     1.7314
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 372
+  },
+  "fixnum-loop": {
+   "guile": {
+    "exit": 0,
+    "median": 1.1476,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     1.1506,
+     1.1476,
+     1.0704
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.4378,
+    "ok": true,
+    "rss_kb": 22212,
+    "times": [
+     0.5206,
+     0.4378,
+     0.3177
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 7
+  },
+  "flonum-kernel": {
+   "guile": {
+    "exit": 0,
+    "median": 8.0254,
+    "ok": true,
+    "rss_kb": 79588,
+    "times": [
+     8.5003,
+     8.0254,
+     7.9853
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.1308,
+    "ok": true,
+    "rss_kb": 49944,
+    "times": [
+     1.1343,
+     1.0238,
+     1.1308
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 104
+  },
+  "gcbench": {
+   "guile": {
+    "exit": 0,
+    "median": 2.1886,
+    "ok": true,
+    "rss_kb": 183360,
+    "times": [
+     2.0907,
+     2.1886,
+     2.3605
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.3059,
+    "ok": true,
+    "rss_kb": 225252,
+    "times": [
+     2.3606,
+     2.1662,
+     2.3059
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 54
+  },
+  "goops": {
+   "guile": {
+    "exit": 0,
+    "median": 0.6129,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.9236,
+     0.5891,
+     0.6129
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.6076,
+    "ok": true,
+    "rss_kb": 41900,
+    "times": [
+     0.5104,
+     0.7203,
+     0.6076
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 38
+  },
+  "graphs": {
+   "guile": {
+    "exit": 0,
+    "median": 18.2846,
+    "ok": true,
+    "rss_kb": 59484,
+    "times": [
+     19.2419,
+     17.7364,
+     18.2846
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 6.682,
+    "ok": true,
+    "rss_kb": 293960,
+    "times": [
+     6.4163,
+     6.7085,
+     6.682
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 298
+  },
+  "hash-tables": {
+   "guile": {
+    "exit": 0,
+    "median": 2.0295,
+    "ok": true,
+    "rss_kb": 106356,
+    "times": [
+     2.3669,
+     2.0295,
+     1.9196
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.6707,
+    "ok": true,
+    "rss_kb": 142308,
+    "times": [
+     1.9189,
+     1.6671,
+     1.6707
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 22
+  },
+  "hello": {
+   "guile": {
+    "exit": 0,
+    "median": 0.0115,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.0115,
+     0.0206,
+     0.0113
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.0279,
+    "ok": true,
+    "rss_kb": 21028,
+    "times": [
+     0.0365,
+     0.0261,
+     0.0279
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 3
+  },
+  "io-read-chars": {
+   "guile": {
+    "exit": 0,
+    "median": 5.1026,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     6.2396,
+     5.1026,
+     4.2767
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.2129,
+    "ok": true,
+    "rss_kb": 22268,
+    "times": [
+     2.2129,
+     2.7295,
+     1.7826
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 25
+  },
+  "io-read-lines": {
+   "guile": {
+    "exit": 0,
+    "median": 4.0312,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     3.9306,
+     4.4351,
+     4.0312
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.6633,
+    "ok": true,
+    "rss_kb": 41976,
+    "times": [
+     0.6633,
+     0.9621,
+     0.5841
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 61
+  },
+  "io-write-lines": {
+   "guile": {
+    "exit": 0,
+    "median": 1.7171,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     1.7171,
+     1.4068,
+     1.8656
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.0422,
+    "ok": true,
+    "rss_kb": 33664,
+    "times": [
+     1.0422,
+     1.0434,
+     0.9789
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 18
+  },
+  "json": {
+   "guile": {
+    "exit": 0,
+    "median": 1.3317,
+    "ok": true,
+    "rss_kb": 92476,
+    "times": [
+     1.2503,
+     1.3317,
+     1.4684
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.6644,
+    "ok": true,
+    "rss_kb": 187808,
+    "times": [
+     0.6245,
+     0.7558,
+     0.6644
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 18
+  },
+  "lattice": {
+   "guile": {
+    "exit": 0,
+    "median": 9.3163,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     8.9,
+     9.3163,
+     11.0775
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.6405,
+    "ok": true,
+    "rss_kb": 38064,
+    "times": [
+     5.2506,
+     5.6405,
+     5.7228
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 199
+  },
+  "match": {
+   "guile": {
+    "exit": 0,
+    "median": 0.0921,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.0921,
+     0.0808,
+     0.0942
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.0956,
+    "ok": true,
+    "rss_kb": 47364,
+    "times": [
+     0.0889,
+     0.0965,
+     0.0956
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 4
+  },
+  "matrix": {
+   "guile": {
+    "exit": 0,
+    "median": 7.3026,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     7.079,
+     7.3026,
+     7.4635
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.2867,
+    "ok": true,
+    "rss_kb": 57360,
+    "times": [
+     2.2867,
+     2.5038,
+     2.2532
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 239
+  },
+  "maze": {
+   "guile": {
+    "exit": 0,
+    "median": 2.8575,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     2.8529,
+     2.8575,
+     3.1604
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.0513,
+    "ok": true,
+    "rss_kb": 84076,
+    "times": [
+     2.0513,
+     2.0872,
+     2.0081
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 97
+  },
+  "mazefun": {
+   "guile": {
+    "exit": 0,
+    "median": 7.7001,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     7.1017,
+     7.7001,
+     8.0593
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.5892,
+    "ok": true,
+    "rss_kb": 56112,
+    "times": [
+     4.2246,
+     4.5892,
+     4.7651
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 240
+  },
+  "mbrot": {
+   "guile": {
+    "exit": 0,
+    "median": 1.7464,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     1.8724,
+     1.72,
+     1.7464
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.5336,
+    "ok": true,
+    "rss_kb": 45100,
+    "times": [
+     1.5336,
+     1.5829,
+     1.4979
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 38
+  },
+  "mbrotZ": {
+   "guile": {
+    "exit": 0,
+    "median": 48.4633,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     48.4633,
+     48.3254,
+     51.3579
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 32.3914,
+    "ok": true,
+    "rss_kb": 53808,
+    "times": [
+     32.3914,
+     34.5998,
+     31.6483
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 1407
+  },
+  "mperm": {
+   "guile": {
+    "exit": 0,
+    "median": 25.6394,
+    "ok": true,
+    "rss_kb": 704124,
+    "times": [
+     26.1205,
+     25.6394,
+     24.3908
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.7441,
+    "ok": true,
+    "rss_kb": 1222360,
+    "times": [
+     4.7441,
+     4.8768,
+     4.4028
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 246
+  },
+  "nboyer": {
+   "guile": {
+    "exit": 0,
+    "median": 3.5721,
+    "ok": true,
+    "rss_kb": 375356,
+    "times": [
+     3.5721,
+     3.5352,
+     3.9508
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.474,
+    "ok": true,
+    "rss_kb": 616540,
+    "times": [
+     2.1868,
+     2.7306,
+     2.474
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 64
+  },
+  "nqueens": {
+   "guile": {
+    "exit": 0,
+    "median": 15.8817,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     15.8817,
+     15.8264,
+     16.0561
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 8.3089,
+    "ok": true,
+    "rss_kb": 44908,
+    "times": [
+     8.3089,
+     7.9771,
+     8.3751
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 386
+  },
+  "ntakl": {
+   "guile": {
+    "exit": 0,
+    "median": 4.8103,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     5.2477,
+     4.5755,
+     4.8103
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.6499,
+    "ok": true,
+    "rss_kb": 24520,
+    "times": [
+     2.6499,
+     2.5977,
+     2.819
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 71
+  },
+  "nucleic": {
+   "guile": {
+    "exit": 0,
+    "median": 12.1399,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     12.1399,
+     12.7974,
+     12.1058
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.5643,
+    "ok": true,
+    "rss_kb": 56448,
+    "times": [
+     1.5505,
+     1.5707,
+     1.5643
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 320
+  },
+  "paraffins": {
+   "guile": {
+    "exit": 0,
+    "median": 6.4824,
+    "ok": true,
+    "rss_kb": 561892,
+    "times": [
+     6.4849,
+     5.9364,
+     6.4824
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.4995,
+    "ok": true,
+    "rss_kb": 1155196,
+    "times": [
+     3.4995,
+     3.5265,
+     3.1114
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 101
+  },
+  "parsing": {
+   "guile": {
+    "exit": 0,
+    "median": 6.4797,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     6.5614,
+     6.2088,
+     6.4797
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.6379,
+    "ok": true,
+    "rss_kb": 57612,
+    "times": [
+     4.464,
+     4.6379,
+     4.6634
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 108
+  },
+  "peval": {
+   "guile": {
+    "exit": 0,
+    "median": 10.0692,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     10.2385,
+     9.6282,
+     10.0692
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.3436,
+    "ok": true,
+    "rss_kb": 46016,
+    "times": [
+     5.5314,
+     5.304,
+     5.3436
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 194
+  },
+  "pi": {
+   "guile": {
+    "exit": 0,
+    "median": 0.1815,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     0.1733,
+     0.182,
+     0.1815
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.2527,
+    "ok": true,
+    "rss_kb": 48544,
+    "times": [
+     0.2527,
+     0.2652,
+     0.2507
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 11
+  },
+  "pi-digits": {
+   "guile": {
+    "exit": 0,
+    "median": 1.4983,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     1.5042,
+     1.4064,
+     1.4983
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.9746,
+    "ok": true,
+    "rss_kb": 35376,
+    "times": [
+     0.9355,
+     0.9746,
+     1.0525
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 21
+  },
+  "pnpoly": {
+   "guile": {
+    "exit": 0,
+    "median": 21.637,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     21.6402,
+     21.4381,
+     21.637
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.6722,
+    "ok": true,
+    "rss_kb": 44416,
+    "times": [
+     2.5516,
+     2.6722,
+     2.6781
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 429
+  },
+  "primes": {
+   "guile": {
+    "exit": 0,
+    "median": 5.9197,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     6.1124,
+     5.9053,
+     5.9197
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.6194,
+    "ok": true,
+    "rss_kb": 43232,
+    "times": [
+     1.6194,
+     1.5595,
+     1.623
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 86
+  },
+  "puzzle": {
+   "guile": {
+    "exit": 0,
+    "median": 16.4233,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     15.9146,
+     16.4233,
+     17.0039
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.3173,
+    "ok": true,
+    "rss_kb": 56136,
+    "times": [
+     3.4088,
+     3.3173,
+     3.2776
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 475
+  },
+  "quicksort": {
+   "guile": {
+    "exit": 0,
+    "median": 7.0708,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     6.7795,
+     7.0708,
+     8.8759
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.3537,
+    "ok": true,
+    "rss_kb": 48504,
+    "times": [
+     5.2825,
+     5.3537,
+     7.1935
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 110
+  },
+  "rationals": {
+   "guile": {
+    "exit": 0,
+    "median": 0.3417,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     0.4075,
+     0.3417,
+     0.3015
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.3266,
+    "ok": true,
+    "rss_kb": 29320,
+    "times": [
+     0.3459,
+     0.3266,
+     0.3249
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 7
+  },
+  "ray": {
+   "guile": {
+    "exit": 0,
+    "median": 15.0608,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     13.5588,
+     15.0608,
+     15.238
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.1621,
+    "ok": true,
+    "rss_kb": 76324,
+    "times": [
+     2.2767,
+     2.1621,
+     2.0058
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 456
+  },
+  "read1": {
+   "guile": {
+    "exit": 0,
+    "median": 8.2442,
+    "ok": true,
+    "rss_kb": 16288,
+    "times": [
+     8.2442,
+     7.4644,
+     8.3105
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 5.1801,
+    "ok": true,
+    "rss_kb": 116744,
+    "times": [
+     5.1801,
+     5.4391,
+     4.816
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 168
+  },
+  "records": {
+   "guile": {
+    "exit": 0,
+    "median": 0.2921,
+    "ok": true,
+    "rss_kb": 33448,
+    "times": [
+     0.2921,
+     0.2801,
+     0.3171
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.1791,
+    "ok": true,
+    "rss_kb": 62420,
+    "times": [
+     0.1615,
+     0.1791,
+     0.2197
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 6
+  },
+  "regex": {
+   "guile": {
+    "exit": 0,
+    "median": 6.127,
+    "ok": true,
+    "rss_kb": 59880,
+    "times": [
+     5.8844,
+     6.3452,
+     6.127
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.9868,
+    "ok": true,
+    "rss_kb": 238892,
+    "times": [
+     4.4329,
+     3.9868,
+     3.0676
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 70
+  },
+  "repl": {
+   "guile": {
+    "exit": 0,
+    "median": 0.0591,
+    "ok": true,
+    "rss_kb": 27832,
+    "times": [
+     0.0605,
+     0.0591,
+     0.0542
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.1407,
+    "ok": true,
+    "rss_kb": 60112,
+    "times": [
+     0.1531,
+     0.1347,
+     0.1407
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 82
+  },
+  "sboyer": {
+   "guile": {
+    "exit": 0,
+    "median": 2.7431,
+    "ok": true,
+    "rss_kb": 117920,
+    "times": [
+     2.7431,
+     2.8469,
+     2.5815
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.0094,
+    "ok": true,
+    "rss_kb": 205024,
+    "times": [
+     2.0795,
+     1.9944,
+     2.0094
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 47
+  },
+  "scheme": {
+   "guile": {
+    "exit": 0,
+    "median": 10.626,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     10.626,
+     11.4074,
+     10.6033
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 7.335,
+    "ok": true,
+    "rss_kb": 129216,
+    "times": [
+     7.335,
+     6.988,
+     7.6615
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 190
+  },
+  "simplex": {
+   "guile": {
+    "exit": 0,
+    "median": 10.7339,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     11.3647,
+     9.8556,
+     10.7339
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.9122,
+    "ok": true,
+    "rss_kb": 71900,
+    "times": [
+     2.9122,
+     2.8748,
+     3.285
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 267
+  },
+  "slatex": {
+   "guile": {
+    "exit": 0,
+    "median": 5.9282,
+    "ok": true,
+    "rss_kb": 17184,
+    "times": [
+     5.6571,
+     6.1451,
+     5.9282
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 6.6575,
+    "ok": true,
+    "rss_kb": 176764,
+    "times": [
+     6.6575,
+     7.6016,
+     5.7688
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 165
+  },
+  "string": {
+   "guile": {
+    "exit": 0,
+    "median": 2.5945,
+    "ok": true,
+    "rss_kb": 16160,
+    "times": [
+     2.6805,
+     1.9519,
+     2.5945
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.4553,
+    "ok": true,
+    "rss_kb": 46392,
+    "times": [
+     0.459,
+     0.4553,
+     0.4353
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 64
+  },
+  "string-ports": {
+   "guile": {
+    "exit": 0,
+    "median": 1.1439,
+    "ok": true,
+    "rss_kb": 37004,
+    "times": [
+     1.0227,
+     1.1574,
+     1.1439
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.0177,
+    "ok": true,
+    "rss_kb": 135564,
+    "times": [
+     1.1081,
+     1.0177,
+     0.9602
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 14
+  },
+  "sum": {
+   "guile": {
+    "exit": 0,
+    "median": 3.8312,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     4.7846,
+     3.8312,
+     3.2473
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.4991,
+    "ok": true,
+    "rss_kb": 43408,
+    "times": [
+     4.1622,
+     3.2667,
+     3.4991
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 59
+  },
+  "sum1": {
+   "guile": {
+    "exit": 0,
+    "median": 7.8011,
+    "ok": true,
+    "rss_kb": 16288,
+    "times": [
+     7.9653,
+     7.8011,
+     7.695
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.8531,
+    "ok": true,
+    "rss_kb": 131848,
+    "times": [
+     2.8531,
+     3.7648,
+     2.8168
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 163
+  },
+  "sumfp": {
+   "guile": {
+    "exit": 0,
+    "median": 37.5316,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     37.5316,
+     39.2816,
+     36.2396
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.0813,
+    "ok": true,
+    "rss_kb": 35436,
+    "times": [
+     3.0813,
+     3.0964,
+     2.9504
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 814
+  },
+  "tail": {
+   "guile": {
+    "exit": 0,
+    "median": 6.6119,
+    "ok": true,
+    "rss_kb": 22316,
+    "times": [
+     6.8579,
+     6.6119,
+     6.2684
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 1.678,
+    "ok": true,
+    "rss_kb": 42712,
+    "times": [
+     1.591,
+     1.678,
+     1.7656
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 107
+  },
+  "tak": {
+   "guile": {
+    "exit": 0,
+    "median": 3.7999,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     3.7462,
+     3.9114,
+     3.7999
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.331,
+    "ok": true,
+    "rss_kb": 24664,
+    "times": [
+     2.3158,
+     2.331,
+     2.3662
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 56
+  },
+  "takl": {
+   "guile": {
+    "exit": 0,
+    "median": 5.0712,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     4.936,
+     5.0956,
+     5.0712
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 2.5574,
+    "ok": true,
+    "rss_kb": 25040,
+    "times": [
+     2.5264,
+     2.5574,
+     2.6848
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 58
+  },
+  "triangl": {
+   "guile": {
+    "exit": 0,
+    "median": 4.3054,
+    "ok": true,
+    "rss_kb": 16032,
+    "times": [
+     4.3054,
+     4.3628,
+     4.2068
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 3.4375,
+    "ok": true,
+    "rss_kb": 33040,
+    "times": [
+     3.4375,
+     3.5196,
+     3.2556
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 77
+  },
+  "vectors": {
+   "guile": {
+    "exit": 0,
+    "median": 2.3627,
+    "ok": true,
+    "rss_kb": 25580,
+    "times": [
+     2.1146,
+     2.3627,
+     2.3871
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 0.8322,
+    "ok": true,
+    "rss_kb": 104228,
+    "times": [
+     0.8322,
+     0.9575,
+     0.7934
+    ]
+   },
+   "set": "B",
+   "steal_jiffies": 23
+  },
+  "wc": {
+   "guile": {
+    "exit": 0,
+    "median": 8.9679,
+    "ok": true,
+    "rss_kb": 16288,
+    "times": [
+     8.9679,
+     7.8186,
+     9.1033
+    ]
+   },
+   "rvm": {
+    "exit": 0,
+    "median": 4.193,
+    "ok": true,
+    "rss_kb": 25068,
+    "times": [
+     3.7885,
+     4.193,
+     4.4029
+    ]
+   },
+   "set": "A",
+   "steal_jiffies": 90
+  }
+ }
+}

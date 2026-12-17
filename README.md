@@ -18,8 +18,8 @@ tera -c '(display 42)'  # evaluate an expression
   libguile and Guile's bytecode VM, plus a few modules tied to them
   ([runtime/](runtime)).
 - **Faster:** an interpreter plus a [Cranelift](https://cranelift.dev)
-  JIT. 51 of 56 r7rs-benchmarks programs are faster than Guile with its
-  JIT, 2.15x by geometric mean ([numbers](#performance)).
+  JIT. 50 of 56 r7rs-benchmarks programs are faster than Guile with its
+  JIT, 2.33x by geometric mean ([numbers](#performance)).
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
   scheduler with per-task heaps and a garbage collector that marks in
   parallel. Fibers is bundled.
@@ -130,21 +130,23 @@ works the same way, except what is listed under
 ## Performance
 
 Measured on a 4-vCPU cloud VM against Guile 3.0.9 with its JIT
-(`compile-file -O3`). Wall time including start-up, warm caches, median
-of 3 alternating runs. Raw data:
-[bench/baselines/m12-cloud-vm-4.json](bench/baselines/m12-cloud-vm-4.json).
+(`compile-file -O3`), on 2026-12-17. Wall time including start-up, warm
+caches, median of 3 alternating runs. Raw data:
+[bench/baselines/2026-12-17-cloud-vm-4.json](bench/baselines/2026-12-17-cloud-vm-4.json).
 
 | | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
 |---|---|---|---|---|
-| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 51 | 2.15x | 4.0x |
-| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 18 | 1.62x | 2.5x |
+| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 50 | 2.33x | 2.9x |
+| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 19 | 1.56x | 2.0x |
 
-- Largest gains: `sumfp` 12.1x, `fibfp` 10.2x, `nucleic` 7.9x, `ctak` 6.9x.
-- Slower than Guile: `array1` 0.52x, `pi` 0.68x, `chudnovsky` 0.69x,
-  `slatex` 0.82x (set A); `hello` 0.46x, `repl` 0.53x, `bytevectors`
-  0.70x, `match` 0.78x, `rationals` 0.98x (set B).
-- Parallel `par-map`, 1 to 4 cores: 0.57 s to 0.18 s (Guile: 0.78 s to
-  0.21 s).
+- Largest gains: `sumfp` 12.2x, `fibfp` 10.0x, `pnpoly` 8.1x, `nucleic` 7.8x.
+- Slower than Guile: `array1` 0.39x, `chudnovsky` 0.69x, `pi` 0.72x,
+  `slatex` 0.89x, `ack` 0.93x, `gcbench` 0.95x (set A); `hello` 0.41x,
+  `repl` 0.42x, `bytevectors` 0.78x, `match` 0.96x (set B).
+- Memory, set A: from 1.2x Guile's (`gcbench`) to 17.6x (`compiler`);
+  set B: from 0.63x to 4.1x.
+- Parallel `par-map` ([bench/par](bench/par)), 1 to 4 cores: about
+  0.65 s to 0.25 s (Guile: 1.0 s to 0.28 s).
 
 Reproduce with `bench/harness.py run --set AB` (set A needs
 `bench/fetch-r7rs.sh`). These are one machine and one set of runs:
@@ -152,11 +154,12 @@ on a shared VM single programs move by 10% or more between runs.
 
 ## Why not use Teramim
 
-- **Memory.** Peak resident memory is 4.0x Guile's on the r7rs set and
-  2.5x on set B. Symbols and code compiled at run time are never freed.
+- **Memory.** Peak resident memory is 2.9x Guile's on the r7rs set and
+  2.0x on set B. Symbols and code compiled at run time are never freed.
   Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
   [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
-- **Start-up.** `hello world` takes 17 to 19 ms against Guile's 9 ms.
+- **Start-up.** `hello world` takes about 28 ms against Guile's 10 ms
+  (median of 30 runs on the same VM).
   For many short-lived processes, Guile is faster.
 - **No C extensions.** There is no libguile, so extensions written in C
   against `libguile.h` do not load. Bindings through `(system foreign)`
