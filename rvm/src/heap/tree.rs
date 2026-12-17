@@ -152,12 +152,17 @@ struct Pool {
     /// Chunks that may have a free block (stale entries are skipped).
     avail: Vec<u32>,
     free_blocks: usize,
+    /// Per chunk: blocks free since the end of the last global collection
+    /// (`decommit`), and blocks whose pages were given back.
+    idle: Vec<u128>,
+    gone: Vec<u128>,
 }
 
 const HUGE: u128 = 1;
 const ALL_FREE: u128 = !0u128 << META_BLOCKS;
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0 });
+static POOL: Mutex<Pool> =
+    Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0, idle: Vec::new(), gone: Vec::new() });
 /// Blocks handed out and not returned.
 static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
@@ -167,6 +172,9 @@ impl Pool {
         assert!((i + n) * CHUNK <= SIZE, "out of memory: heap address range exhausted");
         for _ in 0..n {
             self.chunks.push(ALL_FREE);
+            self.idle.push(0);
+            // Never touched: nothing to give back.
+            self.gone.push(ALL_FREE);
         }
         self.free_blocks += n * (BLOCKS - META_BLOCKS);
         i
@@ -176,6 +184,8 @@ impl Pool {
         let mask = if n == 128 { !0u128 } else { ((1u128 << n) - 1) << first };
         debug_assert!(self.chunks[ci] & mask == mask);
         self.chunks[ci] &= !mask;
+        self.idle[ci] &= !mask;
+        self.gone[ci] &= !mask;
         self.free_blocks -= n;
         USED_BLOCKS.fetch_add(n, Relaxed);
         BASE + ci * CHUNK + first * BLOCK
@@ -252,6 +262,8 @@ impl Pool {
         };
         for k in ci..ci + n {
             self.chunks[k] = HUGE;
+            self.idle[k] = 0;
+            self.gone[k] = 0;
         }
         self.free_blocks -= n * (BLOCKS - META_BLOCKS);
         USED_BLOCKS.fetch_add(n * (BLOCKS - META_BLOCKS), Relaxed);
@@ -286,7 +298,45 @@ impl Pool {
         self.free_blocks += n * (BLOCKS - META_BLOCKS);
         USED_BLOCKS.fetch_sub(n * (BLOCKS - META_BLOCKS), Relaxed);
     }
+
+    /// At the end of a global collection: give back the pages of blocks
+    /// that stayed free for a whole cycle, beyond the `keep` free blocks
+    /// the next cycle may fill. Without the delay a program that frees
+    /// and refills the same blocks faults every page in again (array1
+    /// lost 30% that way); without `keep`, so does a growing heap.
+    fn decommit(&mut self, keep: usize) {
+        let committed: usize = (0..self.chunks.len())
+            .filter(|&ci| self.chunks[ci] != HUGE)
+            .map(|ci| (self.chunks[ci] & !self.gone[ci]).count_ones() as usize)
+            .sum();
+        let mut excess = committed.saturating_sub(keep);
+        for ci in (0..self.chunks.len()).rev() {
+            let f = self.chunks[ci];
+            if f == HUGE {
+                continue;
+            }
+            let mut d = f & self.idle[ci] & !self.gone[ci];
+            self.idle[ci] = f;
+            while d != 0 && excess > 0 {
+                let first = d.trailing_zeros();
+                let n = (!(d >> first)).trailing_zeros().min(excess as u32);
+                let run = ((1u128 << n) - 1) << first;
+                let addr = BASE + ci * CHUNK + first as usize * BLOCK;
+                unsafe { libc::madvise(addr as *mut libc::c_void, n as usize * BLOCK, GIVE_BACK) };
+                self.gone[ci] |= run;
+                d &= !run;
+                excess -= n as usize;
+            }
+        }
+    }
 }
+
+/// Free the pages and drop their contents (on macOS only `MADV_FREE`
+/// frees).
+#[cfg(target_os = "linux")]
+const GIVE_BACK: libc::c_int = libc::MADV_DONTNEED;
+#[cfg(not(target_os = "linux"))]
+const GIVE_BACK: libc::c_int = libc::MADV_FREE;
 
 // ---------------------------------------------------------------- heaps
 
@@ -1575,6 +1625,7 @@ fn global_collect() {
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
     let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
     GLOBAL_BUDGET.store(budget, Relaxed);
+    POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK));
     SINCE_GLOBAL.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, Relaxed);

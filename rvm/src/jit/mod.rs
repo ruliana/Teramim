@@ -153,6 +153,10 @@ fn worker() {
         };
         let _busy = COMPILING.read().unwrap_or_else(|e| e.into_inner());
         compile_now(&mut jit, id);
+        // Compiling one function allocates up to tens of MB, all freed at
+        // the end; kept for reuse, it stayed resident for the rest of the
+        // run (slatex 213 -> 163 MB, compiler 473 -> 374 MB).
+        crate::release_free_memory();
     }
 }
 

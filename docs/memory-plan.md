@@ -398,6 +398,35 @@ runs take about 2 hours, so it cannot be a CI gate.
 
 Not recommended: J3, J4, H5, H6, H7, B2.
 
+## 5. Results as built
+
+- **J1** (PR 92): IR per bytecode instruction 26.1 to 15.0. Set A peak
+  RSS geomean against Guile 3.94x to 3.28x; speed unchanged (2.20x
+  geomean, 50/56 faster on that run).
+- **H2: not built.** MemBalancer's rule (sqrt(live x constant x
+  allocation rate / collection speed), smoothed per collection) lost to
+  the current rule on 13 GC-heavy programs at every constant tried
+  (geomean against the current rule: constant 64 MiB 1.33x time and
+  0.83x RSS; 256 MiB 1.13x time, 1.00x RSS; 1024 MiB 1.05x time, 1.36x
+  RSS). Two reasons: a small heap is faster than a large one for small
+  live sets (deriv 3.8 s at 52 MB, 4.9 s at 114 MB: the allocation area
+  stays in cache), and programs whose live data keeps growing (earley,
+  paraffins, mperm) collect far more often under a square-root rule than
+  under a proportional one. The factor-2 rule, its boost and the 8 MiB
+  floor stay.
+- **H3** (PR 93): blocks free for a whole cycle, beyond the next cycle's
+  budget, are given back (`MADV_DONTNEED`; `MADV_FREE` on macOS). Peak
+  RSS is unchanged, time unchanged within noise; after a dead 240 MB
+  burst a program falls to 45 MB (main stays at 490 MB).
+  `tests/soak/give-back.scm` checks it in CI.
+- **B5** (PR 93): the compiler threads already started on the first
+  request. New: each compiler thread returns its free allocator pages
+  after every function (`mi_collect`): slatex 213 to 163 MB, compiler
+  473 to 374 MB, deriv 50 to 47 MB, time unchanged within noise. One
+  compiler thread instead of two saves another 5 to 50 MB (slatex 114
+  MB) but made compiler 25% slower: not taken. Immediate purging in
+  mimalloc (`purge_delay` 0) made array1 1.9x slower: not taken.
+
 ## Side finding
 
 `RVM_JIT_DUMP=2` crashes (segmentation fault) on `compiler` after
