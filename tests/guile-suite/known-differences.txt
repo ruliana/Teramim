@@ -3,8 +3,8 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    208 lines
-# total       208 lines
+# EXCLUDED    198 lines
+# total       198 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -216,19 +216,8 @@ PASS: types.test: structs: simple struct
 
 ## C API and C extensions (EXCLUDED)
 # calls a libguile C function through the FFI
-# load-extension of a libguile C extension
 # uses libguile's scm_is_pair as the finalizer (tests/diff covers the case with free)
-# 15 lines
-PASS: fdes-finalizers.test: multiple: call-count
-PASS: fdes-finalizers.test: multiple: call-count
-PASS: fdes-finalizers.test: multiple: call-count
-PASS: fdes-finalizers.test: simple: call-count
-PASS: fdes-finalizers.test: simple: call-count
-PASS: fdes-finalizers.test: simple: call-count
-PASS: fdes-finalizers.test: simple: call-count
-PASS: fdes-finalizers.test: with removal: call-count
-PASS: fdes-finalizers.test: with removal: call-count
-PASS: fdes-finalizers.test: with removal: call-count
+# 5 lines
 PASS: foreign.test: make-pointer: equal? modulo finalizer
 PASS: foreign.test: make-pointer: equal? modulo finalizer (set-pointer-finalizer!)
 PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
