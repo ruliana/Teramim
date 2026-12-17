@@ -5,6 +5,8 @@ on:
     branches: [main]
     # A version tag runs everything below and then publishes a Release.
     tags: ['v*']
+  # "Run workflow" on main: the same, and the Release makes the tag.
+  workflow_dispatch:
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -314,9 +316,10 @@ jobs:
 
   release:
     # A tag vVERSION (Cargo.toml's version; vVERSION-SUFFIX is a
-    # prerelease): the archives every job above tested, the bootstrap
-    # image and their checksums go to a GitHub Release (docs/releasing.md).
-    if: startsWith(github.ref, 'refs/tags/v')
+    # prerelease), or "Run workflow" on main (tag vVERSION): the archives
+    # every job above tested, the bootstrap image and their checksums go
+    # to a GitHub Release (docs/releasing.md).
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: [test, tsan, guile-suite, bootstrap, fresh-machine, platform, macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -335,9 +338,10 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' rvm/Cargo.toml | head -1)
+          TAG=${TAG:-v$version}
           case "$TAG" in
             "v$version") pre= ;;
             "v$version"-*) pre=--prerelease ;;
@@ -347,5 +351,5 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS)
           ls -l dist && cat dist/SHA256SUMS
           [ "$(ls dist/tera-*.tar.gz | wc -l)" = 3 ]
-          gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Teramim $TAG" $pre
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --generate-notes --title "Teramim $TAG" $pre
 

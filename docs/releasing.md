@@ -16,18 +16,23 @@ publishes:
 
 1. Set `version` in `rvm/Cargo.toml` (and the `rvm` entry of
    `rvm/Cargo.lock`) and merge to main. `tera --version` prints it.
-2. Tag main with that version and push the tag:
+2. Start the release, either way:
+   - On GitHub: Actions, workflow "CI", "Run workflow" on branch main
+     ([direct link](https://github.com/ruliana/teramim/actions/workflows/ci.yml)).
+     The Release creates the tag `vVERSION` on that commit.
+   - From a clone: tag main and push the tag:
 
-       git checkout main && git pull
-       git tag v1.0.0 && git push origin v1.0.0
+         git checkout main && git pull
+         git tag v1.0.0 && git push origin v1.0.0
 
 3. The Release appears when the run finishes (about an hour), at
    https://github.com/ruliana/teramim/releases.
 
-A tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag that
-does not match the version fails job `release`. A failed run publishes
-nothing: fix the cause, delete the tag (`git push origin :v1.0.0`) and
-tag again.
+A pushed tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag
+that does not match the version fails job `release`, and so does a
+version that already has a Release. A failed run publishes nothing:
+re-run its failed jobs, or fix the cause and start again (a pushed tag
+must be deleted first: `git push origin :v1.0.0`).
 
 ## Platform notes
 
