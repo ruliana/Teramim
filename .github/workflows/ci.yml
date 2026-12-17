@@ -192,7 +192,7 @@ jobs:
       - name: Locales of the recorded outputs, tools of the test scripts
         run: |
           tests/guile-suite/setup-locales.sh
-          apt-get install -y -qq curl xz-utils >/dev/null
+          apt-get install -y -qq curl xz-utils patch >/dev/null
       - name: Unpack
         run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
       - name: Script, REPL, moved tree, differential tests
