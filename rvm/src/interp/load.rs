@@ -1025,7 +1025,7 @@ pub fn start_prefetch(program: Option<&str>) {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     for _ in 0..n {
         let q = queue.clone();
-        std::thread::spawn(move || loop {
+        let _ = crate::runtime::asyncs::helper_thread("prefetch", move || loop {
             let k = {
                 let mut q = q.lock().unwrap();
                 if q.is_empty() {

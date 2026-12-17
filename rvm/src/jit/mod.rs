@@ -110,7 +110,7 @@ pub fn compile(id: u32) {
     q.pending.push(id);
     if q.idle == 0 && q.workers < workers() {
         q.workers += 1;
-        std::thread::Builder::new().name("jit".into()).spawn(worker).expect("jit thread");
+        crate::runtime::asyncs::helper_thread("jit", worker).expect("jit thread");
     } else {
         QUEUE_CV.notify_one();
     }
