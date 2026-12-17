@@ -32,7 +32,9 @@ pub struct Jit {
 // The JIT lives behind a mutex; its raw pointers are to its own memory.
 unsafe impl Send for Jit {}
 
-/// A trampoline's signature: the thread; no register is clobbered.
+/// A trampoline's signature: the helper's address and four arguments;
+/// no register is clobbered. (The result goes through `Thread::ret`:
+/// Cranelift's PreserveAll epilogue restores the return register too.)
 fn tramp_sig() -> Signature {
     let mut s = Signature::new(CallConv::PreserveAll);
     s.params.push(AbiParam::new(I64));
@@ -105,10 +107,9 @@ impl Jit {
         jit
     }
 
-    /// With the helper's address and four arguments in `Thread::targ`:
-    /// call `helper(thread, a1..a4)` (or `helper(a1..a4)`) with the
-    /// host convention, leave its result in `Thread::ret`, and return
-    /// with every register as it was.
+    /// Call `helper(thread, a1..a4)` (or `helper(a1..a4)`) with the host
+    /// convention, leave its result in `Thread::ret`, and return with
+    /// every register as it was.
     fn trampoline(&mut self, with_t: bool) -> usize {
         let host = self.module.isa().default_call_conv();
         let fcfg = self.module.isa().frontend_config();
@@ -138,6 +139,7 @@ impl Jit {
             let sr = b.import_signature(hs);
             let call = b.ins().call_indirect(sr, helper, &args);
             let r = b.inst_results(call)[0];
+            let t = b.ins().get_pinned_reg(I64);
             b.ins().store(mf(), r, t, T_RET);
             b.ins().return_(&[]);
             b.seal_all_blocks();
@@ -187,7 +189,16 @@ impl Jit {
             if std::env::var("RVM_JIT_DUMP").map_or(false, |v| v == "2") { eprintln!("{}", self.ctx.func.display()); }
         }
         if std::env::var_os("RVM_JIT_TIMES").is_some() {
-            eprintln!("[jit-ir] {} {} instrs {} slots: {} insts {} blocks {} values", crate::printer::to_string(f.name, true), f.code.len(), f.frame_len, self.ctx.func.dfg.num_insts(), self.ctx.func.dfg.num_blocks(), self.ctx.func.dfg.num_values());
+            let func = &self.ctx.func;
+            let (mut insts, mut cold) = (0, 0);
+            for b in func.layout.blocks() {
+                let n = func.layout.block_insts(b).count();
+                insts += n;
+                if func.layout.is_cold(b) {
+                    cold += n;
+                }
+            }
+            eprintln!("[jit-ir] {} {} instrs {} slots: {} insts {} cold {} blocks", crate::printer::to_string(f.name, true), f.code.len(), f.frame_len, insts, cold, func.layout.blocks().count());
         }
         let disasm = std::env::var("RVM_JIT_DISASM").is_ok();
         self.ctx.set_disasm(disasm);
@@ -309,7 +320,19 @@ struct Gen<'a> {
     nret: Variable,
     rv: Variable,
     blocks: Vec<Block>,
+    /// The error exit, and the raise in this frame (`Gen::raise_here`):
+    /// its parameter is the pc.
     err: Block,
+    raise: Block,
+    /// Raise a stack overflow in the callee frame at the address and of
+    /// the function that are its parameters.
+    overflow: Block,
+    /// Raise "wrong number of values" (`h::E_VALUES` with the value that
+    /// is its first parameter) at the pc that is its second.
+    values_err: Block,
+    /// Return the status that is its parameter (a callee's that is not
+    /// `RETURN`), passing it to this function's caller.
+    pass: Block,
     sigs: HashMap<(Vec<Type>, Option<Type>), SigRef>,
     vars: Vec<Variable>,
     regs: bool,
@@ -346,7 +369,7 @@ struct Gen<'a> {
 }
 
 /// Instructions that may run with unsaved slots: their code reaches the
-/// frame only through `Gen::call` and `Gen::raise_at`, which flush. The
+/// frame only through `Gen::call`, which flushes, and the raises after it. The
 /// rest (calls, returns of lists, arity, prompts, winds) read or hand out
 /// the frame directly and start from a saved frame.
 /// Instructions that run at most a few times: what follows a miss of a
@@ -471,6 +494,8 @@ const K_VEC: u8 = 16;
 /// A vector that is not read-only.
 const K_MVEC: u8 = 32;
 const K_STRUCT: u8 = 64;
+/// A variable (a constant one: types never change).
+const K_VAR: u8 = 128;
 
 /// For each pc and body slot (`nslots` bytes per pc), what every path to
 /// that pc has established about the slot's value: a type test that
@@ -484,6 +509,17 @@ const K_STRUCT: u8 = 64;
 /// known. A fact is about a value, whose type and read-only bit
 /// never change; a slot changes only through the instructions below, and
 /// one whose writes are not listed forgets every slot.
+/// What is known of a constant.
+fn const_fact(v: Value) -> u8 {
+    if v.is_fix() {
+        K_FIX
+    } else if o::is_variable(v) {
+        K_HEAP | K_VAR
+    } else {
+        0
+    }
+}
+
 fn type_facts(f: &Func) -> Vec<u8> {
     let n = f.code.len();
     let ns = f.nslots as usize;
@@ -527,7 +563,7 @@ fn type_facts(f: &Func) -> Vec<u8> {
                     let k = if (a as usize) < ns { out[a as usize] } else { 0 };
                     set(&mut out, d, k);
                 }
-                I::Const(d, v) => set(&mut out, d, if v.is_fix() { K_FIX } else { 0 }),
+                I::Const(d, v) => set(&mut out, d, const_fact(v)),
                 I::Raw(d, _) | I::Code(d, _) => set(&mut out, d, 0),
                 I::Jmp(_) | I::Loop(_) | I::Enter | I::Switch { .. } => {}
                 I::BrFalse { .. } | I::Br2 { .. } | I::BrEq { .. } | I::BrLt { .. } | I::BrNumEq { .. } => {}
@@ -771,6 +807,10 @@ impl<'a> Gen<'a> {
             rv,
             blocks: Vec::new(),
             err: Block::from_u32(0),
+            raise: Block::from_u32(0),
+            pass: Block::from_u32(0),
+            overflow: Block::from_u32(0),
+            values_err: Block::from_u32(0),
             sigs: HashMap::new(),
             vars,
             cold: false,
@@ -942,24 +982,17 @@ impl<'a> Gen<'a> {
         let d = self.b.ins().isub(fp, stack);
         self.b.ins().ushr_imm(d, 3)
     }
-    /// Index of the frame `fs` slots above this one.
-    fn nfpi(&mut self, fs: S) -> CV {
-        let i = self.fpi();
-        self.b.ins().iadd_imm_s(i, fs as i64)
-    }
     /// Address of the frame `fs` slots above this one.
     fn nfpp(&mut self, fs: S) -> CV {
         let fp = self.fpp();
         self.b.ins().iadd_imm_s(fp, 8 * fs as i64)
     }
-    /// Raise in this frame at `pc` (the frame is current: write-through).
+    /// Raise in this frame at `pc`. Every raise follows the helper call
+    /// that made the error, and that call saved the frame (`Gen::call`),
+    /// so nothing is flushed here.
     fn raise_here(&mut self, pc: usize) {
-        let i = self.fpi();
-        self.raise_at(i, self.f.id, pc as u64);
-    }
-    fn slot_addr(&mut self, s: S) -> CV {
-        let fp = self.fpp();
-        self.b.ins().iadd_imm_s(fp, 8 * s as i64)
+        let pcv = self.iconst(I32, pc as i64);
+        self.b.ins().jump(self.raise, &[pcv.into()]);
     }
     fn tload(&mut self, ty: Type, off: i32) -> CV {
         let t = self.thread();
@@ -1023,12 +1056,13 @@ impl<'a> Gen<'a> {
         let rest_tys = if with_t { &params[1..] } else { params };
         // The arguments go through `Thread::targ`: an argument register
         // would be a fixed register at this call, and a loop's values
-        // would be split around it.
+        // would be split around it (fib was 17% slower).
         let av = self.iconst(I64, addr as i64);
-        self.tstore(av, T_TARG);
+        let t = self.thread();
+        self.b.ins().store(mf(), av, t, T_TARG);
         for (i, (&v, &ty)) in rest.iter().zip(rest_tys).enumerate() {
             let v = if ty == I64 { v } else { self.b.ins().uextend(I64, v) };
-            self.tstore(v, T_TARG + 8 * (1 + i as i32));
+            self.b.ins().store(mf(), v, t, T_TARG + 8 * (1 + i as i32));
         }
         let key = (vec![I8], None);
         let sr = match self.sigs.get(&key) {
@@ -1040,34 +1074,38 @@ impl<'a> Gen<'a> {
             }
         };
         let callee = self.iconst(I64, self.tramp[with_t as usize] as i64);
-        let t = self.thread();
         self.b.ins().call_indirect(sr, callee, &[t]);
-        ret.map(|ty| self.tload(ty, T_RET))
+        ret.map(|ty| self.b.ins().load(ty, mf(), t, T_RET))
     }
 
-    /// Jump to the error exit: the error was raised in frame `efp`, in
-    /// function `efunc` at `epc`.
-    /// Raise in this frame (index computed here).
-    fn raise_at_fp(&mut self, efunc: u32, epc: u64) {
-        let i = self.fpi();
-        self.raise_at(i, efunc, epc);
-    }
-    fn raise_at(&mut self, efp: CV, efunc: u32, epc: u64) {
-        self.flush_set(true);
-        let fu = self.iconst(I32, efunc as i64);
-        let pc = self.iconst(I32, epc as i64);
-        self.b.ins().jump(self.err, &[efp.into(), fu.into(), pc.into()]);
+    /// Continue in a new block if `c` is zero; else go to a new cold
+    /// block that `exit` fills and ends. (The arguments of a shared
+    /// block are made there, not on the path that goes on.)
+    fn cold_exit(&mut self, c: CV, exit: impl FnOnce(&mut Self)) {
+        let ok = self.blk();
+        let bad = self.b.create_block();
+        self.mark_cold(bad);
+        self.b.ins().brif(c, bad, &[], ok, &[]);
+        let was = self.cold;
+        self.sw(bad);
+        exit(self);
+        self.sw(ok);
+        self.cold = was;
     }
 
     /// Continue in a new block if `st` is zero; else raise at `pc`.
     fn check(&mut self, st: CV, pc: usize) {
-        let ok = self.blk();
-        let bad = self.blk();
-        self.mark_cold(bad);
-        self.b.ins().brif(st, bad, &[], ok, &[]);
-        self.sw(bad);
-        self.raise_here(pc);
-        self.sw(ok);
+        self.cold_exit(st, |g| g.raise_here(pc));
+    }
+
+    /// Continue in a new block unless `bad`: then raise "wrong number of
+    /// values" (`n` returned, `want` expected) at `pc`.
+    fn values_check(&mut self, bad: CV, n: CV, want: usize, pc: usize) {
+        self.cold_exit(bad, |g| {
+            let v = g.b.ins().bor_imm_s(n, (want as i64) << 32);
+            let pcv = g.iconst(I32, pc as i64);
+            g.b.ins().jump(g.values_err, &[v.into(), pcv.into()]);
+        });
     }
 
     /// Branch to pc `tg` if `c` differs from `neg`, else to `next`.
@@ -1160,7 +1198,7 @@ impl<'a> Gen<'a> {
         self.mark_cold(stay);
         self.b.ins().brif(r, leave, &[], stay, &[]);
         self.sw(leave);
-        self.raise_at_fp(self.f.id, pc as u64);
+        self.raise_here(pc);
         self.sw(stay);
         self.b.ins().jump(cont, &[]);
         self.sw(cont);
@@ -1201,9 +1239,7 @@ impl<'a> Gen<'a> {
         self.st(d, r);
         self.b.ins().jump(done, &[]);
         self.sw(slow);
-        let out = self.slot_addr(d);
-        let helper = if sub { h::sub as usize } else { h::add as usize };
-        let st = self.cold_call(helper, &[I64, I64, I64, I64], Some(I32), &[self.t, x, y, out]).unwrap();
+        let st = self.slow(pc);
         self.check(st, pc);
         self.reload_slot(d);
         self.b.ins().jump(done, &[]);
@@ -1232,30 +1268,34 @@ impl<'a> Gen<'a> {
     fn after_call(&mut self, fs: S, pc: usize, (ok, bad): (Block, Block)) {
         self.sw(bad);
         let r = self.b.block_params(bad)[0];
-        let tailb = self.blk();
-        let out = self.blk();
-        self.b.append_block_param(out, I32);
-        let is_tail = self.b.ins().icmp_imm_s(IntCC::Equal, r, TAILCALL as i64);
-        self.b.ins().brif(is_tail, tailb, &[], out, &[r.into()]);
-        self.sw(tailb);
-        let nfp = self.nfpi(fs);
-        let tn = self.tload(I64, T_NARGS);
-        let tk = self.tload(I32, T_TAIL_FUNC);
-        let one = self.iconst(I32, 1);
+        let site = self.iconst(I64, &self.f.code[pc] as *const I as i64);
+        let fp = self.fpp();
         let r2 = self
-            .cold_call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, tn, tk, one])
+            .cold_call(h::call_slow as usize, &[I64, I64, I64, I32], Some(I32), &[self.t, fp, site, r])
             .unwrap();
         self.returned(fs);
-        self.b.ins().brif(r2, out, &[r2.into()], ok, &[]);
-        self.sw(out);
-        let r = self.b.block_params(out)[0];
-        self.ret(r);
+        self.b.ins().brif(r2, self.pass, &[r2.into()], ok, &[]);
         self.sw(ok);
         // The live slots come back from the frame: no value has to
         // survive the call in a register.
         let live = self.call_live(pc);
         self.reload(&live);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
+    }
+
+    /// A cold block that hands the call to `call_slow` (`bad`, the
+    /// call's slow end) as not made.
+    fn not_called(&mut self, bad: Block) -> Block {
+        let miss = self.b.create_block();
+        self.mark_cold(miss);
+        let cur = self.b.current_block().unwrap();
+        let was = self.cold;
+        self.sw(miss);
+        let v = self.iconst(I32, h::NOT_CALLED as i64);
+        self.b.ins().jump(bad, &[v.into()]);
+        self.b.switch_to_block(cur);
+        self.cold = was;
+        miss
     }
 
     /// The procedure a hinted call site's top-level binding holds now, if
@@ -1358,17 +1398,10 @@ impl<'a> Gen<'a> {
         let top = self.b.ins().iadd_imm_s(nfpp, 8 * tf.frame_len as i64);
         let lim = self.tload(I64, T_LIMIT_PTR);
         let over = self.b.ins().icmp(IntCC::UnsignedGreaterThan, top, lim);
-        let ovb = self.blk();
-        let go = self.blk();
-        self.mark_cold(ovb);
-        self.b.ins().brif(over, ovb, &[], go, &[]);
-        self.sw(ovb);
-        let k = self.iconst(I32, h::E_OVERFLOW as i64);
-        let z = self.iconst(I64, 0);
-        self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
-        let nfp = self.nfpi(fs);
-        self.raise_at(nfp, target, RA_PC_MASK);
-        self.sw(go);
+        self.cold_exit(over, |g| {
+            let tv = g.iconst(I32, target as i64);
+            g.b.ins().jump(g.overflow, &[nfpp.into(), tv.into()]);
+        });
 
         let na = self.iconst(I64, nargs as i64);
         let zero = self.iconst(I32, 0);
@@ -1399,13 +1432,8 @@ impl<'a> Gen<'a> {
         self.status(r, ends);
         // Interpreted callee.
         self.sw(interp);
-        let nfp = self.nfpi(fs);
-        let kk = self.iconst(I32, target as i64);
-        let r3 = self
-            .cold_call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, kk, zero])
-            .unwrap();
-        self.returned(fs);
-        self.status(r3, ends);
+        let miss = self.not_called(ends.1);
+        self.b.ins().jump(miss, &[]);
     }
 
     /// Tail call to function `target` (arguments already moved to the
@@ -1430,8 +1458,14 @@ impl<'a> Gen<'a> {
         let na = self.iconst(I64, nargs as i64);
         let zero = self.iconst(I32, 0);
         let fp = self.fpp();
-                        self.b.ins().return_call_indirect(sr, p, &[fp, na, zero]);
+        self.b.ins().return_call_indirect(sr, p, &[fp, na, zero]);
         self.sw(slow);
+        self.tail_out(target, nargs);
+    }
+
+    /// Return the tail call to `target` (u32::MAX: the procedure in slot
+    /// 0) with `nargs` arguments for the caller to make (`TAILCALL`).
+    fn tail_out(&mut self, target: u32, nargs: u16) {
         let na = self.iconst(I64, nargs as i64);
         self.tstore(na, T_NARGS);
         let tk = self.iconst(I32, target as i64);
@@ -1696,7 +1730,7 @@ impl<'a> Gen<'a> {
                 self.load_field(x, off)
             }
             O1::VarRef | O1::VarRefChecked => {
-                self.type_guard(x, o::T_VARIABLE, false, slow);
+                self.type_guard_k(self.kx, K_VAR, x, o::T_VARIABLE, false, slow);
                 let v = self.load_field(x, 8);
                 if op == O1::VarRefChecked {
                     let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, v, crate::object::UNDEFINED.0 as i64);
@@ -1756,8 +1790,15 @@ impl<'a> Gen<'a> {
                 self.b.ins().bor_imm_s(t, 4)
             }
             O1::Identity => x,
-            O1::ScmToU64 | O1::ScmToS64 => {
+            O1::ScmToS64 => {
                 self.fix_guard(x, slow);
+                self.b.ins().sshr_imm_s(x, 2)
+            }
+            O1::ScmToU64 => {
+                // A fixnum that is not negative: tag 01, sign bit clear.
+                let m = self.b.ins().band_imm_s(x, (3 | 1u64 << 63) as i64);
+                let c = self.b.ins().icmp_imm_s(IntCC::Equal, m, 1);
+                self.guard(c, slow);
                 self.b.ins().sshr_imm_s(x, 2)
             }
             O1::FSqrt | O1::FAbs | O1::FFloor | O1::FCeiling => {
@@ -2265,39 +2306,37 @@ impl<'a> Gen<'a> {
         .expect("fast path listed but missing");
         self.st(d, v);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
-        self.sw(slow);
-        let was = std::mem::replace(&mut self.cold, true);
-        self.generic_op(pc, d, ins);
-        self.cold = was;
+        if self.slow_reached(slow) {
+            let was = std::mem::replace(&mut self.cold, true);
+            self.generic_op(pc, d);
+            self.cold = was;
+        }
         true
     }
 
-    /// The generic helper call for `Op1`/`Op2`/`OpI` at `pc`.
-    fn generic_op(&mut self, pc: usize, d: S, ins: I) {
-        let out = self.slot_addr(d);
-        let st = match ins {
-            I::Op1 { op, a, .. } => {
-                let x = self.ld(a);
-                let o = self.iconst(I32, op as i64);
-                self.call(h::op1 as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, out])
-            }
-            I::Op2 { op, a, b, .. } => {
-                let (x, y) = (self.ld(a), self.ld(b));
-                let o = self.iconst(I32, op as i64);
-                self.call(h::op2 as usize, &[I64, I32, I64, I64, I64], Some(I32), &[self.t, o, x, y, out])
-            }
-            I::OpI { op, a, imm, .. } => {
-                let x = self.ld(a);
-                let o = self.iconst(I32, op as i64);
-                let iv = self.iconst(I64, imm);
-                self.call(h::opi as usize, &[I64, I32, I64, I64, I64], Some(I32), &[self.t, o, x, iv, out])
-            }
-            _ => unreachable!(),
-        }
-        .unwrap();
+    /// Switch to `slow`, the slow path of the instruction being compiled,
+    /// if its fast path can branch there (facts can remove every guard).
+    fn slow_reached(&mut self, slow: Block) -> bool {
+        // Every branch to it is in: the fast path is done.
+        self.b.seal_block(slow);
+        self.sw(slow);
+        !self.b.is_unreachable()
+    }
+
+    /// The generic path of `Op1`/`Op2`/`OpI` at `pc`.
+    fn generic_op(&mut self, pc: usize, d: S) {
+        let st = self.slow(pc);
         self.check(st, pc);
         self.reload_slot(d);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
+    }
+
+    /// The instruction at `pc` done by `h::slow` (on its frame): its
+    /// status.
+    fn slow(&mut self, pc: usize) -> CV {
+        let site = self.iconst(I64, &self.f.code[pc] as *const I as i64);
+        let fp = self.fpp();
+        self.call(h::slow as usize, &[I64, I64, I64], Some(I32), &[self.t, fp, site]).unwrap()
     }
 
     /// Inline stores (`Set2`/`Set3`/`SetI`); false when there is none.
@@ -2412,34 +2451,16 @@ impl<'a> Gen<'a> {
         };
         debug_assert!(ok);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
-        self.sw(slow);
-        let was = std::mem::replace(&mut self.cold, true);
-        self.generic_set(pc, ins);
-        self.cold = was;
+        if self.slow_reached(slow) {
+            let was = std::mem::replace(&mut self.cold, true);
+            self.generic_set(pc);
+            self.cold = was;
+        }
         true
     }
 
-    fn generic_set(&mut self, pc: usize, ins: I) {
-        let st = match ins {
-            I::Set2 { op, a, b } => {
-                let (x, y) = (self.ld(a), self.ld(b));
-                let o = self.iconst(I32, op as i64);
-                self.call(h::set2 as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, y])
-            }
-            I::Set3 { op, a, b, c } => {
-                let (x, y, z) = (self.ld(a), self.ld(b), self.ld(c));
-                let o = self.iconst(I32, op as i64);
-                self.call(h::set3 as usize, &[I64, I32, I64, I64, I64], Some(I32), &[self.t, o, x, y, z])
-            }
-            I::SetI { op, a, b, imm } => {
-                let (x, y) = (self.ld(a), self.ld(b));
-                let o = self.iconst(I32, op as i64);
-                let iv = self.iconst(I64, imm);
-                self.call(h::seti as usize, &[I64, I32, I64, I64, I64], Some(I32), &[self.t, o, x, iv, y])
-            }
-            _ => unreachable!(),
-        }
-        .unwrap();
+    fn generic_set(&mut self, pc: usize) {
+        let st = self.slow(pc);
         self.check(st, pc);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
     }
@@ -2548,9 +2569,24 @@ impl<'a> Gen<'a> {
 
         self.blocks = (0..=n).map(|_| self.blk()).collect();
         self.err = self.blk();
+        self.mark_cold(self.err);
         self.b.append_block_param(self.err, I64);
         self.b.append_block_param(self.err, I32);
         self.b.append_block_param(self.err, I32);
+        self.raise = self.blk();
+        self.mark_cold(self.raise);
+        self.b.append_block_param(self.raise, I32);
+        self.pass = self.blk();
+        self.mark_cold(self.pass);
+        self.b.append_block_param(self.pass, I32);
+        self.overflow = self.blk();
+        self.mark_cold(self.overflow);
+        self.b.append_block_param(self.overflow, I64);
+        self.b.append_block_param(self.overflow, I32);
+        self.values_err = self.blk();
+        self.mark_cold(self.values_err);
+        self.b.append_block_param(self.values_err, I64);
+        self.b.append_block_param(self.values_err, I32);
 
         // Machine stack check (native recursion).
         let sp = self.b.ins().get_stack_pointer(I64);
@@ -2563,7 +2599,7 @@ impl<'a> Gen<'a> {
         let k = self.iconst(I32, h::E_OVERFLOW as i64);
         let z = self.iconst(I64, 0);
         self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
-        self.raise_at_fp(f.id, RA_PC_MASK);
+        self.raise_here(RA_PC_MASK as usize);
         self.sw(go);
         let mut sw = Switch::new();
         for &e in f.entries.iter() {
@@ -2576,11 +2612,33 @@ impl<'a> Gen<'a> {
         // Error exit.
         self.sw(self.err);
         let eps = self.b.block_params(self.err).to_vec();
-        self.tstore(eps[0], T_FP);
+        let stack = self.tload(I64, T_STACK);
+        let d = self.b.ins().isub(eps[0], stack);
+        let efp = self.b.ins().ushr_imm(d, 3);
+        self.tstore(efp, T_FP);
         self.tstore(eps[1], T_FUNC);
         self.tstore(eps[2], T_PC);
         let r = self.iconst(I32, super::ERROR as i64);
         self.ret(r);
+        self.sw(self.raise);
+        let pcv = self.b.block_params(self.raise)[0];
+        let (fp, fu) = (self.fpp(), self.iconst(I32, f.id as i64));
+        self.b.ins().jump(self.err, &[fp.into(), fu.into(), pcv.into()]);
+        self.sw(self.pass);
+        let r = self.b.block_params(self.pass)[0];
+        self.ret(r);
+        self.sw(self.overflow);
+        let ops = self.b.block_params(self.overflow).to_vec();
+        let k = self.iconst(I32, h::E_OVERFLOW as i64);
+        let z = self.iconst(I64, 0);
+        self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, z]);
+        let pcv = self.iconst(I32, RA_PC_MASK as i64);
+        self.b.ins().jump(self.err, &[ops[0].into(), ops[1].into(), pcv.into()]);
+        self.sw(self.values_err);
+        let vps = self.b.block_params(self.values_err).to_vec();
+        let k = self.iconst(I32, h::E_VALUES as i64);
+        self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, vps[0]]);
+        self.b.ins().jump(self.raise, &[vps[1].into()]);
 
         // Past the end (never reached).
         self.sw(self.blocks[n]);
@@ -2736,24 +2794,15 @@ impl<'a> Gen<'a> {
                 if self.br1(op, x, yes, no) {
                     return Ok(());
                 }
-                let o = self.iconst(I32, op as i64);
-                let r = self.call(h::br1 as usize, &[I64, I32, I64], Some(I32), &[self.t, o, x]).unwrap();
+                let r = self.slow(pc);
                 self.branch_result(r, pc, neg, t);
             }
-            I::Br2 { op, neg, a, b, t } => {
-                let (x, y) = (self.ld(a), self.ld(b));
-                if let Some(c) = self.fast_br2(op, x, y) {
-                    self.branch(c, neg, t, next);
-                    return Ok(());
-                }
-                let o = self.iconst(I32, op as i64);
-                let r = self
-                    .call(h::br2 as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, y])
-                    .unwrap();
-                self.branch_result(r, pc, neg, t);
-            }
-            I::BrLt { neg, a, b, t } | I::BrNumEq { neg, a, b, t } => {
-                let lt = matches!(ins, I::BrLt { .. });
+            I::BrLt { neg, a, b, t } | I::BrNumEq { neg, a, b, t } | I::Br2 { op: B2::Le, neg, a, b, t } => {
+                let (cc, fc) = match ins {
+                    I::BrLt { .. } => (IntCC::SignedLessThan, FloatCC::LessThan),
+                    I::BrNumEq { .. } => (IntCC::Equal, FloatCC::Equal),
+                    _ => (IntCC::SignedLessThanOrEqual, FloatCC::LessThanOrEqual),
+                };
                 let (x, y) = (self.ld(a), self.ld(b));
                 let g = self.not_both_fix(x, y);
                 let fast = self.blk();
@@ -2767,16 +2816,22 @@ impl<'a> Gen<'a> {
                 self.b.ins().brif(gf, flo, &[], slow, &[]);
                 self.sw(flo);
                 let (fa, fb) = (self.flo_decode(x), self.flo_decode(y));
-                let fc = if lt { FloatCC::LessThan } else { FloatCC::Equal };
                 let c = self.b.ins().fcmp(fc, fa, fb);
                 self.branch(c, neg, t, next);
                 self.sw(fast);
-                let cc = if lt { IntCC::SignedLessThan } else { IntCC::Equal };
                 let c = self.b.ins().icmp(cc, x, y);
                 self.branch(c, neg, t, next);
                 self.sw(slow);
-                let helper = if lt { h::lt as usize } else { h::num_eq as usize };
-                let r = self.cold_call(helper, &[I64, I64, I64], Some(I32), &[self.t, x, y]).unwrap();
+                let r = self.slow(pc);
+                self.branch_result(r, pc, neg, t);
+            }
+            I::Br2 { op, neg, a, b, t } => {
+                let (x, y) = (self.ld(a), self.ld(b));
+                if let Some(c) = self.fast_br2(op, x, y) {
+                    self.branch(c, neg, t, next);
+                    return Ok(());
+                }
+                let r = self.slow(pc);
                 self.branch_result(r, pc, neg, t);
             }
             I::BrCmpI { op, neg, a, t, imm } => {
@@ -2797,11 +2852,7 @@ impl<'a> Gen<'a> {
                 let c = self.b.ins().icmp_imm_s(cc, x, Value::fix(imm as i64).0 as i64);
                 self.branch(c, neg, t, next);
                 self.sw(slow);
-                let o = self.iconst(I32, op as i64);
-                let iv = self.iconst(I64, imm as i64);
-                let r = self
-                    .cold_call(h::cmpi as usize, &[I64, I32, I64, I64], Some(I32), &[self.t, o, x, iv])
-                    .unwrap();
+                let r = self.slow(pc);
                 self.branch_result(r, pc, neg, t);
             }
             I::Switch { a, table } => {
@@ -2834,7 +2885,7 @@ impl<'a> Gen<'a> {
                     let k = self.iconst(I32, h::E_ARGS as i64);
                     let p = self.ld(0);
                     self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
-                    self.raise_at_fp(fid, RA_PC_MASK);
+                    self.raise_here(RA_PC_MASK as usize);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
                 }
@@ -2868,7 +2919,7 @@ impl<'a> Gen<'a> {
                     let k = self.iconst(I32, h::E_ARGS as i64);
                     let p = self.ld(0);
                     self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
-                    self.raise_at_fp(fid, RA_PC_MASK);
+                    self.raise_here(RA_PC_MASK as usize);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
                 }
@@ -2895,13 +2946,13 @@ impl<'a> Gen<'a> {
                 self.b.ins().brif(st, err, &[], good, &[]);
                 self.sw(err);
                 if alt == NO_ALT {
-                    self.raise_at_fp(fid, RA_PC_MASK);
+                    self.raise_here(RA_PC_MASK as usize);
                 } else {
                     let raised = self.blk();
                     let no_match = self.b.ins().icmp_imm_s(IntCC::Equal, st, 2);
                     self.b.ins().brif(no_match, self.blocks[alt as usize], &[], raised, &[]);
                     self.sw(raised);
-                    self.raise_at_fp(fid, RA_PC_MASK);
+                    self.raise_here(RA_PC_MASK as usize);
                 }
                 self.sw(good);
                 let all = self.all_slots();
@@ -2914,15 +2965,15 @@ impl<'a> Gen<'a> {
                 let na = self.iconst(I64, nargs as i64);
                 let ends = self.call_ends();
                 let x = self.mem_ld(fs);
+                let miss = self.not_called(ends.1);
                 if let Some((c, callee)) = self.hint_target(pc, nargs) {
                     // Callee read from a top-level binding: while it still
                     // holds the procedure it held when this was compiled,
-                    // call that function or primitive directly.
+                    // call that function or primitive directly; once it
+                    // holds another, `call_slow` calls that.
                     let same = self.b.ins().icmp_imm_s(IntCC::Equal, x, c.0 as i64);
                     let known = self.blk();
-                    let other = self.blk();
-                    self.mark_cold(other);
-                    self.b.ins().brif(same, known, &[], other, &[]);
+                    self.b.ins().brif(same, known, &[], miss, &[]);
                     self.sw(known);
                     match callee {
                         Callee::Func(target) => self.known_call(fs, nargs, target, ends),
@@ -2944,39 +2995,31 @@ impl<'a> Gen<'a> {
                             self.status(r, ends);
                         }
                     }
-                    self.sw(other);
+                } else {
+                    // Unknown callee: a compiled closure is called directly
+                    // (as `CallK` does), and so is a primitive (`(map car
+                    // l)`, `(sort l <)`: a hot case, too dear through the
+                    // trampoline); anything else goes to `call_slow`.
+                    let notc = self.blk();
+                    let nb = self.native_callee(x, nfpp, notc);
+                    let sr = self.b.import_signature(body_sig());
+                    let zero = self.iconst(I32, 0);
+                    let call = self.b.ins().call_indirect(sr, nb, &[nfpp, na, zero]);
+                    let r = self.called(call, fs);
+                    self.status(r, ends);
+                    self.sw(notc);
+                    let primb = self.blk();
+                    let callee = self.b.ins().load(I64, mf(), nfpp, 0);
+                    self.heap_guard(callee, miss);
+                    let is_prim = self.has_type(callee, o::T_PRIM, false);
+                    self.b.ins().brif(is_prim, primb, &[], miss, &[]);
+                    self.sw(primb);
+                    let was = std::mem::replace(&mut self.cold, false);
+                    let r = self.call(h::prim_object as usize, &[I64, I64, I64], Some(I32), &[self.t, nfpp, na]).unwrap();
+                    self.cold = was;
+                    self.returned(fs);
+                    self.status(r, ends);
                 }
-                // Unknown callee: a compiled closure is called directly
-                // (as `CallK` does); anything else goes through `dispatch`.
-                let primb = self.blk();
-                let slow = self.blk();
-                let nb = self.native_callee(x, nfpp, slow);
-                let sr = self.b.import_signature(body_sig());
-                let zero = self.iconst(I32, 0);
-                let call = self.b.ins().call_indirect(sr, nb, &[nfpp, na, zero]);
-                let r = self.called(call, fs);
-                self.status(r, ends);
-                // A primitive (`(sort l <)`, `(map car l)`): called
-                // without the dispatcher.
-                self.sw(primb);
-                let r = self.call(h::prim_object as usize, &[I64, I64, I64], Some(I32), &[self.t, nfpp, na]).unwrap();
-                self.returned(fs);
-                self.status(r, ends);
-                self.sw(slow);
-                let other = self.blk();
-                let callee = self.b.ins().load(I64, mf(), nfpp, 0);
-                self.heap_guard(callee, other);
-                let is_prim = self.has_type(callee, o::T_PRIM, false);
-                self.b.ins().brif(is_prim, primb, &[], other, &[]);
-                self.sw(other);
-                let nfp = self.nfpi(fs);
-                let k = self.iconst(I32, u32::MAX as i64);
-                let zero = self.iconst(I32, 0);
-                let r3 = self
-                    .cold_call(h::dispatch as usize, &[I64, I64, I64, I32, I32], Some(I32), &[self.t, nfp, na, k, zero])
-                    .unwrap();
-                self.returned(fs);
-                self.status(r3, ends);
                 self.after_call(fs, pc, ends);
             }
             I::CallK { f: fs, nargs, func: target } => {
@@ -3052,9 +3095,9 @@ impl<'a> Gen<'a> {
                                 self.ret(r);
                             }
                         }
+                        // Another procedure: the tail call is returned.
                         self.sw(other);
-                    }
-                    if target == u32::MAX {
+                    } else if target == u32::MAX {
                         // Unknown callee: jump straight to a compiled
                         // closure that fits (constant native stack).
                         let x = self.mem_ld(0);
@@ -3071,50 +3114,16 @@ impl<'a> Gen<'a> {
                     if target != u32::MAX {
                         // A compiled target with room for its frame: jump
                         // straight to it (constant native stack).
-                        let tf = code::get(target);
-                        let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
-                        let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
-                        let fp = self.fpp();
-                        let top = self.b.ins().iadd_imm_s(fp, 8 * tf.frame_len as i64);
-                        let lim = self.tload(I64, T_LIMIT_PTR);
-                        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, top, lim);
-                        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, p, 0);
-                        let go = self.b.ins().band(fits, nz);
-                        let jb = self.blk();
-                        let slow = self.blk();
-        self.mark_cold(slow);
-                        self.b.ins().brif(go, jb, &[], slow, &[]);
-                        self.sw(jb);
-                        let sr = self.b.import_signature(body_sig());
-                        let na = self.iconst(I64, nargs as i64);
-                        let zero = self.iconst(I32, 0);
-                        let fp = self.fpp();
-                        self.b.ins().return_call_indirect(sr, p, &[fp, na, zero]);
-                        self.sw(slow);
+                        self.known_tail(target, nargs);
+                    } else {
+                        self.tail_out(target, nargs);
                     }
-                    let na = self.iconst(I64, nargs as i64);
-                    self.tstore(na, T_NARGS);
-                    let tk = self.iconst(I32, target as i64);
-                    self.tstore(tk, T_TAIL_FUNC);
-                    let fu = self.iconst(I32, fid as i64);
-                    self.tstore(fu, T_FUNC);
-                    let r = self.iconst(I32, TAILCALL as i64);
-                    self.ret(r);
                 }
             }
             I::Recv1 { d, .. } => {
                 let n = self.b.use_var(self.nret);
                 let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, n, 1);
-                let badb = self.blk();
-                let ok = self.blk();
-                self.mark_cold(badb);
-                self.b.ins().brif(bad, badb, &[], ok, &[]);
-                self.sw(badb);
-                let k = self.iconst(I32, h::E_VALUES as i64);
-                let v = self.b.ins().bor_imm_s(n, 1 << 32);
-                self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, v]);
-                self.raise_here(pc);
-                self.sw(ok);
+                self.values_check(bad, n, 1, pc);
                 let v = self.b.use_var(self.rv);
                 self.st(d, v);
                 fallthrough!();
@@ -3123,18 +3132,9 @@ impl<'a> Gen<'a> {
                 // No rest list: count check, then the values move inline.
                 let ds: Vec<S> = f.lists[list as usize].to_vec();
                 let n = self.b.use_var(self.nret);
-                let cc = if rest == NO_REST { IntCC::Equal } else { IntCC::SignedGreaterThanOrEqual };
-                let good = self.b.ins().icmp_imm_s(cc, n, ds.len() as i64);
-                let badb = self.blk();
-                let ok = self.blk();
-                self.mark_cold(badb);
-                self.b.ins().brif(good, ok, &[], badb, &[]);
-                self.sw(badb);
-                let k = self.iconst(I32, h::E_VALUES as i64);
-                let v = self.b.ins().bor_imm_s(n, (ds.len() as i64) << 32);
-                self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, v]);
-                self.raise_here(pc);
-                self.sw(ok);
+                let bad_cc = if rest == NO_REST { IntCC::NotEqual } else { IntCC::SignedLessThan };
+                let bad = self.b.ins().icmp_imm_s(bad_cc, n, ds.len() as i64);
+                self.values_check(bad, n, ds.len(), pc);
                 for (i, d) in ds.into_iter().enumerate() {
                     let v = if i == 0 { self.b.use_var(self.rv) } else { self.ld(fs + i as S) };
                     self.st(d, v);
@@ -3200,12 +3200,12 @@ impl<'a> Gen<'a> {
             }
             I::Op1 { d, .. } | I::Op2 { d, .. } | I::OpI { d, .. } => {
                 if !self.op_inline(pc, d, ins) {
-                    self.generic_op(pc, d, ins);
+                    self.generic_op(pc, d);
                 }
             }
             I::Set2 { .. } | I::Set3 { .. } | I::SetI { .. } => {
                 if !self.set_inline(pc, ins) {
-                    self.generic_set(pc, ins);
+                    self.generic_set(pc);
                 }
             }
             I::MakeClosure { d, nfree } => {

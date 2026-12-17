@@ -852,6 +852,40 @@ where the two differ, this is current.
   register allocator (crashes), frame pointers off (crashes), a warm-up
   compile at start (1 ms saved, 3 MB and a compile on every start).
 
+**As built (J1 of docs/memory-plan.md, 2026-12-17).** Slow paths are one
+shape, so the IR per bytecode instruction fell by 42% (26.1 to 15.0 on
+`tests/jit-ir.sh`, which CI ratchets against `tests/jit-ir.limit`):
+- **One slow-path helper.** An operation, store or test whose inline
+  path fails calls `h::slow(thread, frame, &instruction)`: it runs the
+  instruction as the interpreter does, on the frame (results stored
+  there), and returns 0, the test's truth, or 2 for an error. The
+  instruction's address is compiled in (function code never moves), so
+  nothing is decoded but the instruction itself. It replaced the
+  per-operation helpers (`op1`, `op2`, `set3`, `br2`, `lt`, ...).
+- **One slow end per call.** A call native code cannot make (not a
+  compiled closure or primitive, frame does not fit, hinted binding
+  changed) and a callee status other than `RETURN` both go to
+  `h::call_slow`, which dispatches and resolves a returned tail call.
+  An unknown callee that is a primitive keeps its direct
+  `h::prim_object` call: it is a hot case (`(map car l)`), and through
+  the trampoline it cost conform 12%.
+- **Shared blocks per function.** The raise (pc as parameter, computing
+  the frame index there), passing a callee's status out, the stack
+  overflow of a known callee, and "wrong number of values" are one
+  block each; a site jumps there from a small cold block that makes the
+  arguments (`Gen::cold_exit`), so the hot path carries none of them. A
+  raise does not flush: every raise follows the helper call that made
+  the error, which flushed.
+- **Facts drop dead slow paths.** A constant variable is known to be
+  one (`K_VAR`), so `variable-ref` of it has no guard, and a slow path
+  no guard branches to is not emitted (`Gen::slow_reached`).
+- **Tried and dropped:** trampoline arguments in registers (fib 17%
+  slower: fixed registers split the loop's values); a direct call to
+  `call_slow` (callee-saved registers on every entry); `h::slow` with
+  every kind inlined into it (its prologue cost pnpoly 20%). Cranelift's
+  `preserve_all` restores the return register in its epilogue, so a
+  trampoline's result still goes through `Thread::ret`.
+
 **Costs and unknowns**
 - Cranelift is a large dependency and adds compile latency per function. A
   template JIT compiles faster and produces slower code; that trade was

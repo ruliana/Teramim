@@ -303,6 +303,40 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
     }
 }
 
+/// `call_slow`'s status for a call native code could not make itself.
+pub const NOT_CALLED: u32 = u32::MAX;
+
+/// The slow end of the call `*ins` (in a function's code, which never
+/// moves) of the frame at address `fp`: make the call when native code could not
+/// (`st` is `NOT_CALLED`: the callee is not a compiled closure, or its
+/// frame does not fit), and dispatch a tail call the callee handed
+/// back (`TAILCALL`). Returns the call's status; on `RETURN` the values
+/// are where `dispatch` leaves them.
+pub unsafe extern "C" fn call_slow(t: *mut Thread, fp: usize, ins: *const I, st: u32) -> u32 {
+    let (fs, nargs, known) = match unsafe { *ins } {
+        I::Call { f, nargs } => (f, nargs, u32::MAX),
+        I::CallK { f, nargs, func } => (f, nargs, func),
+        _ => unreachable!("call_slow at a non-call"),
+    };
+    let base = (fp + 8 * fs as usize) as *mut u64;
+    let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
+    let mut st = st;
+    if st == NOT_CALLED {
+        let x = Value(unsafe { *base });
+        st = if known == u32::MAX && x.is_heap() && o::is(x, o::T_PRIM) {
+            unsafe { prim_object(t, base, nargs as usize) }
+        } else {
+            unsafe { dispatch(t, nfp, nargs as usize, known, 0) }
+        };
+    }
+    if st == TAILCALL {
+        let tt = th(t);
+        let (n, k) = (tt.nargs, tt.tail_func);
+        st = unsafe { dispatch(t, nfp, n, k, 1) };
+    }
+    st
+}
+
 /// Nonzero: asyncs are pending, or VM hooks are on (the debug engine
 /// takes over); the native code leaves through its error exit and the
 /// interpreter goes on from this poll.
@@ -338,90 +372,101 @@ pub unsafe extern "C" fn error(t: *mut Thread, kind: u32, v: u64) {
     });
 }
 
-/// Boolean result, or 2 on error.
-macro_rules! test_result {
-    ($t:expr, $r:expr) => {
-        match $r {
-            Ok(b) => b as u32,
-            Err(e) => {
-                $t.err = Some(e);
-                2
-            }
-        }
+/// The slow path of instruction `*ins` (in a function's code, which
+/// never moves) on the frame at address `fp`: what the interpreter does for it. An
+/// operation stores its result in the frame and returns 0; a test
+/// returns its truth (the jump is the caller's); an error is 2, raised
+/// by the caller at the instruction.
+pub unsafe extern "C" fn slow(t: *mut Thread, fp: usize, ins: *const I) -> u32 {
+    // Each kind runs out of line: inlined together they made this a
+    // large function whose prologue every slow path paid.
+    let fr = fp as *mut u64;
+    let r = match unsafe { *ins } {
+        I::Op1 { op, d, a } => slow_op1(fr, op, d, a),
+        I::Op2 { op, d, a, b } => slow_op2(fr, op, d, a, b),
+        I::OpI { op, d, a, imm } => slow_opi(fr, op, d, a, imm),
+        I::Add { d, a, b } => slow_arith(fr, false, d, a, b, None),
+        I::Sub { d, a, b } => slow_arith(fr, true, d, a, b, None),
+        I::AddImm { d, a, imm } => slow_arith(fr, false, d, a, 0, Some(imm)),
+        I::SubImm { d, a, imm } => slow_arith(fr, true, d, a, 0, Some(imm)),
+        I::Set2 { op, a, b } => slow_set2(fr, op, a, b),
+        I::Set3 { op, a, b, c } => slow_set3(fr, op, a, b, c),
+        I::SetI { op, a, b, imm } => slow_seti(fr, op, a, b, imm),
+        I::Br1 { op, a, .. } => slow_br1(fr, op, a),
+        I::Br2 { op, a, b, .. } => slow_br2(fr, op, a, b),
+        I::BrLt { a, b, .. } => slow_cmp(fr, true, a, b),
+        I::BrNumEq { a, b, .. } => slow_cmp(fr, false, a, b),
+        I::BrCmpI { op, a, imm, .. } => slow_cmpi(fr, op, a, imm),
+        ins => unreachable!("no slow path for {:?}", ins),
     };
+    match r {
+        Ok(v) => v,
+        Err(e) => slow_fail(t, e),
+    }
 }
 
-pub unsafe extern "C" fn br1(t: *mut Thread, op: u32, a: u64) -> u32 {
-    let op: B1 = unsafe { std::mem::transmute(op as u8) };
-    test_result!(th(t), ops::br1(op, Value(a)))
-}
-pub unsafe extern "C" fn br2(t: *mut Thread, op: u32, a: u64, b: u64) -> u32 {
-    let op: B2 = unsafe { std::mem::transmute(op as u8) };
-    test_result!(th(t), ops::br2(op, Value(a), Value(b)))
-}
-pub unsafe extern "C" fn lt(t: *mut Thread, a: u64, b: u64) -> u32 {
-    test_result!(th(t), ops::lt(Value(a), Value(b)))
-}
-pub unsafe extern "C" fn num_eq(t: *mut Thread, a: u64, b: u64) -> u32 {
-    test_result!(th(t), ops::num_eq(Value(a), Value(b)))
-}
-pub unsafe extern "C" fn cmpi(t: *mut Thread, op: u32, a: u64, imm: i64) -> u32 {
-    let op: CmpI = unsafe { std::mem::transmute(op as u8) };
-    test_result!(th(t), ops::cmp_imm(op, Value(a), imm as i32))
+#[cold]
+#[inline(never)]
+fn slow_fail(t: *mut Thread, e: Error) -> u32 {
+    th(t).err = Some(e);
+    2
 }
 
-/// Store a result word to `*out`; 0 on success, 1 on error.
-macro_rules! out_result {
-    ($t:expr, $out:expr, $r:expr) => {
-        match $r {
-            Ok(v) => {
-                unsafe { *$out = v };
-                0
-            }
-            Err(e) => fail($t, e),
-        }
-    };
+#[inline(always)]
+fn sget(fr: *mut u64, s: S) -> Value {
+    Value(unsafe { *fr.add(s as usize) })
+}
+#[inline(always)]
+fn sput(fr: *mut u64, s: S, v: u64) -> u32 {
+    unsafe { *fr.add(s as usize) = v };
+    0
 }
 
-pub unsafe extern "C" fn add(t: *mut Thread, a: u64, b: u64, out: *mut u64) -> u32 {
-    out_result!(th(t), out, ops::add(Value(a), Value(b)).map(|v| v.0))
+#[inline(never)]
+fn slow_op1(fr: *mut u64, op: O1, d: S, a: S) -> runtime::R<u32> {
+    ops::op1(op, sget(fr, a)).map(|v| sput(fr, d, v))
 }
-pub unsafe extern "C" fn sub(t: *mut Thread, a: u64, b: u64, out: *mut u64) -> u32 {
-    out_result!(th(t), out, ops::sub(Value(a), Value(b)).map(|v| v.0))
+#[inline(never)]
+fn slow_op2(fr: *mut u64, op: O2, d: S, a: S, b: S) -> runtime::R<u32> {
+    ops::op2(op, sget(fr, a), sget(fr, b)).map(|v| sput(fr, d, v))
 }
-pub unsafe extern "C" fn op1(t: *mut Thread, op: u32, a: u64, out: *mut u64) -> u32 {
-    let op: O1 = unsafe { std::mem::transmute(op as u8) };
-    out_result!(th(t), out, ops::op1(op, Value(a)))
+#[inline(never)]
+fn slow_opi(fr: *mut u64, op: OI, d: S, a: S, imm: i64) -> runtime::R<u32> {
+    ops::opi(op, sget(fr, a), imm).map(|v| sput(fr, d, v))
 }
-pub unsafe extern "C" fn op2(t: *mut Thread, op: u32, a: u64, b: u64, out: *mut u64) -> u32 {
-    let op: O2 = unsafe { std::mem::transmute(op as u8) };
-    out_result!(th(t), out, ops::op2(op, Value(a), Value(b)))
+#[inline(never)]
+fn slow_arith(fr: *mut u64, sub: bool, d: S, a: S, b: S, imm: Option<i64>) -> runtime::R<u32> {
+    let (x, y) = (sget(fr, a), imm.map_or_else(|| sget(fr, b), Value::fix));
+    if sub { ops::sub(x, y) } else { ops::add(x, y) }.map(|v| sput(fr, d, v.0))
 }
-pub unsafe extern "C" fn opi(t: *mut Thread, op: u32, a: u64, imm: i64, out: *mut u64) -> u32 {
-    let op: OI = unsafe { std::mem::transmute(op as u8) };
-    out_result!(th(t), out, ops::opi(op, Value(a), imm))
+#[inline(never)]
+fn slow_set2(fr: *mut u64, op: O2Set, a: S, b: S) -> runtime::R<u32> {
+    ops::set2(op, sget(fr, a), sget(fr, b)).map(|()| 0)
 }
-
-macro_rules! unit_result {
-    ($t:expr, $r:expr) => {
-        match $r {
-            Ok(()) => 0,
-            Err(e) => fail($t, e),
-        }
-    };
+#[inline(never)]
+fn slow_set3(fr: *mut u64, op: O3Set, a: S, b: S, c: S) -> runtime::R<u32> {
+    ops::set3(op, sget(fr, a), sget(fr, b), sget(fr, c)).map(|()| 0)
 }
-
-pub unsafe extern "C" fn set2(t: *mut Thread, op: u32, a: u64, b: u64) -> u32 {
-    let op: O2Set = unsafe { std::mem::transmute(op as u8) };
-    unit_result!(th(t), ops::set2(op, Value(a), Value(b)))
+#[inline(never)]
+fn slow_seti(fr: *mut u64, op: OISet, a: S, b: S, imm: i64) -> runtime::R<u32> {
+    ops::seti(op, sget(fr, a), imm, sget(fr, b)).map(|()| 0)
 }
-pub unsafe extern "C" fn set3(t: *mut Thread, op: u32, a: u64, b: u64, c: u64) -> u32 {
-    let op: O3Set = unsafe { std::mem::transmute(op as u8) };
-    unit_result!(th(t), ops::set3(op, Value(a), Value(b), Value(c)))
+#[inline(never)]
+fn slow_br1(fr: *mut u64, op: B1, a: S) -> runtime::R<u32> {
+    ops::br1(op, sget(fr, a)).map(|b| b as u32)
 }
-pub unsafe extern "C" fn seti(t: *mut Thread, op: u32, a: u64, imm: i64, b: u64) -> u32 {
-    let op: OISet = unsafe { std::mem::transmute(op as u8) };
-    unit_result!(th(t), ops::seti(op, Value(a), imm, Value(b)))
+#[inline(never)]
+fn slow_br2(fr: *mut u64, op: B2, a: S, b: S) -> runtime::R<u32> {
+    ops::br2(op, sget(fr, a), sget(fr, b)).map(|b| b as u32)
+}
+#[inline(never)]
+fn slow_cmp(fr: *mut u64, lt: bool, a: S, b: S) -> runtime::R<u32> {
+    let (x, y) = (sget(fr, a), sget(fr, b));
+    if lt { ops::lt(x, y) } else { ops::num_eq(x, y) }.map(|b| b as u32)
+}
+#[inline(never)]
+fn slow_cmpi(fr: *mut u64, op: CmpI, a: S, imm: i32) -> runtime::R<u32> {
+    ops::cmp_imm(op, sget(fr, a), imm).map(|b| b as u32)
 }
 
 /// The allocation slow path (the inline bump found the hole full).
