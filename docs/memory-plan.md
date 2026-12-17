@@ -437,6 +437,22 @@ Not recommended: J3, J4, H5, H6, H7, B2.
   MB) but made compiler 25% slower: not taken. Immediate purging in
   mimalloc (`purge_delay` 0) made array1 1.9x slower: not taken.
 
+- **B1, as built** (deviation from the plan): bodies are decoded from
+  the mapped cache file when a function first runs, instead of running
+  bytecode in place. Running in place needs a relocation-free bytecode
+  format (constants and callee ids are patched at load today); decoding
+  lazily reaches the same memory without a format change. Loading still
+  checks and decodes every function (the checksum and the decoder's
+  bounds checks stay at the input edge), keeps each function's header
+  (name, frame size, constants, effects) and drops the body; the body is
+  decoded again on first call (`I::Decode`, one instruction at pc 0) and
+  the function is installed whole. The file stays mapped and its pages
+  are dropped after each decode. `hello` without the JIT 20.0 to 17.3 MB
+  (the boot code: 2,361 functions, 208 run); with the JIT, `hello`'s
+  peak is the compiler's (about 22 MB both). 12 set A programs: RSS
+  0.956x geomean, time 1.004x (noise): tak 28 to 24 MB, triangl 37 to 32,
+  diviter 50 to 44.
+
 ## Side finding
 
 `RVM_JIT_DUMP=2` crashes (segmentation fault) on `compiler` after

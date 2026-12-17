@@ -286,6 +286,14 @@ pub fn get(id: u32) -> &'static Func {
     unsafe { &*p }
 }
 
+/// Function `id` with its body: a function from the code cache is
+/// decoded the first time something needs more than its header (see
+/// `cache::instantiate`).
+pub fn full(id: u32) -> &'static Func {
+    let f = get(id);
+    if matches!(f.code.first(), Some(bytecode::I::Decode)) { cache::decode_body(id) } else { f }
+}
+
 pub fn try_get(id: u32) -> Option<&'static Func> {
     let p = table().slots.get(id as usize)?.load(Ordering::Acquire);
     if p.is_null() { None } else { Some(unsafe { &*p }) }

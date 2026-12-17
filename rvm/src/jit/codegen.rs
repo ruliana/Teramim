@@ -1393,7 +1393,9 @@ impl<'a> Gen<'a> {
     /// Call function `target` with the frame `fs` slots up (arguments
     /// already in place); its status goes to `ends`.
     fn known_call(&mut self, fs: S, nargs: u16, target: u32, ends: (Block, Block)) {
-        let tf = code::get(target);
+        // The whole function: its `native_body` is the one that gets
+        // compiled (a header's would stay null).
+        let tf = code::full(target);
         let nfpp = self.nfpp(fs);
         // Stack overflow check for the callee frame.
         let top = self.b.ins().iadd_imm_s(nfpp, 8 * tf.frame_len as i64);
@@ -1441,7 +1443,7 @@ impl<'a> Gen<'a> {
     /// frame base): jump to its native code if it is compiled and its
     /// frame fits, else return `TAILCALL` for the trampoline.
     fn known_tail(&mut self, target: u32, nargs: u16) {
-        let tf = code::get(target);
+        let tf = code::full(target);
         let addr = self.iconst(I64, &tf.native_body as *const _ as i64);
         let p = self.b.ins().load(I64, MemFlags::trusted(), addr, 0);
         let fp = self.fpp();
@@ -2747,6 +2749,8 @@ impl<'a> Gen<'a> {
             }};
         }
         match ins {
+            // `compile_now` takes the whole function (`code::full`).
+            I::Decode => unreachable!("compiling a function whose body is not decoded"),
             // An argument of the tail call that follows: moved there.
             I::Mov(..) if self.tail_moved[pc] => fallthrough!(),
             I::Mov(d, s) => {

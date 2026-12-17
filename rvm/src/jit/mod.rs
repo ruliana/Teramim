@@ -198,7 +198,7 @@ pub unsafe fn reset<T>(p: *const T, v: T) {
 /// Compile function `id` and publish its entry point. Functions the JIT
 /// cannot compile stay interpreted.
 fn compile_now(j: &mut codegen::Jit, id: u32) {
-    let f = code::get(id);
+    let f = code::full(id);
     if !f.native.load(Relaxed).is_null() {
         return;
     }
