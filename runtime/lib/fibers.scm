@@ -135,11 +135,16 @@
            (ret (make-atomic-box #f))
            (finished? (lambda ()
                         (and (atomic-box-ref ret)
+                             ;; Teramim: the whole group, not SCHEDULER
+                             ;; alone (docs/guile-bugs.md G37).
                              (or (not drain?)
-                                 (not (scheduler-work-pending? scheduler))))))
+                                 (scheduler-group-idle? scheduler)))))
            (affinities (compute-affinities cpus parallelism)))
       (unless init
         (error "run-fibers requires initial fiber thunk when creating sched"))
+      ;; Teramim: the library also spawned a fiber on SCHEDULER after
+      ;; setting RET, to wake it in case this fiber had moved to a peer.
+      ;; Now a scheduler that finds finished? true wakes its peers.
       (spawn-fiber (lambda ()
                      ;; Teramim: an error in INIT is raised by run-fibers
                      ;; (upstream prints it and never returns).  RET
@@ -150,10 +155,7 @@
                         (lambda ()
                           (call-with-values init
                             (lambda vals (lambda () (apply values vals)))))
-                        (lambda args (lambda () (apply throw args)))))
-                     ;; Could be that this fiber was migrated away.
-                     ;; Make sure to wake up the main scheduler.
-                     (spawn-fiber (lambda () #t) scheduler))
+                        (lambda args (lambda () (apply throw args))))))
                    scheduler)
       (match affinities
         ((affinity . affinities)

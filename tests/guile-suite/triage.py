@@ -37,7 +37,7 @@ RULES = [
     ('Guile VM stack accounting', 'EXCLUDED', r'eval', r'overflow handler can allow recursion',
      'a stack overflow handler that returns a number of words of Guile\'s VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)'),
     ('Guile object layout', 'EXCLUDED', r'types', None,
-     'reads Guile heap objects through the FFI'),
+     'reads Guile heap objects through the FFI (here scm->object raises; it segfaulted before)'),
     ('Guile object layout', 'EXCLUDED', r'strings|symbols',
      r'(string|symbol) internals: ',
      'reads %string-dump and %symbol-dump: stringbuf sharing, copy-on-write, Latin-1/UCS-4 storage and hashes of libguile strings'),

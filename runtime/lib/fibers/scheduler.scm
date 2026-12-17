@@ -35,6 +35,7 @@
             (scheduler-kernel-thread/public . scheduler-kernel-thread)
             scheduler-remote-peers
             scheduler-work-pending?
+            scheduler-group-idle?
             scheduler-timers
             choose-parallel-scheduler
             run-scheduler
@@ -55,7 +56,8 @@
   (%make-scheduler events-impl runcount-box prompt-tag
                    next-runqueue current-runqueue
                    fd-waiters timers kernel-thread
-                   remote-peers choose-parallel-scheduler spare fd-waiting)
+                   remote-peers choose-parallel-scheduler spare fd-waiting
+                   turn-box)
   scheduler?
   (events-impl scheduler-events-impl)
   ;; atomic variable of uint32
@@ -80,7 +82,12 @@
   (spare scheduler-spare set-scheduler-spare!)
   ;; Teramim: tasks waiting on an fd; at least the true count (a closed
   ;; fd drops its waiters without counting down).
-  (fd-waiting scheduler-fd-waiting set-scheduler-fd-waiting!))
+  (fd-waiting scheduler-fd-waiting set-scheduler-fd-waiting!)
+  ;; Teramim: atomic box of an integer, written only by this
+  ;; scheduler's thread: odd while it has work in hand (a turn is
+  ;; running, or a timer is pending), even when it waits with none.
+  ;; Every change counts it up.  See scheduler-group-idle?.
+  (turn-box scheduler-turn-box))
 
 ;; The key is to avoid printing remote-peers, as that would lead to
 ;; infinite recursion in old versions of Guile.   Instead of printing
@@ -138,7 +145,7 @@
     (let* ((sched (%make-scheduler events-impl runcount-box prompt-tag
                                    next-runqueue current-runqueue
                                    fd-waiters timers kernel-thread
-                                   #f #f #f 0))
+                                   #f #f #f 0 (make-atomic-box 0)))
            (all-scheds
             (cons sched
                   (if parallelism
@@ -268,6 +275,7 @@ in the order they were added to the timer, not the order of their times."
                                 (schedule-tasks-for-active-fd fd revents sched)
                                 sched)
                      #:seed sched))
+  (turn-start! sched)
   (when (timer-wheel-next-entry-time (scheduler-timers sched))
     (schedule-tasks-for-expired-timers sched)))
 
@@ -280,6 +288,47 @@ stolen."
       (let ((peer (selector)))
         (and peer
              (stack-pop! (scheduler-current-runqueue peer) #f))))))
+
+;;; Teramim: termination of a scheduler group (a scheduler and its
+;;; remote peers), for run-fibers' #:drain?.  The library asked the
+;;; first scheduler alone, so a fiber that a peer had stolen, sleeping
+;;; on the peer's timer or running there, was dropped
+;;; (docs/guile-bugs.md G37).
+
+(define (turn-start! sched)
+  (let* ((box (scheduler-turn-box sched)) (n (atomic-box-ref box)))
+    (when (even? n) (atomic-box-set! box (1+ n)))))
+
+(define (turn-end! sched)
+  ;; A pending timer is work in hand: stay odd until it has run.
+  (let* ((box (scheduler-turn-box sched)) (n (atomic-box-ref box)))
+    (when (and (odd? n)
+               (not (timer-wheel-next-entry-time (scheduler-timers sched))))
+      (atomic-box-set! box (1+ n)))))
+
+(define (scheduler-group-idle? sched)
+  "Return @code{#t} if no scheduler of @var{sched}'s group (@var{sched} and
+its remote peers) has a runnable task, a pending timeout or a turn in
+progress.  Safe on any thread.  Only a file descriptor or a thread
+outside the group can give an idle group work again."
+  ;; Only a scheduler with work in hand puts tasks on a run queue.  If
+  ;; no turn count changed between the two reads, every scheduler was
+  ;; idle the whole time, so nobody filled a queue after it was found
+  ;; empty.
+  (let* ((group (cons sched (scheduler-remote-peers sched)))
+         (turns (map (lambda (s) (atomic-box-ref (scheduler-turn-box s)))
+                     group)))
+    (and (let lp ((group group) (turns turns))
+           (match group
+             (() #t)
+             ((s . group)
+              (and (even? (car turns))
+                   (stack-empty? (scheduler-current-runqueue s))
+                   (stack-empty? (scheduler-next-runqueue s))
+                   (lp group (cdr turns))))))
+         (equal? turns
+                 (map (lambda (s) (atomic-box-ref (scheduler-turn-box s)))
+                      group)))))
 
 (define (scheduler-work-pending? sched)
   "Return @code{#t} if @var{sched} has any work pending: any tasks or
@@ -383,13 +432,20 @@ value.  Return zero values."
          (run-task task)
          (next-task))))
     (define (next-turn)
-      (unless (finished?)
+      (turn-end! sched)
+      (cond
+       ((finished?)
+        ;; Teramim: the whole group stops; a peer may be waiting for
+        ;; work and never ask finished? again.
+        (for-each (lambda (peer) (events-impl-wake! (scheduler-events-impl peer)))
+                  (scheduler-remote-peers sched)))
+       (else
         (schedule-tasks-for-next-turn sched)
         (stack-push-list! cur (reverse (stack-pop-all! next)))
-        (next-task)))
+        (next-task))))
     (define (run-scheduler/error-handling)
       (catch #t
-        next-task
+        (lambda () (turn-start! sched) (next-task))
         (lambda _ (run-scheduler/error-handling))
         (let ((err (current-error-port)))
           (lambda (key . args)

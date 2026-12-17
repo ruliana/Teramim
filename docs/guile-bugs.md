@@ -327,6 +327,14 @@ Status values:
 - **Effect on Guile's own test:** `00-repl-server.test` ("HTTP inter-protocol attack") sends the request outside its `catch`, so it fails whenever the server closes before the client finishes writing. Stock Guile failed it 1 time in 25 on the 4-core VM with the CPUs busy (it reported UNRESOLVED). Teramim failed it once on the macOS CI runner (run 49976144789), with `fport_write` "Broken pipe".
 - **rvm:** fixed in `runtime/lib/system/repl/server.scm`, which is Guile's module with one change: `drain-input-and-close` first shuts the socket down for writing, so the client reads end of file while its writes still arrive, then reads the input until it ends or 1 s has passed, and only then closes. A first version that stopped draining when the input paused for 0.1 s still failed on the macOS runner.
 
+## G37. Fibers: `run-fibers #:drain? #t` returns while fibers on peer schedulers still sleep (confirmed)
+
+- **Library:** Fibers (not Guile itself), commit f08253b, on Guile 3.0.9.
+- **Repro:** `(run-fibers (lambda () (for-each (lambda (i) (spawn-fiber (lambda () (sleep 0.02) (with-mutex m (set! counter (+ counter i)))) #:parallel? #t)) (iota 100))) #:drain? #t #:parallelism 4)`, then print `counter`.
+- **Result:** 2854 instead of 4950 on Guile (rvm before the fix: 2516 to 3725; without `#:parallel?` about 1 run in 200, from work stealing). `finished?` asks `scheduler-work-pending?` of the first scheduler only. A fiber running on a peer, or sleeping on a peer's timer wheel, is not seen, and `run-fibers` cancels the peer threads with it. One of six Guile runs of the repro hung instead.
+- **Expected:** `run-fibers` returns once no scheduler of the group has a runnable fiber or a pending timeout (the manual's words for `#:drain?`).
+- **rvm:** fixed in the bundled copy (runtime/lib/fibers/scheduler.scm `scheduler-group-idle?`): each scheduler counts its turns in an atomic box, odd while a turn runs or a timer is pending; the group is idle when every count is even, every run queue is empty and no count changed between two reads. A scheduler that finds `finished?` true wakes its peers. Test: tests/diff/fibers.scm.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.

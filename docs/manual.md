@@ -28,7 +28,7 @@ groups (`tests/guile-suite/known-differences.txt` lists every line):
 | Group | Lines | What it means for a program |
 |---|---|---|
 | Guile bytecode and ELF | 107 | `.go` files are not loaded or written; `load-thunk-from-memory` and the assembler's output do not run. tera has its own compiled form and cache. |
-| Guile object layout | 83 | Code that looks inside libguile's objects (`(system base types)`, `%string-dump`, stringbuf sharing) sees nothing. |
+| Guile object layout | 83 | Code that looks inside libguile's objects sees nothing: `scm->object` of `(system base types)` raises an error; `%string-dump` and stringbuf sharing show nothing of libguile's. |
 | C API and C extensions | 15 | No libguile: extensions written in C against `libguile.h` do not load. `(system foreign)` works: `dynamic-link`, `pointer->procedure`, callbacks, structs. |
 | Guile bugs fixed here | 2 | Tests that expect the bug. |
 | VM stack accounting | 1 | A test of Guile's own stack limit arithmetic. |
@@ -38,7 +38,7 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 ## What behaves differently
 
 - **Guile bugs.** docs/guile-bugs.md lists every place where Guile
-  3.0.9 was found wrong (G1 to G35) and what tera does: most are fixed,
+  3.0.9 was found wrong (G1 to G37) and what tera does: most are fixed,
   three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
 - **Error messages.** The key and the arguments an exception handler
   gets are Guile's in what its test-suite checks. The text of some
