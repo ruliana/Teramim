@@ -304,6 +304,14 @@ cycle (a one-cycle delay did: browse took 25 times the faults, array1 and
 deriv lost 30%); the budget keeps a growing heap from doing so. MemBalancer's square-root rule was measured against
 the rule above and lost (docs/memory-plan.md, section 5).
 
+Code from the compiled-code cache is decoded lazily (B1 of
+docs/memory-plan.md): loading checks the whole file and decodes every
+function, but installs only its header (name, frame size, constants,
+effects) with the one-instruction body `I::Decode`. The first run of the
+function decodes its body from the still-mapped file and installs the
+whole function; code that reads a body without running it (the JIT, arity
+and printing) asks for `code::full(id)`.
+
 ## 5. Multithreading groundwork
 
 Guile semantics: native threads sharing one mutable heap, mutexes, atomic
@@ -1860,8 +1868,8 @@ and 66.
 - **`runtime/lib`** holds modules that only Teramim loads and is first
   on its load path: `(system vm debug)`, `(system vm frame)`,
   `(ice-9 readline)`, `(system base types)` (its interface only:
-  `scm->object` raises, since no object here has libguile's layout). `runtime/modules` is also read by stock Guile at
-  stage 0. A replacement exports what Guile's module exports, with the
+  `scm->object` raises, since no object here has libguile's layout).
+  `runtime/modules` is also read by stock Guile at stage 0. A replacement exports what Guile's module exports, with the
   same kinds (records where Guile has records), because Guile's own
   modules are compiled against it.
 - **VM hooks.** `run::run` picks one of two instances of the same

@@ -172,7 +172,7 @@ fn start() -> R<()> {
         }
         // (The deterministic scheduler beats by poll counts.)
         if interval_us() > 0 && !crate::interp::det::on() {
-            std::thread::Builder::new().name("heartbeat".into()).spawn(heartbeat_thread).unwrap();
+            super::asyncs::helper_thread("heartbeat", heartbeat_thread).unwrap();
         }
     });
     r

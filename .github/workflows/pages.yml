@@ -1,0 +1,37 @@
+name: Pages
+# Publishes site/ to GitHub Pages. The page reads the benchmark baseline
+# as bench.json, so its numbers are the README's raw data.
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', 'assets/logo/**', 'bench/baselines/2026-12-17-cloud-vm-4.json', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp site/* _site/
+          cp bench/baselines/2026-12-17-cloud-vm-4.json _site/bench.json
+          cp assets/logo/favicon.svg _site/favicon.svg
+          cp assets/logo/teramim.svg _site/logo.svg
+          cp assets/logo/teramim-light.png _site/logo.png
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

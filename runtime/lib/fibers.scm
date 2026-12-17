@@ -136,7 +136,7 @@
            (finished? (lambda ()
                         (and (atomic-box-ref ret)
                              ;; Teramim: the whole group, not SCHEDULER
-                             ;; alone (docs/guile-bugs.md G36).
+                             ;; alone (docs/guile-bugs.md G37).
                              (or (not drain?)
                                  (scheduler-group-idle? scheduler)))))
            (affinities (compute-affinities cpus parallelism)))

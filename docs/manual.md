@@ -38,7 +38,7 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 ## What behaves differently
 
 - **Guile bugs.** docs/guile-bugs.md lists every place where Guile
-  3.0.9 was found wrong (G1 to G35) and what tera does: most are fixed,
+  3.0.9 was found wrong (G1 to G37) and what tera does: most are fixed,
   three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
 - **Error messages.** The key and the arguments an exception handler
   gets are Guile's in what its test-suite checks. The text of some

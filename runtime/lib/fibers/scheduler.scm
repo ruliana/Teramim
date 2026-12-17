@@ -293,7 +293,7 @@ stolen."
 ;;; remote peers), for run-fibers' #:drain?.  The library asked the
 ;;; first scheduler alone, so a fiber that a peer had stolen, sleeping
 ;;; on the peer's timer or running there, was dropped
-;;; (docs/guile-bugs.md G36).
+;;; (docs/guile-bugs.md G37).
 
 (define (turn-start! sched)
   (let* ((box (scheduler-turn-box sched)) (n (atomic-box-ref box)))

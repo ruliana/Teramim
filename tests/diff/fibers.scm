@@ -162,7 +162,7 @@
             #:drain? #t)
 (display counter) (newline)
 ;; ... also those on peer schedulers, sleeping on a peer's timer
-;; (docs/guile-bugs.md G36).
+;; (docs/guile-bugs.md G37).
 (set! counter 0)
 (run-fibers (lambda ()
               (for-each (lambda (i)

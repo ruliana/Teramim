@@ -700,6 +700,12 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             native_done!(fp, st);
                         }
                     }
+                    I::Decode => {
+                        fun = code::full(func);
+                        code = &fun.code;
+                        pc -= 1;
+                        continue;
+                    }
                     I::Enter => {
                         if bump(&fun.counter) == threshold && jit_on {
                             crate::jit::compile(func);

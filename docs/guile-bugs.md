@@ -319,21 +319,21 @@ Status values:
 - **Expected:** an error for an absurd rank, or the array.
 - **rvm:** the same: the reader is Guile's `(ice-9 read)` and `list->typed-array` builds the same shape. Not fixed. The reader fuzz does not generate ranks of four digits or more.
 
-## G36. Fibers: `run-fibers #:drain? #t` returns while fibers on peer schedulers still sleep (confirmed)
+## G36. The REPL server resets an HTTP client in the middle of its request (confirmed)
+
+- **Guile version:** 3.0.9
+- **Repro:** `tests/diff/repl-server-http.scm`. The client connects to a REPL server and sends an HTTP request in four writes, 30 ms apart. Guile prints `(error "Broken pipe")`.
+- **Cause:** the guard against HTTP inter-protocol attacks (CVE-2016-8606, `check-for-http-request` in `module/system/repl/server.scm`) reads the first line, drains only the input that has already arrived, and closes the socket. Closing a socket that still has unread input resets the connection. A client that is still sending its request then gets EPIPE or ECONNRESET partway through the request.
+- **Effect on Guile's own test:** `00-repl-server.test` ("HTTP inter-protocol attack") sends the request outside its `catch`, so it fails whenever the server closes before the client finishes writing. Stock Guile failed it 1 time in 25 on the 4-core VM with the CPUs busy (it reported UNRESOLVED). Teramim failed it once on the macOS CI runner (run 49976144789), with `fport_write` "Broken pipe".
+- **rvm:** fixed in `runtime/lib/system/repl/server.scm`, which is Guile's module with one change: `drain-input-and-close` first shuts the socket down for writing, so the client reads end of file while its writes still arrive, then reads the input until it ends or 1 s has passed, and only then closes. A first version that stopped draining when the input paused for 0.1 s still failed on the macOS runner.
+
+## G37. Fibers: `run-fibers #:drain? #t` returns while fibers on peer schedulers still sleep (confirmed)
 
 - **Library:** Fibers (not Guile itself), commit f08253b, on Guile 3.0.9.
 - **Repro:** `(run-fibers (lambda () (for-each (lambda (i) (spawn-fiber (lambda () (sleep 0.02) (with-mutex m (set! counter (+ counter i)))) #:parallel? #t)) (iota 100))) #:drain? #t #:parallelism 4)`, then print `counter`.
 - **Result:** 2854 instead of 4950 on Guile (rvm before the fix: 2516 to 3725; without `#:parallel?` about 1 run in 200, from work stealing). `finished?` asks `scheduler-work-pending?` of the first scheduler only. A fiber running on a peer, or sleeping on a peer's timer wheel, is not seen, and `run-fibers` cancels the peer threads with it. One of six Guile runs of the repro hung instead.
 - **Expected:** `run-fibers` returns once no scheduler of the group has a runnable fiber or a pending timeout (the manual's words for `#:drain?`).
 - **rvm:** fixed in the bundled copy (runtime/lib/fibers/scheduler.scm `scheduler-group-idle?`): each scheduler counts its turns in an atomic box, odd while a turn runs or a timer is pending; the group is idle when every count is even, every run queue is empty and no count changed between two reads. A scheduler that finds `finished?` true wakes its peers. Test: tests/diff/fibers.scm.
-
-## G37. Guile's test 00-repl-server.test races the server it tests (confirmed)
-
-- **Guile version:** 3.0.9 (test-suite/tests/00-repl-server.test, "HTTP inter-protocol attack").
-- **Repro:** in that test, write the request line, `(sleep 1)`, then the headers, as a client that is descheduled in the middle of `write-request` would (sockets are unbuffered: one `write` per piece).
-- **Result:** `ERROR: ... HTTP inter-protocol attack - arguments: ((system-error "fport_write" "~A" ("Broken pipe") (32)))` on stock Guile and on rvm. The server closes the socket as soon as it has the request line, which is the behaviour under test, but the test writes the request outside its `catch` of `EPIPE`. Seen once in CI on macOS (busy runner).
-- **Expected:** a pass: the server closed the connection.
-- **rvm:** tests/guile-suite/patches/00-repl-server.patch moves the write inside the `catch`; fetch.sh applies it.
 
 ## Not bugs (checked and found to match the spec)
 
