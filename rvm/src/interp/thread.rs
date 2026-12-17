@@ -104,6 +104,7 @@ pub struct Thread {
     pub nret: usize,
     /// Result of a helper called through a JIT trampoline.
     pub ret: u64,
+    /// The helper and its arguments, for the same call.
     pub targ: [u64; 5],
     pub ctx: Ctx,
     /// Deepest stack position seen (property P1).
