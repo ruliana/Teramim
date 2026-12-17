@@ -453,6 +453,30 @@ Not recommended: J3, J4, H5, H6, H7, B2.
   0.956x geomean, time 1.004x (noise): tak 28 to 24 MB, triangl 37 to 32,
   diviter 50 to 44.
 
+- **Reload on use** (after B1): after a call, native code reloads only the
+  live slots that may be read before the next call (`read_sets`), not
+  every live slot. `compiler`'s 12,891-instruction `dump` reloaded 241
+  slots after each of its 978 calls: its IR went 437k to 229k
+  instructions. Set-wide IR per instruction 15.15 to 14.68
+  (`tests/jit-ir.limit` 14.75). 8 programs: time 1.007x (noise), RSS
+  0.973x, compiler 385 to 329 MB. Cranelift's peak for that function
+  barely moved: it follows blocks times variables (42k blocks, 291
+  variables; the SSA builder's map is dense) more than instructions.
+- **Set A after all of the above** (warm cache, 1 run, against the m12
+  Guile baseline): peak RSS geomean **2.75x** (3.94x before J1); speed
+  2.23x, 50/56 faster. Worst: compiler 17.0x (327 MB), slatex 10.1x,
+  read1, sum1, scheme 7-8x. Best: gcbench 1.15x, earley 1.39x. **The
+  1.25x target is missed.**
+- **J2: not built.** With `RVM_JIT=0`, 8 programs (tak, cpstak, deriv,
+  destruc, diviter, triangl, puzzle, compiler) peak at 0.58x their JIT
+  RSS (geomean; compiler 0.10x, the rest 0.66x to 0.88x). So even a JIT
+  that cost no memory would leave set A near 1.6x to 1.9x (estimate):
+  the rest is the 17 MB base (Guile 9 MB) and heap headroom. J2 means a
+  second code generator for x86-64 and AArch64 and puts the speed lead
+  at risk, for part of a gap it cannot close. What would move the
+  numbers next: fewer Cranelift blocks per instruction (compile peaks),
+  and the base (boot code and constants in malloc, 6 MB of binary text).
+
 ## Side finding
 
 `RVM_JIT_DUMP=2` crashes (segmentation fault) on `compiler` after

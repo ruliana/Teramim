@@ -357,6 +357,8 @@ struct Gen<'a> {
     tramp: [usize; 2],
     /// `tail_sources`, and the pcs of the moves it makes unnecessary.
     tail_src: HashMap<usize, Vec<S>>,
+    /// `read_sets`, for `after_call`.
+    read: Vec<u64>,
     tail_moved: Vec<bool>,
     /// Body slots kept in Cranelift variables; the others are read and
     /// written in the frame.
@@ -783,6 +785,103 @@ fn dirty_sets(f: &Func, in_reg: &[bool]) -> Vec<u64> {
     sets
 }
 
+/// The body slots instruction `ins` reads from their variables, or
+/// `None` for "any" (an instruction this does not know reads them all).
+fn reads(f: &Func, tail_src: &HashMap<usize, Vec<S>>, pc: usize, out: &mut Vec<S>) -> bool {
+    out.clear();
+    match f.code[pc] {
+        I::Const(..) | I::Raw(..) | I::Code(..) | I::Jmp(_) | I::Loop(_) | I::Enter | I::Unreachable => {}
+        // The outgoing area and the values received are in memory.
+        I::Call { .. } | I::CallK { .. } | I::Recv1 { .. } | I::Recv { .. } => {}
+        I::TailCall { .. } | I::TailCallK { .. } => out.extend(tail_src.get(&pc).into_iter().flatten()),
+        I::Mov(_, a)
+        | I::Br1 { a, .. }
+        | I::BrFalse { a, .. }
+        | I::BrConst { a, .. }
+        | I::BrImm { a, .. }
+        | I::BrCmpI { a, .. }
+        | I::Switch { a, .. }
+        | I::AddImm { a, .. }
+        | I::SubImm { a, .. }
+        | I::Op1 { a, .. }
+        | I::OpI { a, .. }
+        | I::Ret1(a) => out.push(a),
+        I::Br2 { a, b, .. }
+        | I::BrEq { a, b, .. }
+        | I::BrLt { a, b, .. }
+        | I::BrNumEq { a, b, .. }
+        | I::Add { a, b, .. }
+        | I::Sub { a, b, .. }
+        | I::Op2 { a, b, .. }
+        | I::Set2 { a, b, .. }
+        | I::SetI { a, b, .. } => out.extend([a, b]),
+        I::Set3 { a, b, c, .. } => out.extend([a, b, c]),
+        I::Ret { list } => out.extend(f.lists[list as usize].iter().copied()),
+        _ => return false,
+    }
+    true
+}
+
+/// For each pc, the body slots that may be read from their variables at
+/// or after it before the next call (a backward union; a call reloads
+/// what it needs itself). After a call only these come back from the
+/// frame: the others are reloaded by a later call before they are read.
+/// A slot reloaded nowhere on some path keeps its value from before the
+/// call (the collector does not move objects), so this is about how much
+/// is reloaded, not what is correct. `nslots.div_ceil(64)` words per pc.
+fn read_sets(f: &Func, tail_src: &HashMap<usize, Vec<S>>) -> Vec<u64> {
+    let n = f.code.len();
+    let words = (f.nslots as usize).div_ceil(64);
+    let mut sets = vec![0u64; n * words];
+    let mut used = vec![0u64; n * words];
+    let mut all = vec![false; n];
+    let mut rs = Vec::new();
+    for pc in 0..n {
+        if reads(f, tail_src, pc, &mut rs) {
+            for &s in &rs {
+                if (s as usize) < f.nslots as usize {
+                    used[pc * words + s as usize / 64] |= 1 << (s % 64);
+                }
+            }
+        } else {
+            all[pc] = true;
+        }
+    }
+    let mut succs = Vec::new();
+    let mut acc = vec![0u64; words];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in (0..n).rev() {
+            if all[pc] {
+                let set = &mut sets[pc * words..(pc + 1) * words];
+                if set.iter().any(|&w| w != !0) {
+                    set.fill(!0);
+                    changed = true;
+                }
+                continue;
+            }
+            acc.copy_from_slice(&used[pc * words..(pc + 1) * words]);
+            if !matches!(f.code[pc], I::Call { .. } | I::CallK { .. }) {
+                successors(f, pc, &mut succs);
+                for &t in &succs {
+                    for w in 0..words {
+                        acc[w] |= sets[t * words + w];
+                    }
+                }
+            }
+            for w in 0..words {
+                let old = sets[pc * words + w];
+                if acc[w] | old != old {
+                    sets[pc * words + w] = acc[w] | old;
+                    changed = true;
+                }
+            }
+        }
+    }
+    sets
+}
+
 fn mf() -> MemFlags {
     MemFlags::trusted()
 }
@@ -823,6 +922,7 @@ impl<'a> Gen<'a> {
             lazy_def: None,
             tramp,
             tail_src: HashMap::new(),
+            read: Vec::new(),
             tail_moved: Vec::new(),
             in_reg: Vec::new(),
             facts: Vec::new(),
@@ -1277,9 +1377,16 @@ impl<'a> Gen<'a> {
         self.returned(fs);
         self.b.ins().brif(r2, self.pass, &[r2.into()], ok, &[]);
         self.sw(ok);
-        // The live slots come back from the frame: no value has to
-        // survive the call in a register.
-        let live = self.call_live(pc);
+        // The live slots read before the next call come back from the
+        // frame (`read_sets`): no value has to survive the call in a
+        // register.
+        let words = (self.f.nslots as usize).div_ceil(64);
+        let next = pc + 1;
+        let mut live = self.call_live(pc);
+        if next < self.f.code.len() {
+            let r = &self.read[next * words..(next + 1) * words];
+            live.retain(|&s| r[s / 64] & (1 << (s % 64)) != 0);
+        }
         self.reload(&live);
         self.b.ins().jump(self.blocks[pc + 1], &[]);
     }
@@ -2696,6 +2803,7 @@ impl<'a> Gen<'a> {
         let ns = f.nslots as usize;
         let cold = cold_pcs(f);
         self.tail_src = tail_sources(f);
+        self.read = read_sets(f, &self.tail_src);
         self.tail_moved = vec![false; n];
         for (&pc, srcs) in &self.tail_src {
             self.tail_moved[pc - srcs.len()..pc].fill(true);
