@@ -249,6 +249,19 @@
               result
               (lp (primitive-eval x))))))))
 
+;; The thunk of the file compiled.  A read or syntax error in the file
+;; comes back from the compiler written, as `(KEY . ARGS)' (export.scm),
+;; and is raised here, in the program that loads the file.
+(define (%compile-file path env)
+  (let ((r (%rvm-compile-file path env)))
+    (if (string? r) (%rvm-raise-written r) r)))
+(define (%rvm-raise-written s)
+  (apply throw (read (open-input-string s))))
+;; A read or syntax error in the program itself (main.rs): reported as an
+;; error the program raised.
+(define (%rvm-report-compile-error s)
+  (%rvm-run-program (lambda () (%rvm-raise-written s))))
+
 ;; Whether `load' compiles the file (`tera --no-auto-compile' and
 ;; GUILE_AUTO_COMPILE=0 turn it off: the evaluator runs it, as in Guile).
 ;; Modules found on the load path are compiled either way.
@@ -2925,24 +2938,28 @@
       (if (not (eq? key 'quit))
           (%rvm-print-error (current-error-port) key args)))))
 
-;; What an error nobody caught prints, as continuations.c does it: the
-;; backtrace, then the message with the place of the innermost frame.
-;; Called where the error was raised (a pre-unwind handler).  The frames
-;; from here to `raise-exception' are the raise itself: cut.
+;; What an error nobody caught prints: Teramim's error report
+;; (runtime/lib/teramim/errors.scm), with the source, the likely cause and
+;; the calls that led there.  Called where the error was raised (a
+;; pre-unwind handler).  The frames from here to `raise-exception' are
+;; the raise itself: cut.
 (define (%rvm-print-error port key args)
   (let ((stack (catch #t
                  (lambda () (make-stack #t raise-exception))
                  (lambda _ #f))))
-    (if stack
-        (catch #t
-          (lambda ()
-            (display "Backtrace:\n" port)
-            (display-backtrace stack port)
-            (newline port))
-          (lambda (key . args)
-            (display "Exception thrown while printing backtrace:\n" port)
-            (print-exception port #f key args))))
-    (print-exception port (and stack (stack-ref stack 0)) key args)))
+    (%rvm-end-stress)
+    ;; The report is a program too: if it fails, the error is printed
+    ;; as Guile prints it, after a line that names the report's own error.
+    (catch #t
+      (lambda ()
+        ((module-ref (resolve-interface '(teramim errors)) 'report-error)
+         port key args stack))
+      (lambda (key2 . args2)
+        (display "(the error report failed: " port)
+        (display key2 port) (display " " port)
+        (catch #t (lambda () (write args2 port)) (lambda _ #f))
+        (display ")\n" port)
+        (print-exception port (and stack (stack-ref stack 0)) key args)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Two-valued integer division (libguile/numbers.c).

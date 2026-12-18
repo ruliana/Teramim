@@ -272,6 +272,10 @@ fn guile_available() -> bool {
     })
 }
 
+/// Starts the error of a compilation that failed on the program's own
+/// source (a read or syntax error); the rest is `(KEY . ARGS)`, written.
+pub const COMPILE_ERROR: &str = "\u{0}rvm-error ";
+
 /// Run the exporter on `file`, starting in module `env`.
 pub fn export(file: &Path, env: &str) -> Result<String, String> {
     // The files the exporters up the process chain are exporting: a
@@ -363,6 +367,13 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         .arg(file)
         .output()
         .map_err(|e| format!("cannot run the exporter: {}", e))?;
+    // A read or syntax error in the file comes back as data (export.scm,
+    // `export-or-return-error`): `%compile-file` raises it again.
+    if out.status.code() == Some(3) {
+        if let Some(e) = out.stdout.strip_prefix(b"; rvm-error\n") {
+            return Err(format!("{}{}", COMPILE_ERROR, String::from_utf8_lossy(e)));
+        }
+    }
     if !out.status.success() {
         return Err(format!(
             "{} export of {} failed:\n{}",
@@ -1237,8 +1248,6 @@ pub fn register(b: &mut Builder) {
             _ => FALSE,
         })
     });
-    // (%compile-file path env) => thunk. ENV is the starting module's
-    // name as a string ("guile" or "guile-user").
     // An exporter up the process chain is compiling this file, and
     // rvm's compiler is cached: the file is evaluated from source, as
     // Guile loads a file it is in the middle of compiling (modules
@@ -1259,10 +1268,24 @@ pub fn register(b: &mut Builder) {
                 && ["guile", "guile-user"].iter().all(|env| cached_cps_body(Path::new(&path), env).is_none()),
         ))
     });
-    prim!(b, "%compile-file", 2, 2, 0, |_c, a| {
-        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%compile-file", 1, "string", a[0]))?;
+    // (%rvm-compile-file path env) => the thunk, or the written
+    // `(KEY . ARGS)` of a read or syntax error in the file, which
+    // kernel.scm's `%compile-file` raises. ENV is the starting module's
+    // name as a string ("guile" or "guile-user").
+    prim!(b, "%rvm-compile-file", 2, 2, 0, |_c, a| {
+        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
-        compile_file(Path::new(&path), &env).map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)]))
+        match compile_file(Path::new(&path), &env) {
+            Err(e) if e.starts_with(COMPILE_ERROR) => Ok(o::string(&e[COMPILE_ERROR.len()..])),
+            r => r.map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)])),
+        }
+    });
+    // (%rvm-end-stress): GC stress collections stop. The report of an
+    // uncaught error (kernel.scm, `%rvm-print-error`) is runtime code run
+    // after the program, which stress mode tests: like boot, unstressed.
+    prim!(b, "%rvm-end-stress", 0, 0, 0, |_c, _a| {
+        super::safepoint::STRESS_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(o::UNSPECIFIED)
     });
     // (%rvm-module-file? path): the file's first form is define-module,
     // library or define-library (or the file cannot be read here).

@@ -229,10 +229,20 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         eprintln!("[time] boot done at {:?}", START.get().map(|s| s.elapsed()));
     }
     interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
-    let units = text.join().unwrap().unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        exit(2)
-    });
+    let units = match text.join().unwrap() {
+        Ok(u) => u,
+        // A read or syntax error in the program: reported as an uncaught
+        // error of the program.
+        Err(e) if e.starts_with(interp::load::COMPILE_ERROR) => {
+            let report = interp::globals::globals().lookup("%rvm-report-compile-error").expect("kernel");
+            let s = object::string(&e[interp::load::COMPILE_ERROR.len()..]);
+            return run_proc(&mut t, report, &[s], "program").err().unwrap_or(1);
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            exit(2)
+        }
+    };
     let mut opts = passes::Options::from_env();
     if mode == "dump" {
         opts.dump = true;

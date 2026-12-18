@@ -1,6 +1,7 @@
-//! An uncaught error prints Guile's backtrace: every procedure that was
-//! running is named with its source location, in the interpreter and in
-//! JIT code, and the frame of the primitive that raised is there too.
+//! An uncaught error prints the calls that led to it: every procedure
+//! that was running is named with its source location and the call as
+//! written, in the interpreter and in JIT code; the error names the
+//! primitive that raised it.
 
 use std::process::Command;
 
@@ -30,22 +31,25 @@ fn backtrace(env: &[(&str, &str)]) -> String {
 }
 
 fn check(err: &str) {
-    assert!(err.starts_with("Backtrace:\n"), "{err}");
-    // What `guile bt.scm` prints for these frames: outermost first,
-    // numbered from the innermost; an argument no longer live is `_`.
-    let frames = [
-        "/bt.scm:\n",
-        "     3:27  2 (outer _)\n",
-        "     2:28  1 (middle _)\n",
-        "     1:24  0 (inner #(1 2))\n",
+    // Outermost first, each with the call as written; the innermost
+    // frame is the error's own place.
+    let lines = [
+        "called from (outermost first):\n",
+        "/bt.scm:3:28, in `outer`\n",
+        "      (middle x)\n",
+        "/bt.scm:2:29, in `middle`\n",
+        "      (inner x)\n",
+        "error: argument 2 of `vector-ref` is out of range: 7\n",
+        "/bt.scm:1:25, in `inner`\n",
+        "1 | (define (inner x) (list (vector-ref x 7)))\n",
+        "  |                                       ^ this is 7\n",
+        "note: `x` has 2 elements: its indexes are 0 to 1.\n",
     ];
     let mut at = 0;
-    for f in frames {
-        let i = err[at..].find(f).unwrap_or_else(|| panic!("no frame `{f}` in order in:\n{err}"));
-        at += i + f.len();
+    for l in lines {
+        let i = err[at..].find(l).unwrap_or_else(|| panic!("no line `{l}` in order in:\n{err}"));
+        at += i + l.len();
     }
-    assert!(err.contains("bt.scm:1:24: In procedure inner:\n"), "{err}");
-    assert!(err.ends_with("In procedure vector-ref: Argument 2 out of range: 7\n"), "{err}");
 }
 
 #[test]

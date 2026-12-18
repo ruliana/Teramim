@@ -807,7 +807,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             if alt == NO_ALT {
                                 let p = get!(0);
                                 err_pc = RA_PC_MASK;
-                                break 'run Error::wrong_num_args(p);
+                                break 'run Error::wrong_num_args_to(p, fun);
                             }
                             pc = alt as usize;
                             continue;
@@ -834,7 +834,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             if alt == NO_ALT {
                                 let p = get!(0);
                                 err_pc = RA_PC_MASK;
-                                break 'run Error::wrong_num_args(p);
+                                break 'run Error::wrong_num_args_to(p, fun);
                             }
                             pc = alt as usize;
                             continue;

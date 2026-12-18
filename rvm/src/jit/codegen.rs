@@ -3035,9 +3035,9 @@ impl<'a> Gen<'a> {
                 self.b.ins().brif(ok, okb, &[], bad, &[]);
                 self.sw(bad);
                 if alt == NO_ALT {
-                    let k = self.iconst(I32, h::E_ARGS as i64);
+                    let k = self.iconst(I32, self.f.id as i64);
                     let p = self.ld(0);
-                    self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
+                    self.cold_call(h::arity_error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
                     self.raise_here(RA_PC_MASK as usize);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
@@ -3069,9 +3069,9 @@ impl<'a> Gen<'a> {
                 self.b.ins().brif(ok, okb, &[], bad, &[]);
                 self.sw(bad);
                 if alt == NO_ALT {
-                    let k = self.iconst(I32, h::E_ARGS as i64);
+                    let k = self.iconst(I32, self.f.id as i64);
                     let p = self.ld(0);
-                    self.cold_call(h::error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
+                    self.cold_call(h::arity_error as usize, &[I64, I32, I64], None, &[self.t, k, p]);
                     self.raise_here(RA_PC_MASK as usize);
                 } else {
                     self.b.ins().jump(self.blocks[alt as usize], &[]);
