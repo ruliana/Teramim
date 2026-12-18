@@ -140,12 +140,40 @@
 
 (define %loaded-before (loaded-module-files))
 
+;; A read or syntax error is the program's, not the exporter's: it goes
+;; back to the loader as data, `(KEY . ARGS)' after a "; rvm-error" line,
+;; with exit status 3, and the loader raises it again (kernel.scm,
+;; `%compile-file'), where the error report can read the source.
+(define (export-or-return-error file thunk)
+  (define (return-error key . args)
+    (let* ((written (lambda (x) (call-with-output-string (lambda (p) (write x p)))))
+           (readable? (lambda (x) (false-if-exception
+                                   (begin (call-with-input-string (written x) read) #t))))
+           ;; A form that does not read back (it holds a procedure,
+           ;; say) is left out; its place in the source stays.
+           (args (if (readable? args)
+                     args
+                     (map (lambda (a) (if (readable? a) a #f)) args)))
+           ;; A syntax error with no source (an `if' with five parts):
+           ;; the file at least, where the report looks for the form.
+           (args (match (cons key args)
+                   (('syntax-error who msg #f . rest)
+                    `(,who ,msg ((filename . ,(canonicalize-path file))) . ,rest))
+                   (_ args))))
+      (display "; rvm-error\n" %cps-out)
+      (write (cons key args) %cps-out)
+      (newline %cps-out)
+      (force-output %cps-out)
+      (primitive-exit 3)))
+  (catch 'read-error (lambda () (catch 'syntax-error thunk return-error)) return-error))
+
 (match (command-line)
   ((_ "--env" env file)
    ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)".
    (call-with-input-string env
      (lambda (port)
        (let* ((name (read port)) (uses (read port)))
-         (export-file file (list name) (if (eof-object? uses) #f uses))))))
+         (export-or-return-error
+          file (lambda () (export-file file (list name) (if (eof-object? uses) #f uses))))))))
   ((_ file)
-   (export-file file '(guile-user) #f)))
+   (export-or-return-error file (lambda () (export-file file '(guile-user) #f)))))

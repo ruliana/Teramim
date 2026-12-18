@@ -327,6 +327,14 @@ impl Error {
     pub fn wrong_num_args(proc_: Value) -> Error {
         Error::throw("wrong-number-of-args", None, "Wrong number of arguments to ~A", vec![proc_], None)
     }
+    /// A call to `func` with the wrong number of arguments, found by its
+    /// arity check. Slot 0 holds the callee's closure only when the
+    /// callee uses it; a closure-less function's slot 0 holds whatever
+    /// the caller left there, and the error names the function instead.
+    pub fn wrong_num_args_to(slot0: Value, func: &crate::code::Func) -> Error {
+        let own = slot0.is_heap() && object::header(slot0) as u16 == object::T_CLOSURE && object::closure_code(slot0) == func.id;
+        Error::wrong_num_args(if own { slot0 } else { func.name })
+    }
     pub fn not_a_procedure(v: Value) -> Error {
         Error::throw("wrong-type-arg", None, "Wrong type to apply: ~S", vec![v], Some(vec![v]))
     }

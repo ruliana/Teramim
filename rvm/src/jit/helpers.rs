@@ -352,8 +352,12 @@ pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) -> 
     0
 }
 
+/// A call to function `func` with the wrong number of arguments.
+pub unsafe extern "C" fn arity_error(t: *mut Thread, func: u32, slot0: u64) {
+    th(t).err = Some(Error::wrong_num_args_to(Value(slot0), code::get(func)));
+}
+
 /// Errors native code detects inline.
-pub const E_ARGS: u32 = 0;
 pub const E_OVERFLOW: u32 = 1;
 pub const E_VALUES: u32 = 2;
 pub const E_UNREACHABLE: u32 = 3;
@@ -361,7 +365,6 @@ pub const E_UNREACHABLE: u32 = 3;
 pub unsafe extern "C" fn error(t: *mut Thread, kind: u32, v: u64) {
     let t = th(t);
     t.err = Some(match kind {
-        E_ARGS => Error::wrong_num_args(Value(v)),
         E_OVERFLOW => Error::stack_overflow(),
         E_VALUES => Error::misc(
             None,

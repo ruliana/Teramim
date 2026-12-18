@@ -45,6 +45,45 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
   messages differs: Guile words the same error differently in compiled
   code and in the evaluator, and tera matches one of the two, not
   always the same one. Do not match on message text.
+- **Uncaught errors.** What a program prints when an error reaches the
+  top is not Guile's backtrace but Teramim's error report (next section).
+
+## Error reports
+
+An error nobody catches prints a report on stderr
+(`runtime/lib/teramim/errors.scm`). It shows the source as it is
+written, with line numbers and carets, says what went wrong in the
+program's terms, and names the likely mistake, using whatever it can
+find:
+
+- **Parens.** A read error re-reads the file: where the indentation and
+  the parens disagree is where the mistake probably is. A line that
+  starts at or left of the column of a paren still open means a missing
+  `)` on the line before; a line indented past a paren that the line
+  before closed means a `)` too many there. A line like `* x x` is a
+  call without its `(`; a string that runs over lines and holds a line
+  of code is missing its closing quote. A syntax error in a form whose
+  parens balance also gets the indentation check.
+- **Shapes.** `let` without double parens, a binding with no value, an
+  `if` with four parts, a `cond` clause without parens, and others.
+- **Undefined names.** Typos of names in scope or in the file, a name
+  some installed module exports (with the `use-modules` to add), a name
+  defined below its use or local to another procedure, names from other
+  languages (`print`, `len`, `return`).
+- **Bad values.** Which argument was wrong, as written, and its value;
+  `()` from going past a list's end, `#f` from a lookup that found
+  nothing (naming the lookups in the file), a length used as an index,
+  a value called as a procedure; the values of the variables the
+  expression names, where the frame still has them.
+- **Calls.** The calls that led to the error, outermost first, each as
+  written; library frames in one line; a repeated call counted.
+
+`NO_COLOR` turns colors off (they are on only on a terminal). A
+program that catches an error gets Guile's key and arguments as
+before: a read or syntax error in a file that `load` compiles is raised
+in the loading program with Guile's `read-error` or `syntax-error`
+arguments. The report is a guess at the cause; if the report itself
+fails, the error is printed as Guile prints it.
 - **Parallelism.** Futures, `par-map`, `parallel` and `n-par-for-each`
   run on a work-stealing scheduler; each stolen task has its own heap.
   A `vector-map` over one vector from `(rnrs base)` or `(scheme base)`
