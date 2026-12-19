@@ -955,13 +955,19 @@ fn manifest_path() -> PathBuf {
     cache_dir().join("boot-manifest")
 }
 
-/// Files a manifest lists, in order.
+/// Files a manifest lists, in order. A manifest that names a file that is
+/// gone (Guile moved or upgraded, a module deleted) is stale, as if
+/// missing: a frozen exporter manifest naming one would otherwise keep
+/// `compiler_ready` false for good, and every export would fall to stock
+/// Guile.
 fn read_manifest(path: &Path) -> Vec<Key> {
     let Some(text) = read_entry(path) else { return Vec::new() };
-    text.lines()
+    let keys: Vec<Key> = text
+        .lines()
         .filter_map(|l| l.split_once('\t'))
         .map(|(env, f)| (PathBuf::from(f), env.to_string()))
-        .collect()
+        .collect();
+    if keys.iter().all(|(f, _)| f.exists()) { keys } else { Vec::new() }
 }
 
 /// The manifest of the files `program` loaded after boot last time.
