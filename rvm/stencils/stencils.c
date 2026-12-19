@@ -51,6 +51,9 @@ HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID)
 HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
 HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
 #define SM(n) ((i64)(intptr_t)(n))
+// A small hole whose value may be 0, where clang must not assume the
+// address of an extern is non-null (a zero test, a loop count).
+#define SMV(n) ({ i64 v_ = SM(n); __asm__("" : "+r"(v_)); v_; })
 
 // Big holes: a movabs, so the value may be any 64-bit word.
 #define BIG(n) ({ u64 v_; __asm__("movabsq $" #n ", %0" : "=r"(v_)); v_; })
@@ -309,7 +312,7 @@ PN u32 S_cons(ARGS) {
 // A closure with no code and N free variables set to #f (K = header,
 // K2 = #f).
 PN u32 S_make_closure(ARGS) {
-    u64 n = SM(N);
+    u64 n = SMV(N);  // may be 0: laundered (see SMV)
     u64 *p = alloc_words(t, 2 + n);
     p[0] = BIG(K);
     p[1] = 0xffffffffu;
@@ -453,15 +456,19 @@ PN u32 S_recv1(ARGS) {
     WR(D, SLOT(F));
     NEXT();
 }
-// N values back with no rest list (I3: more are allowed); the values
-// are moved by the pieces that follow. A wrong count is the helper's.
-PN u32 S_recv_n(ARGS) {
-    u64 n = TW(T_NRET);
-    if (LIKELY(SM(I3) ? n >= (u64)SM(N) : n == (u64)SM(N))) NEXT();
-    if (((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), n)) RAISE();
-    RELOAD();
-    NEXT();
-}
+// N values back with no rest list (`_more`: more are allowed); the
+// values are moved by the pieces that follow. A wrong count is the
+// helper's. (Never test a small hole for zero: clang takes the address
+// of an extern for non-null.)
+#define RECV_N(name, OK) \
+PN u32 S_##name(ARGS) { \
+    u64 n = TW(T_NRET); \
+    if (LIKELY(OK)) NEXT(); \
+    if (((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), n)) RAISE(); \
+    RELOAD(); \
+    NEXT(); }
+RECV_N(recv_n, n == (u64)SM(N))
+RECV_N(recv_n_more, n >= (u64)SM(N))
 PN u32 S_recv(ARGS) {
     u32 r = ((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), TW(T_NRET));
     if (UNLIKELY(r)) RAISE();

@@ -689,8 +689,8 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             I::Recv { f: fs, rest, list } if rest >= DROP_REST => {
                 let ds = &f.lists[list as usize];
                 b.next(
-                    St::recv_n,
-                    &[(F, fs as i64), (I1, rest as i64), (I2, list as i64), (N, ds.len() as i64), (I3, (rest == DROP_REST) as i64)],
+                    if rest == DROP_REST { St::recv_n_more } else { St::recv_n },
+                    &[(F, fs as i64), (I1, rest as i64), (I2, list as i64), (N, ds.len() as i64)],
                 );
                 for (i, &d) in ds.iter().enumerate() {
                     b.next(St::mov, &[(D, sl(d)), (A, sl(fs + i as S))]);
