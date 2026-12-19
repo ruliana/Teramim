@@ -83,6 +83,10 @@ fn guile_command_line() {
         run(&["-L", "mods", "-c", "(use-modules (cli answer)) (display answer)"]),
         ("42".into(), 0)
     );
+    // A compiled script finds its imports there too: the exporter is
+    // another process, given the directories the program added.
+    std::fs::write(d.0.join("uses.scm"), "(use-modules (cli answer)) (display answer)\n").unwrap();
+    assert_eq!(run(&["-L", "mods", "uses.scm"]), ("42".into(), 0));
     // `load' from a script compiles the file (the evaluator is 20 times
     // slower): the kernel finds a module to expand it in.
     assert_eq!(
