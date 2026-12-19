@@ -1943,11 +1943,12 @@ impl<'a> Gen<'a> {
                 self.guard(c, slow);
                 self.b.ins().sshr_imm_s(x, 2)
             }
-            O1::FSqrt | O1::FAbs | O1::FFloor | O1::FCeiling => {
+            O1::FSqrt | O1::FAbs | O1::FNeg | O1::FFloor | O1::FCeiling => {
                 let f = self.f64_of(x);
                 let r = match op {
                     O1::FSqrt => self.b.ins().sqrt(f),
                     O1::FAbs => self.b.ins().fabs(f),
+                    O1::FNeg => self.b.ins().fneg(f),
                     O1::FFloor => self.b.ins().floor(f),
                     _ => self.b.ins().ceil(f),
                 };
@@ -2343,6 +2344,7 @@ impl<'a> Gen<'a> {
                     | O1::ScmToS64
                     | O1::FSqrt
                     | O1::FAbs
+                    | O1::FNeg
                     | O1::FFloor
                     | O1::FCeiling
                     | O1::S64ToF64

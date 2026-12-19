@@ -7,6 +7,11 @@ work around it. Every milestone thread adds to this file.
 `tools/guile-bug-report.sh G30` prints an entry as a report for bug-guile@gnu.org
 (no argument: the list of confirmed entries). None has been sent.
 
+Rechecked against Guile 3.0.12 on 2026-12-19, with each repro below:
+fixed there are G5, G12, G18, G23, G25, G26, G28 and G30; still present are
+G1, G2, G4, G6, G10, G14, G16, G19, G24, G27, G31, G32, G33, G34 and G38.
+The others (threads, timing, whole test files) were not rechecked.
+
 Status values:
 - **confirmed**: reproduced with the repro below.
 - **unconfirmed**: seen once and not reproduced since. Do not cite it as a Guile bug until it is confirmed.
@@ -48,9 +53,9 @@ Status values:
 - **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
 - **rvm:** fixed: the evaluator's arguments. When (language tree-il primitives) is loaded, the kernel wraps the `error` expander so that a call with a literal message is left to boot-9's `error` (`%after-load` in runtime/kernel.scm). Two tree-il.test lines assert the folding and are excluded. Test: tests/diff/guile-bugs.scm.
 
-## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed)
+## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** a file containing `(write (floor (floor -256.0)))`, compiled with `compile-file` (or `guild compile`) at the default level, fails in `language/cps/type-fold.scm` (`materialize-constant`): `In procedure =: Wrong type argument in position 1: #<unspecified>`. `(floor -256.0)` alone compiles, and so does the same nesting inside a procedure on an argument. The interpreter (`--no-auto-compile`) prints `-256.0`.
 - **Expected:** `-256.0`.
 - **Found by:** the numeric property test (`p7_numbers_match_guile`), on `(floor (floor (round (* -35/8 58.49))))`.
@@ -128,13 +133,13 @@ Status values:
 - **Expected:** the test should import SRFI-18 in `define-module` (or `eval-when`) so it means the same compiled and interpreted.
 - **rvm:** srfi-18.test passes compiled: asyncs are delivered as in the evaluator (M8).
 
-## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed)
+## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(define (id x) x) (write (* (exact->inexact (if (id #f) 1 0)) -1))`, compiled with `compile-file` at `#:optimization-level 2` or 3.
 - **Result:** `0.0`. The type-fold pass (module/language/cps/type-fold.scm, `mul/immediate` reducer) rewrites `(* arg -1)` to `(- 0 arg)` for any number. For a flonum `+0.0`, `0 - 0.0` is `0.0`, but `0.0 * -1` is `-0.0`. The evaluator and -O1 print `-0.0`, so the result depends on the optimization level and on how much the compiler knows about the argument's type.
 - **Expected:** `-0.0` (IEEE 754 sign rules; the evaluator agrees).
-- **rvm:** fixed. runtime/modules/language/cps/type-fold.scm is a copy of Guile's with the rewrite limited to exact arguments; the copy is part of the code-cache key. Found by property P7 in CI. Test: tests/diff/flonum-negate.scm.
+- **rvm:** `-0.0`. Until Guile 3.0.12 the copy of type-fold.scm limited the rewrite to exact arguments; 3.0.12 lowers `(- x)` to its own `neg` primcall and gives `-0.0` a range of its own, and the copy now has Guile's rewrite. Found by property P7 in CI. Test: tests/diff/flonum-negate.scm.
 
 ## G13. `join-thread` can return before the thread has exited (confirmed)
 
@@ -175,9 +180,9 @@ Status values:
 - **Result:** nothing in Guile: `eq?` between a flonum and a constant is never true there (flonums are heap objects), and the `eqv?` code that follows compares the values. With immediate flonums the branch decides: rvm answered `#t` for `(eqv? -0.0 0.0)` and `#f` for `(eqv? -0.0 -0.0)`.
 - **rvm:** the range [0, 0] of a flonum names no constant (runtime/modules/language/cps/type-fold.scm, `materialize-constant`).
 
-## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed)
+## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(string->symbol (substring/shared (string-copy "hello world") 6 11))`
 - **Result:** `hello`. The symbol is made from the start of the string that owns the characters, with the substring's length; the substring's offset is ignored. `(string->symbol (substring "hello world" 6 11))` is right.
 - **Expected:** `world`.
@@ -215,9 +220,9 @@ Status values:
 - **Expected:** every marked async runs.
 - **rvm:** the runner takes one async at a time, and when one leaves non-locally it announces the rest for the next poll (`runtime/kernel.scm`, `%rvm-run-asyncs`; `spec/Asyncs.tla`). Found by the model, then checked on Guile.
 
-## G23. Compiled code that writes to a literal bytevector crashes (confirmed)
+## G23. Compiled code that writes to a literal bytevector crashes (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(define (f b) (bytevector-u8-set! b 0 1) b) (display (f #vu8(1 2 3)))` in a file, run compiled.
 - **Result:** segmentation fault: the literal lives in the read-only data of the `.go` file and the inlined store writes to it. The evaluator prints `#vu8(1 2 3)` with the first byte changed.
 - **Expected:** an error, as for a literal string (`string-set!` on a literal raises).
@@ -231,17 +236,17 @@ Status values:
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
 
-## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed)
+## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(define (f a) (- (logand a 1) 0.0)) (write (f 0))` in a file, run compiled. Also `(- a b)` with `a` an exact integer that may be zero and `b` a flonum.
 - **Result:** `0.0`. The evaluator prints `-0.0`: libguile's subtraction treats an exact zero minus a flonum as the flonum's negation (the compiler itself turns `(- x)` into `(- 0 x)`). `specialize-numbers` rewrites the subtraction to `fsub` or `fadd/immediate` on unboxed operands, which answers `0.0`; the type folder also turns a flonum result of range [0, 0] into the constant `0.0` (G17).
 - **Expected:** `-0.0` in both.
-- **rvm:** the subtraction stays generic when the minuend may be an exact zero and the subtrahend may be zero (runtime/modules/language/cps/specialize-numbers.scm; tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
+- **rvm:** `-0.0`. Until Guile 3.0.12 the copy of specialize-numbers.scm kept the subtraction generic when the minuend could be an exact zero and the subtrahend zero; 3.0.12 fixes it upstream and the copy has Guile's code (tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
 
-## G26. A wide character written into a narrow string with a shared substring aborts (confirmed)
+## G26. A wide character written into a narrow string with a shared substring aborts (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(define s (make-string 5 #\a)) (define t (substring/shared s 1 3)) (string-set! s 1 #\b) (string-set! s 2 #\λ)` under `--no-auto-compile`.
 - **Result:** the process aborts. In longer sequences of writes through a string and its shared substring the two stop sharing instead: a write through one no longer shows in the other (the widening gives one of them a new buffer).
 - **Expected:** `s` is `"abλaa"`, `t` is `"bλ"`, and later writes through either show in both.
@@ -255,9 +260,9 @@ Status values:
 - **Expected:** the stack's identifier.
 - **rvm:** returns the identifier (`#f` when the stack has none).
 
-## G28. Compiled `string-ref` on a shared substring of a mutable string reads the wrong memory (confirmed)
+## G28. Compiled `string-ref` on a shared substring of a mutable string reads the wrong memory (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(let ((sh (substring/shared (string-copy "abcdefgh") 2 6))) (write (list (string-ref sh 0) (string-length sh) sh)))` in a file, compiled at `-O2` (the default).
 - **Result:** `(#\nul 4 "cdef")`. The inlined `string-ref` returns a character that is not in the string (`#\nul`, `#\enq` seen); `string-length`, the printer and `string->list` are right. The evaluator and `-O1` return `#\c`. A shared substring of a literal reads correctly, as does a `substring` (copy on write).
 - **Expected:** `#\c`.
@@ -271,9 +276,9 @@ Status values:
 - **Expected:** one fiber puts, the other gets.
 - **rvm:** the bundled copy (runtime/lib/fibers/deque.scm) recurses with the predicate; the same file cures the hang on Guile (8 of 8 pass).
 
-## G30. `write` of a symbol that looks like a number with a huge exponent raises (confirmed)
+## G30. `write` of a symbol that looks like a number with a huge exponent raises (confirmed; fixed in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
 - **Repro:** `(write (string->symbol "1e400000000000000000000"))`
 - **Result:** `In procedure string->number: Value out of range: 400000000000000000000`. The printer asks `string->number` whether the name needs `#{ }#` quoting, and `string->number` throws on an exponent that does not fit a machine integer instead of returning a number or `#f`. `(read)` of the same token raises the same way.
 - **Expected:** `#{1e400000000000000000000}#` (or `1e400000000000000000000` read as `+inf.0`); never an error from `write`.
@@ -337,11 +342,29 @@ Status values:
 
 ## G38. A compiled program's macros fail in code that `eval` or `load` expands (confirmed)
 
-- **Guile version:** 3.0.11 (since 3.0.10; 3.0.9 hid it).
+- **Guile version:** 3.0.11 and 3.0.12 (since 3.0.10; 3.0.9 hid it). In 3.0.12 `guile a.scm` (auto-compiled) prints `(1 1)`, but `compile-file` then `load-compiled` still fails; rvm without the change below fails too (rechecked 2026-12-19).
 - **Repro:** a file `a.scm` holding `(define-syntax-rule (twice x) (list x x)) (eval '(twice 1) (current-module))`, run compiled (`guile a.scm`). Also a file that `load`s another file using `twice` (tests/diff/load-modules.scm).
 - **Result:** `Unbound variable: list`. `compile-file` expands the program in a fresh anonymous module, so the syntax objects of the macro name that module (`#{ g29}#`), and since 3.0.10 the expander looks an introduced name up in the module its syntax object names. At run time that module is empty. In 3.0.9 a name unbound there fell back to the current module ("Two bug fixes of note regarding scoping of top-level variables" in NEWS removed the fallback). The evaluator (`--no-auto-compile`) prints `(1 1)`.
 - **Expected:** the evaluator's answer: the macro lives in `(guile-user)` and its names are looked up there.
 - **rvm:** the exporter expands a program in a fresh module named `(guile-user)` and registered under that name for the export (export/export.scm, `fresh-guile-user`), so the compiled syntax objects name the module the program runs in. Test: tests/diff/macro-module.scm.
+
+## G39. Closure conversion fails on a `letrec` procedure that joins another value (confirmed)
+
+- **Guile version:** 3.0.12 (older versions not checked).
+- **Repro:** compile a file holding
+  ```scheme
+  (define (g k)
+    (let ((p (if (= k 0)
+                 (lambda () 0)
+                 (letrec ((proc (lambda args (if (null? args) proc (car args)))))
+                   proc))))
+      (set-procedure-property! p 'x 1)
+      p))
+  ```
+  with `compile-file` at the default optimization level.
+- **Result:** `$rec continuation has multiple predecessors??` from language/cps/closure-conversion.scm.
+- **Expected:** the file compiles; the evaluator runs it.
+- **rvm:** not fixed (the compiler is Guile's). The kernel's `pointer->procedure` names each branch's procedure in that branch instead of after the join (runtime/kernel.scm).
 
 ## Not bugs (checked and found to match the spec)
 

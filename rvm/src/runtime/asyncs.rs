@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 const QUEUED: u32 = 1;
 const AFTER_GC: u32 = 2;
 const CANCEL: u32 = 4;
+const OVER_LIMIT: u32 = 8;
 
 struct Links {
     /// The thread's poll flag; null once the thread is gone.
@@ -183,6 +184,15 @@ pub fn after_gc() {
         .is_some_and(|h| o::is_struct(h) && o::get(h, 2) != crate::object::NIL);
     if let (true, Some(t)) = (listening || super::ports::dead_ports_pending(), me()) {
         t.intr.mark(AFTER_GC);
+    }
+}
+
+/// The calling thread went over its heap allocation limit
+/// (`call-with-heap-allocation-limit`): `out-of-memory` is raised at its
+/// next poll.
+pub fn over_limit() {
+    if let Some(t) = me() {
+        t.intr.mark(OVER_LIMIT);
     }
 }
 
@@ -393,7 +403,8 @@ pub fn register(b: &mut Builder) {
     });
     // (%rvm-next-async): the next thing to run for the calling thread: a
     // thunk, a signal number, the symbol `gc` (run after-gc-hook), the
-    // symbol `task-cancel` (a fork was cancelled), or #f.
+    // symbol `task-cancel` (a fork was cancelled), the symbol
+    // `out-of-memory` (over the heap allocation limit), or #f.
     prim!(b, "%rvm-next-async", 0, 0, ALLOCATES, |c, a| {
         let Some(t) = me() else { return Ok(FALSE) };
         if t.block_asyncs != 0 {
@@ -411,6 +422,9 @@ pub fn register(b: &mut Builder) {
         }
         if intr.flags.fetch_and(!CANCEL, SeqCst) & CANCEL != 0 {
             return Ok(o::intern("task-cancel"));
+        }
+        if intr.flags.fetch_and(!OVER_LIMIT, SeqCst) & OVER_LIMIT != 0 {
+            return Ok(o::intern("out-of-memory"));
         }
         let mut q = intr.queue.lock().unwrap();
         if q.is_empty() {

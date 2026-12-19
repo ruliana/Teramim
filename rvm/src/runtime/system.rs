@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 static T_SYNTAX: OnceLock<u16> = OnceLock::new();
 static T_MACRO: OnceLock<u16> = OnceLock::new();
+static T_SRCPROPS: OnceLock<u16> = OnceLock::new();
 
 fn t_syntax() -> u16 {
     *T_SYNTAX.get().unwrap()
@@ -58,6 +59,30 @@ pub fn is_syntax(v: Value) -> bool {
 }
 fn is_macro(v: Value) -> bool {
     o::is(v, t_macro())
+}
+
+/// Guile's srcprops record (srcprop.c): [line, column, filename, alist].
+/// `set-source-property!` of line, column or filename makes one (line
+/// and column 0, filename #f) holding whatever alist was there.
+fn is_srcprops(v: Value) -> bool {
+    o::is(v, *T_SRCPROPS.get().unwrap())
+}
+
+/// The alist `source-properties` answers for a stored value, as
+/// scm_srcprops_to_alist: line, column, filename when true, then the rest.
+fn srcprops_alist(p: Value) -> Value {
+    if p == FALSE {
+        return NIL;
+    }
+    if !is_srcprops(p) {
+        return p;
+    }
+    let mut l = o::get(p, 3);
+    if o::get(p, 2) != FALSE {
+        l = o::cons(o::cons(sym("filename"), o::get(p, 2)), l);
+    }
+    l = o::cons(o::cons(sym("column"), o::get(p, 1)), l);
+    o::cons(o::cons(sym("line"), o::get(p, 0)), l)
 }
 
 // ---------------------------------------------------------------- tables
@@ -173,7 +198,7 @@ pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
     if o::is(p, o::T_PRIM) {
         let d = &super::registry().prims[o::prim_id(p) as usize];
         let rest = d.max == VARIADIC;
-        return Some((d.min, if rest { 0 } else { d.max - d.min }, rest));
+        return Some(d.declared.unwrap_or((d.min, if rest { 0 } else { d.max - d.min }, rest)));
     }
     None
 }
@@ -291,13 +316,18 @@ pub(crate) fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {
     }
 }
 
-pub(crate) fn sys_error(who: &str, e: std::io::Error, args: Vec<Value>) -> Error {
-    let errno = e.raw_os_error().unwrap_or(0);
-    let msg = e.to_string();
-    let msg = match msg.find(" (os error") {
+/// strerror(3) for `errno`.
+pub(crate) fn strerror(errno: i32) -> String {
+    let msg = std::io::Error::from_raw_os_error(errno).to_string();
+    match msg.find(" (os error") {
         Some(i) => msg[..i].to_string(),
         None => msg,
-    };
+    }
+}
+
+pub(crate) fn sys_error(who: &str, e: std::io::Error, args: Vec<Value>) -> Error {
+    let errno = e.raw_os_error().unwrap_or(0);
+    let msg = strerror(errno);
     let _ = args;
     Error::throw(
         "system-error",
@@ -319,6 +349,9 @@ pub fn register(b: &mut Builder) {
             // As eq.c: wrap, module and expression; not the source.
             equal: Some(|a, b| (0..3).all(|i| o::equal(o::get(a, i), o::get(b, i)))),
         })
+    });
+    T_SRCPROPS.get_or_init(|| {
+        o::register_type(o::TypeDesc { name: "srcprops", scan: o::Scan::From(0), print: None, equal: None })
     });
     T_MACRO.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -385,7 +418,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "make-syntax", 3, 4, ALLOCATES, |c, a| {
         let mut src = match a.get(3) {
             Some(&s) => s,
-            None => table_ref(tables().srcprops, a[0]),
+            None => srcprops_alist(table_ref(tables().srcprops, a[0])),
         };
         if o::is_pair(src) {
             let get = |k: &str| assq(src, sym(k)).map(|h| o::get(h, 1)).unwrap_or(FALSE);
@@ -460,8 +493,7 @@ pub fn register(b: &mut Builder) {
     // --- source properties (srcprop.c)
     prim!(b, "supports-source-properties?", 1, 1, PURE, |c, a| Ok(Value::bool(supports_source_props(a[0]))));
     prim!(b, "source-properties", 1, 1, 0, |c, a| {
-        let p = table_ref(tables().srcprops, a[0]);
-        Ok(if p == FALSE { NIL } else { p })
+        Ok(srcprops_alist(table_ref(tables().srcprops, a[0])))
     });
     prim!(b, "set-source-properties!", 2, 2, 0, |c, a| {
         if supports_source_props(a[0]) {
@@ -470,15 +502,25 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "source-property", 2, 2, 0, |c, a| {
-        let p = table_ref(tables().srcprops, a[0]);
+        let p = srcprops_alist(table_ref(tables().srcprops, a[0]));
         Ok(assq(p, a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
     prim!(b, "set-source-property!", 3, 3, ALLOCATES, |c, a| {
         if supports_source_props(a[0]) {
             let p = table_ref(tables().srcprops, a[0]);
             let p = if p == FALSE { NIL } else { p };
-            match assq(p, a[1]) {
-                Some(h) => o::set(h, 1, a[2]),
+            let field = ["line", "column", "filename"].iter().position(|k| a[1] == sym(k));
+            match field {
+                Some(i) if is_srcprops(p) => o::set(p, i, a[2]),
+                Some(i) => {
+                    let r = o::alloc_object(*T_SRCPROPS.get().unwrap(), 4, FALSE);
+                    o::init(r, 0, Value::fix(0));
+                    o::init(r, 1, Value::fix(0));
+                    o::init(r, 3, p);
+                    o::init(r, i, a[2]);
+                    table_set(tables().srcprops, a[0], r);
+                }
+                None if is_srcprops(p) => o::set(p, 3, o::cons(o::cons(a[1], a[2]), o::get(p, 3))),
                 None => table_set(tables().srcprops, a[0], o::cons(o::cons(a[1], a[2]), p)),
             }
         }
@@ -586,10 +628,10 @@ pub fn register(b: &mut Builder) {
     // SAFETY: _exit(2): no exit handlers, no flushing.
     prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| unsafe { libc::_exit(exit_code(a.first().copied())) });
     prim!(b, "effective-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0")));
-    prim!(b, "version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0.9")));
+    prim!(b, "version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3.0.12")));
     prim!(b, "major-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("3")));
     prim!(b, "minor-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("0")));
-    prim!(b, "micro-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("9")));
+    prim!(b, "micro-version", 0, 0, ALLOCATES, |c, a| Ok(o::string("12")));
     prim!(b, "include-deprecated-features", 0, 0, PURE, |c, a| Ok(TRUE));
     prim!(b, "issue-deprecation-warning", 0, VARIADIC, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "%warn-auto-compilation-enabled", 0, 0, 0, |c, a| Ok(UNSPECIFIED));
@@ -609,7 +651,8 @@ pub fn register(b: &mut Builder) {
     });
     // (%rvm-limit-stack! words): leave the calling frame WORDS more stack
     // words, if that is less than it has; returns the limit replaced.
-    // (%rvm-restore-stack-limit! limit): put one back.
+    // (%rvm-restore-stack-limit! limit): put one back; returns the limit
+    // replaced.
     prim!(b, "%rvm-limit-stack!", 1, 1, BLOCKS, |c, a| {
         let words = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)?;
         // SAFETY: the calling thread's own VM thread; a blocking
@@ -628,13 +671,34 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-restore-stack-limit!", 1, 1, 0, |c, a| {
         let limit = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)? as usize;
         let t = unsafe { &mut *crate::interp::thread::current() };
+        let old = if t.cx.overflow_limit != 0 { t.cx.overflow_limit } else { t.cx.limit };
         if t.cx.overflow_limit != 0 {
             t.cx.overflow_limit = limit;
         } else {
             t.cx.limit = limit;
             t.cx.limit_ptr = t.cx.stack as usize + limit * 8;
         }
-        Ok(UNSPECIFIED)
+        Ok(Value::fix(old as i64))
+    });
+    // (%rvm-push-allocation-limit! bytes): the calling thread may allocate
+    // BYTES more; returns the limit replaced (#f: none).
+    // (%rvm-pop-allocation-limit! saved): put it back; returns whether the
+    // thread went over the limit it removes.
+    prim!(b, "%rvm-push-allocation-limit!", 1, 1, 0, |c, a| {
+        // SAFETY: the calling VM thread's own mutator.
+        let m = unsafe { &mut *crate::heap::current() };
+        let bytes = if a[0].is_fix() { a[0].fix_val().max(0) as u64 } else { u64::MAX };
+        let old = m.limit_at;
+        m.limit_at = m.allocated.saturating_add(bytes);
+        m.over_limit = false;
+        Ok(if old == u64::MAX { FALSE } else { super::numbers::from_u64(old) })
+    });
+    prim!(b, "%rvm-pop-allocation-limit!", 1, 1, 0, |c, a| {
+        let m = unsafe { &mut *crate::heap::current() };
+        let over = m.over_limit || m.allocated > m.limit_at;
+        m.limit_at = if a[0] == FALSE { u64::MAX } else { super::to_ulong(a[0])? };
+        m.over_limit = false;
+        Ok(Value::bool(over))
     });
     prim!(b, "%procedure-minimum-arity", 1, 1, ALLOCATES, |c, a| Ok(match minimum_arity(a[0]) {
         Some((req, opt, rest)) => o::list(&[Value::fix(req as i64), Value::fix(opt as i64), Value::bool(rest)]),
@@ -760,14 +824,20 @@ pub fn register(b: &mut Builder) {
     // libguile's C reader; boot-9.scm replaces both with ice-9/read.scm.
     prim!(b, "read", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
     prim!(b, "read-syntax", 0, 1, 0, |c, a| Err(Error::unsupported("the C reader")));
-    prim!(b, "%set-print-r6rs-escapes!", 1, 1, 0, |c, a| {
-        crate::printer::R6RS_ESCAPES.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
+    // (%set-printer-flag! name on?): a read or print option the printer
+    // follows.
+    prim!(b, "%set-printer-flag!", 2, 2, 0, |c, a| {
+        use crate::printer::{BYTESTRINGS, R6RS_ESCAPES, R7RS_SYMBOLS};
+        let flag = match o::symbol_name(a[0]) {
+            Some("r6rs-hex-escapes") => &R6RS_ESCAPES,
+            Some("r7rs-symbols") => &R7RS_SYMBOLS,
+            Some("bytestrings") => &BYTESTRINGS,
+            _ => return Err(Error::out_of_range("%set-printer-flag!", 1, a[0])),
+        };
+        flag.store(a[1] != FALSE, std::sync::atomic::Ordering::Relaxed);
         Ok(o::UNSPECIFIED)
     });
-    prim!(b, "%set-print-r7rs-symbols!", 1, 1, 0, |c, a| {
-        crate::printer::R7RS_SYMBOLS.store(a[0] != FALSE, std::sync::atomic::Ordering::Relaxed);
-        Ok(o::UNSPECIFIED)
-    });
+
 }
 
 static START: OnceLock<std::time::Instant> = OnceLock::new();

@@ -33,8 +33,99 @@ pub fn bound_arg(v: Value) -> R<u64> {
     }
 }
 
+// ------------------------------------------------------------ hash, hashv, hashq
+//
+// Guile's values (hash.c), which Guile keeps stable in a stable series
+// (`module-gensym' names carry them): Guile's bits for immediates, Jenkins
+// string hashes, its mix for pairs and vectors. Tables hash with the same
+// function, as Guile's do (scm_ihash), so a program may fill a table with
+// `hashx-set!' and `hash' and read it with `hash-ref'. What has no stable
+// value in Guile (an address) takes rvm's.
+
+/// The hash of `v` for `kind`'s equality, before the bound.
+pub fn guile_hash(kind: Kind, v: Value) -> u64 {
+    match kind {
+        Kind::Equal => guile_ihash(v, 10),
+        Kind::Eqv if o::is_flonum(v) || v.is_heap() && super::numbers::get(v).is_some() => guile_ihash(v, 10),
+        _ => guile_bits(v).map_or_else(|| ihashq(ht::hash_eq(v)), ihashq),
+    }
+}
+
+/// libguile's scm_raw_ihashq (Thomas Wang's 64-bit integer hash).
+fn ihashq(key: u64) -> u64 {
+    let mut key = (!key).wrapping_add(key << 21);
+    key ^= key >> 24;
+    key = key.wrapping_add(key << 3).wrapping_add(key << 8);
+    key ^= key >> 14;
+    key = key.wrapping_add(key << 2).wrapping_add(key << 4);
+    key ^= key >> 28;
+    key = key.wrapping_add(key << 31);
+    key >> 2
+}
+
+/// The SCM bits of an immediate in Guile, or None for a heap object.
+fn guile_bits(v: Value) -> Option<u64> {
+    let flag = |n: u64| (n << 8) | 4;
+    Some(match v {
+        _ if v.is_fix() => ((v.fix_val() as u64) << 2) | 2,
+        _ if v.is_char() => ((v.char_val() as u64) << 8) | 0x0c,
+        FALSE => flag(0),
+        o::ELISP_NIL => flag(1),
+        NIL => flag(3),
+        o::TRUE => flag(4),
+        UNSPECIFIED => flag(8),
+        o::UNDEFINED => flag(9),
+        o::EOF => flag(10),
+        _ => return None,
+    })
+}
+
+/// libguile's scm_raw_ihash.
+fn guile_ihash(v: Value, depth: usize) -> u64 {
+    use super::numbers::{self as n, Num};
+    if let Some(bits) = guile_bits(v) {
+        return ihashq(bits);
+    }
+    if let Some(num) = n::get(v) {
+        let int = match &num {
+            Num::I(i) => Some(dashu_int::IBig::from(*i)),
+            Num::B(b) => Some(b.clone()),
+            Num::F(f) if f.is_finite() && f.fract() == 0.0 => Some(dashu_int::IBig::try_from(*f).unwrap_or_default()),
+            _ => None,
+        };
+        return match int {
+            Some(i) => {
+                let m = dashu_int::IBig::from(o::FIX_MAX);
+                ihashq(u64::try_from(((i % &m) + &m) % &m).unwrap_or(0))
+            }
+            None => o::guile_string_hash(&n::num_to_string(&num, 10)),
+        };
+    }
+    if !v.is_heap() {
+        return ihashq(ht::hash_eq(v));
+    }
+    match o::type_of(v) {
+        o::T_STRING => o::guile_string_value_hash(v),
+        o::T_SYMBOL => o::symbol_hash(v),
+        o::T_KEYWORD => o::symbol_hash(o::get(v, 0)),
+        o::T_PAIR if depth > 0 => guile_ihash(o::get(v, 0), depth / 2) ^ guile_ihash(o::get(v, 1), depth / 2),
+        o::T_PAIR => ihashq(0),
+        o::T_VECTOR => {
+            let len = o::len_of(v);
+            let mut h = ihashq(((len as u64) << 8) | 0x0d);
+            if len > 0 {
+                for i in (0..depth / 2).rev() {
+                    h ^= guile_ihash(o::get(v, (h % len as u64) as usize), i);
+                }
+            }
+            h
+        }
+        _ => ihashq(ht::hash_equal(v)),
+    }
+}
+
 fn bounded(kind: Kind, a: &[Value]) -> R<Value> {
-    Ok(super::numbers::from_u64(ht::hash_for(kind, a[0]) % bound_arg(a[1])?))
+    Ok(super::numbers::from_u64(guile_hash(kind, a[0]) % bound_arg(a[1])?))
 }
 
 macro_rules! family {

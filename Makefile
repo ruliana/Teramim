@@ -4,7 +4,7 @@
 #   make dist            build/tera-VERSION-TARGET.tar.gz, an installed tree to unpack anywhere
 #   make check           the differential tests
 # The bootstrap image (the compiler, compiled) is built by stock Guile
-# 3.0.9 (tools/bootstrap.sh); on a machine without Guile pass one from a
+# 3.0.12 (tools/bootstrap.sh); on a machine without Guile pass one from a
 # release: make install IMAGE=tera.rvi
 PREFIX ?= /usr/local
 DESTDIR ?=

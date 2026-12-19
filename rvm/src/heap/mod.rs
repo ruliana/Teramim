@@ -26,6 +26,10 @@ pub struct Mutator {
     pub backend: *mut u8,
     /// Bytes allocated by this thread (statistics).
     pub allocated: u64,
+    /// `call-with-heap-allocation-limit`: going past this many bytes
+    /// allocated calls `VmHooks::over_limit` once and sets `over_limit`.
+    pub limit_at: u64,
+    pub over_limit: bool,
 }
 
 impl Mutator {
@@ -34,6 +38,8 @@ impl Mutator {
             local: [0, 0],
             backend: std::ptr::null_mut(),
             allocated: 0,
+            limit_at: u64::MAX,
+            over_limit: false,
         }
     }
 }
@@ -180,6 +186,15 @@ pub fn request_full_collection() {
     backend::request_full_collection();
 }
 
+/// `gc-disable` and `gc-enable` (nested: counted).
+pub fn disable() {
+    backend::disable();
+}
+
+pub fn enable() {
+    backend::enable();
+}
+
 /// The thread `tls` is stopped at a safepoint poll: let a pending
 /// collection run (blocks until it is done).
 pub fn safepoint(tls: *mut u8) {
@@ -218,6 +233,8 @@ pub struct VmHooks {
     pub scan_task: fn(*mut u8, &mut dyn FnMut(*mut u64)),
     /// Visit the scheduler's own roots (promoted forks waiting in deques).
     pub scan_tasks: fn(&mut dyn FnMut(*mut u64)),
+    /// The calling thread went past `Mutator::limit_at`.
+    pub over_limit: fn(),
 }
 
 /// What weak processing may ask of the collector.

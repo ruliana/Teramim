@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run Guile's test-suite on rvm (or on Guile, for the reference).
 # Usage: tests/guile-suite/run.sh OUTDIR [guile|rvm] [NAME.test...]
-# Env: GUILE_SRC (Guile 3.0.9 source tree; fetch.sh unpacks one),
+# Env: GUILE_SRC (Guile 3.0.12 source tree; fetch.sh unpacks one),
 #      JOBS (parallel files, default nproc), GT_TIMEOUT (seconds per file,
 #      default 300), RVM (binary), FAIL_FAST (1: compare each file as
 #      it ends and start no more files after the first regression; the
@@ -13,7 +13,7 @@ root=$(cd "$here/../.." && pwd)
 out=${1:?usage: run.sh OUTDIR [guile|rvm] [NAME.test...]}
 impl=${2:-rvm}
 shift; [ $# -gt 0 ] && shift
-src=${GUILE_SRC:-$root/tests/guile-suite/src/guile-3.0.9}
+src=${GUILE_SRC:-$root/tests/guile-suite/src/guile-3.0.12}
 tests=$src/test-suite/tests
 [ -d "$tests" ] || { echo "no Guile source at $src (run fetch.sh)" >&2; exit 2; }
 mkdir -p "$out"
@@ -48,7 +48,7 @@ one() {
   fi
   # Each file runs in its own temporary directory, as data-file-name
   # expects, with stdin closed.
-  ( cd "$tmp" && GT_TMP="$tmp" GT_SUITE="$tests" TEST_SUITE_DIR="$src/test-suite" HOME="$tmp" \
+  ( cd "$tmp" && GT_TMP="$tmp" GT_SUITE="$tests" TEST_SUITE_DIR="$src/test-suite" GT_SRCDIR="$src" HOME="$tmp" \
       timeout -k 10 "$timeout_s" "${cmd[@]}" </dev/null >"$out/$name.out" 2>"$out/$name.err" )
   status=$?
   end=$(date +%s.%N)

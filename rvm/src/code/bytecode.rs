@@ -149,6 +149,7 @@ pub enum O1 {
     IntegerToChar,
     FSqrt,
     FAbs,
+    FNeg,
     FFloor,
     FCeiling,
     S64ToF64,

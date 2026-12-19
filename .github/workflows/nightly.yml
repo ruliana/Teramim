@@ -23,8 +23,8 @@ jobs:
       SECONDS_PER_JOB: ${{ inputs.seconds || '18000' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Guile 3.0
-        run: (sudo apt-get update || true) && sudo apt-get install -y guile-3.0
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

@@ -112,6 +112,9 @@ pub struct PrimDef {
     /// the current module (as Guile's C extensions do), or None for a
     /// primitive of the root module.
     pub extension: Option<&'static str>,
+    /// The arity Guile declares for its C procedure, where that is not
+    /// what `min` and `max` say: (required, optional, rest?).
+    pub declared: Option<(usize, usize, bool)>,
 }
 
 pub struct Registry {
@@ -192,8 +195,18 @@ impl Builder {
             f,
             flags,
             extension: self.extension,
+            declared: None,
         });
         (self.prims.len() - 1) as u16
+    }
+    /// Primitive `id` reports the arity of Guile's C procedure, which
+    /// can be looser than what it accepts (`+` is (0 2 #t) in Guile).
+    pub fn declare_arity(&mut self, id: u16, req: usize, opt: usize, rest: bool) {
+        self.prims[id as usize].declared = Some((req, opt, rest));
+    }
+    /// The latest primitive added under `name`.
+    pub fn id(&self, name: &str) -> u16 {
+        self.prims.iter().rposition(|p| p.name == name).expect("primitive added") as u16
     }
     /// Primitives added until `end_extension` belong to the C extension
     /// init function `init` (see `PrimDef::extension`).

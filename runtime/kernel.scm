@@ -483,6 +483,9 @@
   (%set-exception-types! compound with-kind-and-args quit))
 (define with-exception-handler #f)
 
+;;; psyntax's empty wrap (libguile/syntax.c): one pair, compared with eq?.
+(define syntax-empty-wrap (cons '() '()))
+
 (define (%pre-boot-error what obj)
   (%write-error (string-append "Pre-boot " what ": "))
   (%write-error (%object->string obj))
@@ -992,18 +995,22 @@
          (list 'case-insensitive 'boolean #f) (list 'keywords 'value #f)
          (list 'r6rs-hex-escapes 'boolean #f) (list 'square-brackets 'boolean #t)
          (list 'hungry-eol-escapes 'boolean #f) (list 'curly-infix 'boolean #f)
-         (list 'r7rs-symbols 'boolean #f))
+         (list 'r7rs-symbols 'boolean #f) (list 'bytestrings 'boolean #f))
    ;; The printer writes escapes the way the reader takes them.
    (lambda (specs)
-     (%set-print-r6rs-escapes! (caddr (assq 'r6rs-hex-escapes specs))))))
+     (%set-printer-flag! 'r6rs-hex-escapes
+                         (caddr (assq 'r6rs-hex-escapes specs))))))
 (define print-options-interface
   (%make-options-interface
    "print-options-interface"
    (list (list 'highlight-prefix 'value "{") (list 'highlight-suffix 'value "}")
          (list 'quote-keywordish-symbols 'value 'reader)
-         (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f))
+         (list 'escape-newlines 'boolean #t) (list 'r7rs-symbols 'boolean #f)
+         (list 'bytestrings 'boolean #f))
    (lambda (specs)
-     (%set-print-r7rs-symbols! (caddr (assq 'r7rs-symbols specs))))))
+     (for-each (lambda (flag)
+                 (%set-printer-flag! flag (caddr (assq flag specs))))
+               '(r7rs-symbols bytestrings)))))
 
 (define (get-print-state port) #f)
 (define (port-with-print-state port . pstate) port)
@@ -1455,12 +1462,17 @@
 ;; `%rvm-run-async', so a handler is called from the runner's own frame,
 ;; the one frame between it and the code it interrupted (Guile has one
 ;; too, and (statprof) cuts it).
+;; libguile/exceptions.c, scm_report_out_of_memory.
+(define (%rvm-out-of-memory)
+  (throw 'out-of-memory #f "Out of memory" #f #f))
 (define (%rvm-run-async next)
   (cond ((procedure? next) (next))
         ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
         ;; The fork this thread runs was cancelled (rvm/src/runtime/tasks.rs):
         ;; its run ends here; nobody waits for its result.
         ((eq? next 'task-cancel) (if (%task-interrupt?) (throw '%task-cancelled)))
+        ;; Over the limit of call-with-heap-allocation-limit.
+        ((eq? next 'out-of-memory) (%rvm-out-of-memory))
         (else
          (let ((handler (vector-ref %signal-handlers next)))
            (if (and (pair? handler) (procedure? (car handler)))
@@ -1610,13 +1622,6 @@
       (let lp ((i (- end 1)) (j (+ at (- end start 1))))
         (if (>= i start)
             (begin (vector-set! dst j (vector-ref src i)) (lp (- i 1) (- j 1)))))))
-
-(define* (string-xcopy! target tstart s sfrom #:optional sto (start 0) (end (string-length s)))
-  (let* ((len (- end start))
-         (sto (or sto (+ sfrom len))))
-    (do ((i sfrom (+ i 1)) (j tstart (+ j 1)))
-        ((= i sto))
-      (string-set! target j (string-ref s (+ start (modulo i len)))))))
 
 (define (%flags->mode flags)
   (let ((acc (logand flags 3)))
@@ -1776,9 +1781,9 @@
                           "Argument ~A out of range: ~S" (list 2 i) (list i))))))
 
 ;; (language bytecode) (instructions.c, intrinsics.c, vm.c): the tables of
-;; Guile 3.0.11, dumped from stock Guile.  Guile`s assembler and
+;; Guile 3.0.12, dumped from stock Guile.  Guile`s assembler and
 ;; disassembler load with them; rvm never runs Guile bytecode.
-(define %guile-instruction-list (quote ((halt 0 ! X32) (instrument-entry 1 ! X32 N32) (instrument-loop 2 ! X32 N32) (call 3 ! X8_F24 X8_C24) (call-label 4 ! X8_F24 X8_C24 L32) (tail-call 5 ! X32) (tail-call-label 6 ! X32 L32) (return-values 7 ! X32) (receive 8 <- X8_F12_F12 X8_C24) (receive-values 9 ! X8_F24 B1_X7_C24) (assert-nargs-ee 10 ! X8_C24) (assert-nargs-ge 11 ! X8_C24) (assert-nargs-le 12 ! X8_C24) (assert-nargs-ee/locals 13 ! X8_C12_C12) (arguments<=? 14 ! X8_C24) (positional-arguments<=? 15 ! X8_C24 X8_C24) (bind-kwargs 16 ! X8_C24 C8_C24 X8_C24 N32) (bind-rest 17 <- X8_F24) (alloc-frame 18 ! X8_C24) (reset-frame 19 ! X8_C24) (mov 20 <- X8_S12_S12) (long-mov 21 <- X8_S24 X8_S24) (long-fmov 22 <- X8_F24 X8_F24) (push 23 ! X8_S24) (pop 24 <- X8_S24) (drop 25 ! X8_C24) (shuffle-down 26 ! X8_F12_F12) (expand-apply-argument 27 ! X32) (subr-call 28 ! X8_C24) (foreign-call 29 ! X8_C12_C12) (continuation-call 30 ! X8_C24) (compose-continuation 31 ! X8_C24) (capture-continuation 32 <- X8_S24) (abort 33 ! X32) (prompt 34 ! X8_S24 B1_X7_F24 X8_L24) (builtin-ref 35 <- X8_S12_C12) (throw 36 ! X8_S12_S12) (throw/value 37 ! X8_S24 N32) (throw/value+data 38 ! X8_S24 N32) (handle-interrupts 39 ! X32) (return-from-interrupt 40 ! X32) (call-thread 41 ! X32 C32) (call-thread-scm 42 ! X8_S24 C32) (call-thread-scm-scm 43 ! X8_S12_S12 C32) (call-scm-sz-u32 44 ! X8_S8_S8_S8 C32) (call-scm<-thread 45 <- X8_S24 C32) (call-s64<-scm 46 <- X8_S12_S12 C32) (call-scm<-u64 47 <- X8_S12_S12 C32) (call-scm<-s64 48 <- X8_S12_S12 C32) (call-scm<-scm 49 <- X8_S12_S12 C32) (call-f64<-scm 50 <- X8_S12_S12 C32) (call-u64<-scm 51 <- X8_S12_S12 C32) (call-scm<-scm-scm 52 <- X8_S8_S8_S8 C32) (call-scm<-scm-uimm 53 <- X8_S8_S8_C8 C32) (call-scm<-thread-scm 54 <- X8_S12_S12 C32) (call-scm<-scm-u64 55 <- X8_S8_S8_S8 C32) (make-short-immediate 56 <- X8_S8_I16) (make-long-immediate 57 <- X8_S24 I32) (make-long-long-immediate 58 <- X8_S24 A32 B32) (make-non-immediate 59 <- X8_S24 N32) (load-label 60 <- X8_S24 L32) (load-f64 61 <- X8_S24 AF32 BF32) (load-u64 62 <- X8_S24 AU32 BU32) (load-s64 63 <- X8_S24 AS32 BS32) (current-thread 64 <- X8_S24) (allocate-words 65 <- X8_S12_S12) (allocate-words/immediate 66 <- X8_S12_C12) (scm-ref 67 <- X8_S8_S8_S8) (scm-set! 68 ! X8_S8_S8_S8) (scm-ref/tag 69 <- X8_S8_S8_C8) (scm-set!/tag 70 ! X8_S8_C8_S8) (scm-ref/immediate 71 <- X8_S8_S8_C8) (scm-set!/immediate 72 ! X8_S8_C8_S8) (word-ref 73 <- X8_S8_S8_S8) (word-set! 74 ! X8_S8_S8_S8) (word-ref/immediate 75 <- X8_S8_S8_C8) (word-set!/immediate 76 ! X8_S8_C8_S8) (pointer-ref/immediate 77 <- X8_S8_S8_C8) (pointer-set!/immediate 78 ! X8_S8_C8_S8) (tail-pointer-ref/immediate 79 <- X8_S8_S8_C8) (atomic-scm-ref/immediate 80 <- X8_S8_S8_C8) (atomic-scm-set!/immediate 81 ! X8_S8_C8_S8) (atomic-scm-swap!/immediate 82 <- X8_S24 X8_S24 C8_S24) (atomic-scm-compare-and-swap!/immediate 83 <- X8_S24 X8_S24 C8_S24 X8_S24) (static-ref 84 <- X8_S24 R32) (static-set! 85 ! X8_S24 LO32) (static-patch! 86 ! X32 LO32 L32) (tag-char 87 <- X8_S12_S12) (untag-char 88 <- X8_S12_S12) (tag-fixnum 89 <- X8_S12_S12) (untag-fixnum 90 <- X8_S12_S12) (uadd 91 <- X8_S8_S8_S8) (usub 92 <- X8_S8_S8_S8) (umul 93 <- X8_S8_S8_S8) (uadd/immediate 94 <- X8_S8_S8_C8) (usub/immediate 95 <- X8_S8_S8_C8) (umul/immediate 96 <- X8_S8_S8_C8) (ulogand 97 <- X8_S8_S8_S8) (ulogior 98 <- X8_S8_S8_S8) (ulogsub 99 <- X8_S8_S8_S8) (ulogxor 100 <- X8_S8_S8_S8) (ursh 101 <- X8_S8_S8_S8) (srsh 102 <- X8_S8_S8_S8) (ulsh 103 <- X8_S8_S8_S8) (ursh/immediate 104 <- X8_S8_S8_C8) (srsh/immediate 105 <- X8_S8_S8_C8) (ulsh/immediate 106 <- X8_S8_S8_C8) (fadd 107 <- X8_S8_S8_S8) (fsub 108 <- X8_S8_S8_S8) (fmul 109 <- X8_S8_S8_S8) (fdiv 110 <- X8_S8_S8_S8) (u64=? 111 ! X8_S12_S12) (u64<? 112 ! X8_S12_S12) (s64<? 113 ! X8_S12_S12) (s64-imm=? 114 ! X8_S12_Z12) (u64-imm<? 115 ! X8_S12_C12) (imm-u64<? 116 ! X8_S12_C12) (s64-imm<? 117 ! X8_S12_Z12) (imm-s64<? 118 ! X8_S12_Z12) (f64=? 119 ! X8_S12_S12) (f64<? 120 ! X8_S12_S12) (=? 121 ! X8_S12_S12) (heap-numbers-equal? 122 ! X8_S12_S12) (<? 123 ! X8_S12_S12) (immediate-tag=? 124 ! X8_S24 C16_C16) (heap-tag=? 125 ! X8_S24 C16_C16) (eq? 126 ! X8_S12_S12) (j 127 ! X8_L24) (jl 128 ! X8_L24) (je 129 ! X8_L24) (jnl 130 ! X8_L24) (jne 131 ! X8_L24) (jge 132 ! X8_L24) (jnge 133 ! X8_L24) (u8-ref 134 <- X8_S8_S8_S8) (u16-ref 135 <- X8_S8_S8_S8) (u32-ref 136 <- X8_S8_S8_S8) (u64-ref 137 <- X8_S8_S8_S8) (u8-set! 138 ! X8_S8_S8_S8) (u16-set! 139 ! X8_S8_S8_S8) (u32-set! 140 ! X8_S8_S8_S8) (u64-set! 141 ! X8_S8_S8_S8) (s8-ref 142 <- X8_S8_S8_S8) (s16-ref 143 <- X8_S8_S8_S8) (s32-ref 144 <- X8_S8_S8_S8) (s64-ref 145 <- X8_S8_S8_S8) (s8-set! 146 ! X8_S8_S8_S8) (s16-set! 147 ! X8_S8_S8_S8) (s32-set! 148 ! X8_S8_S8_S8) (s64-set! 149 ! X8_S8_S8_S8) (f32-ref 150 <- X8_S8_S8_S8) (f64-ref 151 <- X8_S8_S8_S8) (f32-set! 152 ! X8_S8_S8_S8) (f64-set! 153 ! X8_S8_S8_S8) (bind-optionals 154 <- X8_F24) (call-f64<-f64 155 <- X8_S12_S12 C32) (call-f64<-f64-f64 156 <- X8_S8_S8_S8 C32) (allocate-pointerless-words 157 <- X8_S12_S12) (allocate-pointerless-words/immediate 158 <- X8_S12_C12) (s64->f64 159 <- X8_S12_S12) (call-scm-scm 160 ! X8_S12_S12 C32) (call-scm-scm-scm 161 ! X8_S8_S8_S8 C32) (call-scm-uimm-scm 162 ! X8_S8_C8_S8 C32) (jtable 163 ! X8_S24 V32_X8_L24) (make-immediate 164 <- X8_S8_ZI16) (eq-immediate? 165 ! X8_S8_ZI16) (call-scm<-scmn-scmn 166 <- X8_S24 N32 N32 C32) (unreachable 167 ! X32) (ulogand/immediate 168 <- X8_S8_S8_C8))))
+(define %guile-instruction-list (quote ((halt 0 ! X32) (instrument-entry 1 ! X32 N32) (instrument-loop 2 ! X32 N32) (call 3 ! X8_F24 X8_C24) (call-label 4 ! X8_F24 X8_C24 L32) (tail-call 5 ! X32) (tail-call-label 6 ! X32 L32) (return-values 7 ! X32) (receive 8 <- X8_F12_F12 X8_C24) (receive-values 9 ! X8_F24 B1_X7_C24) (assert-nargs-ee 10 ! X8_C24) (assert-nargs-ge 11 ! X8_C24) (assert-nargs-le 12 ! X8_C24) (assert-nargs-ee/locals 13 ! X8_C12_C12) (arguments<=? 14 ! X8_C24) (positional-arguments<=? 15 ! X8_C24 X8_C24) (bind-kwargs 16 ! X8_C24 C8_C24 X8_C24 N32) (bind-rest 17 <- X8_F24) (alloc-frame 18 ! X8_C24) (reset-frame 19 ! X8_C24) (mov 20 <- X8_S12_S12) (long-mov 21 <- X8_S24 X8_S24) (long-fmov 22 <- X8_F24 X8_F24) (push 23 ! X8_S24) (pop 24 <- X8_S24) (drop 25 ! X8_C24) (shuffle-down 26 ! X8_F12_F12) (expand-apply-argument 27 ! X32) (subr-call 28 ! X8_C24) (foreign-call 29 ! X8_C12_C12) (continuation-call 30 ! X8_C24) (compose-continuation 31 ! X8_C24) (capture-continuation 32 <- X8_S24) (abort 33 ! X32) (prompt 34 ! X8_S24 B1_X7_F24 X8_L24) (builtin-ref 35 <- X8_S12_C12) (throw 36 ! X8_S12_S12) (throw/value 37 ! X8_S24 N32) (throw/value+data 38 ! X8_S24 N32) (handle-interrupts 39 ! X32) (return-from-interrupt 40 ! X32) (call-thread 41 ! X32 C32) (call-thread-scm 42 ! X8_S24 C32) (call-thread-scm-scm 43 ! X8_S12_S12 C32) (call-scm-sz-u32 44 ! X8_S8_S8_S8 C32) (call-scm<-thread 45 <- X8_S24 C32) (call-s64<-scm 46 <- X8_S12_S12 C32) (call-scm<-u64 47 <- X8_S12_S12 C32) (call-scm<-s64 48 <- X8_S12_S12 C32) (call-scm<-scm 49 <- X8_S12_S12 C32) (call-f64<-scm 50 <- X8_S12_S12 C32) (call-u64<-scm 51 <- X8_S12_S12 C32) (call-scm<-scm-scm 52 <- X8_S8_S8_S8 C32) (call-scm<-scm-uimm 53 <- X8_S8_S8_C8 C32) (call-scm<-thread-scm 54 <- X8_S12_S12 C32) (call-scm<-scm-u64 55 <- X8_S8_S8_S8 C32) (make-short-immediate 56 <- X8_S8_I16) (make-long-immediate 57 <- X8_S24 I32) (make-long-long-immediate 58 <- X8_S24 A32 B32) (make-non-immediate 59 <- X8_S24 N32) (load-label 60 <- X8_S24 L32) (load-f64 61 <- X8_S24 AF32 BF32) (load-u64 62 <- X8_S24 AU32 BU32) (load-s64 63 <- X8_S24 AS32 BS32) (current-thread 64 <- X8_S24) (allocate-words 65 <- X8_S12_S12) (allocate-words/immediate 66 <- X8_S12_C12) (scm-ref 67 <- X8_S8_S8_S8) (scm-set! 68 ! X8_S8_S8_S8) (scm-ref/tag 69 <- X8_S8_S8_C8) (scm-set!/tag 70 ! X8_S8_C8_S8) (scm-ref/immediate 71 <- X8_S8_S8_C8) (scm-set!/immediate 72 ! X8_S8_C8_S8) (word-ref 73 <- X8_S8_S8_S8) (word-set! 74 ! X8_S8_S8_S8) (word-ref/immediate 75 <- X8_S8_S8_C8) (word-set!/immediate 76 ! X8_S8_C8_S8) (pointer-ref/immediate 77 <- X8_S8_S8_C8) (pointer-set!/immediate 78 ! X8_S8_C8_S8) (tail-pointer-ref/immediate 79 <- X8_S8_S8_C8) (atomic-scm-ref/immediate 80 <- X8_S8_S8_C8) (atomic-scm-set!/immediate 81 ! X8_S8_C8_S8) (atomic-scm-swap!/immediate 82 <- X8_S24 X8_S24 C8_S24) (atomic-scm-compare-and-swap!/immediate 83 <- X8_S24 X8_S24 C8_S24 X8_S24) (static-ref 84 <- X8_S24 R32) (static-set! 85 ! X8_S24 LO32) (static-patch! 86 ! X32 LO32 L32) (tag-char 87 <- X8_S12_S12) (untag-char 88 <- X8_S12_S12) (tag-fixnum 89 <- X8_S12_S12) (untag-fixnum 90 <- X8_S12_S12) (uadd 91 <- X8_S8_S8_S8) (usub 92 <- X8_S8_S8_S8) (umul 93 <- X8_S8_S8_S8) (uadd/immediate 94 <- X8_S8_S8_C8) (usub/immediate 95 <- X8_S8_S8_C8) (umul/immediate 96 <- X8_S8_S8_C8) (ulogand 97 <- X8_S8_S8_S8) (ulogior 98 <- X8_S8_S8_S8) (ulogsub 99 <- X8_S8_S8_S8) (ulogxor 100 <- X8_S8_S8_S8) (ursh 101 <- X8_S8_S8_S8) (srsh 102 <- X8_S8_S8_S8) (ulsh 103 <- X8_S8_S8_S8) (ursh/immediate 104 <- X8_S8_S8_C8) (srsh/immediate 105 <- X8_S8_S8_C8) (ulsh/immediate 106 <- X8_S8_S8_C8) (fadd 107 <- X8_S8_S8_S8) (fsub 108 <- X8_S8_S8_S8) (fmul 109 <- X8_S8_S8_S8) (fdiv 110 <- X8_S8_S8_S8) (u64=? 111 ! X8_S12_S12) (u64<? 112 ! X8_S12_S12) (s64<? 113 ! X8_S12_S12) (s64-imm=? 114 ! X8_S12_Z12) (u64-imm<? 115 ! X8_S12_C12) (imm-u64<? 116 ! X8_S12_C12) (s64-imm<? 117 ! X8_S12_Z12) (imm-s64<? 118 ! X8_S12_Z12) (f64=? 119 ! X8_S12_S12) (f64<? 120 ! X8_S12_S12) (=? 121 ! X8_S12_S12) (heap-numbers-equal? 122 ! X8_S12_S12) (<? 123 ! X8_S12_S12) (immediate-tag=? 124 ! X8_S24 C16_C16) (heap-tag=? 125 ! X8_S24 C16_C16) (eq? 126 ! X8_S12_S12) (j 127 ! X8_L24) (jl 128 ! X8_L24) (je 129 ! X8_L24) (jnl 130 ! X8_L24) (jne 131 ! X8_L24) (jge 132 ! X8_L24) (jnge 133 ! X8_L24) (u8-ref 134 <- X8_S8_S8_S8) (u16-ref 135 <- X8_S8_S8_S8) (u32-ref 136 <- X8_S8_S8_S8) (u64-ref 137 <- X8_S8_S8_S8) (u8-set! 138 ! X8_S8_S8_S8) (u16-set! 139 ! X8_S8_S8_S8) (u32-set! 140 ! X8_S8_S8_S8) (u64-set! 141 ! X8_S8_S8_S8) (s8-ref 142 <- X8_S8_S8_S8) (s16-ref 143 <- X8_S8_S8_S8) (s32-ref 144 <- X8_S8_S8_S8) (s64-ref 145 <- X8_S8_S8_S8) (s8-set! 146 ! X8_S8_S8_S8) (s16-set! 147 ! X8_S8_S8_S8) (s32-set! 148 ! X8_S8_S8_S8) (s64-set! 149 ! X8_S8_S8_S8) (f32-ref 150 <- X8_S8_S8_S8) (f64-ref 151 <- X8_S8_S8_S8) (f32-set! 152 ! X8_S8_S8_S8) (f64-set! 153 ! X8_S8_S8_S8) (bind-optionals 154 <- X8_F24) (call-f64<-f64 155 <- X8_S12_S12 C32) (call-f64<-f64-f64 156 <- X8_S8_S8_S8 C32) (allocate-pointerless-words 157 <- X8_S12_S12) (allocate-pointerless-words/immediate 158 <- X8_S12_C12) (s64->f64 159 <- X8_S12_S12) (call-scm-scm 160 ! X8_S12_S12 C32) (call-scm-scm-scm 161 ! X8_S8_S8_S8 C32) (call-scm-uimm-scm 162 ! X8_S8_C8_S8 C32) (jtable 163 ! X8_S24 V32_X8_L24) (make-immediate 164 <- X8_S8_ZI16) (eq-immediate? 165 ! X8_S8_ZI16) (call-scm<-scmn-scmn 166 <- X8_S24 N32 N32 C32) (unreachable 167 ! X32) (ulogand/immediate 168 <- X8_S8_S8_C8) (fneg 169 <- X8_S12_S12))))
 (define %guile-intrinsic-list (quote ((utf8->string . 117) (string-utf8-length . 116) (string->utf8 . 115) (symbol->string . 114) (lookup-bound-private . 113) (lookup-bound-public . 112) (lookup-bound . 111) (lookup . 110) ($struct-set!/immediate . 109) ($struct-ref/immediate . 108) ($struct-set! . 107) ($struct-ref . 106) ($struct-vtable . 105) ($allocate-struct . 104) ($vector-set!/immediate . 103) ($vector-ref/immediate . 102) ($vector-set! . 101) ($vector-ref . 100) ($vector-length . 99) ($variable-set! . 98) ($variable-ref . 97) ($set-cdr! . 96) ($set-car! . 95) ($cdr . 94) ($car . 93) (s64->f64 . 92) (inexact . 91) (allocate-pointerless-words/freelist . 90) (allocate-pointerless-words . 89) (fatan2 . 88) (fatan . 87) (facos . 86) (fasin . 85) (ftan . 84) (fcos . 83) (fsin . 82) (fceiling . 81) (ffloor . 80) (atan2 . 79) (atan . 78) (acos . 77) (asin . 76) (tan . 75) (cos . 74) (sin . 73) (ceiling . 72) (floor . 71) (fsqrt . 70) (fabs . 69) (sqrt . 68) (abs . 67) (allocate-words/freelist . 66) (%handle-interrupt-code . 65) (unpack-values-object . 64) (push-prompt . 63) (current-module . 62) (allocate-words . 61) (get-callee-vcode . 60) (wrong-number-of-values . 59) (not-enough-values . 58) (no-values . 57) (wrong-num-args . 56) (throw/value+data . 55) (throw/value . 54) (throw . 53) (abort-to-prompt . 52) (expand-apply-argument . 51) (compose-continuation . 50) (capture-continuation . 49) (reinstate-continuation! . 48) (foreign-call . 47) (push-interrupt-frame . 46) (bind-kwargs . 45) (compute-kwargs-npositional . 44) (cons-rest . 43) (expand-stack . 42) (define! . 41) (module-variable . 40) (resolve-module . 39) (=? . 38) (<? . 37) (heap-numbers-equal? . 36) (rsh/immediate . 35) (lsh/immediate . 34) (rsh . 33) (lsh . 32) (pop-dynamic-state . 31) (push-dynamic-state . 30) (fluid-set! . 29) (fluid-ref . 28) (pop-fluid . 27) (push-fluid . 26) (unwind . 25) (wind . 24) (logsub . 23) (s64->scm . 22) (u64->scm . 21) (scm->s64 . 20) (scm->u64/truncate . 19) (scm->u64 . 18) (scm->f64 . 17) (class-of . 16) (symbol->keyword . 15) (string->symbol . 14) (string->number . 13) (string-set! . 12) (logxor . 11) (logior . 10) (logand . 9) (mod . 8) (rem . 7) (quo . 6) (div . 5) (mul . 4) (sub/immediate . 3) (sub . 2) (add/immediate . 1) (add . 0))))
 (define %guile-builtins (quote #(apply values abort-to-prompt call-with-values call-with-current-continuation)))
 (%register-extension!
@@ -1841,7 +1846,8 @@
  (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
        ;; THUNK runs with LIMIT more words of stack; running out calls
        ;; HANDLER where it happened, with the previous limit back in
-       ;; place.  A handler that returns must return a new limit (vm.c);
+       ;; place for its extent, behind a continuation barrier (vm.c calls
+       ;; it from C).  A handler that returns must return a new limit;
        ;; the overflow is then raised as an error all the same.
        (cons 'call-with-stack-overflow-handler
              (lambda (limit thunk handler)
@@ -1861,9 +1867,37 @@
                      (with-throw-handler 'stack-overflow
                        thunk
                        (lambda args
-                         (%rvm-restore-stack-limit! old)
-                         (check "call-with-stack-overflow-handler" (handler)))))
+                         (let ((mine #f))
+                           (dynamic-wind
+                             (lambda () (set! mine (%rvm-restore-stack-limit! old)))
+                             (lambda ()
+                               (%push-barrier!)
+                               (let ((more (handler)))
+                                 (%dynstack-pop!)
+                                 (check "call-with-stack-overflow-handler" more)))
+                             (lambda () (%rvm-restore-stack-limit! mine)))))))
                    (lambda () (%rvm-restore-stack-limit! old))))))
+       ;; THUNK runs while the calling thread may allocate LIMIT more
+       ;; bytes of heap (gc-malloc.c); going over raises `out-of-memory'
+       ;; at the thread's next poll (an async), or as THUNK returns.
+       ;; Counted in the blocks the thread takes, as Guile counts its
+       ;; free lists.
+       (cons 'call-with-heap-allocation-limit
+             (lambda (limit thunk)
+               (unless (and (exact-integer? limit) (>= limit 0))
+                 (scm-error 'out-of-range "call-with-heap-allocation-limit"
+                            "Value out of range: ~S" (list limit) (list limit)))
+               (let* ((saved #f)
+                      (over? #f)
+                      (value (dynamic-wind
+                               (lambda ()
+                                 (set! saved (%rvm-push-allocation-limit! limit)))
+                               thunk
+                               (lambda ()
+                                 (set! over? (%rvm-pop-allocation-limit! saved))))))
+                 (if over?
+                     (%rvm-out-of-memory)
+                     value))))
        (cons 'vm-trace-level %vm-trace-level)
        (cons 'set-vm-trace-level! %vm-set-trace-level!)
        (cons 'vm-engine (lambda () %vm-engine))
@@ -2339,17 +2373,23 @@
                          (values (car r) (cdr r))))
                      (lambda (args)
                        (%ffi-call func-ptr return-type arg-types #f args)))))
-       ;; A procedure of the C function's arity, as libguile's stubs.
+       ;; A procedure of the C function's arity, as libguile's stubs,
+       ;; whose arguments have no names.  (Each clause names its own:
+       ;; a `letrec' procedure joining the others hits G39.)
+       (define (unnamed proc)
+         (set-procedure-property! proc 'arglist
+                                  (list (length arg-types) 0 '() #f #f))
+         proc)
        (case (length arg-types)
-         ((0) (lambda () (call '())))
-         ((1) (lambda (a) (call (list a))))
-         ((2) (lambda (a b) (call (list a b))))
-         ((3) (lambda (a b c) (call (list a b c))))
-         ((4) (lambda (a b c d) (call (list a b c d))))
-         ((5) (lambda (a b c d e) (call (list a b c d e))))
-         ((6) (lambda (a b c d e f) (call (list a b c d e f))))
-         ((7) (lambda (a b c d e f g) (call (list a b c d e f g))))
-         ((8) (lambda (a b c d e f g h) (call (list a b c d e f g h))))
+         ((0) (unnamed (lambda () (call '()))))
+         ((1) (unnamed (lambda (a) (call (list a)))))
+         ((2) (unnamed (lambda (a b) (call (list a b)))))
+         ((3) (unnamed (lambda (a b c) (call (list a b c)))))
+         ((4) (unnamed (lambda (a b c d) (call (list a b c d)))))
+         ((5) (unnamed (lambda (a b c d e) (call (list a b c d e)))))
+         ((6) (unnamed (lambda (a b c d e f) (call (list a b c d e f)))))
+         ((7) (unnamed (lambda (a b c d e f g) (call (list a b c d e f g)))))
+         ((8) (unnamed (lambda (a b c d e f g h) (call (list a b c d e f g h)))))
          (else
           (let ((n (length arg-types)))
             (letrec ((proc (lambda args
@@ -2357,7 +2397,7 @@
                                (scm-error 'wrong-number-of-args #f
                                           "Wrong number of arguments to ~A" (list proc) #f))
                              (call args))))
-              proc))))))
+              (unnamed proc)))))))
    (append bindings
            (list (cons '%null-pointer (make-pointer 0))
                  (cons 'pointer->bytevector pointer->bytevector)
@@ -2423,15 +2463,22 @@
   (cdr (assq 'output-port? (%extension-bindings "scm_init_ice_9_ports"))))
 
 ;; ports.c, scm_flush.
-(define (%rvm-port-flush! port)
-  (let ((pending (%rvm-port-pending port)))
+;; Calls the write procedure where scm_c_write_bytes would have: up to
+;; the last flush mark, or for all buffered bytes with ALL?.
+(define (%rvm-port-write-out! port all?)
+  (let ((pending (%rvm-port-pending port all?)))
     (if pending
         (let ((write (vector-ref (%rvm-port-procs port) 2))
               (bv (car pending)))
-          (let lp ((start (cadr pending)) (count (cddr pending)))
-            (if (> count 0)
-                (let ((n (write port bv start count)))
-                  (lp (+ start n) (- count n)))))))))
+          (for-each
+           (lambda (segment)
+             (let lp ((start (car segment)) (count (cdr segment)))
+               (if (> count 0)
+                   (let ((n (write port bv start count)))
+                     (lp (+ start n) (- count n))))))
+           (cdr pending))))))
+(define (%rvm-port-flush! port)
+  (%rvm-port-write-out! port #t))
 ;; ports.c, scm_fill_input.
 (define (%rvm-port-fill! port need grow?)
   (let ((procs (%rvm-port-procs port)))
@@ -2461,7 +2508,7 @@
   (%rvm-port-end-input! (car (%rvm-slow-port)))
   (apply prim args))
 (define (%rvm-port-drain port result)
-  (%rvm-port-flush! port)
+  (%rvm-port-write-out! port #f)
   result)
 (define (%rvm-flush-scheme-ports prim)
   (for-each %rvm-port-flush! (%rvm-scheme-ports-pending)))

@@ -15,8 +15,10 @@
 ;;; License along with this program.  If not, see
 ;;; <http://www.gnu.org/licenses/>.
 
-;;; rvm: copy of Guile 3.0.9's module with two changes, marked "rvm:": G12
-;;; (docs/guile-bugs.md) and flonum zero in materialize-constant.
+;;; rvm: copy of Guile 3.0.12's module with two changes, marked "rvm:":
+;;; flonum zero in materialize-constant, and the `number?' and `real?'
+;;; reducers test for a flonum without a `heap-object?' guard (a flonum
+;;; is an immediate here).
 
 ;;; Commentary:
 ;;;
@@ -144,6 +146,8 @@
 (define-unary-type-predicate-folder bignum? &bignum)
 (define-unary-type-predicate-folder bitvector? &bitvector)
 (define-unary-type-predicate-folder bytevector? &bytevector)
+(define-unary-type-predicate-folder immutable-bytevector? &immutable-bytevector)
+(define-unary-type-predicate-folder mutable-bytevector? &mutable-bytevector)
 (define-unary-type-predicate-folder char? &char)
 (define-unary-type-predicate-folder compnum? &complex)
 (define-unary-type-predicate-folder fixnum? &fixnum)
@@ -316,25 +320,46 @@
     (lambda (cps kf kt src param arg0 type0 min0 max0 arg1 type1 min1 max1)
       body ...)))
 
+;; rvm: a flonum is an immediate.  After a number?-style test has ruled
+;; out a fixnum, a flonum is tested first, and the other heap numbers
+;; that TYPE allows (HEAP: (type-bits . predicate) in order) behind one
+;; `heap-object?' guard.  The continuation that runs the tests.
+(define (rvm-non-fixnum-tests cps kf kt src arg type heap)
+  (define (heap-tests cps heap)
+    (match heap
+      (() (with-cps cps kf))
+      (((bits . pred) . heap)
+       (if (logtest type bits)
+           (with-cps cps
+             (let$ knext (heap-tests heap))
+             (letk k ($kargs () ()
+                       ($branch knext kt src pred #f (arg))))
+             k)
+           (heap-tests cps heap)))))
+  (define (guarded cps)
+    (if (logtest type (apply logior (map car heap)))
+        (with-cps cps
+          (let$ ktest (heap-tests heap))
+          (letk kheap ($kargs () ()
+                        ($branch kf ktest src 'heap-object? #f (arg))))
+          kheap)
+        (with-cps cps kf)))
+  (if (logtest type &flonum)
+      (with-cps cps
+        (let$ kheap (guarded))
+        (letk kflo ($kargs () ()
+                     ($branch kheap kt src 'flonum? #f (arg))))
+        kflo)
+      (guarded cps)))
+
 (define-unary-branch-reducer (number? cps kf kt src arg type min max)
   (let ((number-types (logand type &number)))
     (when (or (zero? number-types) (eqv? type number-types))
       (error "should have folded!"))
-    (define-syntax-rule (define-heap-number-test test &type pred next-test)
-      (define (test cps)
-        (if (logtest type &type)
-            (with-cps cps
-              (let$ kf (next-test))
-              (letk k ($kargs () ()
-                        ($branch kf kt src 'pred #f (arg))))
-              k)
-            (next-test cps))))
-    (define (done cps) (with-cps cps kf))
-    (define-heap-number-test compnum-test &complex compnum? done)
-    (define-heap-number-test fracnum-test &fraction fracnum? compnum-test)
-    (define-heap-number-test bignum-test &bignum bignum? fracnum-test)
-    (define-heap-number-test flonum-test &flonum flonum? bignum-test)
-    (define (heap-number-tests cps) (flonum-test cps))
+    (define (non-fixnum-tests cps)
+      (rvm-non-fixnum-tests cps kf kt src arg type
+                            `((,&bignum . bignum?) (,&fraction . fracnum?)
+                              (,&complex . compnum?))))
     (cond
      ((eqv? number-types &number)
       ;; Generic: no reduction.
@@ -345,36 +370,23 @@
           ($branch kf kt src 'fixnum? #f (arg)))))
      ((logtest type &fixnum)
       (with-cps cps
-        (let$ ktest (heap-number-tests))
-        (letk kheap ($kargs () ()
-                      ($branch kf ktest src 'heap-object? #f (arg))))
+        (let$ ktest (non-fixnum-tests))
         (build-term
-          ($branch kheap kt src 'fixnum? #f (arg)))))
+          ($branch ktest kt src 'fixnum? #f (arg)))))
      (else
       (with-cps cps
-        (let$ ktest (heap-number-tests))
+        (let$ ktest (non-fixnum-tests))
         (build-term
-          ($branch kf ktest src 'heap-object? #f (arg))))))))
+          ($continue ktest #f ($values ()))))))))
 (define-branch-reducer-aliases number? complex?)
 
 (define-unary-branch-reducer (real? cps kf kt src arg type min max)
   (let ((real-types (logand type &real)))
     (when (or (zero? real-types) (eqv? type real-types))
       (error "should have folded!"))
-    (define-syntax-rule (define-heap-number-test test &type pred next-test)
-      (define (test cps)
-        (if (logtest type &type)
-            (with-cps cps
-              (let$ kf (next-test))
-              (letk k ($kargs () ()
-                        ($branch kf kt src 'pred #f (arg))))
-              k)
-            (next-test cps))))
-    (define (done cps) (with-cps cps kf))
-    (define-heap-number-test fracnum-test &fraction fracnum? done)
-    (define-heap-number-test bignum-test &bignum bignum? fracnum-test)
-    (define-heap-number-test flonum-test &flonum flonum? bignum-test)
-    (define (heap-number-tests cps) (flonum-test cps))
+    (define (non-fixnum-tests cps)
+      (rvm-non-fixnum-tests cps kf kt src arg type
+                            `((,&bignum . bignum?) (,&fraction . fracnum?))))
     (cond
      ((eqv? real-types &real)
       ;; Generic: no reduction.
@@ -385,16 +397,14 @@
           ($branch kf kt src 'fixnum? #f (arg)))))
      ((logtest type &fixnum)
       (with-cps cps
-        (let$ ktest (heap-number-tests))
-        (letk kheap ($kargs () ()
-                      ($branch kf ktest src 'heap-object? #f (arg))))
+        (let$ ktest (non-fixnum-tests))
         (build-term
-          ($branch kheap kt src 'fixnum? #f (arg)))))
+          ($branch ktest kt src 'fixnum? #f (arg)))))
      (else
       (with-cps cps
-        (let$ ktest (heap-number-tests))
+        (let$ ktest (non-fixnum-tests))
         (build-term
-          ($branch kf ktest src 'heap-object? #f (arg))))))))
+          ($continue ktest #f ($values ()))))))))
 
 (define-unary-branch-reducer (rational? cps kf kt src arg type min max)
   (let ((number-types (logand type &number)))
@@ -723,10 +733,8 @@
   (cond
    ((not (type<=? type &number))
     (with-cps cps #f))
-   ((and (eqv? constant -1) (type<=? type &exact-number))
+   ((eqv? constant -1)
     ;; (* arg -1) -> (- 0 arg)
-    ;; rvm: exact arguments only.  For a flonum, (- 0 0.0) is 0.0 but
-    ;; (* 0.0 -1) is -0.0 (docs/guile-bugs.md G12).
     (with-cps cps
       ($ (with-cps-constants ((zero 0))
            (build-term

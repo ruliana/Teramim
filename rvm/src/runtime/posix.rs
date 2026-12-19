@@ -17,12 +17,17 @@ fn errno_err(who: &str, args: Vec<Value>) -> Error {
 }
 
 fn cstr(v: Value, who: &str, pos: usize) -> R<CString> {
-    CString::new(str_arg(v, who, pos)?).map_err(|_| Error::wrong_type(who, pos, "string", v))
+    CString::new(str_arg(v, who, pos)?).map_err(|_| nul_error(v))
 }
 
 /// Text for a libc function that reads it in the locale's encoding.
 fn locale_cstr(v: Value, who: &str, pos: usize) -> R<CString> {
-    CString::new(super::i18n::locale_bytes(&str_arg(v, who, pos)?)).map_err(|_| Error::wrong_type(who, pos, "string", v))
+    CString::new(super::i18n::locale_bytes(&str_arg(v, who, pos)?)).map_err(|_| nul_error(v))
+}
+
+/// A string with a NUL cannot become a C string (scm_to_stringn).
+fn nul_error(v: Value) -> Error {
+    Error::misc(None, "string contains #\\nul character: ~S", vec![v])
 }
 
 static FDES_FINALIZERS: std::sync::Mutex<std::collections::BTreeMap<i32, Vec<&'static o::Root>>> =
@@ -36,6 +41,20 @@ pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
         return None;
     }
     crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(Error::Redirect)
+}
+
+/// A blocking system call, started again after a signal interrupts it
+/// once the signal's handler has run (libguile's SCM_SYSCALL).
+fn restarting(mut f: impl FnMut() -> libc::c_int) -> R<libc::c_int> {
+    loop {
+        let r = crate::interp::thread::blocking(&mut f);
+        if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return Ok(r);
+        }
+        if let Some(e) = super::asyncs::eintr() {
+            return Err(e);
+        }
+    }
 }
 
 fn check(r: libc::c_int, who: &str, args: &[Value]) -> R<libc::c_int> {
@@ -444,40 +463,14 @@ pub fn register(b: &mut Builder) {
                 "warning: call to primitive-fork while multiple threads are running;\n         further behavior unspecified.  See \"Processes\" in the\n         manual, for more information.\n",
             );
         }
-        let jit = crate::jit::pause();
         // SAFETY: fork(2); the child continues on this thread alone.
-        let pid = crate::interp::thread::exclusive(|| unsafe { libc::fork() });
-        if pid == Some(0) {
-            jit.child();
-        } else {
-            drop(jit);
-        }
-        match pid {
-            None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
-            Some(-1) => Err(errno_err(who, vec![])),
-            Some(0) => {
-                super::threads::after_fork();
-                super::asyncs::after_fork();
-                Ok(fix(0))
-            }
-            Some(pid) => Ok(fix(pid as i64)),
-        }
+        fork_with(who, vec![], || unsafe { libc::fork() })
     });
     prim!(b, "waitpid", 1, 2, BLOCKS, |c, a| {
         let pid = int_arg(a[0], "waitpid", 1)? as i32;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
-        let r = loop {
-            let r = crate::interp::thread::blocking(|| unsafe { libc::waitpid(pid, &mut st, opts) });
-            if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                break r;
-            }
-            // A signal: its handler runs, then the wait starts again.
-            if let Some(e) = super::asyncs::eintr() {
-                return Err(e);
-            }
-        };
-        let r = check(r, "waitpid", a)?;
+        let r = check(restarting(|| unsafe { libc::waitpid(pid, &mut st, opts) })?, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
@@ -531,7 +524,14 @@ pub fn register(b: &mut Builder) {
         ];
         match do_spawn(&file, &argv, env.as_deref(), fds, path) {
             Ok(pid) => Ok(fix(pid as i64)),
-            Err(e) => Err(sys_error("spawn", std::io::Error::from_raw_os_error(e), a.to_vec())),
+            // "PROGRAM: strerror" (scm_spawn_process).
+            Err(e) => Err(Error::throw(
+                "system-error",
+                Some("spawn"),
+                "~A: ~A",
+                vec![a[0], o::string(&super::system::strerror(e))],
+                Some(vec![fix(e as i64)]),
+            )),
         }
     });
     prim!(b, "system*", 0, VARIADIC, BLOCKS, |c, a| {
@@ -890,9 +890,28 @@ pub fn register(b: &mut Builder) {
         check(unsafe { libc::mknod(cstr(a[0], who, 1)?.as_ptr(), mode, int_arg(a[3], who, 4)? as libc::dev_t) }, who, a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "copy-file", 2, 2, BLOCKS, |c, a| {
-        let (from, to) = (str_arg(a[0], "copy-file", 1)?, str_arg(a[1], "copy-file", 2)?);
-        std::fs::copy(&from, &to).map_err(|e| sys_error("copy-file", e, a.to_vec()))?;
+    // filesys.c: #:copy-on-write always (a reflink, or an error), auto
+    // (a reflink where the file system has them) or never.
+    prim!(b, "copy-file", 2, VARIADIC, BLOCKS, |c, a| {
+        let who = "copy-file";
+        let (from, to) = (str_arg(a[0], who, 1)?, str_arg(a[1], who, 2)?);
+        let mut cow = o::intern("auto");
+        let mut i = 2;
+        while i < a.len() {
+            let v = *a.get(i + 1).ok_or_else(|| Error::misc(Some(who), "Odd length of keyword argument list", vec![]))?;
+            if !(o::is_keyword(a[i]) && o::symbol_name(o::get(a[i], 0)) == Some("copy-on-write")) {
+                return Err(Error::misc(Some(who), "Unrecognized keyword: ~S", vec![a[i]]));
+            }
+            cow = v;
+            i += 2;
+        }
+        match o::symbol_name(cow) {
+            Some("always") => reflink(&from, &to).map_err(|e| sys_error("copy-file: copy-on-write failed", e, vec![]))?,
+            Some("auto" | "never") => {
+                std::fs::copy(&from, &to).map_err(|e| sys_error(who, e, a[..2].to_vec()))?;
+            }
+            _ => return Err(Error::misc(Some(who), "invalid value for #:copy-on-write: ~S", vec![cow])),
+        }
         Ok(UNSPECIFIED)
     });
     prim!(b, "fcntl", 2, 3, 0, |c, a| {
@@ -903,7 +922,8 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "flock", 2, 2, BLOCKS, |c, a| {
         let fd = fd_of(a[0], "flock", 1)?;
-        check(unsafe { libc::flock(fd, int_arg(a[1], "flock", 2)? as i32) }, "flock", a)?;
+        let op = int_arg(a[1], "flock", 2)? as i32;
+        check(restarting(|| unsafe { libc::flock(fd, op) })?, "flock", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| {
@@ -1129,12 +1149,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "strerror", 1, 1, ALLOCATES, |c, a| {
-        let e = std::io::Error::from_raw_os_error(int_arg(a[0], "strerror", 1)? as i32).to_string();
-        let e = match e.find(" (os error") {
-            Some(i) => e[..i].to_string(),
-            None => e,
-        };
-        Ok(o::string(&e))
+        Ok(o::string(&super::system::strerror(int_arg(a[0], "strerror", 1)? as i32)))
     });
     prim!(b, "ttyname", 1, 1, ALLOCATES, |c, a| {
         let fd = fd_of(a[0], "ttyname", 1)?;
@@ -1232,7 +1247,80 @@ pub fn register(b: &mut Builder) {
         }
     });
     b.end_extension();
+
+    // Guile 3.0.12's (system linux) loads this on Linux only.
+    #[cfg(target_os = "linux")]
+    {
+        b.begin_extension("scm_init_linux_builtins");
+        prim!(b, "clone", 1, 1, BLOCKS, |c, a| {
+            let flags = super::to_ulong(a[0])?;
+            // SAFETY: clone(2) with no new stack: a fork whose sharing
+            // the flags choose (libguile/linux.c passes zeros the same way).
+            fork_with("clone", a.to_vec(), || unsafe {
+                libc::syscall(libc::SYS_clone, flags as libc::c_ulong, 0usize, 0usize, 0usize, 0usize) as libc::pid_t
+            })
+        });
+        prim!(b, "unshare", 1, 1, BLOCKS, |c, a| {
+            let flags = int_arg(a[0], "unshare", 1)? as libc::c_int;
+            let r = crate::interp::thread::blocking(|| unsafe { libc::unshare(flags) });
+            check(r, "unshare", a)?;
+            Ok(UNSPECIFIED)
+        });
+        b.end_extension();
+    }
     let _ = NIL;
+}
+
+/// A copy of `from` at `to` sharing its blocks (FICLONE; clonefile on
+/// macOS), with the mode of `from`.
+fn reflink(from: &str, to: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::io::AsRawFd;
+        let src = std::fs::File::open(from)?;
+        let mode = src.metadata()?.permissions().mode() & 0o7777;
+        let dst = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(to)?;
+        // SAFETY: two open descriptors.
+        if unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (f, t) = (CString::new(from)?, CString::new(to)?);
+        // SAFETY: two NUL-terminated paths.
+        if unsafe { libc::clonefile(f.as_ptr(), t.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Runs `f` (fork(2) or clone(2)) with the other threads stopped where
+/// the collector can scan them; the child continues on this thread alone.
+fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
+    let jit = crate::jit::pause();
+    let pid = crate::interp::thread::exclusive(|| {
+        let _lock = crate::AllocatorForkLock::take();
+        f()
+    });
+    if pid == Some(0) {
+        jit.child();
+    } else {
+        drop(jit);
+    }
+    match pid {
+        None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
+        Some(-1) => Err(errno_err(who, args)),
+        Some(0) => {
+            super::threads::after_fork();
+            super::asyncs::after_fork();
+            Ok(fix(0))
+        }
+        Some(pid) => Ok(fix(pid as i64)),
+    }
 }
 
 /// The type of getrlimit's resource argument: glibc's enum, Darwin's int.

@@ -295,7 +295,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
             ));
         }
         return Err(format!(
-            "cannot compile {}: rvm's compiler is not in the code cache and stock Guile 3.0.9 \
+            "cannot compile {}: rvm's compiler is not in the code cache and stock Guile 3.0.12 \
              is not installed; install a bootstrap image (tera --image install FILE)",
             file.display()
         ));
@@ -410,7 +410,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
-        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/specialize-numbers", "language/tree-il/peval", "language/tree-il/fix-letrec"].iter().fold(h, |h, f| {
+        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/specialize-numbers", "language/cps/rotate-loops", "language/tree-il/peval", "language/tree-il/fix-letrec"].iter().fold(h, |h, f| {
             fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", home(), f)).unwrap_or_default(), h)
         })
     });
@@ -1328,14 +1328,19 @@ pub fn register(b: &mut Builder) {
     define_value("%load-compiled-extensions", strs(&[".go".into()]));
     define_value("%load-hook", FALSE);
     define_value("%load-should-auto-compile", FALSE);
-    define_value("%fresh-auto-compile", FALSE);
-    // No .go files: `load` falls back to `primitive-load`.
-    define_value("%compile-fallback-path", FALSE);
+    // Guile object files never load here: boot-9's `load` is to take no
+    // .go file in the fallback directory below as fresh.
+    define_value("%fresh-auto-compile", o::TRUE);
+    // Where `compile-file` writes when given no output file (Guile's
+    // FALLBACK_DIR, under this cache).
+    let machine = if cfg!(target_endian = "little") { "LE" } else { "BE" };
+    let fallback = cache_dir().join("ccache").join(format!("3.0-{machine}-{}-4.8", std::mem::size_of::<usize>()));
+    define_value("%compile-fallback-path", o::string(&fallback.to_string_lossy()));
     let features = [
         "record", "defmacro", "debug-extensions", "values", "array-for-each", "array", "sort",
         "socket", "net-db", "ITIMER_VIRTUAL", "ITIMER_PROF",
         "regex", "popen", "fork", "EIDs", "posix", "readlink-port", "chdir-port", "inexact",
-        "complex", "random", "i/o-extensions", "i18n", "current-time", "delay", "threads",
+        "complex", "random", "i/o-extensions", "i18n", "current-time", "delay", "networking", "threads",
         "char-ready?", "system",
     ];
     define_value("*features*", o::list(&features.iter().map(|f| o::intern(f)).collect::<Vec<_>>()));
@@ -1361,8 +1366,8 @@ pub fn register(b: &mut Builder) {
     let pkglibdir = l.pkglibdir.clone();
     let libdir = std::path::Path::new(&pkglibdir).parent().map(|p| p.display().to_string()).unwrap_or_default();
     let info: Vec<(&str, String)> = vec![
-        ("guileversion", "3.0.9".into()),
-        ("libguileinterface", "7:0:6".into()),
+        ("guileversion", "3.0.12".into()),
+        ("libguileinterface", "9:0:8".into()),
         ("buildstamp", "rvm".into()),
         // `tera --version` and `--help` name the packager (ice-9 command-line).
         ("packager", "Teramim".into()),

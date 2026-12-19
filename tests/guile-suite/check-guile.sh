@@ -4,7 +4,7 @@
 # (--no-auto-compile).  No harness of ours in between.
 # Usage: tests/guile-suite/check-guile.sh [NAME.test...]   (log: ./check-guile.log)
 here=$(cd "$(dirname "$0")" && pwd)
-TEST_SUITE_DIR=${GUILE_SRC:-$here/src/guile-3.0.9}/test-suite
+TEST_SUITE_DIR=${GUILE_SRC:-$here/src/guile-3.0.12}/test-suite
 export TEST_SUITE_DIR
 GUILE_LOAD_PATH=$TEST_SUITE_DIR
 # %guile-build-info names the source tree (ftw.test walks it).

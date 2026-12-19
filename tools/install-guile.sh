@@ -8,8 +8,8 @@
 # already there (a CI cache), only the copy into /usr/local runs.
 # Env: GUILE_JOBS (make -j, default: number of CPUs).
 set -e
-version=3.0.11
-sum=818c79d236657a7fa96fb364137cc7b41b3bdee0d65c6174ca03769559579460
+version=3.0.12
+sum=3054cf7d383eb94c3e197e0cfb1389c3da07d2259a918a4166eb257badba5359
 root=${1:?usage: tools/install-guile.sh ROOT}
 sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
 if command -v apt-get >/dev/null; then

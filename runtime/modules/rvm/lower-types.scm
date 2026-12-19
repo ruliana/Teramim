@@ -4,11 +4,16 @@
 ;;; it, where its private macros and tables are visible.
 (define-module (language cps types))
 
-;; (target-max-size-t/scm) is a fraction in 3.0.9 ((2^48-1)/8); an
+;; (target-max-size-t/scm) can be a fraction ((2^48-1)/8 in 3.0.9); an
 ;; index or length range must stay integral (ash on it throws).
 (define (scm-size-max) (floor (target-max-size-t/scm)))
 (define-syntax-rule (&size-max x) (min (&max x) (scm-size-max)))
 (define-syntax-rule (&index-max v) (1- (&size-max v)))
+;; These replace Guile's inferrers of the same names, where it has them
+;; (3.0.12 refuses a second registration).
+(for-each (lambda (op) (hashq-remove! *type-inferrers* op))
+          '(vector-ref vector-set! vector-length make-vector string-ref
+            string-set! string-length car cdr))
 (define-type-inferrer (vector-ref v idx result)
   (restrict! v &vector (1+ (&min/0 idx)) (scm-size-max))
   (restrict! idx &fixnum 0 (&index-max v))

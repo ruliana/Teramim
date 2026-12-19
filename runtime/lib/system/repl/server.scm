@@ -1,6 +1,6 @@
 ;;; Repl server
 ;;;
-;;; Guile 3.0.9's module (module/system/repl/server.scm), with one change
+;;; Guile 3.0.12's module (module/system/repl/server.scm), with one change
 ;;; for Teramim: `drain-input-and-close' shuts the socket down for writing
 ;;; and reads the client's input until it ends (or for a second) before
 ;;; closing (docs/guile-bugs.md, G36).  Guile's drains only what has
@@ -36,7 +36,6 @@
   #:use-module (ice-9 iconv)
   #:use-module (rnrs bytevectors)
   #:use-module (ice-9 binary-ports)
-  #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-26)           ; cut
   #:export (make-tcp-server-socket
             make-unix-domain-server-socket

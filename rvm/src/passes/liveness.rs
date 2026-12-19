@@ -17,6 +17,7 @@ pub fn raw_result(name: &str) -> bool {
             | "fdiv"
             | "fsqrt"
             | "fabs"
+            | "fneg"
             | "ffloor"
             | "fceiling"
             | "fsin"

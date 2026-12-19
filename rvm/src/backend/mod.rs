@@ -1643,6 +1643,12 @@ impl<'a> FnC<'a> {
                 a: arg(0)?,
                 b: arg(1)?,
             }),
+            // (- 0 x), as Guile's lower-primcalls has it.
+            "neg" => {
+                let t = self.scratch;
+                self.konst(t, crate::object::Value::fix(0));
+                self.emit(I::Sub { d, a: t, b: arg(0)? });
+            }
             // An immediate beyond the fixnum range (a folded bignum) is an
             // ordinary constant operand.
             "add/immediate" | "sub/immediate" | "mul/immediate"
@@ -1737,6 +1743,7 @@ impl<'a> FnC<'a> {
             "fdiv" => op2!(FDiv),
             "fsqrt" => op1!(FSqrt),
             "fabs" => op1!(FAbs),
+            "fneg" => op1!(FNeg),
             "ffloor" => op1!(FFloor),
             "fceiling" => op1!(FCeiling),
             "fsin" => op1!(FSin),

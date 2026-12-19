@@ -1,0 +1,14 @@
+name: Install stock Guile
+description: >
+  The Guile release tools/install-guile.sh pins (no distribution
+  packages it yet), from the cached built tree; built on a cache miss
+  (in ci.yml job `guile` fills the cache first).
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: ~/guile-root
+        key: guile-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install-guile.sh') }}
+    - shell: bash
+      run: tools/install-guile.sh ~/guile-root

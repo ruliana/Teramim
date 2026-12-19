@@ -190,6 +190,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         }
         O1::FSqrt => f64::from_bits(rx).sqrt().to_bits(),
         O1::FAbs => f64::from_bits(rx).abs().to_bits(),
+        O1::FNeg => (-f64::from_bits(rx)).to_bits(),
         O1::FFloor => f64::from_bits(rx).floor().to_bits(),
         O1::FCeiling => f64::from_bits(rx).ceil().to_bits(),
         O1::FSin => f64::from_bits(rx).sin().to_bits(),

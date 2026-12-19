@@ -31,7 +31,8 @@
          (resolve-module name)
          (compile-file source))))
    '((language cps switch) (language cps type-fold) (language cps cse)
-     (language cps specialize-numbers) (language tree-il peval)
+     (language cps specialize-numbers) (language cps rotate-loops)
+     (language tree-il peval)
      (language tree-il fix-letrec))))
 
 (use-modules (ice-9 match)
@@ -66,12 +67,13 @@
     (%rvm-end-program-manifest)))
 
 (define (export-file file env-name uses)
-  ;; User programs are declarative, as `guile FILE' and compile-file
-  ;; compile them (top-level definitions may be inlined and called
-  ;; directly).  Not the kernel and boot files: the VM looks their
-  ;; definitions up by name, so -O3 must not drop or inline them away.
+  ;; Modules are declarative, as Guile compiles them (top-level
+  ;; definitions may be inlined and called directly, and a definition may
+  ;; use one further down: srfi-207 does).  The kernel and boot files
+  ;; define no module; their definitions stay in the root module, which
+  ;; is not declarative.
   (finish-compiler-manifest!)
-  (user-modules-declarative? (equal? env-name '(guile-user)))
+  (user-modules-declarative? #t)
   (let* ((env (if (equal? env-name '(guile-user))
                   (fresh-guile-user)
                   (resolve-module env-name)))
@@ -84,9 +86,14 @@
                   (set-port-encoding! port (or (file-encoding port) "UTF-8"))
                   (read-and-compile port #:from 'scheme #:to 'cps #:env env
                                     #:optimization-level level
+                                    ;; Only a program's private definitions
+                                    ;; may leave its module (-O3 seals them):
+                                    ;; the kernel, `@@' and `eval' find a
+                                    ;; library's by name, as Guile's -O2.
                                     #:opts (if (and (= level 3)
-                                                    (equal? env-name '(guile-user))
-                                                    (or uses (reflective-file? file)))
+                                                    (or (not (equal? env-name '(guile-user)))
+                                                        uses
+                                                        (reflective-file? file)))
                                                '(#:seal-private-bindings? #f)
                                                '()))))))
     ;; What the expansion loaded (modules of macros and imports): the

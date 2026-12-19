@@ -36,6 +36,12 @@
             make-atomic-box atomic-box-ref atomic-box-set! atomic-box-swap!
             atomic-box-compare-and-swap!))
 
+;;; A flonum is an immediate here, not a heap object: `flonum?' (a
+;;; primitive for (rnrs arithmetic flonums) since Guile 3.0.12) needs no
+;;; `heap-object?' guard in front of it.
+(hashq-remove! (@@ (language tree-il cps-primitives) *heap-type-predicates*)
+               'flonum?)
+
 ;;; Effects for the primcalls we keep.  Guile's effects analysis only
 ;;; knows the lowered forms (scm-ref/immediate, ...); without entries
 ;;; these would get &all-effects, and CSE, DCE and LICM could not touch

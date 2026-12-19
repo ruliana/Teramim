@@ -9,7 +9,7 @@
 
 [![CI](https://github.com/ruliana/teramim/actions/workflows/ci.yml/badge.svg)](https://github.com/ruliana/teramim/actions/workflows/ci.yml)
 
-**Guile 3.0.9, reimplemented in Rust.** Teramim runs Guile Scheme
+**Guile 3.0.12, reimplemented in Rust.** Teramim runs Guile Scheme
 programs unchanged, and on most programs it runs them faster than Guile.
 The command is `tera`. It takes `guile`'s options and installs nothing
 named `guile`, so the two can live on the same machine.
@@ -180,18 +180,18 @@ on a shared VM single programs move by 10% or more between runs.
 
 ## Compatibility
 
-Guile's test suite has 42,948 result lines that pass on Guile 3.0.9.
-On Linux x86-64 and AArch64 Teramim matches all but 208 (99.52%). CI
-fails on any new difference. Every one of the 208 is in one of these
+Guile's test suite has 45,141 result lines that pass on Guile 3.0.12.
+On Linux x86-64 Teramim matches all but 199 (99.56%). CI
+fails on any new difference. Every one of the 199 is in one of these
 groups ([full list](tests/guile-suite/known-differences.txt)):
 
 | Group | Lines | What it means |
 |---|---|---|
 | Guile bytecode and ELF | 107 | `.go` files, `load-thunk-from-memory` and the assembler's output |
 | Guile object layout | 83 | `(system base types)`, `%string-dump`: code that looks inside libguile's objects |
-| C API | 15 | no libguile |
+| C API | 5 | no libguile |
 | Guile bugs fixed here | 2 | tests that expect the bug |
-| VM stack accounting | 1 | Guile's own stack limit arithmetic |
+| VM stack accounting | 2 | Guile's own stack limit arithmetic |
 
 On macOS arm64, 42,735 lines match (99.50%): the same 208, plus 15
 lines where macOS differs from Linux (no abstract Unix sockets, CPU
@@ -212,7 +212,7 @@ bytecode and JIT-compiles hot code with Cranelift.
 The runtime is Rust: numbers (fixnums, self-tagged flonums, bignums and rationals via
 [dashu](https://crates.io/crates/dashu)), UTF-8 strings with a sampled
 index for `string-ref`, ports, threads and a work-stealing scheduler,
-and a heap-tree garbage collector that marks in parallel. Guile 3.0.9
+and a heap-tree garbage collector that marks in parallel. Guile 3.0.12
 compiles the compiler once, to build the bootstrap image. From then on,
 Teramim compiles everything itself, including its own compiler.
 
@@ -229,9 +229,9 @@ Uliana, with no human code review. I had two questions.
 The bet: an AI can rewrite a large system if something checks every step
 without a person. Teramim had four kinds of checks:
 
-- **Guile's own test suite** as a ratchet: 42,948 result lines that
+- **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 109 programs whose output must equal what
+- **Differential tests:** 113 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
@@ -258,7 +258,7 @@ What happened:
   corruption that a stress test had hit only once. A property test
   found that `(- 0 0.0)` gave `0.0` instead of `-0.0`.
 - **Guile itself got tested.** Comparing two implementations found 35
-  places where Guile 3.0.9 is wrong ([docs/guile-bugs.md](docs/guile-bugs.md)).
+  places where Guile is wrong ([docs/guile-bugs.md](docs/guile-bugs.md)).
 - **What the tests did not demand stayed weak.** Nothing failed a build
   on memory or start-up time, and those are the two worst numbers.
 
@@ -330,12 +330,13 @@ one core, while Guile's gets slower (1.83 s to 2.20 s). The target was
 
 You need Rust 1.85 or later, a C compiler and libunistring
 (`libunistring-dev` on Debian/Ubuntu, `brew install libunistring` on
-macOS). For the bootstrap image you need either Guile 3.0.9 installed,
-or the `tera.rvi` image from a release.
+macOS). For the bootstrap image you need either Guile 3.0.12 installed
+(`tools/install-guile.sh ROOT` builds it from source; distributions do
+not package it yet), or the `tera.rvi` image from a release.
 
 ```sh
 git clone https://github.com/ruliana/teramim && cd teramim
-make install PREFIX=$HOME/.local               # with Guile 3.0.9 installed
+make install PREFIX=$HOME/.local               # with Guile 3.0.12 installed
 make install PREFIX=$HOME/.local IMAGE=tera.rvi  # without Guile
 ```
 
@@ -351,7 +352,7 @@ Working on Teramim itself: [CLAUDE.md](CLAUDE.md) has the test loop.
 
 - [docs/manual.md](docs/manual.md): user manual: differences from Guile, settings, the code cache
 - [docs/architecture.md](docs/architecture.md): design, milestones and their results
-- [docs/guile-bugs.md](docs/guile-bugs.md): bugs found in Guile 3.0.9
+- [docs/guile-bugs.md](docs/guile-bugs.md): bugs found in Guile
 - [docs/macos-arm64.md](docs/macos-arm64.md): the macOS port
 - [docs/memory-plan.md](docs/memory-plan.md): where memory goes
 - [docs/utf8-strings.md](docs/utf8-strings.md): the string representation
@@ -365,7 +366,7 @@ Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
 General Public License in [COPYING](COPYING). Copyright (C) 2026 Ronie
 Uliana. Before 2026-12-08 the repository was MIT-licensed.
 
-Files copied or adapted from Guile 3.0.9 keep their original copyright
+Files copied or adapted from Guile keep their original copyright
 notices. Guile's own test suite (GPL) is downloaded by
 `tests/guile-suite/fetch.sh` for testing only and is not part of the
 repository or of any package.

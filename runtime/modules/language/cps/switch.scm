@@ -31,7 +31,7 @@
 ;;;
 ;;; Code:
 
-;;; rvm: a copy of Guile 3.0.9's module/language/cps/switch.scm (LGPLv3+,
+;;; rvm: a copy of Guile 3.0.12's module/language/cps/switch.scm (LGPLv3+,
 ;;; header above) with case-dispatch order made independent of the host
 ;;; (marked "rvm:" below).  Loaded by the exporter and by rvm's compiler
 ;;; ahead of Guile's own, as runtime/modules comes first on the load path.

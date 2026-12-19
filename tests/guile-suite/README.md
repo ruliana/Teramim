@@ -2,7 +2,7 @@
 
 The ground truth for "compatible with Guile" (docs/final-push.md, M7).
 
-- `fetch.sh` unpacks Guile 3.0.9's `test-suite/` into `src/` (pinned
+- `fetch.sh` unpacks Guile 3.0.12's `test-suite/` into `src/` (pinned
   tarball, checked by SHA-256). `setup-locales.sh` generates the locales
   the tests use (Debian and Ubuntu).
 - `run.sh OUT [guile|rvm] [NAME.test...]` runs each test file in its own

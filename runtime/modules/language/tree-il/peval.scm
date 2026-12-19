@@ -16,7 +16,7 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.9's module with one change: eq? and eqv? of two
+;;; rvm: copy of Guile 3.0.12's module with one change: eq? and eqv? of two
 ;;; constants fold to what they answer on the objects themselves (see
 ;;; "rvm:" below).
 
