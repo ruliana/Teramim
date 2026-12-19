@@ -72,8 +72,12 @@ def parse(obj):
                 holes.append((off, KIND[typ], sym['name'], addend))
         holes.sort()
         # A trailing `jmp CONT` (e9 rel32) can be dropped when CONT follows.
-        tail = len(code) >= 5 and code[-5] == 0xE9 and any(
-            h[0] == len(code) - 4 and h[2] == 'CONT' and h[1] == 'Rel32' for h in holes)
+        # ... or a trailing `jmp TARGET` when TARGET follows. 0: none, 1: CONT, 2: TARGET.
+        tail = 0
+        if len(code) >= 5 and code[-5] == 0xE9:
+            for h in holes:
+                if h[0] == len(code) - 4 and h[1] == 'Rel32' and h[2] in ('CONT', 'TARGET'):
+                    tail = 1 if h[2] == 'CONT' else 2
         out[fn] = (code, holes, tail)
     return out
 
@@ -128,7 +132,7 @@ def main():
     allst = [(n,) + base[n] for n in names] + variants
     recs, holes, code = [], [], bytearray()
     for n, c, hs, tail in allst:
-        recs.append(struct.pack('<IIHHHBx', len(code), len(holes), len(c), len(hs), names.index(n), 1 if tail else 0))
+        recs.append(struct.pack('<IIHHHBx', len(code), len(holes), len(c), len(hs), names.index(n), tail))
         for off, kind, sym, addend in hs:
             holes.append(struct.pack('<HBBi', off, kinds.index(kind), syms.index(sym), addend))
         code += c

@@ -49,8 +49,9 @@ pub struct Stencil {
     pub name: &'static str,
     pub code: &'static [u8],
     pub holes: Vec<Hole>,
-    /// Ends with `jmp CONT` (5 bytes), dropped when CONT follows.
-    pub tail: bool,
+    /// Ends with `jmp CONT` (1) or `jmp TARGET` (2), 5 bytes, dropped
+    /// when that label is the next piece; 0: neither.
+    pub tail: u8,
 }
 
 /// Every stencil, decoded once from the generated blob (`tables::BLOB`,
@@ -81,7 +82,7 @@ fn stencils() -> &'static [Stencil] {
                         }
                     })
                     .collect();
-                Stencil { name: tables::NAMES[u16_at(r + 12) as usize], code: &b[code0 + co..code0 + co + cl], holes, tail: b[r + 14] != 0 }
+                Stencil { name: tables::NAMES[u16_at(r + 12) as usize], code: &b[code0 + co..code0 + co + cl], holes, tail: b[r + 14] }
             })
             .collect()
     })
@@ -239,6 +240,7 @@ fn fits(v: i64) -> bool {
     i32::try_from(v).is_ok()
 }
 
+const _: () = assert!(o::F_APPLICABLE == 1 << 17);
 const _: () = assert!(o::T_PRIM == 8 && o::T_CLOSURE == 7 && o::F_DEEP == 1 << 19);
 const _: () = assert!(o::T_VECTOR == 5 && o::T_VARIABLE == 6 && o::T_STRUCT == 9);
 const _: () = assert!(o::UNDEFINED.0 == 0x32 && FALSE.0 == 2);
@@ -506,7 +508,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 };
                 let k = Value::fix(imm as i64).0 as i64;
                 if fits(k) {
-                    b.branch(st, &[(A, sl(a)), (I1, k), (INS, insp)], neg, t);
+                    b.branch(st, &[(A, sl(a)), (IS1, k), (INS, insp)], neg, t);
                 } else {
                     b.branch(St::br_slow, &[(INS, insp)], neg, t);
                 }
@@ -519,7 +521,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             I::BrConst { neg, a, t, c } => b.branch(St::brconst, &[(A, sl(a)), (K, c.0 as i64)], neg, t),
             I::BrFalse { neg, a, t } => {
                 let m = o::FALSE_MASK;
-                b.branch(St::brfalse, &[(A, sl(a)), (K, m as i64), (K2, (FALSE.0 | m) as i64)], neg, t)
+                b.branch(St::brfalse, &[(A, sl(a)), (I1, m as i64), (I2, (FALSE.0 | m) as i64)], neg, t)
             }
             I::BrImm { op, neg, a, t, imm } => {
                 let st = match op {
@@ -529,7 +531,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                     BImm::S64Lt => St::brimm_slt,
                     BImm::ImmS64Lt => St::brimm_sgt,
                 };
-                b.branch(st, &[(A, sl(a)), (I1, imm as i64)], neg, t);
+                b.branch(st, &[(A, sl(a)), (IS1, imm as i64)], neg, t);
             }
             I::Br1 { op, neg, a, t } => match op {
                 B1::Pair => b.branch(St::br1_pair, &[(A, sl(a))], neg, t),
@@ -537,15 +539,35 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 B1::HeapObject => b.branch(St::br1_heap, &[(A, sl(a))], neg, t),
                 B1::Null => {
                     let m = o::NULL_MASK;
-                    b.branch(St::br1_null, &[(A, sl(a)), (K, m as i64), (K2, (NIL.0 | m) as i64)], neg, t)
+                    b.branch(St::br1_null, &[(A, sl(a)), (I1, m as i64), (I2, (NIL.0 | m) as i64)], neg, t)
                 }
+                B1::Nil => {
+                    let m = o::LISP_FALSE_MASK;
+                    b.branch(St::br1_null, &[(A, sl(a)), (I1, m as i64), (I2, (NIL.0 | m) as i64)], neg, t)
+                }
+                B1::Undefined => b.branch(St::brconst, &[(A, sl(a)), (K, o::UNDEFINED.0 as i64)], neg, t),
+                B1::Char => b.branch(St::br1_char, &[(A, sl(a))], neg, t),
+                B1::Vector | B1::Struct | B1::Variable | B1::String | B1::Symbol | B1::Bignum => {
+                    let ty = match op {
+                        B1::Vector => o::T_VECTOR,
+                        B1::Struct => o::T_STRUCT,
+                        B1::Variable => o::T_VARIABLE,
+                        B1::String => o::T_STRING,
+                        B1::Symbol => o::T_SYMBOL,
+                        _ => o::T_BIGNUM,
+                    };
+                    b.branch(St::br1_type, &[(A, sl(a)), (I2, ty as i64)], neg, t)
+                }
+                B1::Flonum => b.branch(St::br1_flonum, &[(A, sl(a)), (I2, o::T_FLONUM as i64)], neg, t),
+                B1::Never if !neg => {}
+                B1::Never => b.put(St::jmp, &[], Lbl::None, Lbl::Pc(t as usize)),
                 _ => b.branch(St::br_slow, &[(INS, insp)], neg, t),
             },
             I::Switch { a, table } => {
                 // A compare per entry, then the default.
                 let tab = &f.tables[table as usize];
                 for (i, &tg) in tab.iter().enumerate().take(tab.len() - 1) {
-                    b.put(St::brimm_eq, &[(A, sl(a)), (I1, i as i64)], Lbl::Next, Lbl::Pc(tg as usize));
+                    b.put(St::brimm_eq, &[(A, sl(a)), (IS1, i as i64)], Lbl::Next, Lbl::Pc(tg as usize));
                 }
                 b.put(St::jmp, &[], Lbl::None, Lbl::Pc(*tab.last().unwrap() as usize));
             }
@@ -558,7 +580,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 let st = if matches!(ins, I::AddImm { .. }) { St::addimm } else { St::subimm };
                 let k = (imm as i64).wrapping_shl(2);
                 if fits(k) && (k >> 2) == imm as i64 {
-                    b.next(st, &[(D, sl(d)), (A, sl(a)), (I1, k), (INS, insp)])
+                    b.next(st, &[(D, sl(d)), (A, sl(a)), (IS1, k), (INS, insp)])
                 } else {
                     b.next(St::op_slow, &[(INS, insp)])
                 }
@@ -566,6 +588,21 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             I::Op1 { op: O1::Car, d, a } => b.next(St::car, &[(D, sl(d)), (A, sl(a)), (INS, insp)]),
             I::Op1 { op: O1::Cdr, d, a } => b.next(St::cdr, &[(D, sl(d)), (A, sl(a)), (INS, insp)]),
             I::Op2 { op: O2::Cons, d, a, b: y } => b.next(St::cons, &[(D, sl(d)), (A, sl(a)), (B, sl(y))]),
+            I::Op1 { op: O1::ClassOf, d, a } => {
+                use crate::runtime::goops::{F_GOOPS_CLASS, F_GOOPS_INDIRECT};
+                use crate::runtime::structs::I_FLAGS;
+                b.next(
+                    St::class_of,
+                    &[
+                        (D, sl(d)),
+                        (A, sl(a)),
+                        (I1, 8 * (2 + I_FLAGS as i64)),
+                        (K, (F_GOOPS_CLASS | F_GOOPS_INDIRECT) << 2),
+                        (K2, F_GOOPS_CLASS << 2),
+                        (INS, insp),
+                    ],
+                )
+            }
             I::Op1 { op, d, a } => match op1(op) {
                 Some(st) => b.next(st, &[(D, sl(d)), (A, sl(a)), (K2, o::make_header(o::T_VARIABLE, 0, 2) as i64), (INS, insp)]),
                 None => b.next(St::op_slow, &[(INS, insp)]),
@@ -853,7 +890,11 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     let mut size = Vec::with_capacity(np);
     for (i, p) in b.pieces.iter().enumerate() {
         let s = pick(b, p);
-        let strip = s.tail && label(p.cont, i) == Some(i + 1);
+        let strip = match s.tail {
+            1 => label(p.cont, i) == Some(i + 1),
+            2 => label(p.target, i) == Some(i + 1),
+            _ => false,
+        };
         size.push(s.code.len() - if strip { 5 } else { 0 });
     }
     let entry_st = &stencils()[St::host_entry as usize];
@@ -935,6 +976,14 @@ unsafe fn patch(s: &Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Optio
         let v = val(h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
         let p = unsafe { at.add(off) };
         let x = v.wrapping_add(h.addend);
+        if h.sym == Sym::IS1 && h.kind != Kind::Abs64 && h.kind != Kind::Rel32 {
+            // Sign-extended by the code: its low 32 bits.
+            if i32::try_from(x).is_err() {
+                return Err(format!("{}: {:?} = {} does not fit 32 bits signed", s.name, h.sym, x));
+            }
+            unsafe { (p as *mut u32).write_unaligned(x as u32) };
+            continue;
+        }
         match h.kind {
             Kind::Abs64 => unsafe { (p as *mut i64).write_unaligned(x) },
             Kind::Abs32 => {

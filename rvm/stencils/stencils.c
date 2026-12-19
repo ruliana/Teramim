@@ -47,12 +47,15 @@ extern PN u32 BODY(ARGS);
 // Small holes: their address is the value (fits in 32 bits).
 #define HOLE(n) extern char n[];
 HOLE(A) HOLE(B) HOLE(C) HOLE(D) HOLE(F) HOLE(N) HOLE(I1) HOLE(I2) HOLE(I3)
-HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID)
+HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID) HOLE(IS1)
 HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
 HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
 #define SM(n) ((i64)(intptr_t)(n))
 // A small hole whose value may be 0, where clang must not assume the
 // address of an extern is non-null (a zero test, a loop count).
+// A signed 32-bit immediate (hole IS1): the code sign-extends it, so the
+// JIT patches its low 32 bits whatever the relocation kind.
+#define SI(n) ((i64)(int32_t)(intptr_t)(n))
 #define SMV(n) ({ i64 v_ = SM(n); __asm__("" : "+r"(v_)); v_; })
 
 // Big holes: a movabs, so the value may be any 64-bit word.
@@ -200,7 +203,7 @@ PN u32 S_arity_fill(ARGS) {
 #define BRCMPI(name, OP) \
 PN u32 S_brcmpi_##name(ARGS) { \
     u64 v = RD(A); \
-    if (LIKELY(IS_FIX(v))) BRANCH((i64)v OP SM(I1)); \
+    if (LIKELY(IS_FIX(v))) BRANCH((i64)v OP SI(IS1)); \
     BRANCH(SLOW_TEST()); }
 BRCMPI(lt, <) BRCMPI(gt, >) BRCMPI(le, <=) BRCMPI(ge, >=) BRCMPI(eq, ==)
 
@@ -231,16 +234,20 @@ BRCMP(lt, <) BRCMP(numeq, ==) BRCMP(le, <=)
 
 PN u32 S_breq(ARGS) { BRANCH(RD(A) == RD(B)); }
 PN u32 S_brconst(ARGS) { BRANCH(RD(A) == BIG(K)); }
-PN u32 S_brfalse(ARGS) { BRANCH((RD(A) | BIG(K)) == BIG(K2)); }
-PN u32 S_brimm_ult(ARGS) { BRANCH(RD(A) < (u64)SM(I1)); }
-PN u32 S_brimm_ugt(ARGS) { BRANCH(RD(A) > (u64)SM(I1)); }
-PN u32 S_brimm_eq(ARGS) { BRANCH(RD(A) == (u64)SM(I1)); }
-PN u32 S_brimm_slt(ARGS) { BRANCH((i64)RD(A) < SM(I1)); }
-PN u32 S_brimm_sgt(ARGS) { BRANCH((i64)RD(A) > SM(I1)); }
+PN u32 S_brfalse(ARGS) { BRANCH((RD(A) | (u64)SM(I1)) == (u64)SM(I2)); }
+PN u32 S_brimm_ult(ARGS) { BRANCH(RD(A) < (u64)SI(IS1)); }
+PN u32 S_brimm_ugt(ARGS) { BRANCH(RD(A) > (u64)SI(IS1)); }
+PN u32 S_brimm_eq(ARGS) { BRANCH(RD(A) == (u64)SI(IS1)); }
+PN u32 S_brimm_slt(ARGS) { BRANCH((i64)RD(A) < SI(IS1)); }
+PN u32 S_brimm_sgt(ARGS) { BRANCH((i64)RD(A) > SI(IS1)); }
 PN u32 S_br1_pair(ARGS) { BRANCH(IS_PAIR(RD(A))); }
 PN u32 S_br1_fix(ARGS) { BRANCH(IS_FIX(RD(A))); }
 PN u32 S_br1_heap(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) || IS_PAIR(v)); }
-PN u32 S_br1_null(ARGS) { BRANCH((RD(A) | BIG(K)) == BIG(K2)); }
+PN u32 S_br1_null(ARGS) { BRANCH((RD(A) | (u64)SM(I1)) == (u64)SM(I2)); }
+// A heap object of type I2; a flonum (immediate, or boxed: type I2).
+PN u32 S_br1_type(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2)); }
+PN u32 S_br1_flonum(ARGS) { u64 v = RD(A); BRANCH((v & 6) == 6 || (IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2))); }
+PN u32 S_br1_char(ARGS) { BRANCH((RD(A) & 7) == 4); }
 // Any other test: the interpreter's code.
 PN u32 S_br_slow(ARGS) { BRANCH(SLOW_TEST()); }
 
@@ -257,12 +264,12 @@ PN u32 S_##name(ARGS) { \
     NEXT(); }
 ARITH(add, __builtin_add_overflow, +)
 ARITH(sub, __builtin_sub_overflow, -)
-// I1 = imm << 2 (the fixnum's payload, untagged).
+// IS1 = imm << 2 (the fixnum's payload, untagged).
 #define ARITHI(name, BUILTIN) \
 PN u32 S_##name(ARGS) { \
     u64 a = RD(A), r; \
     if (LIKELY(IS_FIX(a))) { \
-        if (LIKELY(!BUILTIN((i64)a, SM(I1), (i64 *)&r))) { WR(D, r); NEXT(); } \
+        if (LIKELY(!BUILTIN((i64)a, SI(IS1), (i64 *)&r))) { WR(D, r); NEXT(); } \
     } \
     if (SLOW()) RAISE(); \
     RELOAD(); \
@@ -367,7 +374,15 @@ typedef u32 (*h_prim_t)(char *, u64 *, u64, u32, u32);
 // Hinted call sites (the callee read from a top-level binding): while
 // the binding holds the procedure seen at compile time (K3), call it
 // directly; otherwise the unknown-callee path.
+#define F_APPLICABLE_ (1u << 17)
+#define T_STRUCT_ 9
+// An applicable struct (a GOOPS generic, a procedure with setter): its
+// procedure (field 0 after the vtable) takes its place in the callee slot.
+#define UNWRAP_APPLICABLE(p, slot) \
+    while (IS_HEAP(p) && (*(u32 *)(p) & (0xffff | F_APPLICABLE_)) == (T_STRUCT_ | F_APPLICABLE_)) { \
+        p = *(u64 *)((p) + 16); (slot) = p; }
 #define CALL_UNKNOWN(p) do { \
+    UNWRAP_APPLICABLE(p, nfp[0]); \
     if (LIKELY(IS_HEAP(p) && *(uint16_t *)p == (uint16_t)SM(I2))) { \
         u32 id = *(u32 *)(p + 8); \
         char *func = ((char **)BIG(K2))[id]; \
@@ -493,6 +508,7 @@ PN u32 S_tail_k(ARGS) {
 }
 PN u32 S_tail(ARGS) {
     u64 p = fp[0];
+    UNWRAP_APPLICABLE(p, fp[0]);
     if (LIKELY(IS_HEAP(p) && *(uint16_t *)p == (uint16_t)SM(I2))) {
         u32 id = *(u32 *)(p + 8);
         char *func = ((char **)BIG(K2))[id];
@@ -610,6 +626,9 @@ OP1(varref, GUARD(HAS_TYPE(a, T_VARIABLE)); r = *(u64 *)(a + 8))
 OP1(varref_checked, GUARD(HAS_TYPE(a, T_VARIABLE)); r = *(u64 *)(a + 8); GUARD(r != UNDEFINED_V))
 OP1(vector_length, GUARD(HAS_TYPE(a, T_VECTOR)); r = FIX(LEN(a)))
 OP1(struct_vtable, GUARD(HAS_TYPE(a, T_STRUCT)); r = *(u64 *)(a + 8))
+// The GOOPS class of an instance with direct slots: its vtable (I1: the
+// flags field's offset, K: mask, K2: the flags wanted).
+OP1(class_of, GUARD(HAS_TYPE(a, T_STRUCT)); r = *(u64 *)(a + 8); GUARD((*(u64 *)(r + SM(I1)) & BIG(K)) == BIG(K2)))
 OP1(untag_fix, r = (u64)((i64)a >> 2))
 OP1(tag_fix, r = (a << 2) | 1)
 OP1(untag_char, r = a >> 3)
