@@ -1485,6 +1485,33 @@ impl<'a> Gen<'a> {
                 let v = self.b.ins().select(c, tv, fv);
                 return Some(self.b.ins().select(fix, v, zero));
             }
+            ("number?" | "complex?" | "real?" | "rational?" | "integer?" | "exact-integer?" | "exact?", 1) => {
+                // True of a fixnum (tag 01); the primitive answers the rest.
+                let x = arg(self, 0);
+                let low = self.b.ins().band_imm_s(x, 3);
+                let fix = self.b.ins().icmp_imm_s(IntCC::Equal, low, 1);
+                let (tv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, 0));
+                return Some(self.b.ins().select(fix, tv, zero));
+            }
+            ("eq?", 2) | ("eqv?", 2) | ("equal?", 2) => {
+                // The same word, or two different words one of which is
+                // immediate (one representation per number, character,
+                // constant): decided here; two heap objects go to the
+                // primitive.
+                let (a, b) = (arg(self, 0), arg(self, 1));
+                let heap = |g: &mut Self, x: CV| {
+                    let low = g.b.ins().band_imm_s(x, 7);
+                    let obj = g.b.ins().icmp_imm_s(IntCC::Equal, low, 0);
+                    let pair = g.b.ins().icmp_imm_s(IntCC::Equal, low, crate::object::PAIR_TAG as i64);
+                    g.b.ins().bor(obj, pair)
+                };
+                let (ha, hb) = (heap(self, a), heap(self, b));
+                let both = self.b.ins().band(ha, hb);
+                let same = self.b.ins().icmp(IntCC::Equal, a, b);
+                let (tv, fv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, FALSE.0 as i64), self.iconst(I64, 0));
+                let differ = self.b.ins().select(both, zero, fv);
+                return Some(self.b.ins().select(same, tv, differ));
+            }
             ("eof-object?", 1) => {
                 let x = arg(self, 0);
                 let c = self.b.ins().icmp_imm_s(IntCC::Equal, x, crate::object::EOF.0 as i64);

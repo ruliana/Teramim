@@ -1,0 +1,65 @@
+;; Short-lived pairs, vectors and records: the optimizer folds a fresh
+;; vector's length, forwards a store to a later read of the same field,
+;; and deletes objects nobody keeps. Stores after the first, aliasing,
+;; escapes and out-of-range indexes must still behave.
+(use-modules (srfi srfi-9))
+(define-record-type <pt> (make-pt x y) pt? (x pt-x set-pt-x!) (y pt-y))
+(define (try thunk)
+  (catch #t thunk (lambda (key . args) (list 'error key))))
+
+(define (loop n f)
+  (let lp ((i 0) (acc 0)) (if (= i n) acc (lp (+ i 1) (+ acc (f i))))))
+
+(write (list
+  (loop 3000 (lambda (i) (let ((v (vector i 1 2))) (+ (vector-length v) (vector-ref v 0) (vector-ref v 2)))))
+  (loop 3000 (lambda (i) (let ((v (vector i 1 2))) (vector-set! v 0 7) (vector-ref v 0))))
+  (loop 3000 (lambda (i) (let ((v (make-vector 4 i))) (vector-set! v 1 (* 2 i)) (+ (vector-ref v 0) (vector-ref v 1)))))
+  (loop 3000 (lambda (i) (let ((p (cons i 5))) (set-car! p (+ 1 (car p))) (+ (car p) (cdr p)))))
+  (loop 3000 (lambda (i) (let* ((p (cons i 5)) (q p)) (set-cdr! q 9) (cdr p))))
+  (loop 3000 (lambda (i) (let ((r (make-pt i 3))) (set-pt-x! r 1) (+ (pt-x r) (pt-y r)))))
+  (loop 3000 (lambda (i) (pt-x (make-pt i 0))))))
+(newline)
+;; Escaping objects keep their contents.
+(define kept '())
+(loop 100 (lambda (i) (let ((v (vector i i))) (set! kept (cons v kept)) (vector-set! v 1 0) 0)))
+(write (list (length kept) (car kept) (car (last-pair kept))))
+(newline)
+;; Errors are still raised by accesses the types do not prove.
+(write (list (try (lambda () (vector-ref (vector 1 2) 2)))
+             (try (lambda () (let ((v (vector 1 2))) (vector-ref v (length '(a b c))))))
+             (try (lambda () (car (if (> (length kept) 0) '() (cons 1 2)))))))
+(newline)
+;; eq?/eqv?/equal? and number tests called as procedures.
+(define (call2 f a b) (f a b))
+(define (call1 f a) (f a))
+(define big (expt 10 30))
+(define vals (list 1 -1 0 2.5 -0.0 0.0 +inf.0 +nan.0 big (+ big 0) 1/3 #\a 'a "a" (string #\a) '() #f #t (list 1) 1e300 1e-300))
+(define (table f) (map (lambda (a) (map (lambda (b) (if (call2 f a b) 1 0)) vals)) vals))
+(let lp ((i 0)) (when (< i 30) (table eqv?) (lp (+ i 1))))
+(write (list (table eq?) (table eqv?) (table equal?)))
+(newline)
+(write (map (lambda (p) (map (lambda (x) (call1 p x)) vals))
+            (list number? complex? real? rational? integer? exact-integer?)))
+(newline)
+(write (map (lambda (x) (list (try (lambda () (call1 exact? x))) (try (lambda () (call1 inexact? x)))
+                              (try (lambda () (call1 zero? x))) (try (lambda () (call1 positive? x)))))
+            vals))
+(newline)
+(write (map (lambda (x) (list (call2 < x +inf.0) (call2 > x -inf.0) (call2 <= x 1) (call2 = x 2.5)
+                              (call2 < x +nan.0)))
+            (list 1 -5 2.5 big 1/3 1e300 +inf.0)))
+(newline)
+(write (list (try (lambda () (< 1 'x))) (try (lambda () (< 1 2 'x))) (< 1 2 3) (< 1 3 2) (<)))
+(newline)
+;; A read at a run-time index is not forwarded across a store at a
+;; constant index (the two may be the same field).
+(define shared (vector 1 2 3))
+(write (loop 3000 (lambda (i)
+  (let* ((k (modulo i 2)) (before (vector-ref shared k)))
+    (vector-set! shared 0 i)
+    (+ before (vector-ref shared k) (vector-ref shared 0))))))
+(newline)
+(define-record-type <box2> (make-box2 a b) box2? (a box2-a set-box2-a!) (b box2-b))
+(define bx (make-box2 1 2))
+(write (loop 3000 (lambda (i) (let ((before (box2-a bx))) (set-box2-a! bx i) (+ before (box2-a bx))))))
+(newline)
