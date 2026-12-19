@@ -24,6 +24,7 @@
 
 mod codegen;
 mod helpers;
+mod stencil;
 
 use crate::code;
 use crate::interp::thread::Thread;
@@ -40,6 +41,8 @@ pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
 
 struct Config {
     enabled: bool,
+    /// `RVM_JIT=stencil`: the copy-and-patch tier instead of Cranelift.
+    stencil: bool,
     threshold: u32,
 }
 
@@ -47,12 +50,13 @@ fn config() -> &'static Config {
     static C: OnceLock<Config> = OnceLock::new();
     C.get_or_init(|| {
         let enabled = std::env::var("RVM_JIT").map(|v| v != "0").unwrap_or(true);
+        let stencil = std::env::var("RVM_JIT").is_ok_and(|v| v == "stencil");
         let threshold = std::env::var("RVM_JIT_THRESHOLD")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(1000u32)
             .max(1);
-        Config { enabled, threshold }
+        Config { enabled, stencil, threshold }
     })
 }
 
@@ -86,8 +90,14 @@ static JIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 
 /// "N functions, T ms" spent compiling (printed under RVM_GC_STATS).
 pub fn stats() -> String {
-    format!("{} functions, {} ms compiling", compiled(), JIT_NS.load(Relaxed) / 1_000_000)
+    let mut s = format!("{} functions, {} ms compiling", compiled(), JIT_NS.load(Relaxed) / 1_000_000);
+    if config().stencil {
+        s += &format!(", {} us, {} bytes of stencil code, {} refused", JIT_NS.load(Relaxed) / 1000, stencil::code_bytes(), REFUSED.load(Relaxed));
+    }
+    s
 }
+
+static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The compiler of `RVM_JIT_SYNC=1` (the calling thread compiles).
 static JIT: OnceLock<Mutex<codegen::Jit>> = OnceLock::new();
@@ -203,10 +213,15 @@ fn compile_now(j: &mut codegen::Jit, id: u32) {
         return;
     }
     let t0 = std::time::Instant::now();
-    let r = j.compile(f);
-    if f.code.len() > 500 {
-        j.trim();
-    }
+    let r = if config().stencil {
+        stencil::compile(f)
+    } else {
+        let r = j.compile(f);
+        if f.code.len() > 500 {
+            j.trim();
+        }
+        r
+    };
     let dt = t0.elapsed().as_nanos() as u64;
     JIT_NS.fetch_add(dt, Relaxed);
     if std::env::var_os("RVM_JIT_TIMES").is_some() {
@@ -219,6 +234,7 @@ fn compile_now(j: &mut codegen::Jit, id: u32) {
             COMPILED.fetch_add(1, Relaxed);
         }
         Err(e) => {
+            REFUSED.fetch_add(1, Relaxed);
             if std::env::var("RVM_JIT_DEBUG").is_ok() {
                 eprintln!("jit: function {} not compiled: {}", id, e);
             }

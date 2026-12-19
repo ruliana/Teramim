@@ -1,0 +1,702 @@
+// Copy-and-patch stencils for Teramim's stencil JIT (experiment).
+//
+// Each stencil is the machine code of one bytecode instruction (or a
+// piece of one). `gen.py` compiles this file with clang, cuts each
+// function out of the object file and records its holes: external
+// symbols the JIT patches with operands, addresses and constants when it
+// copies the stencil (jit/stencil/mod.rs).
+//
+// Every stencil has the same prototype (`ARGS`), uses the preserve_none
+// convention (arguments in registers, no callee-saved registers) and ends
+// in a guaranteed tail call to `CONT` (the next stencil) or `TARGET` (a
+// branch target). The JIT lays stencils out in bytecode order and drops a
+// trailing jump to the stencil that follows.
+//
+// Hole kinds (by how they are referenced, see gen.py):
+//   small: `SM(x)`, a 32-bit immediate or displacement (slot offsets,
+//          pcs, Thread field offsets, small constants);
+//   big:   `BIG(x)`, a 64-bit immediate (values, pointers, helpers);
+//   jump:  `CONT`, `TARGET`, `BODY`: rel32 to JIT code.
+
+#include <stdint.h>
+
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef int64_t i64;
+
+#define PN __attribute__((preserve_none))
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+// The registers every stencil receives and passes on: the thread, the
+// frame address, the argument count (only meaningful before `Arity`), a
+// scratch word (the entry pc at the start), and the pinned slots c0..c4
+// (copies of frame slots; the frame stays the truth, see PIN below).
+#define ARGS char *t, u64 *fp, u64 nargs, u64 x, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4
+#define PASS t, fp, nargs, x, c0, c1, c2, c3, c4
+
+typedef PN u32 (*body_t)(ARGS);
+extern PN u32 CONT(ARGS);
+extern PN u32 TARGET(ARGS);
+extern PN u32 BODY(ARGS);
+
+#define NEXT() __attribute__((musttail)) return CONT(PASS)
+#define JUMP() __attribute__((musttail)) return TARGET(PASS)
+#define BRANCH(c) do { if (c) { JUMP(); } NEXT(); } while (0)
+
+// Small holes: their address is the value (fits in 32 bits).
+#define HOLE(n) extern char n[];
+HOLE(A) HOLE(B) HOLE(C) HOLE(D) HOLE(F) HOLE(N) HOLE(I1) HOLE(I2) HOLE(I3)
+HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID)
+HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
+HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
+#define SM(n) ((i64)(intptr_t)(n))
+
+// Big holes: a movabs, so the value may be any 64-bit word.
+#define BIG(n) ({ u64 v_; __asm__("movabsq $" #n ", %0" : "=r"(v_)); v_; })
+
+#define SLOT(n) (*(u64 *)((char *)fp + SM(n)))
+#define TW(off) (*(u64 *)(t + SM(off)))
+#define T32(off) (*(u32 *)(t + SM(off)))
+
+// Statuses (jit/mod.rs).
+#define RETURN 0
+#define TAILCALL 1
+#define ERROR 3
+#define NOT_CALLED 0xffffffffu
+#define RA_PC_MASK ((1u << 28) - 1)
+
+// Value encoding (object/value.rs).
+#define IS_FIX(v) (((v) & 3) == 1)
+#define BOTH_FIX(a, b) (((((a) - 1) | ((b) - 1)) & 3) == 0)
+#define IS_PAIR(v) (((v) & 7) == 3)
+#define IS_HEAP(v) ((((v) & 7) == 0) && (v) != 0)
+#define FIX(i) ((u64)((i64)(i) * 4) | 1)
+
+typedef u32 (*h_slow_t)(char *, u64 *, u64);
+typedef u32 (*h_poll_t)(char *, u64, u32, u32);
+typedef u32 (*h_call_slow_t)(char *, u64 *, u64, u32);
+typedef void (*h_error_t)(char *, u32, u64);
+typedef void (*h_arity_error_t)(char *, u32, u64);
+typedef void (*h_arity_fill_t)(char *, u64, u64, u32, u32, u32);
+typedef u64 *(*h_alloc_t)(u64);
+typedef u32 (*h_recv_t)(char *, u64, u32, u32, u32, u32, u64);
+typedef void (*h_ret_list_t)(char *, u64, u32, u32);
+typedef u32 (*h_prim_call_t)(char *, u64, u32, u32, u32, u32);
+typedef u32 (*h_throw_t)(char *, u64, u32, u32, u32);
+
+static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - *(u64 **)(t + SM(T_STACK))); }
+
+// Leave through the error exit: the error is in the thread (`t.err`).
+#define RAISE_AT(fpv, fid, pc) do { \
+    TW(T_FP) = fpi(t, (fpv)); T32(T_FUNC) = (u32)(fid); T32(T_PC) = (u32)(pc); \
+    return ERROR; } while (0)
+#define RAISE() RAISE_AT(fp, SM(FID), SM(PC))
+
+// The generic slow path of the instruction at BIG(INS): what the
+// interpreter does (`helpers::slow`): 0 ok / false, 1 true, 2 error.
+#define SLOW() (((h_slow_t)BIG(H_SLOW))(t, fp, BIG(INS)))
+
+// Pinned slots: after anything that may move objects (a helper call, a
+// call), the pinned registers are read again from the frame.
+#ifndef NPIN
+#define NPIN 0
+#endif
+// A value nobody reads: no instruction (an uninitialized read is undef).
+#pragma clang diagnostic ignored "-Wuninitialized"
+#define UNDEF() ({ u64 u_; u_; })
+#define RL(k) c##k = NPIN > k ? *(u64 *)((char *)fp + SM(P##k)) : 0
+#define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); } while (0)
+HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4)
+
+// Operand locations (gen.py compiles a variant per combination for the
+// stencils whose code depends on them): 0 = the frame slot, k = pinned
+// register c(k-1). A pinned slot is written through: frame and register
+// always agree, so reads may take either.
+#ifndef LA
+#define LA 0
+#endif
+#ifndef LB
+#define LB 0
+#endif
+#ifndef LD
+#define LD 0
+#endif
+#define REG_(L) (*((L) == 1 ? &c0 : (L) == 2 ? &c1 : (L) == 3 ? &c2 : &c3))
+#define RD(X) (L##X ? REG_(L##X) : SLOT(X))
+#define WR(X, v) do { u64 w_ = (v); SLOT(X) = w_; if (L##X) REG_(L##X) = w_; } while (0)
+
+// ---- entry -------------------------------------------------------------
+
+// Host entry (System V, the `jit::Entry` signature): frame index to
+// address, then the body.
+u32 S_host_entry(char *t, u64 fpix, u64 nargs, u32 epc) {
+    u64 *fp = *(u64 **)(t + SM(T_STACK)) + fpix;
+    return BODY(t, fp, nargs, epc, 0, 0, 0, 0, 0);
+}
+
+// Body start: machine stack check (native recursion).
+PN u32 S_prologue(ARGS) {
+    RELOAD();
+    u64 sp;
+    __asm__ volatile("movq %%rsp, %0" : "=r"(sp));
+    if (UNLIKELY(sp < TW(T_NATIVE_LIMIT))) {
+        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        RAISE_AT(fp, SM(FID), RA_PC_MASK);
+    }
+    NEXT();
+}
+
+// Entry at a loop head (OSR): x is the entry pc.
+PN u32 S_entry_cmp(ARGS) { BRANCH(x == (u64)SM(I1)); }
+
+// ---- moves -------------------------------------------------------------
+
+PN u32 S_mov(ARGS) { WR(D, RD(A)); NEXT(); }
+PN u32 S_const(ARGS) { WR(D, BIG(K)); NEXT(); }
+PN u32 S_jmp(ARGS) { JUMP(); }
+
+// Safepoint poll (Enter, Loop).
+PN u32 S_poll(ARGS) {
+    if (UNLIKELY(T32(T_POLL))) {
+        if (((h_poll_t)BIG(H_POLL))(t, fpi(t, fp), SM(FID), SM(PC))) RAISE();
+        RELOAD();
+    }
+    NEXT();
+}
+
+// ---- arity -------------------------------------------------------------
+
+// req <= nargs <= req + opt (I1 = req, I2 = opt); else the arity error.
+PN u32 S_arity(ARGS) {
+    if (LIKELY(nargs - (u64)SM(I1) <= (u64)SM(I2))) NEXT();
+    ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+    RAISE_AT(fp, SM(FID), RA_PC_MASK);
+}
+PN u32 S_arity_rest(ARGS) {
+    if (LIKELY(nargs >= (u64)SM(I1))) NEXT();
+    ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+    RAISE_AT(fp, SM(FID), RA_PC_MASK);
+}
+// With an alternate clause: TARGET is the alternate.
+PN u32 S_arity_alt(ARGS) { BRANCH(nargs - (u64)SM(I1) > (u64)SM(I2)); }
+PN u32 S_arity_rest_alt(ARGS) { BRANCH(nargs < (u64)SM(I1)); }
+// Optional and rest arguments (I3 = rest).
+PN u32 S_arity_fill(ARGS) {
+    ((h_arity_fill_t)BIG(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SM(I2), SM(I3));
+    RELOAD();
+    NEXT();
+}
+
+// ---- branches ------------------------------------------------------------
+// The JIT binds TARGET and CONT so that "test true" goes to TARGET
+// (it swaps them for a negated branch).
+
+#define SLOW_TEST() ({ u32 r_ = SLOW(); if (UNLIKELY(r_ == 2)) RAISE(); RELOAD(); r_; })
+
+#define BRCMPI(name, OP) \
+PN u32 S_brcmpi_##name(ARGS) { \
+    u64 v = RD(A); \
+    if (LIKELY(IS_FIX(v))) BRANCH((i64)v OP SM(I1)); \
+    BRANCH(SLOW_TEST()); }
+BRCMPI(lt, <) BRCMPI(gt, >) BRCMPI(le, <=) BRCMPI(ge, >=) BRCMPI(eq, ==)
+
+static inline double flo(u64 v) {
+    u64 b = v - 7;
+    b = (b >> 5) | (b << 59);
+    double d; __builtin_memcpy(&d, &b, 8); return d;
+}
+#define BOTH_FLO(a, b) ((((a) & (b)) & 6) == 6)
+static inline u64 bits(double d) { u64 b; __builtin_memcpy(&b, &d, 8); return b; }
+static inline double dbl(u64 b) { double d; __builtin_memcpy(&d, &b, 8); return d; }
+// Encode d as an immediate flonum; 0 when it has none (NaN, range).
+static inline int flo_enc(double d, u64 *r) {
+    if (d != d) return 0;
+    u64 b = bits(d);
+    b = ((b << 5) | (b >> 59)) + 7;
+    *r = b;
+    return (b & 6) == 6;
+}
+
+#define BRCMP(name, OP) \
+PN u32 S_br##name(ARGS) { \
+    u64 a = RD(A), b = RD(B); \
+    if (LIKELY(BOTH_FIX(a, b))) BRANCH((i64)a OP (i64)b); \
+    if (BOTH_FLO(a, b)) BRANCH(flo(a) OP flo(b)); \
+    BRANCH(SLOW_TEST()); }
+BRCMP(lt, <) BRCMP(numeq, ==) BRCMP(le, <=)
+
+PN u32 S_breq(ARGS) { BRANCH(RD(A) == RD(B)); }
+PN u32 S_brconst(ARGS) { BRANCH(RD(A) == BIG(K)); }
+PN u32 S_brfalse(ARGS) { BRANCH((RD(A) | BIG(K)) == BIG(K2)); }
+PN u32 S_brimm_ult(ARGS) { BRANCH(RD(A) < (u64)SM(I1)); }
+PN u32 S_brimm_ugt(ARGS) { BRANCH(RD(A) > (u64)SM(I1)); }
+PN u32 S_brimm_eq(ARGS) { BRANCH(RD(A) == (u64)SM(I1)); }
+PN u32 S_brimm_slt(ARGS) { BRANCH((i64)RD(A) < SM(I1)); }
+PN u32 S_brimm_sgt(ARGS) { BRANCH((i64)RD(A) > SM(I1)); }
+PN u32 S_br1_pair(ARGS) { BRANCH(IS_PAIR(RD(A))); }
+PN u32 S_br1_fix(ARGS) { BRANCH(IS_FIX(RD(A))); }
+PN u32 S_br1_heap(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) || IS_PAIR(v)); }
+PN u32 S_br1_null(ARGS) { BRANCH((RD(A) | BIG(K)) == BIG(K2)); }
+// Any other test: the interpreter's code.
+PN u32 S_br_slow(ARGS) { BRANCH(SLOW_TEST()); }
+
+// ---- arithmetic ----------------------------------------------------------
+
+#define ARITH(name, BUILTIN, FOP) \
+PN u32 S_##name(ARGS) { \
+    u64 a = RD(A), b = RD(B), r; \
+    if (LIKELY(BOTH_FIX(a, b))) { \
+        if (LIKELY(!BUILTIN((i64)a, (i64)(b - 1), (i64 *)&r))) { WR(D, r); NEXT(); } \
+    } else if (BOTH_FLO(a, b) && flo_enc(flo(a) FOP flo(b), &r)) { WR(D, r); NEXT(); } \
+    if (SLOW()) RAISE(); \
+    RELOAD(); \
+    NEXT(); }
+ARITH(add, __builtin_add_overflow, +)
+ARITH(sub, __builtin_sub_overflow, -)
+// I1 = imm << 2 (the fixnum's payload, untagged).
+#define ARITHI(name, BUILTIN) \
+PN u32 S_##name(ARGS) { \
+    u64 a = RD(A), r; \
+    if (LIKELY(IS_FIX(a))) { \
+        if (LIKELY(!BUILTIN((i64)a, SM(I1), (i64 *)&r))) { WR(D, r); NEXT(); } \
+    } \
+    if (SLOW()) RAISE(); \
+    RELOAD(); \
+    NEXT(); }
+ARITHI(addimm, __builtin_add_overflow)
+ARITHI(subimm, __builtin_sub_overflow)
+
+// ---- operations ------------------------------------------------------------
+
+PN u32 S_op_slow(ARGS) {
+    if (UNLIKELY(SLOW())) RAISE();
+    RELOAD();
+    NEXT();
+}
+PN u32 S_car(ARGS) {
+    u64 v = RD(A);
+    if (LIKELY(IS_PAIR(v))) { WR(D, *(u64 *)(v - 3)); NEXT(); }
+    if (SLOW()) RAISE();
+    RELOAD();
+    NEXT();
+}
+PN u32 S_cdr(ARGS) {
+    u64 v = RD(A);
+    if (LIKELY(IS_PAIR(v))) { WR(D, *(u64 *)(v + 5)); NEXT(); }
+    if (SLOW()) RAISE();
+    RELOAD();
+    NEXT();
+}
+// Closure free variable I1 (no check: the compiler made the closure).
+PN u32 S_freeref(ARGS) { WR(D, *(u64 *)(RD(A) + SM(I1))); NEXT(); }
+
+static inline u64 *alloc_words(char *t, u64 words) {
+    u64 cur = TW(T_ALLOC), nw = cur + 8 * words;
+    if (LIKELY(nw <= *(u64 *)(t + SM(T_ALLOC) + 8))) { TW(T_ALLOC) = nw; return (u64 *)cur; }
+    return ((h_alloc_t)BIG(H_ALLOC))(words);
+}
+// A pair: two words, no header. The allocation may collect: the
+// operands are read after it.
+PN u32 S_cons(ARGS) {
+    u64 *p = alloc_words(t, 2);
+    p[0] = RD(A);
+    p[1] = RD(B);
+    WR(D, (u64)p | 3);
+    RELOAD();
+    NEXT();
+}
+// A closure with no code and N free variables set to #f (K = header,
+// K2 = #f).
+PN u32 S_make_closure(ARGS) {
+    u64 n = SM(N);
+    u64 *p = alloc_words(t, 2 + n);
+    p[0] = BIG(K);
+    p[1] = 0xffffffffu;
+    u64 f = BIG(K2);
+    for (u64 i = 0; i < n; i++) { __asm__ volatile("" ::: "memory"); p[2 + i] = f; }
+    WR(D, (u64)p);
+    RELOAD();
+    NEXT();
+}
+PN u32 S_set_code(ARGS) { *(u64 *)(SLOT(C) + 8) = RD(D); NEXT(); }
+
+// ---- calls -------------------------------------------------------------
+
+// The frame header of the call to the frame F slots up (I1: F, K: the
+// return address word).
+#define HEADER() do { *(u64 *)((char *)fp + SM(F) - 16) = (u64)SM(I1); \
+    *(u64 *)((char *)fp + SM(F) - 8) = BIG(K); } while (0)
+
+// After a call: anything but RETURN goes to `helpers::call_slow`, which
+// makes a call native code could not and dispatches a tail call; any
+// other status passes to our caller.
+#define CALL_END(st) do { u32 s_ = (st); \
+    if (UNLIKELY(s_ != RETURN)) { \
+        s_ = ((h_call_slow_t)BIG(H_CALL_SLOW))(t, fp, BIG(INS), s_); \
+        if (s_ != RETURN) return s_; } \
+    nargs = 0; x = 0; RELOAD(); NEXT(); } while (0)
+
+// Known callee: its body if compiled (K2: &Func::native_body), with a
+// stack check for its frame (FLEN bytes).
+PN u32 S_call_k(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    if (UNLIKELY((u64)nfp + SM(FLEN) > TW(T_LIMIT_PTR))) {
+        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        RAISE_AT(nfp, SM(I2), RA_PC_MASK);
+    }
+    body_t b = *(body_t *)BIG(K2);
+    u32 st = NOT_CALLED;
+    if (LIKELY(b != 0)) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+    CALL_END(st);
+}
+
+// Unknown callee: a compiled closure is called directly (K2: the code
+// table's slots), anything else goes to `call_slow`.
+
+
+// Unknown callee that is a primitive object (`(map car l)`).
+typedef u32 (*h_prim_object_t)(char *, u64 *, u64);
+typedef u32 (*h_prim_t)(char *, u64 *, u64, u32, u32);
+#define T_PRIM 8
+
+// Hinted call sites (the callee read from a top-level binding): while
+// the binding holds the procedure seen at compile time (K3), call it
+// directly; otherwise the unknown-callee path.
+#define CALL_UNKNOWN(p) do { \
+    if (LIKELY(IS_HEAP(p) && *(uint16_t *)p == (uint16_t)SM(I2))) { \
+        u32 id = *(u32 *)(p + 8); \
+        char *func = ((char **)BIG(K2))[id]; \
+        body_t b = *(body_t *)(func + SM(I3)); \
+        u64 fl = (u64)*(u32 *)(func + SM(C)) * 8; \
+        if (LIKELY(b != 0 && (u64)nfp + fl <= TW(T_LIMIT_PTR))) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0); \
+    } else if (IS_HEAP(p) && *(uint16_t *)p == T_PRIM) { \
+        st = ((h_prim_object_t)BIG(H_PRIM_OBJECT))(t, nfp, SM(N)); \
+    } } while (0)
+
+PN u32 S_call(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    u64 p = nfp[0];
+    u32 st = NOT_CALLED;
+    CALL_UNKNOWN(p);
+    CALL_END(st);
+}
+
+// Hinted, a compiled function: K4 = &Func::native_body, FLEN its frame.
+PN u32 S_call_hk(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    u64 p = nfp[0];
+    u32 st = NOT_CALLED;
+    if (LIKELY(p == BIG(K3))) {
+        body_t b = *(body_t *)BIG(K4);
+        if (LIKELY(b != 0 && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+    } else CALL_UNKNOWN(p);
+    CALL_END(st);
+}
+// A call to this function itself: a direct call to its body.
+PN u32 S_call_self(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    if (UNLIKELY((u64)nfp + SM(FLEN) > TW(T_LIMIT_PTR))) {
+        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        RAISE_AT(nfp, SM(FID), RA_PC_MASK);
+    }
+    CALL_END(BODY(t, nfp, SM(N), 0, 0, 0, 0, 0, 0));
+}
+// Hinted self call: K3 as below.
+PN u32 S_call_hself(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    u64 p = nfp[0];
+    u32 st = NOT_CALLED;
+    if (LIKELY(p == BIG(K3) && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = BODY(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+    else CALL_UNKNOWN(p);
+    CALL_END(st);
+}
+// Hinted, a primitive with a short form (KF: `u64 f(arg0, arg1)`, the
+// value, or 0 when the arguments are not the common kind).
+typedef u64 (*h_fast_t)(u64, u64);
+PN u32 S_call_hpf(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    u64 p = nfp[0];
+    u32 st = NOT_CALLED;
+    if (LIKELY(p == BIG(K3))) {
+        u64 v = ((h_fast_t)BIG(KF))(nfp[1], nfp[2]);
+        if (LIKELY(v != 0)) { nfp[0] = v; TW(T_NRET) = 1; st = RETURN; }
+        else st = ((h_prim_t)BIG(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
+    } else CALL_UNKNOWN(p);
+    CALL_END(st);
+}
+// Hinted, a primitive (I1... FID-free): PID = its id.
+
+PN u32 S_call_hp(ARGS) {
+    HEADER();
+    u64 *nfp = (u64 *)((char *)fp + SM(F));
+    u64 p = nfp[0];
+    u32 st = NOT_CALLED;
+    if (LIKELY(p == BIG(K3))) st = ((h_prim_t)BIG(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
+    else CALL_UNKNOWN(p);
+    CALL_END(st);
+}
+
+// One value back from the call whose frame is F slots up.
+PN u32 S_recv1(ARGS) {
+    u64 n = TW(T_NRET);
+    if (UNLIKELY(n != 1)) {
+        ((h_error_t)BIG(H_ERROR))(t, 2, n | ((u64)1 << 32));
+        RAISE();
+    }
+    WR(D, SLOT(F));
+    NEXT();
+}
+// N values back with no rest list (I3: more are allowed); the values
+// are moved by the pieces that follow. A wrong count is the helper's.
+PN u32 S_recv_n(ARGS) {
+    u64 n = TW(T_NRET);
+    if (LIKELY(SM(I3) ? n >= (u64)SM(N) : n == (u64)SM(N))) NEXT();
+    if (((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), n)) RAISE();
+    RELOAD();
+    NEXT();
+}
+PN u32 S_recv(ARGS) {
+    u32 r = ((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), TW(T_NRET));
+    if (UNLIKELY(r)) RAISE();
+    RELOAD();
+    NEXT();
+}
+
+// Tail calls (the arguments are already at the frame base).
+PN u32 S_tail_self(ARGS) { nargs = SM(N); JUMP(); }
+static inline u32 tail_out(char *t, u32 target, u64 n) {
+    TW(T_NARGS) = n;
+    T32(T_TAIL_FUNC) = target;
+    T32(T_FUNC) = SM(FID);
+    return TAILCALL;
+}
+PN u32 S_tail_k(ARGS) {
+    body_t b = *(body_t *)BIG(K2);
+    if (LIKELY(b != 0 && (u64)fp + SM(FLEN) <= TW(T_LIMIT_PTR))) {
+        __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+    }
+    return tail_out(t, SM(I2), SM(N));
+}
+PN u32 S_tail(ARGS) {
+    u64 p = fp[0];
+    if (LIKELY(IS_HEAP(p) && *(uint16_t *)p == (uint16_t)SM(I2))) {
+        u32 id = *(u32 *)(p + 8);
+        char *func = ((char **)BIG(K2))[id];
+        body_t b = *(body_t *)(func + SM(I3));
+        u64 fl = (u64)*(u32 *)(func + SM(C)) * 8;
+        if (LIKELY(b != 0 && (u64)fp + fl <= TW(T_LIMIT_PTR))) {
+            __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+        }
+    }
+    return tail_out(t, 0xffffffffu, SM(N));
+}
+
+// Hinted tail calls (K3 as for calls).
+PN u32 S_tail_hk(ARGS) {
+    if (LIKELY(fp[0] == BIG(K3))) {
+        body_t b = *(body_t *)BIG(K4);
+        if (LIKELY(b != 0 && (u64)fp + SM(FLEN) <= TW(T_LIMIT_PTR))) {
+            __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+        }
+        return tail_out(t, SM(I2), SM(N));
+    }
+    NEXT();
+}
+PN u32 S_tail_hself(ARGS) {
+    if (LIKELY(fp[0] == BIG(K3))) { nargs = SM(N); JUMP(); }
+    NEXT();
+}
+PN u32 S_tail_hpf(ARGS) {
+    if (LIKELY(fp[0] == BIG(K3))) {
+        u64 v = ((h_fast_t)BIG(KF))(fp[1], fp[2]);
+        if (LIKELY(v != 0)) { fp[0] = v; TW(T_NRET) = 1; return RETURN; }
+        T32(T_FUNC) = SM(FID);
+        return ((h_prim_t)BIG(H_PRIM))(t, fp, SM(N), SM(PID), 1);
+    }
+    NEXT();
+}
+// The primitive's value is this frame's return value.
+PN u32 S_tail_hp(ARGS) {
+    if (LIKELY(fp[0] == BIG(K3))) {
+        T32(T_FUNC) = SM(FID);
+        return ((h_prim_t)BIG(H_PRIM))(t, fp, SM(N), SM(PID), 1);
+    }
+    NEXT();
+}
+
+// Returns.
+PN u32 S_ret1(ARGS) { fp[0] = RD(A); TW(T_NRET) = 1; return RETURN; }
+PN u32 S_ret_list(ARGS) {
+    ((h_ret_list_t)BIG(H_RET_LIST))(t, fpi(t, fp), SM(FID), SM(I1));
+    return RETURN;
+}
+
+// Primitive call into D (I1 = id, F, N).
+PN u32 S_prim_call(ARGS) {
+    u32 r = ((h_prim_call_t)BIG(H_PRIM_CALL))(t, fpi(t, fp), SM(D), SM(I1), SM(F), SM(N));
+    if (UNLIKELY(r)) RAISE();
+    RELOAD();
+    NEXT();
+}
+PN u32 S_throw(ARGS) {
+    ((h_throw_t)BIG(H_THROW))(t, fpi(t, fp), SM(FID), SM(I1), SM(I2));
+    RAISE();
+}
+PN u32 S_unreachable(ARGS) {
+    ((h_error_t)BIG(H_ERROR))(t, 3, 0);
+    RAISE();
+}
+
+// A pair of two #f (K): the environment of a letrec cycle.
+PN u32 S_make_pair_env(ARGS) {
+    u64 *p = alloc_words(t, 2);
+    p[0] = BIG(K);
+    p[1] = BIG(K);
+    WR(D, (u64)p | 3);
+    RELOAD();
+    NEXT();
+}
+
+// Dynamic stack.
+typedef void (*h_prompt_t)(char *, u64, u32, u64, u32, u32);
+typedef void (*h_unwind_t)(char *);
+typedef void (*h_wind_t)(char *, u64, u64);
+typedef u32 (*h_push_fluid_t)(char *, u64, u64);
+PN u32 S_prompt(ARGS) {
+    ((h_prompt_t)BIG(H_PROMPT))(t, fpi(t, fp), SM(FID), RD(A), SM(I1), SM(I2));
+    RELOAD();
+    NEXT();
+}
+PN u32 S_unwind(ARGS) { ((h_unwind_t)BIG(H_UNWIND))(t); RELOAD(); NEXT(); }
+PN u32 S_wind(ARGS) { ((h_wind_t)BIG(H_WIND))(t, RD(A), RD(B)); RELOAD(); NEXT(); }
+PN u32 S_push_fluid(ARGS) {
+    if (UNLIKELY(((h_push_fluid_t)BIG(H_PUSH_FLUID))(t, RD(A), RD(B)))) RAISE();
+    RELOAD();
+    NEXT();
+}
+
+// ---- inline operations (the Cranelift tier's fast paths) -------------------
+// Each computes into D, or takes the generic slow path (`goto slow`).
+
+#define T_VECTOR 5
+#define T_VARIABLE 6
+#define T_STRUCT 9
+#define UNDEFINED_V 0x32
+#define FALSE_V 0x2
+#define HAS_TYPE(v, ty) (IS_HEAP(v) && *(uint16_t *)(v) == (ty))
+#define HAS_TYPE_MUT(v, ty) (IS_HEAP(v) && (*(u32 *)(v) & 0x1ffff) == (ty))
+#define LEN(v) (*(u32 *)((v) + 4))
+#define SLOWPATH slow: if (SLOW()) RAISE(); RELOAD(); NEXT()
+
+#define OP1(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), r; __VA_ARGS__; WR(D, r); NEXT(); SLOWPATH; }
+#define OP2(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B), r; __VA_ARGS__; WR(D, r); NEXT(); SLOWPATH; }
+#define GUARD(c) do { if (UNLIKELY(!(c))) goto slow; } while (0)
+
+OP1(varref, GUARD(HAS_TYPE(a, T_VARIABLE)); r = *(u64 *)(a + 8))
+OP1(varref_checked, GUARD(HAS_TYPE(a, T_VARIABLE)); r = *(u64 *)(a + 8); GUARD(r != UNDEFINED_V))
+OP1(vector_length, GUARD(HAS_TYPE(a, T_VECTOR)); r = FIX(LEN(a)))
+OP1(struct_vtable, GUARD(HAS_TYPE(a, T_STRUCT)); r = *(u64 *)(a + 8))
+OP1(untag_fix, r = (u64)((i64)a >> 2))
+OP1(tag_fix, r = (a << 2) | 1)
+OP1(untag_char, r = a >> 3)
+OP1(tag_char, r = (a << 3) | 4)
+OP1(scm_to_s64, GUARD(IS_FIX(a)); r = (u64)((i64)a >> 2))
+OP1(scm_to_u64, GUARD((a & (3 | (1ull << 63))) == 1); r = (u64)((i64)a >> 2))
+OP1(scm_to_f64,
+    if (IS_FIX(a)) r = bits((double)((i64)a >> 2));
+    else { GUARD((a & 6) == 6); r = bits(flo(a)); })
+OP1(f64_to_scm, r = ((a << 5) | (a >> 59)) + 7; GUARD((r & 6) == 6))
+OP1(s64_to_scm, GUARD(((i64)(a << 2) >> 2) == (i64)a); r = (a << 2) | 1)
+OP1(u64_to_scm, GUARD((a >> 61) == 0); r = (a << 2) | 1)
+OP1(s64_to_f64, r = bits((double)(i64)a))
+OP1(char_to_integer, GUARD((a & 7) == 4); r = (a >> 1) ^ 3)
+OP1(fsqrt, r = bits(__builtin_sqrt(dbl(a))))
+OP1(fabs, r = a & ~(1ull << 63))
+
+OP2(vector_ref, GUARD(HAS_TYPE(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); r = *(u64 *)(a + 8 + 8 * i))
+OP2(struct_ref, GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); r = *(u64 *)(a + 16 + 8 * i))
+OP2(uadd, r = a + b)
+OP2(usub, r = a - b)
+OP2(umul, r = a * b)
+OP2(ulogand, r = a & b)
+OP2(ulogior, r = a | b)
+OP2(ulogxor, r = a ^ b)
+OP2(ulogsub, r = a & ~b)
+OP2(fadd, r = bits(dbl(a) + dbl(b)))
+OP2(fsub, r = bits(dbl(a) - dbl(b)))
+OP2(fmul, r = bits(dbl(a) * dbl(b)))
+OP2(fdiv, r = bits(dbl(a) / dbl(b)))
+OP2(mul,
+    if (BOTH_FIX(a, b)) { GUARD(!__builtin_mul_overflow((i64)(a - 1), (i64)b >> 2, (i64 *)&r)); r |= 1; }
+    else { GUARD(BOTH_FLO(a, b) && flo_enc(flo(a) * flo(b), &r)); })
+OP2(div, GUARD(BOTH_FLO(a, b) && flo_enc(flo(a) / flo(b), &r)))
+#define DIVOP(name, EXPR) OP2(name, GUARD(BOTH_FIX(a, b) && b != 1); \
+    i64 x_ = (i64)a >> 2, d_ = (i64)b >> 2; GUARD(!(x_ == INT64_MIN && d_ == -1)); i64 q_ = EXPR; \
+    GUARD(((q_ << 2) >> 2) == q_); r = ((u64)q_ << 2) | 1)
+static inline i64 fmod_i(i64 a, i64 d) { i64 m = a % d; return (m != 0 && ((m ^ d) < 0)) ? m + d : m; }
+DIVOP(quo, x_ / d_)
+DIVOP(rem, x_ % d_)
+DIVOP(mod, fmod_i(x_, d_))
+OP2(logand, GUARD(BOTH_FIX(a, b)); r = a & b)
+OP2(logior, GUARD(BOTH_FIX(a, b)); r = a | b)
+OP2(logxor, GUARD(BOTH_FIX(a, b)); r = (a ^ b) | 1)
+OP2(logsub, GUARD(BOTH_FIX(a, b)); r = (a & ~b) | 1)
+OP2(rsh, GUARD(IS_FIX(a)); u64 k = b < 63 ? b : 63; r = (((u64)((i64)a >> k)) & ~3ull) | 1)
+OP2(ursh, r = b < 64 ? a >> b : 0)
+OP2(ulsh, r = b < 64 ? a << b : 0)
+OP2(srsh, u64 k = b < 63 ? b : 63; r = (u64)((i64)a >> k))
+
+// Immediates: I1 = imm (or a bound), I2 = a byte offset.
+OP1(vector_ref_imm, GUARD(HAS_TYPE(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); r = *(u64 *)(a + SM(I2)))
+OP1(struct_ref_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); r = *(u64 *)(a + SM(I2)))
+OP1(pair_ref, r = *(u64 *)(a + SM(I2)))
+OP1(uaddi, r = a + BIG(KI))
+OP1(umuli, r = a * BIG(KI))
+OP1(urshi, r = a >> SM(I1))
+OP1(ulshi, r = a << SM(I1))
+OP1(srshi, r = (u64)((i64)a >> SM(I1)))
+OP1(rshi, GUARD(IS_FIX(a)); r = (((u64)((i64)a >> SM(I1))) & ~3ull) | 1)
+
+// Stores: done inline only when no barrier is needed (K: the flag's
+// address); otherwise the generic path, which runs it.
+#define NOBARRIER() (*(volatile unsigned char *)BIG(K) == 0)
+#define SET(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); GUARD(NOBARRIER()); __VA_ARGS__; NEXT(); SLOWPATH; }
+SET(set_car, GUARD(IS_PAIR(a)); *(u64 *)(a - 3) = b)
+SET(set_cdr, GUARD(IS_PAIR(a)); *(u64 *)(a + 5) = b)
+SET(var_set, GUARD(HAS_TYPE(a, T_VARIABLE)); *(u64 *)(a + 8) = b)
+SET(vector_set, u64 c = SLOT(C); GUARD(HAS_TYPE_MUT(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); *(u64 *)(a + 8 + 8 * i) = c)
+SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); *(u64 *)(a + 16 + 8 * i) = c)
+SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
+SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
+SET(pair_set, *(u64 *)(a + SM(I2)) = b)
+// A closure's free variable: the closure stops being deep unless the
+// value is (a deep object that is no closure with free variables).
+#define F_DEEP (1ull << 19)
+#define T_CLOSURE_ 7
+SET(free_set,
+    int clear = 0;
+    if (IS_PAIR(b)) clear = 1;
+    else if (IS_HEAP(b)) {
+        u64 hy = *(u64 *)b;
+        clear = !((hy & F_DEEP) && ((hy & 0xffff) != T_CLOSURE_ || (hy >> 32) == 1));
+    }
+    if (clear) *(u64 *)a &= ~F_DEEP;
+    *(u64 *)(a + SM(I2)) = b)
+
+// A variable box (K2: its header) holding A.
+PN u32 S_box_new(ARGS) {
+    u64 *p = alloc_words(t, 3);
+    p[0] = BIG(K2);
+    p[1] = RD(A);
+    p[2] = FALSE_V;
+    WR(D, (u64)p);
+    RELOAD();
+    NEXT();
+}
