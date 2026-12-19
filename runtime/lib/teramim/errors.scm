@@ -530,13 +530,27 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
 (define (fi-name x) (vector-ref x 4))
 (define (fi-user? x) (vector-ref x 5))
 
+;; The frames of STACK, innermost first.  A stack overflow leaves
+;; millions: the innermost and outermost ones are kept, and a gap entry
+;; counts the frames between.
+(define inner-frames 2000)
+(define outer-frames 200)
 (define (stack-frames stack)
+  (define (infos from to)
+    (let lp ((i from) (acc '()))
+      (if (>= i to) (reverse acc) (lp (1+ i) (cons (frame-info (stack-ref stack i)) acc)))))
   (if stack
-      (let lp ((i 0) (acc '()))
-        (if (>= i (stack-length stack))
-            (reverse acc)
-            (lp (1+ i) (cons (frame-info (stack-ref stack i)) acc))))
+      (let ((n (stack-length stack)))
+        (if (<= n (+ inner-frames outer-frames))
+            (infos 0 n)
+            (append (infos 0 inner-frames)
+                    (list (gap-info (- n inner-frames outer-frames)))
+                    (infos (- n outer-frames) n))))
       '()))
+
+;; The place of N frames left out: no file, not the program's.
+(define (gap-info n) (vector #f #f #f #f #f #f n))
+(define (fi-gap x) (and (= (vector-length x) 7) (vector-ref x 6)))
 
 (define (where-string file line col name)
   (string-append (or file "?")
@@ -559,7 +573,8 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
                    (match fs
                      (() (reverse acc))
                      ((f . rest)
-                      (let* ((same? (lambda (g) (and (equal? (fi-file g) (fi-file f))
+                      (let* ((same? (lambda (g) (and (not (fi-gap f)) (not (fi-gap g))
+                                                     (equal? (fi-file g) (fi-file f))
                                                      (equal? (fi-line g) (fi-line f))
                                                      (equal? (fi-col g) (fi-col f)))))
                              (run (take-while same? rest)))
@@ -569,9 +584,9 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
                    (match fs
                      (() (reverse acc))
                      (((f . n) . rest)
-                      (if (fi-user? f)
+                      (if (or (fi-user? f) (fi-gap f))
                           (lp rest (cons (cons f n) acc))
-                          (let* ((run (take-while (lambda (x) (not (fi-user? (car x)))) fs))
+                          (let* ((run (take-while (lambda (x) (not (or (fi-user? (car x)) (fi-gap (car x))))) fs))
                                  (names (delete-duplicates (filter-map (lambda (x) (fi-name (car x))) run))))
                             (lp (drop fs (length run)) (cons (cons 'library names) acc)))))))))
     (unless (null? frames)
@@ -585,6 +600,8 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
            (let ((f (car f+n)) (n (cdr f+n)))
              (cond
               ((not f) (out port (paint 'dim (format #f "  ... ~a more calls ...\n" n))))
+              ((and (vector? f) (fi-gap f))
+               (out port (paint 'dim (format #f "  ... ~a more calls ...\n" (thousands (fi-gap f))))))
               ((eq? f 'library)
                (out port (paint 'dim (string-append
                                       "  (library code"
@@ -1072,6 +1089,27 @@ in order, so it does not exist yet when this line runs." (code s) (1+ (cadr late
                   (acons name (lx-line l) acc)
                   acc))))))
 
+;; The recursion of a stack overflow: (FRAME COUNT OF), the program's
+;; call that is most often among the innermost OF frames (before the gap
+;; of left-out frames), and how often; #f if no call repeats.
+(define (recursion frames)
+  (let* ((inner (filter fi-user? (take-while (lambda (f) (not (fi-gap f))) frames)))
+         (place (lambda (f) (list (fi-file f) (fi-line f) (fi-col f))))
+         (counts (fold (lambda (f acc)
+                         (cond ((assoc (place f) acc) => (lambda (e) (set-car! (cdr e) (1+ (cadr e))) acc))
+                               (else (cons (list (place f) 1 f) acc))))
+                       '() inner))
+         (top (and (pair? counts)
+                   (fold (lambda (e best) (if (> (cadr e) (cadr best)) e best)) (car counts) counts))))
+    (and top (> (cadr top) 1) (list (caddr top) (cadr top) (length inner)))))
+
+(define (thousands n)
+  (let lp ((s (number->string n)) (acc ""))
+    (if (<= (string-length s) 3)
+        (string-append s acc)
+        (lp (substring s 0 (- (string-length s) 3))
+            (string-append "," (substring s (- (string-length s) 3)) acc)))))
+
 ;; The title, marks, notes and place of a runtime error.
 (define (runtime-diag key args frames)
   (let* ((users (filter fi-user? frames))
@@ -1091,9 +1129,12 @@ in order, so it does not exist yet when this line runs." (code s) (1+ (cadr late
          ;; The place: the innermost frame of the program's own code; for
          ;; a call with the wrong number of arguments, the call, not the
          ;; procedure called.
-         (loc (if (pair? users)
-                  (if (and callee (pair? (cdr users))) (cadr users) (car users))
-                  (error-call-place key args)))
+         ;; A stack overflow: the call the innermost frames repeat.
+         (rec (and (eq? key 'stack-overflow) (recursion frames)))
+         (loc (cond (rec (car rec))
+                    ((pair? users)
+                     (if (and callee (pair? (cdr users))) (cadr users) (car users)))
+                    (else (error-call-place key args))))
          (ex (and loc (fi-line loc) (expression-at (fi-file loc) (fi-line loc) (fi-col loc))))
          (text (and ex (assq-ref ex 'text)))
          (els (if ex (assq-ref ex 'elements) '()))
@@ -1246,12 +1287,20 @@ in order, so it does not exist yet when this line runs." (code s) (1+ (cadr late
                                                   (if (string=? dir ".") "the current directory" dir)
                                                   (string-join (map code near) ", "))))))
                      '()))))
-      ((stack-overflow vm-error)
-       (result (guile-message key args)
-               (list (and ex (expression-mark ex "here")))
-               (if (string-contains (guile-message key args) "overflow")
-                   (list "likely cause: a recursion that never reaches its base case, or one too deep for the stack.")
-                   '())))
+      ((stack-overflow)
+       (let ((depth (+ (length (remove fi-gap frames)) (apply + (filter-map fi-gap frames)))))
+         (result (format #f "stack overflow, ~a calls deep" (thousands depth))
+                 (list (and ex (expression-mark ex (if rec "this call recurses" "here"))))
+                 (if rec
+                     (match rec
+                       ((f count of)
+                        (list (format #f "likely cause: ~a calls itself again and again: ~a of the innermost ~a calls \
+are this one, and the recursion never reaches a case that stops."
+                                      (if (fi-name f) (code (symbol->string* (fi-name f))) "a procedure")
+                                      count of)
+                              "if the recursion is meant to be this deep, make it a loop: a call in tail \
+position (the last thing a procedure does) uses no stack.")))
+                     (list "likely cause: a recursion that never reaches its base case, or one too deep for the stack.")))))
       (else
        (result (guile-message key args) (list (and ex (expression-mark ex "here"))) '())))))
 
