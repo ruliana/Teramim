@@ -169,12 +169,44 @@ pub fn spawn(thunk: Value) -> R<Value> {
     }
     ALL.lock().unwrap().push(me.0);
     let s = Start { t, thunk: root, me };
-    std::thread::Builder::new()
-        .name(format!("scheme-{}", o::get(me, 1).fix_val()))
-        .stack_size(CHILD_STACK)
-        .spawn(move || thread_main(s))
-        .map_err(|e| Error::misc(Some("call-with-new-thread"), &format!("cannot create thread: {}", e), vec![]))?;
+    spawn_os(
+        std::thread::Builder::new().name(format!("scheme-{}", o::get(me, 1).fix_val())).stack_size(CHILD_STACK),
+        move || thread_main(s),
+    )
+    .map_err(|e| Error::misc(Some("call-with-new-thread"), &format!("cannot create thread: {}", e), vec![]))?;
     Ok(me)
+}
+
+/// OS threads spawned and not yet running their own code: the C
+/// library and the allocator set a new thread up while holding locks of
+/// their own, which a fork in that window would leave held in the child
+/// (`posix::fork_with` waits for zero).
+static STARTING: Mutex<usize> = Mutex::new(0);
+static STARTED: Condvar = Condvar::new();
+
+/// Spawn an OS thread, counted in `STARTING` until it runs `f`.
+pub fn spawn_os<F: FnOnce() + Send + 'static>(b: std::thread::Builder, f: F) -> std::io::Result<std::thread::JoinHandle<()>> {
+    fn done() {
+        let mut n = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        *n -= 1;
+        if *n == 0 {
+            STARTED.notify_all();
+        }
+    }
+    *STARTING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    b.spawn(move || {
+        done();
+        f()
+    })
+    .inspect_err(|_| done())
+}
+
+/// Wait until every thread `spawn_os` started runs its own code.
+pub fn wait_started() {
+    let mut n = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    while *n > 0 {
+        n = STARTED.wait(n).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 // ---------------------------------------------------------------- mutexes

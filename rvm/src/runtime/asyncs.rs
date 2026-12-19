@@ -256,7 +256,7 @@ pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
 /// Start a thread that runs no Scheme code: signals blocked from its
 /// first instruction (`with_signals_blocked`).
 pub fn helper_thread<F: FnOnce() + Send + 'static>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<()>> {
-    with_signals_blocked(|| std::thread::Builder::new().name(name.into()).spawn(f))
+    with_signals_blocked(|| super::threads::spawn_os(std::thread::Builder::new().name(name.into()), f))
 }
 
 /// Undo `block_signals` in a thread that runs Scheme code.

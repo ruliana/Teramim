@@ -13,12 +13,34 @@ PASS: filesys.test: readlink: port representing a symlink
 # sched_getaffinity / sched_setaffinity do not exist on macOS
 PASS: posix.test: affinity: getaffinity
 PASS: posix.test: affinity: setaffinity
+# clone(2), unshare(2) and namespaces are Linux system calls (linux.test)
+PASS: linux.test: clone: (not (= parent-netns-ino child-netns-ino))
+PASS: linux.test: clone: (not (= parent-userns-ino child-userns-ino))
+PASS: linux.test: clone: (or (and (defined? (quote socketpair)) (user-namespace-supported?) (unprivileged-user-namespace-supported?)) (throw (quote unsupported)))
+PASS: linux.test: clone: child-pidns-ino
+PASS: linux.test: clone: cloning
+PASS: linux.test: clone: cloning
+PASS: linux.test: clone: wrong flags
+PASS: linux.test: unshare: NEWUSER
 
 ## The test itself only runs on Linux/glibc (UNRESOLVED elsewhere in Guile)
 # throws unresolved unless the host is glibc
 PASS: posix.test: crypt: crypt invalid salt on glibc
 # lists /proc/self/fd
 PASS: posix.test: spawn: ls /proc/self/fd
+# need /proc/self/fd (unresolved elsewhere)
+PASS: popen.test: https://debbugs.gnu.org/72092
+PASS: posix.test: system*: https://bugs.gnu.org/63024
+# skip-on-darwin in the test: APFS sparse files and SEEK_DATA/SEEK_HOLE, posix_spawn errors
+PASS: ports.test: SEEK_DATA while in hole
+PASS: ports.test: SEEK_DATA while on data
+PASS: ports.test: SEEK_HOLE while in hole
+PASS: ports.test: size of sparse file
+PASS: posix.test: spawn: file not found
+PASS: suspendable-ports.test: SEEK_DATA while in hole
+PASS: suspendable-ports.test: SEEK_DATA while on data
+PASS: suspendable-ports.test: SEEK_HOLE while in hole
+PASS: suspendable-ports.test: size of sparse file
 
 ## Apple's locale data differs from glibc's
 # fr_FR collation on macOS is byte order (strcoll ignores accents and case rules)

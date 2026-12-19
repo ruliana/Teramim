@@ -1303,6 +1303,7 @@ fn reflink(from: &str, to: &str) -> std::io::Result<()> {
 fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
     let jit = crate::jit::pause();
     let pid = crate::interp::thread::exclusive(|| {
+        super::threads::wait_started();
         let _lock = crate::AllocatorForkLock::take();
         f()
     });
