@@ -77,6 +77,9 @@ find:
   expression names, where the frame still has them.
 - **Calls.** The calls that led to the error, outermost first, each as
   written; library frames in one line; a repeated call counted.
+- **Stack overflow.** The depth, the innermost 2,000 and outermost 200
+  frames with the millions between counted, and the call the innermost
+  frames repeat, marked in the source as the runaway recursion.
 
 `NO_COLOR` turns colors off (they are on only on a terminal). A
 program that catches an error gets Guile's key and arguments as

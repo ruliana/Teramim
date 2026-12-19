@@ -163,6 +163,25 @@ fn runtime_errors_name_the_mistake() {
 }
 
 #[test]
+fn stack_overflow_shows_the_recursion() {
+    // Millions of frames: the innermost and outermost are shown, the
+    // rest counted, and the repeated call is the cause.
+    check(
+        "overflow",
+        "(define (sum-list xs)\n  (if (null? xs)\n      0\n      (+ (car xs) (sum-list xs))))\n\n(display (sum-list '(1 2 3)))\n(newline)\n",
+        &[
+            "main.scm:6:10\n      (sum-list '(1 2 3))\n",
+            "more calls ...\n",
+            "error: stack overflow, ",
+            " calls deep\n",
+            "main.scm:4:19, in `sum-list`\n",
+            "^^^^^^^^^^^^^ this call recurses\n",
+            "likely cause: `sum-list` calls itself again and again",
+        ],
+    );
+}
+
+#[test]
 fn errors_in_loaded_files() {
     let (err, status) = report(
         "load",

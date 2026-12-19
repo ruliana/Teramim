@@ -2025,8 +2025,13 @@
                                    "Wrong type argument in position ~A: ~S"
                                    (list 1 obj) (list obj)))))
          (hs (%stack-frames k))
-         (frames (map (lambda (h) (%frame k h))
-                      (if (frame? obj) (or (memv (struct-ref obj 1) hs) '()) hs))))
+         ;; A loop, not `map': a stack overflow's handler makes the
+         ;; stack of millions of frames in the stack's small margin.
+         (frames (let lp ((hs (if (frame? obj) (or (memv (struct-ref obj 1) hs) '()) hs))
+                          (acc '()))
+                   (if (null? hs)
+                       (reverse! acc)
+                       (lp (cdr hs) (cons (%frame k (car hs)) acc))))))
     (define (prompt-fp tag)
       (or (%stack-prompt-fp k tag)
           (scm-error 'misc-error "make-stack"
