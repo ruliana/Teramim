@@ -39,3 +39,11 @@
 (define-type-inferrer (cdr p result)
   (restrict! p &pair -inf.0 +inf.0)
   (define! result &all-types -inf.0 +inf.0))
+
+;; Guile 3.0.10 added inferrers for its own high-level primcalls.  Where
+;; rvm's primcall of the same name takes other operands (allocate-vector
+;; with a size operand or an immediate; struct-ref and struct-set! with
+;; an index operand), there is no inferrer, as in 3.0.9: the result is
+;; any type.
+(for-each (lambda (op) (hashq-remove! *type-inferrers* op))
+          '(allocate-vector struct-ref struct-set!))

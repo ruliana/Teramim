@@ -263,6 +263,9 @@ pub enum Error {
     },
     /// `(throw key . args)` with Scheme values (a CPS `throw` term).
     KeyArgs(Value, Value),
+    /// `(raise-exception obj)`, non-continuable (a CPS `throw` term with
+    /// key `raise-exception`, Guile 3.0.10 on).
+    Raise(Value),
     /// Not an error: call this procedure instead, with the primitive
     /// itself prepended to the arguments (a slow path written in Scheme,
     /// such as filling a custom port's buffer). Only the general call
@@ -380,6 +383,9 @@ impl Error {
                 (object::intern(key), a)
             }
             Error::KeyArgs(k, a) => (*k, *a),
+            // As boot-9's exception-kind and exception-args see a raised
+            // object that is not an exception.
+            Error::Raise(v) => (object::intern("%exception"), object::list(&[*v])),
             Error::Redirect(_) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
             Error::Interrupt => Error::unsupported("an async outside a safepoint poll").to_key_args(),
         }
@@ -402,6 +408,10 @@ impl Error {
                 crate::printer::to_string(*k, false),
                 crate::printer::to_string(*a, true)
             ),
+            Error::Raise(_) => {
+                let (k, a) = self.to_key_args();
+                Error::KeyArgs(k, a).message()
+            }
             Error::Redirect(_) => "a port slow path from a direct primitive call is not supported yet".into(),
             Error::Interrupt => "an async outside a safepoint poll".into(),
         }

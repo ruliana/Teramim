@@ -137,6 +137,7 @@ pub enum O1 {
     ScmToF64,
     F64ToScm,
     ScmToU64,
+    ScmToU64Truncate,
     ScmToS64,
     U64ToScm,
     S64ToScm,

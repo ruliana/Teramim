@@ -29,10 +29,9 @@
             vector-set!/immediate vector-init! allocate-vector make-vector
             make-vector/immediate
             cons car cdr set-car! set-cdr!
-            box %box-ref %box-set! box-ref box-set!
             struct-vtable allocate-struct struct-ref/immediate
             struct-set!/immediate struct-init! struct-ref struct-set!
-            bv-length string-length string-ref string-set!
+            string-length string-ref string-set!
             integer->char char->integer
             make-atomic-box atomic-box-ref atomic-box-set! atomic-box-swap!
             atomic-box-compare-and-swap!))
@@ -60,7 +59,8 @@
 ;;; this with a bootstrap compiler; load them all up front instead.
 (for-each resolve-interface
           '((language tree-il resolve-free-vars) (language tree-il primitives)
-            (language tree-il letrectify) (language tree-il peval)
+            (language tree-il letrectify) (language tree-il demux-lambda)
+            (language tree-il peval)
             (language tree-il eta-expand) (language tree-il inlinable-exports)
             (language tree-il debug)))
 

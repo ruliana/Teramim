@@ -181,6 +181,7 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
             let a = o::list(&[subr, msg, o::list(&[v]), rest]);
             Error::KeyArgs(key, a)
         }
+        "raise-exception" => Error::Raise(args[0]),
         _ => Error::misc(None, &format!("throw ~A"), vec![key]),
     }
 }

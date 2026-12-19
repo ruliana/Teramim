@@ -1932,6 +1932,10 @@ impl<'a> Gen<'a> {
                 self.fix_guard(x, slow);
                 self.b.ins().sshr_imm_s(x, 2)
             }
+            O1::ScmToU64Truncate => {
+                self.fix_guard(x, slow);
+                self.b.ins().sshr_imm_s(x, 2)
+            }
             O1::ScmToU64 => {
                 // A fixnum that is not negative: tag 01, sign bit clear.
                 let m = self.b.ins().band_imm_s(x, (3 | 1u64 << 63) as i64);
@@ -2335,6 +2339,7 @@ impl<'a> Gen<'a> {
                     | O1::TagChar
                     | O1::Identity
                     | O1::ScmToU64
+                    | O1::ScmToU64Truncate
                     | O1::ScmToS64
                     | O1::FSqrt
                     | O1::FAbs

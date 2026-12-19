@@ -38,6 +38,3 @@
 (define counter 0)
 (eval '(set! counter (+ counter 5)) (current-module))
 (show counter)
-(define-syntax-rule (twice e) (begin e e))
-(eval '(twice (set! counter (+ counter 1))) (current-module))
-(show counter)

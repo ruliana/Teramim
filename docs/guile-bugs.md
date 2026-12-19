@@ -335,8 +335,16 @@ Status values:
 - **Expected:** `run-fibers` returns once no scheduler of the group has a runnable fiber or a pending timeout (the manual's words for `#:drain?`).
 - **rvm:** fixed in the bundled copy (runtime/lib/fibers/scheduler.scm `scheduler-group-idle?`): each scheduler counts its turns in an atomic box, odd while a turn runs or a timer is pending; the group is idle when every count is even, every run queue is empty and no count changed between two reads. A scheduler that finds `finished?` true wakes its peers. Test: tests/diff/fibers.scm.
 
+## G38. A compiled program's macros fail in code that `eval` or `load` expands (confirmed)
+
+- **Guile version:** 3.0.11 (since 3.0.10; 3.0.9 hid it).
+- **Repro:** a file `a.scm` holding `(define-syntax-rule (twice x) (list x x)) (eval '(twice 1) (current-module))`, run compiled (`guile a.scm`). Also a file that `load`s another file using `twice` (tests/diff/load-modules.scm).
+- **Result:** `Unbound variable: list`. `compile-file` expands the program in a fresh anonymous module, so the syntax objects of the macro name that module (`#{ g29}#`), and since 3.0.10 the expander looks an introduced name up in the module its syntax object names. At run time that module is empty. In 3.0.9 a name unbound there fell back to the current module ("Two bug fixes of note regarding scoping of top-level variables" in NEWS removed the fallback). The evaluator (`--no-auto-compile`) prints `(1 1)`.
+- **Expected:** the evaluator's answer: the macro lives in `(guile-user)` and its names are looked up there.
+- **rvm:** the exporter expands a program in a fresh module named `(guile-user)` and registered under that name for the export (export/export.scm, `fresh-guile-user`), so the compiled syntax objects name the module the program runs in. Test: tests/diff/macro-module.scm.
+
 ## Not bugs (checked and found to match the spec)
 
-- **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. The rvm prelude mirrors it with `%active-exception-handlers`.
+- **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
 - **Uncaught exceptions:** An uncaught exception runs the `dynamic-wind` unwinders before the program exits. The rvm prelude does the same.
 - **Operand order:** Guile's evaluator (`--no-auto-compile`) and its compiler can evaluate the operands of a call in different orders. Seen on one generated program with two `dynamic-wind` traces inside `(values A B)` (proptest seed in `rvm/tests/props.proptest-regressions`): the evaluator printed the trace of A first, compiled code that of B. Scheme leaves the order unspecified. rvm runs Guile's compiled CPS and matches the compiler; the control property (P2, P3) checks against compiled Guile when the evaluator's trace differs.

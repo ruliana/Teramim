@@ -73,7 +73,7 @@
   (finish-compiler-manifest!)
   (user-modules-declarative? (equal? env-name '(guile-user)))
   (let* ((env (if (equal? env-name '(guile-user))
-                  (make-fresh-user-module)
+                  (fresh-guile-user)
                   (resolve-module env-name)))
          ;; The imports of the module the file is loaded from.
          (_ (for-each (lambda (name) (module-use! env (resolve-interface name)))
@@ -101,6 +101,19 @@
                       (lset-difference* (loaded-module-files) %loaded-before)))
     (newline %cps-out)
     (emit-program (lower cps (opts-for-level level)) %cps-out)))
+
+;; A fresh (guile-user) for the program: its imports, nothing of the
+;; exporter's, under the name the program runs in.  Since Guile 3.0.10 an
+;; identifier a macro introduces is looked up in the module named in its
+;; syntax object (not the module of the use, when that name is unbound
+;; there), and a macro the program defines can be used by a file it
+;; loads: so the name compiled in is the one `resolve-module' finds at
+;; run time, and during the export it is this module.
+(define (fresh-guile-user)
+  (let ((m (make-fresh-user-module)))
+    (set-module-name! m '(guile-user))
+    (module-define-submodule! (resolve-module '() #f) 'guile-user m)
+    m))
 
 ;; Absolute file names of the modules loaded so far.
 (define (loaded-module-files)

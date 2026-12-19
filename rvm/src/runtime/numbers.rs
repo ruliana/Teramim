@@ -250,6 +250,18 @@ pub fn scm_to_u64(v: Value, who: &str) -> R<u64> {
     }
 }
 
+/// `scm->u64/truncate`: the low 64 bits of an exact integer (two's
+/// complement).
+pub fn scm_to_u64_truncate(v: Value, who: &str) -> R<u64> {
+    if let Some(i) = to_i128(v) {
+        return Ok(i as u64);
+    }
+    let b = exact_int(v, who, 1)?;
+    let m = IBig::from(1u8) << 64;
+    let r = ((b % &m) + &m) % &m;
+    Ok(u64::try_from(r).unwrap_or(0))
+}
+
 pub fn scm_to_s64(v: Value, who: &str) -> R<i64> {
     match to_i128(v) {
         Some(i) if (i64::MIN as i128..=i64::MAX as i128).contains(&i) => Ok(i as i64),

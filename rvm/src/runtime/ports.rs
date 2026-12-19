@@ -1175,35 +1175,6 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
     Ok(out)
 }
 
-/// Every byte up to end of file (`get-bytevector-all`).
-fn read_all(c: &mut Ctx, p: Value) -> R<Vec<u8>> {
-    if kind(p) != K_SCHEME {
-        let mut out = Vec::new();
-        loop {
-            let chunk = read_bytes(c, p, 4096)?;
-            let n = chunk.len();
-            out.extend_from_slice(&chunk);
-            if n < 4096 {
-                return Ok(out);
-            }
-        }
-    }
-    let b = rbuf(p);
-    if !beof(b) {
-        if flags(p) & F_BOM_READ != 0 {
-            clear_bom_read(p);
-        }
-        let have = bend(b) - bcur(b);
-        let e = redirect(c, p, have + 1, "%rvm-port-fill-retry");
-        c.slow_grow = true;
-        return Err(e);
-    }
-    let out = bbytes(b).to_vec();
-    set_fx(b, B_CUR, bend(b));
-    set_beof(b, false);
-    Ok(out)
-}
-
 /// Bytes of the port's encoding as text (libguile's
 /// scm_from_port_stringn); bytes that are no character become `?`.
 fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
@@ -1607,6 +1578,8 @@ fn needs_scheme(v: Value, depth: u32) -> bool {
         o::T_PAIR => needs_scheme(o::get(v, 0), depth + 1) || needs_scheme(o::get(v, 1), depth + 1),
         o::T_VECTOR => (0..o::len_of(v)).any(|i| needs_scheme(o::get(v, i), depth + 1)),
         o::T_STRUCT => true,
+        // A Scheme port with a print procedure (custom ports).
+        t if t == ty() => kind(v) == K_SCHEME && o::get(procs(v), 10) != FALSE,
         _ => false,
     }
 }
@@ -1895,8 +1868,9 @@ pub fn register(b: &mut Builder) {
     // --- Scheme ports (runtime/kernel.scm)
     // (%rvm-make-scheme-port mode procs encoding conversion): `procs` is
     // #(type-name read write seek close truncate input-waiting?
-    // random-access? (read-size . write-size) close-on-gc?); `encoding` is a string,
-    // #f for ISO-8859-1 or #t for the default.
+    // random-access? (read-size . write-size) close-on-gc? print
+    // read-wait-fd write-wait-fd); `encoding` is a string, #f for
+    // ISO-8859-1 or #t for the default.
     prim!(b, "%rvm-make-scheme-port", 4, 4, ALLOCATES, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
         let mut fl = K_SCHEME | mode_flags(&m, "make-port")?;
@@ -1908,6 +1882,24 @@ pub fn register(b: &mut Builder) {
         let s = o::get(a[1], 8);
         let sizes = if o::is_pair(s) { (fx(s, 0), fx(s, 1)) } else { (DEFAULT_BUF, DEFAULT_BUF) };
         Ok(new_port(fl, a[1], FALSE, enc.as_deref(), conv, sizes))
+    });
+    // (%rvm-port-init! port random-access? read-size write-size): what
+    // a custom port's procedures answer for the new port (ports.c asks
+    // the port type once the port exists).
+    prim!(b, "%rvm-port-init!", 4, 4, 0, |_c, a| {
+        let p = port_arg(a[0], "%rvm-port-init!", 1)?;
+        let size = |v: Value, i| match v.fix_val() {
+            n if v.is_fix() && n > 0 => Ok(n as usize),
+            _ => Err(Error::wrong_type("get-natural-buffer-sizes", i, "positive integer", v)),
+        };
+        let sizes = (size(a[2], 1)?, size(a[3], 2)?);
+        if a[1] != FALSE {
+            set_flags(p, flags(p) | F_RANDOM);
+        }
+        o::set(procs(p), 7, Value::bool(a[1] != FALSE));
+        o::set(procs(p), 8, o::cons(a[2], a[3]));
+        init_buffers(p, sizes);
+        Ok(UNSPECIFIED)
     });
     // The port a redirected primitive is about, how many unread bytes it
     // needs and whether it accumulates: (port need . grow?).
@@ -2746,11 +2738,6 @@ pub fn register(b: &mut Builder) {
         bv::bytes(dst)[start..start + k].copy_from_slice(&s[..k]);
         set_fx(b, B_CUR, bcur(b) + k);
         Ok(Value::fix(k as i64))
-    });
-    prim!(b, "get-bytevector-all", 1, 1, BLOCKS, |c, a| {
-        let p = in_arg(a[0], "get-bytevector-all", 1)?;
-        let v = read_all(c, p)?;
-        Ok(if v.is_empty() { EOF } else { bv::from_bytes(&v, 0) })
     });
     prim!(b, "get-string-n!", 4, 4, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-string-n!", 1)?;
