@@ -326,6 +326,13 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     run_exporter(self_hosted, &chain, &canon, env)
 }
 
+thread_local! {
+    /// Directories the program asking this thread for a compile added to
+    /// `%load-path` (`tera -L DIR FILE`, `add-to-load-path`): the
+    /// exporter is another process and must find the file's imports.
+    static PROGRAM_LOAD_PATH: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Result<String, String> {
     let file = canon;
     let mut cmd = if self_hosted {
@@ -360,6 +367,11 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile");
         c
     };
+    let mut dirs = PROGRAM_LOAD_PATH.with(|p| p.borrow().clone());
+    if !dirs.is_empty() {
+        dirs.extend(std::env::var("GUILE_LOAD_PATH").ok());
+        cmd.env("GUILE_LOAD_PATH", dirs.join(":"));
+    }
     let out = cmd
         .arg(exporter())
         .arg("--env")
@@ -1275,6 +1287,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-compile-file", 2, 2, 0, |_c, a| {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
+        let defaults = default_load_path();
+        let added: Vec<String> = globals()
+            .lookup("%load-path")
+            .map(string_list)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| !defaults.contains(d))
+            .collect();
+        PROGRAM_LOAD_PATH.with(|p| *p.borrow_mut() = added);
         match compile_file(Path::new(&path), &env) {
             Err(e) if e.starts_with(COMPILE_ERROR) => Ok(o::string(&e[COMPILE_ERROR.len()..])),
             r => r.map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)])),
