@@ -16,9 +16,12 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.9's module with one change: equal constants
+;;; rvm: copy of Guile 3.0.9's module with two changes: equal constants
 ;;; that are distinct heap objects are not one expression (see
-;;; `compute-expr-key').
+;;; `compute-expr-key'), and the high-level stores and constructors rvm
+;;; keeps (cons, vector-init!, set-car!, struct-init!, ...) define what a
+;;; later read of the same place returns, as Guile's scm-set! does (see
+;;; `add-auxiliary-definitions!').
 
 ;;; Commentary:
 ;;;
@@ -534,6 +537,13 @@ for a label, it isn't known to be constant at that label."
      ((word-set! p s i x)              (x <- word-ref p s i))
      ((word-set!/immediate p s x)      (x <- word-ref/immediate p s))
      ((pointer-set!/immediate p s x)   (x <- pointer-ref/immediate p s))
+     ((p <- cons #f a d)               (a <- car #f p) (d <- cdr #f p))
+     ((set-car! #f p x)                (x <- car #f p))
+     ((set-cdr! #f p x)                (x <- cdr #f p))
+     ((vector-init! i v x)             (x <- vector-ref/immediate i v))
+     ((vector-set!/immediate i v x)    (x <- vector-ref/immediate i v))
+     ((struct-init! i s x)             (x <- struct-ref/immediate i s))
+     ((struct-set!/immediate i s x)    (x <- struct-ref/immediate i s))
 
      ((u <- scm->f64 #f s)             (s <- f64->scm #f u))
      ((s <- f64->scm #f u)             (u <- scm->f64 #f s))
@@ -752,7 +762,7 @@ for a label, it isn't known to be constant at that label."
   ;; post-order, so the intmap-fold will visit definitions before
   ;; uses.
   (let* ((effects (synthesize-definition-effects (compute-effects conts)))
-         (clobbers (compute-clobber-map conts effects))
+         (clobbers (compute-clobber-map* conts effects))
          (succs (compute-successors conts kfun))
          (preds (invert-graph succs))
          (avail (compute-available-expressions succs kfun clobbers))
@@ -765,6 +775,50 @@ for a label, it isn't known to be constant at that label."
                                       consts)))
       (lambda (out substs analysis)
         (values out substs)))))
+
+;; rvm: Guile's clobber map, plus: a write to one field also clobbers the
+;; expressions that read the whole object (or unknown memory).  Guile's
+;; map files a read under its own field, and a write looks up only its
+;; own field, so a field write missed whole-object reads.  Guile's
+;; lowered code never mixes the two; rvm's does: vector-ref next to
+;; vector-set!/immediate, and an allocation (which counts as a read of
+;; its object) whose fields CSE forwards, next to set-car!.
+(define (compute-clobber-map* conts effects)
+  (define effect-kind-bits (@@ (language cps effects-analysis) &effect-kind-bits))
+  (define memory-kind-bits (@@ (language cps effects-analysis) &memory-kind-bits))
+  (define memory-kind-mask (@@ (language cps effects-analysis) &memory-kind-mask))
+  (define unknown-kinds (@@ (language cps effects-analysis) &unknown-memory-kinds))
+  (define (kind+field fx)
+    (let ((loc (ash fx (- effect-kind-bits))))
+      (values (logand loc memory-kind-mask) (ash loc (- memory-kind-bits)))))
+  (define whole-readers (make-hash-table))
+  (intmap-fold
+   (lambda (label fx)
+     (when (causes-effect? fx &read)
+       (call-with-values (lambda () (kind+field fx))
+         (lambda (kind field)
+           (when (negative? field)
+             (hashv-set! whole-readers kind
+                         (intset-add (hashv-ref whole-readers kind empty-intset)
+                                     label))))))
+     (values))
+   effects)
+  (let ((unknown (hashv-ref whole-readers unknown-kinds empty-intset)))
+    (intmap-map
+     (lambda (label clobbered)
+       (let ((fx (intmap-ref effects label)))
+         (if (causes-effect? fx &write)
+             (call-with-values (lambda () (kind+field fx))
+               (lambda (kind field)
+                 (if (negative? field)
+                     clobbered
+                     (intset-union
+                      clobbered
+                      (intset-union
+                       unknown
+                       (hashv-ref whole-readers kind empty-intset))))))
+             clobbered)))
+     (compute-clobber-map conts effects))))
 
 (define (fold-renumbered-functions f conts . seeds)
   ;; Precondition: CONTS has been renumbered, and therefore functions
