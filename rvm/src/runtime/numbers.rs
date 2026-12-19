@@ -462,6 +462,19 @@ fn flo_pair_cmp(a: Value, b: Value) -> Option<(f64, f64)> {
 }
 
 pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
+    // Two fixnums and a fixnum result: the common case, without `Num`.
+    if a.is_fix() && b.is_fix() {
+        let (x, y) = (a.fix_val(), b.fix_val());
+        let r = match op {
+            Op::Add => x.checked_add(y),
+            Op::Sub => x.checked_sub(y),
+            Op::Mul => x.checked_mul(y),
+            Op::Div => None,
+        };
+        if let Some(r) = r.filter(|&r| Value::fits_fix(r)) {
+            return Ok(Value::fix(r));
+        }
+    }
     if let Some((x, y)) = flo_pair(a, b) {
         return Ok(flonum(match op {
             Op::Add => x + y,
@@ -761,6 +774,9 @@ fn rounding(v: Value, mode: Round) -> R<Value> {
 }
 
 pub fn abs(v: Value) -> R<Value> {
+    if v.is_fix() && v.fix_val() != o::FIX_MIN {
+        return Ok(Value::fix(v.fix_val().abs()));
+    }
     Ok(match real(v, "abs", 1)? {
         Num::I(i) => val(norm_i128((i as i128).abs())),
         Num::B(b) => val(Num::B(b.abs())),
@@ -1979,10 +1995,13 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
     if args.is_empty() {
         return Ok(Value::fix(init));
     }
-    num(args[0], op_name(op), 1)?;
+    // Each argument is checked here, for its position in the message
+    // (`arith` knows only two).
+    let check = |a: Value, pos: usize| if a.is_fix() { Ok(()) } else { num(a, op_name(op), pos).map(drop) };
+    check(args[0], 1)?;
     let mut acc = args[0];
     for (i, &a) in args[1..].iter().enumerate() {
-        num(a, op_name(op), i + 2)?;
+        check(a, i + 2)?;
         acc = arith(op, acc, a)?;
     }
     Ok(acc)
@@ -2031,6 +2050,9 @@ fn sign_test(v: Value, who: &str) -> R<Ordering> {
 }
 
 fn parity(v: Value, who: &str) -> R<bool> {
+    if v.is_fix() {
+        return Ok(v.fix_val() & 1 == 0);
+    }
     Ok(match integer(v, who, 1)? {
         Num::I(i) => i & 1 == 0,
         Num::B(b) => !b.bit(0),
@@ -2095,6 +2117,10 @@ pub fn register(b: &mut Builder) {
     divs!(Round::Euclidean, "euclidean-quotient", "euclidean-remainder", "%euclidean/");
     divs!(Round::Centered, "centered-quotient", "centered-remainder", "%centered/");
     fn minmax(a: &[Value], who: &str, is_max: bool, take: fn(&Num, &Num) -> bool) -> R<Value> {
+        if a.iter().all(|x| x.is_fix()) {
+            let it = a.iter().copied();
+            return Ok(if is_max { it.max_by_key(|x| x.fix_val()) } else { it.min_by_key(|x| x.fix_val()) }.unwrap());
+        }
         let mut m = real(a[0], who, 1)?;
         let mut mv = a[0];
         let mut inexact = !m.exact();
