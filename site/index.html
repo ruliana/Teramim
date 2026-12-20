@@ -20,6 +20,7 @@
   <a class="brand" href="#" aria-label="Teramim home"><img class="logo" src="logo.svg" alt="" width="30" height="30"> Teramim</a>
   <nav>
     <a href="#install">Install</a>
+    <a href="#new">New in 1.1</a>
     <a href="#speed">Speed</a>
     <a href="#compatibility">Compatibility</a>
     <a href="#limits">Limits</a>
@@ -56,7 +57,7 @@
 <section class="facts" aria-label="Key facts">
   <a class="fact" href="#compatibility"><b>99.56%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
   <a class="fact" href="#speed"><b data-stat="geo-a">1.97x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
-  <a class="fact" href="#limits"><b data-stat="mem-a">2.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
+  <a class="fact" href="#limits"><b data-stat="mem-a">1.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
   <a class="fact" href="#install"><b>3</b><span>platforms: Linux x86-64, Linux AArch64, macOS arm64.</span></a>
 </section>
 
@@ -167,6 +168,19 @@ In ice-9/boot-9.scm:
   </ul>
 </section>
 
+<section id="new" class="band">
+  <div class="sec-head">
+    <h2>What's new in 1.1.0</h2>
+    <p>Released 2026-12-20. Full list in the <a href="https://github.com/ruliana/teramim/releases/tag/v1.1.0">release notes</a>.</p>
+  </div>
+  <ul class="grid4">
+    <li><b>Guile 3.0.12.</b> Teramim now tracks Guile 3.0.12 (1.0.0 tracked 3.0.9). 99.56% of its test suite matches on Linux.</li>
+    <li><b>New JIT.</b> Cranelift is gone: the JIT copies and patches precompiled machine-code templates, on x86-64 and AArch64. Peak memory went from 2.9x Guile's to 1.9x. The price: 1.97x faster than Guile by geometric mean, down from 2.33x.</li>
+    <li><b>Error reports.</b> An uncaught error shows the source as written and names the likely mistake: a missing <code>)</code> found from the indentation, a typo in a name, the module that exports it. A stack overflow marks the call that recurses.</li>
+    <li><b>Faster and fixed.</b> Primitives passed as values (<code>(filter even? xs)</code>, transducers) and pattern matching on fresh vectors are faster. <code>tera -L DIR</code> finds modules in compiled scripts; Fibers' <code>#:drain?</code> no longer drops stolen fibers.</li>
+  </ul>
+</section>
+
 <section id="speed" class="band">
   <div class="sec-head">
     <h2>Speed, and its cost</h2>
@@ -233,7 +247,7 @@ In ice-9/boot-9.scm:
     <p>Read this before you switch.</p>
   </div>
   <dl class="limit-list">
-    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">2.9x</span> Guile's on the r7rs set and <span data-stat="mem-b">2.0x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
+    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">1.9x</span> Guile's on the r7rs set and <span data-stat="mem-b">1.7x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
     <div><dt>Start-up</dt><dd><code>hello world</code> takes about 28&nbsp;ms against Guile's 10&nbsp;ms. For many short-lived processes, Guile is faster.</dd></div>
     <div><dt>No C extensions</dt><dd>There is no libguile, so extensions written against <code>libguile.h</code> do not load. Bindings through <code>(system foreign)</code> work.</dd></div>
     <div><dt>No Guile bytecode</dt><dd><code>.go</code> files are neither loaded nor written. Teramim caches its own compiled form in <code>~/.cache/rvm</code>.</dd></div>
