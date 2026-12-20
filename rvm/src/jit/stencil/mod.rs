@@ -1206,10 +1206,11 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
             Sym::FID => f.id as i64,
             Sym::PC => p.pc as i64,
             Sym::INS => ins_ptr(p.pc),
-            Sym::P0 | Sym::P1 | Sym::P2 | Sym::P3 | Sym::P4 | Sym::P5 | Sym::P6 => {
-                let k = [Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5, Sym::P6].iter().position(|&x| x == sym).unwrap();
-                // An unused pin reloads slot 0 (always there).
-                b.pins.get(sigma[k] as usize).map_or(0, |&s| sl(s))
+            Sym::P0 | Sym::P1 | Sym::P2 | Sym::P3 | Sym::P4 | Sym::P5 => {
+                let k = [Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5].iter().position(|&x| x == sym).unwrap();
+                // An unused pin: AArch64 drops its load (-1, see `Patch`);
+                // x86-64 reloads slot 0 (always there).
+                b.pins.get(sigma[k] as usize).map_or(if tables::PIN_REGS.is_empty() { 0 } else { -1 }, |&s| sl(s))
             }
             s => return common(s),
         })
@@ -1392,6 +1393,10 @@ impl Patch<'_> {
                     };
                     word.write_unaligned(new)
                 },
+                Kind::Ld8 if x == -1 => {
+                    // The load of a pin the function does not use: a nop.
+                    unsafe { word.write_unaligned(0xd503_201f) }
+                }
                 Kind::Ld8 | Kind::Ld4 | Kind::Ld2 | Kind::Ld1 => {
                     let scale = match h.kind {
                         Kind::Ld8 => 3,

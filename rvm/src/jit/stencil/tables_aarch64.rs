@@ -50,7 +50,6 @@ pub enum Sym {
     P3,
     P4,
     P5,
-    P6,
     PC,
     PID,
     REG,
@@ -68,7 +67,7 @@ pub enum Sym {
     T_TAIL_FUNC,
 }
 
-pub const SYMS: [Sym; 62] = [Sym::A, Sym::B, Sym::BODY, Sym::C, Sym::CONT, Sym::D, Sym::F, Sym::FID, Sym::FLEN, Sym::H_ALLOC, Sym::H_ARITY_ERROR, Sym::H_ARITY_FILL, Sym::H_BIND_KW, Sym::H_CALL_SLOW, Sym::H_ERROR, Sym::H_FASTTAB, Sym::H_POLL, Sym::H_PRIM, Sym::H_PRIM_CALL, Sym::H_PRIM_OBJECT, Sym::H_PROMPT, Sym::H_PUSH_FLUID, Sym::H_RECV, Sym::H_RET_LIST, Sym::H_SLOW, Sym::H_THROW, Sym::H_UNWIND, Sym::H_WIND, Sym::I1, Sym::I2, Sym::I3, Sym::INS, Sym::IS1, Sym::K, Sym::K2, Sym::K3, Sym::K4, Sym::KF, Sym::KI, Sym::N, Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5, Sym::P6, Sym::PC, Sym::PID, Sym::REG, Sym::TARGET, Sym::T_ALLOC, Sym::T_FP, Sym::T_FUNC, Sym::T_LIMIT_PTR, Sym::T_NARGS, Sym::T_NATIVE_LIMIT, Sym::T_NRET, Sym::T_PC, Sym::T_POLL, Sym::T_STACK, Sym::T_TAIL_FUNC];
+pub const SYMS: [Sym; 61] = [Sym::A, Sym::B, Sym::BODY, Sym::C, Sym::CONT, Sym::D, Sym::F, Sym::FID, Sym::FLEN, Sym::H_ALLOC, Sym::H_ARITY_ERROR, Sym::H_ARITY_FILL, Sym::H_BIND_KW, Sym::H_CALL_SLOW, Sym::H_ERROR, Sym::H_FASTTAB, Sym::H_POLL, Sym::H_PRIM, Sym::H_PRIM_CALL, Sym::H_PRIM_OBJECT, Sym::H_PROMPT, Sym::H_PUSH_FLUID, Sym::H_RECV, Sym::H_RET_LIST, Sym::H_SLOW, Sym::H_THROW, Sym::H_UNWIND, Sym::H_WIND, Sym::I1, Sym::I2, Sym::I3, Sym::INS, Sym::IS1, Sym::K, Sym::K2, Sym::K3, Sym::K4, Sym::KF, Sym::KI, Sym::N, Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5, Sym::PC, Sym::PID, Sym::REG, Sym::TARGET, Sym::T_ALLOC, Sym::T_FP, Sym::T_FUNC, Sym::T_LIMIT_PTR, Sym::T_NARGS, Sym::T_NATIVE_LIMIT, Sym::T_NRET, Sym::T_PC, Sym::T_POLL, Sym::T_STACK, Sym::T_TAIL_FUNC];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -225,9 +224,9 @@ pub enum St {
 pub const NAMES: [&str; 147] = ["S_add", "S_addimm", "S_arity", "S_arity_alt", "S_arity_fill", "S_arity_kw", "S_arity_kw_alt", "S_arity_rest", "S_arity_rest_alt", "S_box_new", "S_br1_char", "S_br1_fix", "S_br1_flonum", "S_br1_heap", "S_br1_null", "S_br1_pair", "S_br1_type", "S_br2_eqv", "S_br2_feq", "S_br2_fle", "S_br2_flt", "S_br2_slt", "S_br2_ult", "S_br_slow", "S_brcmpi_eq", "S_brcmpi_ge", "S_brcmpi_gt", "S_brcmpi_le", "S_brcmpi_lt", "S_brconst", "S_breq", "S_brfalse", "S_brimm_eq", "S_brimm_sgt", "S_brimm_slt", "S_brimm_ugt", "S_brimm_ult", "S_brle", "S_brlt", "S_brnumeq", "S_call", "S_call_hk", "S_call_hp", "S_call_hpf", "S_call_hself", "S_call_k", "S_call_self", "S_car", "S_cdr", "S_char_to_integer", "S_class_of", "S_cons", "S_const", "S_div", "S_entry_cmp", "S_f64_to_scm", "S_fabs", "S_fadd", "S_fdiv", "S_fmul", "S_free_set", "S_freeref", "S_fsqrt", "S_fsub", "S_host_entry", "S_jmp", "S_logand", "S_logior", "S_logsub", "S_logxor", "S_make_closure", "S_make_pair_env", "S_mod", "S_mov", "S_mul", "S_op_slow", "S_pair_ref", "S_pair_set", "S_poll", "S_prim_call", "S_prologue", "S_prompt", "S_push_fluid", "S_quo", "S_recv", "S_recv1", "S_recv_n", "S_recv_n_more", "S_rem", "S_ret1", "S_ret_list", "S_rsh", "S_rshi", "S_s64_to_f64", "S_s64_to_scm", "S_scm_to_f64", "S_scm_to_s64", "S_scm_to_u64", "S_set_car", "S_set_cdr", "S_set_code", "S_srsh", "S_srshi", "S_struct_ref", "S_struct_ref_imm", "S_struct_set", "S_struct_set_imm", "S_struct_vtable", "S_sub", "S_subimm", "S_tag_char", "S_tag_fix", "S_tail", "S_tail_hk", "S_tail_hp", "S_tail_hpf", "S_tail_hself", "S_tail_k", "S_tail_self", "S_throw", "S_u64_to_scm", "S_uadd", "S_uaddi", "S_ulogand", "S_ulogior", "S_ulogsub", "S_ulogxor", "S_ulsh", "S_ulshi", "S_umul", "S_umuli", "S_unreachable", "S_untag_char", "S_untag_fix", "S_unwind", "S_ursh", "S_urshi", "S_usub", "S_var_set", "S_varref", "S_varref_checked", "S_vector_length", "S_vector_ref", "S_vector_ref_imm", "S_vector_set", "S_vector_set_imm", "S_wind"];
 
 /// Pinned registers of the pinned variants; operand locations 0..=NPINS.
-pub const NPINS: usize = 7;
+pub const NPINS: usize = 6;
 /// The registers of the pins, when the JIT renames them (AArch64); else empty.
-pub const PIN_REGS: [u8; 7] = [22, 23, 24, 25, 26, 27, 28];
+pub const PIN_REGS: [u8; 6] = [22, 23, 24, 25, 26, 27];
 /// Stencils in the blob: the base ones (no pinned registers, in `St` order), then the pinned variants.
 pub const NBASE: usize = 147;
 pub static BLOB: &[u8] = include_bytes!("stencils_aarch64.bin");

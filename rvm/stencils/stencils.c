@@ -44,7 +44,11 @@ typedef int64_t i64;
 // (copies of frame slots; the frame stays the truth, see PIN below).
 // preserve_none passes them in order in x86-64's rdi.. and AArch64's
 // x20..x28, x0..: on AArch64 every pin is in a register a C helper keeps
-// (x22..x28), so the JIT may permute pins freely (jit/stencil/mod.rs).
+// (x22..x27), so the JIT may permute pins freely (jit/stencil/mod.rs).
+// Six pins, not seven: nargs then sits in x28, which a helper keeps too,
+// so a slow path needs one spare register (x19) for x; a second would
+// be x29, which clang saves at entry, before the fast path (no shrink
+// wrapping), costing an stp/ldp pair in every stencil.
 // gen.py compiles with PIN_ROT=1 to check that: the pins one register
 // over must give the same code with the registers renamed.
 #if defined(__x86_64__)
@@ -56,21 +60,21 @@ typedef int64_t i64;
 #define NPINREG 5
 #elif defined(__aarch64__)
 #ifndef PIN_ROT
-#define ARGS char *t, u64 *fp, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 c5, u64 c6, u64 nargs, u64 x
+#define ARGS char *t, u64 *fp, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 c5, u64 nargs, u64 x
 #else
-#define ARGS char *t, u64 *fp, u64 c6, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 c5, u64 nargs, u64 x
+#define ARGS char *t, u64 *fp, u64 c5, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 nargs, u64 x
 #endif
 #ifndef PIN_ROT
-#define PASS t, fp, c0, c1, c2, c3, c4, c5, c6, nargs, x
-#define PINS_ARGS(a0, a1, a2, a3, a4, a5, a6) a0, a1, a2, a3, a4, a5, a6
+#define PASS t, fp, c0, c1, c2, c3, c4, c5, nargs, x
+#define PINS_ARGS(a0, a1, a2, a3, a4, a5) a0, a1, a2, a3, a4, a5
 #else
-#define PASS t, fp, c6, c0, c1, c2, c3, c4, c5, nargs, x
-#define PINS_ARGS(a0, a1, a2, a3, a4, a5, a6) a6, a0, a1, a2, a3, a4, a5
+#define PASS t, fp, c5, c0, c1, c2, c3, c4, nargs, x
+#define PINS_ARGS(a0, a1, a2, a3, a4, a5) a5, a0, a1, a2, a3, a4
 #endif
 #define U_ UNDEF()
-#define CALLX(b, nfp, n, xv) (b)(t, nfp, PINS_ARGS(U_, U_, U_, U_, U_, U_, U_), n, xv)
-#define TAILB(b) (b)(t, fp, PINS_ARGS(c0, c1, c2, c3, c4, c5, c6), SM(N), 0)
-#define NPINREG 7
+#define CALLX(b, nfp, n, xv) (b)(t, nfp, PINS_ARGS(U_, U_, U_, U_, U_, U_), n, xv)
+#define TAILB(b) (b)(t, fp, PINS_ARGS(c0, c1, c2, c3, c4, c5), SM(N), 0)
+#define NPINREG 6
 #endif
 #define CALLB(b, nfp, n) CALLX(b, nfp, n, 0)
 
@@ -196,7 +200,7 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK));
 // undefined); AArch64 leaves it (no instruction).
 // RELOAD follows a helper call, RELOAD_CALL a call to a body. On AArch64
 // a pin stays live across a helper call (the load reads and writes it):
-// clang then never borrows a pin's register (x22..x28, kept by C
+// clang then never borrows a pin's register (x22..x27, kept by C
 // helpers) for a temporary, which keeps the code the same under any
 // permutation of the pins. Across a body call nothing survives in a
 // register, so there they are plain assignments.
@@ -210,10 +214,10 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK));
 #define RL(k) do { if (NPIN > k) __asm__("ldr %0, [%1, #:lo12:P" #k "]" : "+r"(c##k) : "r"(fp), "m"(MEM_(fp))); \
                    else c##k = NOPIN_; } while (0)
 #define RLC(k) c##k = NPIN > k ? SLOT(P##k) : NOPIN_
-#define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); RL(5); RL(6); } while (0)
-#define RELOAD_CALL() do { RLC(0); RLC(1); RLC(2); RLC(3); RLC(4); RLC(5); RLC(6); } while (0)
+#define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); RL(5); } while (0)
+#define RELOAD_CALL() do { RLC(0); RLC(1); RLC(2); RLC(3); RLC(4); RLC(5); } while (0)
 #endif
-HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4) HOLE(P5) HOLE(P6)
+HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4) HOLE(P5)
 
 // Operand locations (gen.py compiles a variant per combination for the
 // stencils whose code depends on them): 0 = the frame slot, k = pinned

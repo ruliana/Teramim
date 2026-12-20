@@ -335,7 +335,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cfg: [guile, pins0, pins4, pins7, interp]
+        cfg: [guile, pins0, pins6]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
     steps:
@@ -364,10 +364,8 @@ jobs:
           cd bench
           case ${{ matrix.cfg }} in
             guile) python3 harness.py run --set AB --runs 1 --impl guile,rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
-            pins7) python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+            pins6) python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
             pins0) RVM_STENCIL_PINS=0 python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
-            pins4) RVM_STENCIL_PINS=4 python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
-            interp) RVM_JIT=0 python3 harness.py run --set AB --runs 1 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
           esac
       - uses: actions/upload-artifact@v4
         if: always()

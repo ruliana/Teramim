@@ -132,10 +132,10 @@ pub struct CompileEnv {
 impl Env for CompileEnv {
     fn builtin(&self, name: &str) -> Option<Value> {
         let reg = runtime::registry();
+        // Extension primitives too: Guile reifies `$prim X` as X in
+        // `primitive-module`, which binds the same object (e.g.
+        // `utf8->string` from (rnrs bytevectors)).
         let i = *reg.by_name.get(name)?;
-        if reg.prims[i as usize].extension.is_some() {
-            return None;
-        }
         let v = reg.objects[i as usize];
         crate::code::cache::note(v, || crate::code::cache::Recipe::Builtin(name.to_string()));
         Some(v)

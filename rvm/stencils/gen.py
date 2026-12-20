@@ -25,9 +25,9 @@ ARCHS = {
     'x86_64': dict(flags=['--target=x86_64-linux-gnu', '-mcmodel=small', '-mno-red-zone', '-march=x86-64-v2'], npins=4,
                    kinds={1: 'Abs64', 10: 'Abs32', 11: 'Abs32S', 2: 'Rel32', 4: 'Rel32'}, tail=5),
     # x18 is Apple's platform register.
-    # Pins are renamed by the JIT: x22..x28 (`rename`).
-    'aarch64': dict(flags=['--target=aarch64-linux-gnu', '-march=armv8-a', '-ffixed-x18'], npins=7, rename=True,
-                    pinregs=[22, 23, 24, 25, 26, 27, 28],
+    # Pins are renamed by the JIT: x22..x27 (`rename`).
+    'aarch64': dict(flags=['--target=aarch64-linux-gnu', '-march=armv8-a', '-ffixed-x18'], npins=6, rename=True,
+                    pinregs=[22, 23, 24, 25, 26, 27],
                     kinds={273: 'Lit', 286: 'Ld8', 285: 'Ld4', 284: 'Ld2', 278: 'Ld1', 282: 'B26', 283: 'B26',
                            280: 'B19', 279: 'B14'}, tail=4),
 }
