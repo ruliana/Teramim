@@ -333,21 +333,9 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         let lst = arg(t, nargs - 1);
         // Length first (a proper list), then the items straight into the
         // frame: nothing allocates in between.
-        let mut len = 0usize;
-        let (mut l, mut slow) = (lst, lst);
-        while let Some(rest) = o::cdr(l) {
-            len += 1;
-            l = rest;
-            if len % 2 == 0 {
-                slow = o::get(slow, 1);
-                if slow == l {
-                    break; // circular
-                }
-            }
-        }
-        if l != o::NIL {
+        let Some(len) = o::list_len(lst) else {
             return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst])));
-        }
+        };
         let f = arg(t, 0);
         let fixed = nargs - 2;
         for i in 0..fixed {
