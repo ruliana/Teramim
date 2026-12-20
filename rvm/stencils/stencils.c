@@ -15,18 +15,23 @@
 // Hole kinds (by how they are referenced, see gen.py):
 //   small: `SM(x)`, a 32-bit immediate or displacement (slot offsets,
 //          pcs, Thread field offsets, small constants);
-//   big:   `BIG(x)`, a 64-bit immediate (values, pointers, helpers);
-//   jump:  `CONT`, `TARGET`, `BODY`: rel32 to JIT code.
+//   big:   `BIG(x)`, a 64-bit immediate (values, pointers);
+//   helper: `HFN(H_x)`, a C function;
+//   jump:  `CONT`, `TARGET`, `BODY`: rel32 / b to JIT code.
+// On AArch64 every value is one literal load and memory at a hole
+// offset one ldr/str (see the AArch64 macros below).
 //
 // Extending: write the stencil here (`PN u32 S_name(ARGS)`, operands read
 // with `RD(A)`, written with `WR(D, v)`, slow path through `SLOWPATH` or
-// a helper `BIG(H_...)`), map the instruction to `St::name` in
+// a helper `HFN(H_...)`), map the instruction to `St::name` in
 // jit/stencil/mod.rs with the hole values it needs, give any new helper
 // hole its address in `common`, then run `python3 rvm/stencils/gen.py`
-// (clang 19) and commit stencils.bin and tables.rs with the change.
+// (clang 19) and commit stencils_*.bin and tables_*.rs with the change.
 // A small hole is zero-extended: a negative immediate needs `SI` (hole
 // IS1) or `BIG`. clang assumes a hole's address is never 0: launder a
-// hole that can be 0 with `SMV`.
+// hole that can be 0 with `SMV`. AArch64: check that fast paths have no
+// x30 save at entry (llvm-objdump the object gen.py builds): see
+// EXIT_ST and ALLOC_THEN.
 
 #include <stdint.h>
 

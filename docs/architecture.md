@@ -728,7 +728,8 @@ comes first, because every later primitive is written against it:
 
 ## 9. JIT
 
-A baseline JIT built by copy and patch (stencils), x86-64 only for now.
+A baseline JIT built by copy and patch (stencils), on x86-64 and AArch64
+(Linux and macOS).
 History: a Cranelift JIT from M2.4 (2026-12-07) to 2026-12-20, replaced
 by this one (Ronie, 2026-12-20): about 100x less compile time and 3 to 8x
 less peak memory on large programs, for code 1.18x slower by geometric
@@ -761,21 +762,40 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 - **Templates in C, cut at build time.** `stencils.c` holds one C function
   per operation shape, compiled by clang 19 with the `preserve_none`
   convention; each ends in a `musttail` jump to the next piece. Constants
-  are holes: the address of an `extern` symbol (32-bit) or a `movabs`
-  (64-bit, `BIG`). `gen.py` compiles the file, cuts each function out of
-  the object file, records its holes and writes `stencils.bin` and
-  `tables.rs`. Both are committed: clang is needed only to change a
-  stencil, and no C runs at run time.
+  are holes. x86-64: the address of an `extern` symbol (32-bit) or a
+  `movabs` (64-bit, `BIG`). AArch64: every value is an `ldr Xd, literal`
+  that the JIT turns into one movz/movn or keeps as a load from the
+  function's literal pool; frame and thread fields are the 12-bit offset
+  of one ldr/str; helpers are `bl`, through a 16-byte veneer when out of
+  reach. `gen.py` compiles the file for both machines (ELF objects, also
+  for macOS), cuts each function out, records its holes and writes
+  `stencils_ARCH.bin` and `tables_ARCH.rs`. All are committed: clang is
+  needed only to change a stencil, and no C runs at run time.
 - **Compiling** a function is one pass over its bytecode: pick a stencil
   per instruction, copy its bytes into an executable arena, patch the
   holes, drop a trailing jump to the next piece. No IR, no register
   allocator; memory is the machine code plus one small vector.
-- **Pinned slots.** The 4 hottest body slots of a function (static read
+- **Hot and cold parts (AArch64).** A stencil is cut after its first
+  `b CONT` that has code after it: fast paths are laid end to end (that
+  jump dropped when the next piece follows) and the slow paths go after
+  the function, so a run of fast paths falls through. gen.py turns the
+  local branches between the parts into holes; when one would not
+  reach (14-bit `tbz` past 32 KiB), the function is laid out unsplit.
+  A body over 1 MiB gets a second copy of its literal pool before it.
+  x86-64 is not split: clang's 8-bit jumps between the parts would have
+  to grow.
+- **Pinned slots.** The hottest body slots of a function (static read
   counts, times 8 per loop depth) live in registers as well as in the
-  frame (written through, read again after anything that may move
-  objects). Each stencil has a variant per location of its operands
-  (frame or register), 4,911 variants in all. `RVM_STENCIL_PINS` (0 to 4,
-  default 4).
+  frame (written through, read again after a helper that may write the
+  frame). x86-64: 4 pins; each stencil has a variant per location of its
+  operands (frame or register), 5,191 variants. AArch64: 6 pins in
+  x22..x27, registers C helpers keep; a stencil has a variant per alias
+  pattern of its operands (at most 15, 803 in all) and the JIT renames
+  the pin registers in the instruction fields (gen.py checks, by
+  compiling with the pins rotated, that only register fields change).
+  Six, not seven: a seventh pin makes clang use x29 in slow paths and
+  save x29/x30 at entry in every stencil. `RVM_STENCIL_PINS` (0 to the
+  machine's count, default all).
 - **Fast paths inline, the rest through helpers.** Fixnum and flonum
   arithmetic and compares, raw (unboxed) operations, type tests, pairs,
   vectors and structs (inline store when the barrier flag is off),
@@ -796,7 +816,11 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 - **Writing a stencil:** see "Extending" in `rvm/stencils/stencils.c`.
   Pitfalls: a 32-bit hole is zero-extended (a negative immediate needs
   `SI`/hole `IS1` or `BIG`); clang assumes a hole's address is not 0, so a
-  hole that can be 0 goes through `SMV`.
+  hole that can be 0 goes through `SMV`. AArch64: any asm that says it
+  touches memory, after a helper call, stops clang's shrink-wrapping and
+  puts an x30 save at entry, on the fast path (error exits use
+  `EXIT_ST`, pin reloads volatile asm); a slow path that joins the fast
+  path again does the same (allocation is `ALLOC_THEN`).
 - **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
   `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
 
@@ -805,13 +829,16 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   allocation, compare-and-branch fusion): tight scalar loops lose to an
   optimizing compiler. Known gaps: return value and count through memory,
   the thread pointer saved at every call, write-through stores, cold paths
-  inline between hot ones, only 4 pinned slots.
+  inline between hot ones (x86-64), only 4 pinned slots (6 on AArch64).
 - Emitted code is larger than an optimizing compiler's (slow paths inline
-  in every stencil): 7.8 MB for the `compiler` benchmark's 405 functions.
+  in every stencil): 9.2 MB on x86-64 and 7.8 MB on AArch64 for the
+  `compiler` benchmark's 403 functions.
 - Executable memory is append-only and never freed, like the code table.
-- **AArch64 (Linux, macOS) has no JIT yet**: everything runs in the
-  interpreter until the stencils are ported (relocations in `gen.py`,
-  Mach-O for macOS).
+- **AArch64 executable memory:** one 128 MiB arena (macOS: `MAP_JIT`,
+  write protection toggled per thread around patching, the
+  `allow-jit` entitlement), instruction cache flushed after each
+  function. Code more than 128 MB from a helper reaches it through a
+  veneer.
 
 ## 10. Parallel runtime
 
