@@ -1,4 +1,4 @@
-//! Stencil JIT (experiment, `RVM_JIT=stencil`): copy-and-patch code
+//! Stencil JIT: copy-and-patch code
 //! generation with no IR.
 //!
 //! Each bytecode instruction becomes one or a few precompiled stencils
@@ -7,14 +7,14 @@
 //! copy their bytes and patch their holes. No IR, no register allocator:
 //! memory use is the machine code itself plus one small vector.
 //!
-//! The code runs on the VM's frames and follows the same protocol as the
-//! Cranelift tier (`jit/mod.rs`): the host entry has the `Entry`
+//! The code runs on the VM's frames and follows the protocol in
+//! `jit/mod.rs`: the host entry has the `Entry`
 //! signature; a body takes (thread, frame address, nargs, entry pc) in
 //! the preserve_none convention and returns a status; on RETURN the
 //! first value is in slot 0 and the count in `Thread::nret`. Slow paths
 //! are the same helpers (`jit/helpers.rs`).
 //!
-//! Pinned slots (`RVM_STENCIL_PINS`, 0 to 5): the hottest body slots of
+//! Pinned slots (`RVM_STENCIL_PINS`, 0 to 4, default 4): the hottest body slots of
 //! a function are kept in registers c0..c4 as well as in the frame
 //! (write-through), so reads of them need no load. After anything that
 //! may move objects they are read again from the frame.
@@ -153,7 +153,7 @@ fn alloc_code(n: usize) -> Result<*mut u8, String> {
 fn pins() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("RVM_STENCIL_PINS").ok().and_then(|s| s.parse().ok()).unwrap_or(0).min(NPINS)
+        std::env::var("RVM_STENCIL_PINS").ok().and_then(|s| s.parse().ok()).unwrap_or(4).min(NPINS)
     })
 }
 
@@ -191,6 +191,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_ERROR => h::error as usize as i64,
         Sym::H_ARITY_ERROR => h::arity_error as usize as i64,
         Sym::H_ARITY_FILL => h::arity_fill as usize as i64,
+        Sym::H_BIND_KW => h::bind_kw as usize as i64,
         Sym::H_ALLOC => h::alloc as usize as i64,
         Sym::H_RECV => h::recv as usize as i64,
         Sym::H_RET_LIST => h::ret_list as usize as i64,
@@ -323,7 +324,7 @@ fn opi(op: OI, imm: i64) -> Option<(St, i64, i64)> {
     (fits(r.1) && fits(r.2)).then_some(r)
 }
 
-/// What a hinted call site calls (as `codegen::Gen::hint_target`).
+/// What a hinted call site calls.
 enum Callee {
     Func(u32),
     Prim(u16),
@@ -363,7 +364,7 @@ fn hint_target(f: &Func, pc: usize, nargs: u16) -> Option<(Value, Callee)> {
     None
 }
 
-// Short forms of primitives (as `codegen::Gen::fast_prim`): the value,
+// Short forms of primitives: the value,
 // or 0 when the primitive must decide.
 const TRUE_W: u64 = o::TRUE.0;
 fn bool_w(c: bool) -> u64 {
@@ -768,7 +769,16 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 }
                 b.put(St::jmp, &[], Lbl::None, Lbl::Pc(*tab.last().unwrap() as usize));
             }
-            I::ArityKw { .. } | I::Decode => {
+            I::ArityKw { req, opt, rest, alt, kw } => {
+                let packed = (req as u32) | ((opt as u32) << 16) | (((alt != NO_ALT) as u32) << 30) | ((rest as u32) << 31);
+                let v = [(I1, req as i64), (I2, kw as i64), (K, packed as i64)];
+                if alt == NO_ALT {
+                    b.next(St::arity_kw, &v)
+                } else {
+                    b.put(St::arity_kw_alt, &v, Lbl::Next, Lbl::Pc(alt as usize))
+                }
+            }
+            I::Decode => {
                 return Err(format!("{:?} not supported", ins));
             }
             I::Add { d, a, b: y } => b.next(St::add, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (INS, insp)]),

@@ -1,4 +1,4 @@
-// Copy-and-patch stencils for Teramim's stencil JIT (experiment).
+// Copy-and-patch stencils for Teramim's JIT (docs/architecture.md, section 9).
 //
 // Each stencil is the machine code of one bytecode instruction (or a
 // piece of one). `gen.py` compiles this file with clang, cuts each
@@ -17,6 +17,16 @@
 //          pcs, Thread field offsets, small constants);
 //   big:   `BIG(x)`, a 64-bit immediate (values, pointers, helpers);
 //   jump:  `CONT`, `TARGET`, `BODY`: rel32 to JIT code.
+//
+// Extending: write the stencil here (`PN u32 S_name(ARGS)`, operands read
+// with `RD(A)`, written with `WR(D, v)`, slow path through `SLOWPATH` or
+// a helper `BIG(H_...)`), map the instruction to `St::name` in
+// jit/stencil/mod.rs with the hole values it needs, give any new helper
+// hole its address in `common`, then run `python3 rvm/stencils/gen.py`
+// (clang 19) and commit stencils.bin and tables.rs with the change.
+// A small hole is zero-extended: a negative immediate needs `SI` (hole
+// IS1) or `BIG`. clang assumes a hole's address is never 0: launder a
+// hole that can be 0 with `SMV`.
 
 #include <stdint.h>
 
@@ -85,6 +95,7 @@ typedef u32 (*h_call_slow_t)(char *, u64 *, u64, u32);
 typedef void (*h_error_t)(char *, u32, u64);
 typedef void (*h_arity_error_t)(char *, u32, u64);
 typedef void (*h_arity_fill_t)(char *, u64, u64, u32, u32, u32);
+typedef u32 (*h_bind_kw_t)(char *, u64, u64, u32, u32, u32);
 typedef u64 *(*h_alloc_t)(u64);
 typedef u32 (*h_recv_t)(char *, u64, u32, u32, u32, u32, u64);
 typedef void (*h_ret_list_t)(char *, u64, u32, u32);
@@ -191,6 +202,28 @@ PN u32 S_arity_rest_alt(ARGS) { BRANCH(nargs < (u64)SM(I1)); }
 PN u32 S_arity_fill(ARGS) {
     ((h_arity_fill_t)BIG(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SM(I2), SM(I3));
     RELOAD();
+    NEXT();
+}
+
+// Keyword arguments (I1 = req, I2 = keyword table, K = packed counts):
+// `bind_kw` answers 0 bound, 1 raised, 2 no match.
+PN u32 S_arity_kw(ARGS) {
+    if (UNLIKELY(nargs < (u64)SM(I1))) {
+        ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+        RAISE_AT(fp, SM(FID), RA_PC_MASK);
+    }
+    u32 r = ((h_bind_kw_t)BIG(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
+    if (UNLIKELY(r)) RAISE_AT(fp, SM(FID), RA_PC_MASK);
+    RELOAD();
+    NEXT();
+}
+// With an alternate clause (TARGET) for too few arguments or no match.
+PN u32 S_arity_kw_alt(ARGS) {
+    if (nargs < (u64)SM(I1)) JUMP();
+    u32 r = ((h_bind_kw_t)BIG(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
+    if (UNLIKELY(r == 1)) RAISE_AT(fp, SM(FID), RA_PC_MASK);
+    RELOAD();
+    if (r == 2) JUMP();
     NEXT();
 }
 

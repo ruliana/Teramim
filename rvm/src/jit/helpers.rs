@@ -387,7 +387,6 @@ pub unsafe extern "C" fn arity_error(t: *mut Thread, func: u32, slot0: u64) {
 /// Errors native code detects inline.
 pub const E_OVERFLOW: u32 = 1;
 pub const E_VALUES: u32 = 2;
-pub const E_UNREACHABLE: u32 = 3;
 
 pub unsafe extern "C" fn error(t: *mut Thread, kind: u32, v: u64) {
     let t = th(t);
@@ -657,6 +656,3 @@ pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
     0
 }
 
-pub extern "C" fn barrier(obj: u64, i: u64, x: u64) {
-    crate::heap::write_barrier(Value(obj), i as usize, Value(x));
-}
