@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Teramim: Guile 3.0.9, reimplemented in Rust</title>
-<meta name="description" content="Teramim runs Guile Scheme programs unchanged, on a new VM written in Rust with a Cranelift JIT and a parallel runtime. Faster than Guile on 50 of 56 r7rs benchmarks.">
+<meta name="description" content="Teramim runs Guile Scheme programs unchanged, on a new VM written in Rust with a copy-and-patch JIT and a parallel runtime. Faster than Guile on 45 of 56 r7rs benchmarks.">
 <meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15140f" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="Teramim: Guile 3.0.9, reimplemented in Rust">
-<meta property="og:description" content="Runs Guile programs unchanged. A new VM, a Cranelift JIT, a parallel runtime.">
+<meta property="og:description" content="Runs Guile programs unchanged. A new VM, a copy-and-patch JIT, a parallel runtime.">
 <meta property="og:image" content="https://ruliana.github.io/Teramim/logo.png">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -35,7 +35,7 @@
     <p class="eyebrow"><code>(define teramim 'guile)</code></p>
     <h1>Guile 3.0.9,<br>reimplemented in&nbsp;Rust.</h1>
     <p class="lede">Teramim runs Guile Scheme programs unchanged, and runs most of them faster than Guile.
-      Guile's own compiler and libraries sit on a new VM, with a Cranelift JIT and a parallel garbage-collected runtime.</p>
+      Guile's own compiler and libraries sit on a new VM, with a copy-and-patch JIT and a parallel garbage-collected runtime.</p>
     <p class="lede small">The command is <code>tera</code>. It takes <code>guile</code>'s options and installs nothing named <code>guile</code>, so the two live side by side.</p>
     <div class="cta">
       <a class="btn primary" href="#install">Install 1.0.0</a>
@@ -49,13 +49,13 @@
     </div>
     <p id="sb-cap" class="sb-cap">r7rs-benchmarks programs run faster than on Guile with its JIT. Each mark is one program, sorted by speed-up.</p>
     <div class="ticks" id="ticks" role="img" aria-label="One mark per benchmark program; marks above the line are faster than Guile, below are slower."></div>
-    <p class="sb-foot"><span class="key up"></span>faster <span class="key down"></span>slower &nbsp;·&nbsp; geometric mean <b data-stat="geo-a">2.33x</b> &nbsp;·&nbsp; <a href="#speed">all numbers</a></p>
+    <p class="sb-foot"><span class="key up"></span>faster <span class="key down"></span>slower &nbsp;·&nbsp; geometric mean <b data-stat="geo-a">1.97x</b> &nbsp;·&nbsp; <a href="#speed">all numbers</a></p>
   </figure>
 </section>
 
 <section class="facts" aria-label="Key facts">
   <a class="fact" href="#compatibility"><b>99.52%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
-  <a class="fact" href="#speed"><b data-stat="geo-a">2.33x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
+  <a class="fact" href="#speed"><b data-stat="geo-a">1.97x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
   <a class="fact" href="#limits"><b data-stat="mem-a">2.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
   <a class="fact" href="#install"><b>3</b><span>platforms: Linux x86-64, Linux AArch64, macOS arm64.</span></a>
 </section>
@@ -187,9 +187,9 @@ In ice-9/boot-9.scm:
     <div class="plot" id="plot"><noscript><p>The chart needs JavaScript. The numbers are in the <a href="https://github.com/ruliana/teramim#performance">README</a>.</p></noscript></div>
     <div class="tip" id="tip" hidden></div>
     <figcaption>
-      4-vCPU cloud VM, 2026-12-17, wall time including start-up, warm caches, median of 3 alternating runs.
+      4-vCPU cloud VM, 2026-12-20, wall time including start-up, warm caches, one run per program.
       On a shared VM single programs move by 10% or more between runs. Raw data:
-      <a href="https://github.com/ruliana/teramim/blob/main/bench/baselines/2026-12-17-cloud-vm-4.json">bench/baselines/2026-12-17-cloud-vm-4.json</a>,
+      <a href="https://github.com/ruliana/teramim/blob/main/bench/baselines/2026-12-20-cloud-vm-4.json">bench/baselines/2026-12-20-cloud-vm-4.json</a>,
       which this chart reads directly. Reproduce with <code>bench/harness.py run --set AB</code>.
     </figcaption>
     <details class="table-view">
@@ -252,7 +252,7 @@ In ice-9/boot-9.scm:
     <li><span class="stage">Guile's compiler</span><small>psyntax, Tree-IL, CPS</small></li>
     <li><span class="stage">Exporter</span><small><a href="https://github.com/ruliana/teramim/tree/main/export">export/</a> writes the CPS</small></li>
     <li><span class="stage">Rust compiler</span><small><a href="https://github.com/ruliana/teramim/tree/main/rvm">rvm/</a> to register bytecode</small></li>
-    <li class="split"><span class="stage">Interpreter</span><span class="stage hot">Cranelift JIT</span><small>hot code is compiled to machine code</small></li>
+    <li class="split"><span class="stage">Interpreter</span><span class="stage hot">Copy-and-patch JIT</span><small>hot code is compiled to machine code</small></li>
   </ol>
   <p class="prose">The runtime is Rust: fixnums, self-tagged flonums, bignums and rationals via dashu; UTF-8 strings with a sampled index for <code>string-ref</code>; ports; threads and a work-stealing scheduler; a heap-tree garbage collector that marks in parallel.
     Design and decisions: <a href="https://github.com/ruliana/teramim/blob/main/docs/architecture.md">docs/architecture.md</a>.</p>
