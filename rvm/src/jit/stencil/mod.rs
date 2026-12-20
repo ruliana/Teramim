@@ -14,11 +14,13 @@
 //! first value is in slot 0 and the count in `Thread::nret`. Slow paths
 //! are the same helpers (`jit/helpers.rs`).
 //!
-//! Pinned slots (`RVM_STENCIL_PINS`, 0 to 4, default 4): the hottest body slots of
-//! a function are kept in registers c0..c4 as well as in the frame
+//! Pinned slots (`RVM_STENCIL_PINS`, default and most `tables::NPINS`: 4 on x86-64, 7 on AArch64): the hottest body slots of
+//! a function are kept in registers c0.. as well as in the frame
 //! (write-through), so reads of them need no load. After anything that
 //! may move objects they are read again from the frame.
 
+#[cfg_attr(target_arch = "x86_64", path = "tables_x86_64.rs")]
+#[cfg_attr(target_arch = "aarch64", path = "tables_aarch64.rs")]
 mod tables;
 
 use super::helpers as h;
@@ -30,12 +32,34 @@ use std::collections::HashMap;
 use std::mem::offset_of;
 use std::sync::Mutex;
 
+/// How a hole is filled (gen.py's KINDS, in order).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
+    // x86-64
     Abs64,
     Abs32,
     Abs32S,
     Rel32,
+    // AArch64: `ldr Xd, literal`, made the one instruction that builds
+    // the value or a load from the function's literal pool.
+    Lit,
+    // The 12-bit unsigned offset of an ldr/str, scaled by 8, 4, 2, 1.
+    Ld8,
+    Ld4,
+    Ld2,
+    Ld1,
+    // b/bl to JIT code; bl to a helper (direct, or through a veneer);
+    // conditional and test-bit branches to JIT code.
+    B26,
+    Call,
+    B19,
+    B14,
+    // A register field naming a pin, renamed for where the pins live.
+    Reg,
+    // A conditional or test-bit branch to a local jump to the label:
+    // pointed at the label itself when in reach, else left as it is.
+    B19o,
+    B14o,
 }
 
 pub struct Hole {
@@ -49,8 +73,8 @@ pub struct Stencil {
     pub name: &'static str,
     pub code: &'static [u8],
     pub holes: Vec<Hole>,
-    /// Ends with `jmp CONT` (1) or `jmp TARGET` (2), 5 bytes, dropped
-    /// when that label is the next piece; 0: neither.
+    /// Ends with a jump to CONT (1) or TARGET (2), `tables::TAIL_LEN`
+    /// bytes, dropped when that label is the next piece; 0: neither.
     pub tail: u8,
 }
 
@@ -66,7 +90,8 @@ fn stencils() -> &'static [Stencil] {
         let (n, nh) = (u32_at(0) as usize, u32_at(4) as usize);
         let holes0 = 12 + 16 * n;
         let code0 = holes0 + 8 * nh;
-        let kinds = [Kind::Abs64, Kind::Abs32, Kind::Abs32S, Kind::Rel32];
+        use Kind::*;
+        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
         (0..n)
             .map(|k| {
                 let r = 12 + 16 * k;
@@ -108,52 +133,72 @@ struct Piece {
 }
 
 /// Executable memory: one reserved region, bump-allocated, so every
-/// piece of JIT code is within rel32 reach of every other.
+/// piece of JIT code reaches every other with a direct jump (rel32 on
+/// x86-64, 1 GiB; b/bl on AArch64, ±128 MiB).
 struct Arena {
     base: usize,
     used: usize,
     size: usize,
+    /// AArch64: a veneer per helper out of `bl` reach (target -> veneer).
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    veneers: HashMap<usize, usize>,
 }
 
-static ARENA: Mutex<Arena> = Mutex::new(Arena { base: 0, used: 0, size: 0 });
+static ARENA: Mutex<Option<Arena>> = Mutex::new(None);
+
+#[cfg(target_arch = "x86_64")]
+const ARENA_SIZE: usize = 1 << 30;
+#[cfg(target_arch = "aarch64")]
+const ARENA_SIZE: usize = 128 << 20;
 
 /// Bytes of machine code emitted so far.
 pub fn code_bytes() -> usize {
-    ARENA.lock().unwrap().used
+    ARENA.lock().unwrap().as_ref().map_or(0, |a| a.used)
 }
 
-fn alloc_code(n: usize) -> Result<*mut u8, String> {
-    let mut a = ARENA.lock().unwrap();
-    if a.base == 0 {
-        let size = 1usize << 30;
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                size,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if p == libc::MAP_FAILED {
-            return Err("mmap failed".into());
+impl Arena {
+    fn alloc(&mut self, n: usize) -> Result<usize, String> {
+        let off = (self.used + 15) & !15;
+        if off + n > self.size {
+            return Err("stencil arena full".into());
         }
-        a.base = p as usize;
-        a.size = size;
+        self.used = off + n;
+        Ok(self.base + off)
     }
-    let off = (a.used + 15) & !15;
-    if off + n > a.size {
-        return Err("stencil arena full".into());
+
+    /// A veneer that jumps to `target` (`ldr x16, #8; br x16; .quad
+    /// target`), made once per target. Call with the memory writable.
+    #[cfg(target_arch = "aarch64")]
+    fn veneer(&mut self, target: usize) -> Result<usize, String> {
+        if let Some(&v) = self.veneers.get(&target) {
+            return Ok(v);
+        }
+        let v = self.alloc(16)?;
+        unsafe {
+            let p = v as *mut u32;
+            p.write(0x5800_0050);
+            p.add(1).write(0xd61f_0200);
+            (v as *mut u64).add(1).write_unaligned(target as u64);
+        }
+        crate::runtime::sys::flush_icache(v as *const u8, 16);
+        self.veneers.insert(target, v);
+        Ok(v)
     }
-    a.used = off + n;
-    Ok((a.base + off) as *mut u8)
+}
+
+fn arena() -> Result<std::sync::MutexGuard<'static, Option<Arena>>, String> {
+    let mut g = ARENA.lock().unwrap();
+    if g.is_none() {
+        let p = crate::runtime::sys::map_code(ARENA_SIZE).ok_or("mmap failed")?;
+        *g = Some(Arena { base: p as usize, used: 0, size: ARENA_SIZE, veneers: HashMap::new() });
+    }
+    Ok(g)
 }
 
 fn pins() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("RVM_STENCIL_PINS").ok().and_then(|s| s.parse().ok()).unwrap_or(4).min(NPINS)
+        std::env::var("RVM_STENCIL_PINS").ok().and_then(|s| s.parse().ok()).unwrap_or(NPINS).min(NPINS)
     })
 }
 
@@ -1063,25 +1108,72 @@ fn pin_slots(f: &Func, npin: usize) -> Vec<S> {
     v.into_iter().take(npin).map(|(s, _)| s).collect()
 }
 
+/// Where the pins live in a piece's stencil: canonical pin `j` of the
+/// stencil holds the function's pin `sigma[j]`.
+type Sigma = [u8; 8];
+const IDENTITY: Sigma = [0, 1, 2, 3, 4, 5, 6, 7];
+
 /// The stencil for piece `p`: the pinned variant for where its operands
-/// live when the function has pinned slots.
-fn pick(b: &Builder, p: &Piece) -> &'static Stencil {
+/// live when the function has pinned slots, and how its pins map to the
+/// function's.
+fn pick(b: &Builder, p: &Piece) -> (&'static Stencil, Sigma) {
     if b.pins.is_empty() {
-        return &stencils()[p.st as usize];
+        return (&stencils()[p.st as usize], IDENTITY);
     }
     let (first, mask) = INDEX[p.st as usize];
-    let mut k = 0;
-    let mut stride = 1;
-    for (i, sym) in [Sym::A, Sym::B, Sym::D].into_iter().enumerate() {
-        if mask >> i & 1 == 0 {
-            continue;
+    let pin_of = |sym: Sym| p.vals.iter().find(|(s, _)| *s == sym).and_then(|&(_, v)| b.pins.iter().position(|&s| sl(s) == v));
+    let ops = [Sym::A, Sym::B, Sym::D];
+    if tables::PIN_REGS.is_empty() {
+        // A variant per location of each located operand (x86-64).
+        let mut k = 0;
+        let mut stride = 1;
+        for (i, &sym) in ops.iter().enumerate() {
+            if mask >> i & 1 == 0 {
+                continue;
+            }
+            k += pin_of(sym).map_or(0, |j| j + 1) * stride;
+            stride *= NPINS + 1;
         }
-        let v = p.vals.iter().find(|(s, _)| *s == sym).map(|&(_, v)| v);
-        let loc = v.and_then(|v| b.pins.iter().position(|&s| sl(s) == v)).map_or(0, |j| j + 1);
-        k += loc * stride;
-        stride *= NPINS + 1;
+        return (&stencils()[NBASE + first as usize + k], IDENTITY);
     }
-    &stencils()[NBASE + first as usize + k]
+    // A variant per alias pattern: pinned operands in canonical pins 0..,
+    // one per distinct pin, in order of first use (gen.py's PATTERNS);
+    // the other pins follow in order.
+    let mut classes: Vec<u8> = Vec::with_capacity(3);
+    let mut pat = [0u8; 3];
+    for (i, &sym) in ops.iter().enumerate() {
+        if mask >> i & 1 == 1
+            && let Some(j) = pin_of(sym)
+        {
+            let c = classes.iter().position(|&x| x as usize == j).unwrap_or_else(|| {
+                classes.push(j as u8);
+                classes.len() - 1
+            });
+            pat[i] = c as u8 + 1;
+        }
+    }
+    let mut k = 0;
+    'find: for x in 0..4u8 {
+        for y in 0..4u8 {
+            for z in 0..4u8 {
+                let c = [x, y, z];
+                let canonical = c.iter().try_fold(0u8, |top, &v| (v <= top + 1).then_some(top.max(v))).is_some();
+                if !canonical || (0..3).any(|i| mask >> i & 1 == 0 && c[i] != 0) {
+                    continue;
+                }
+                if c == pat {
+                    break 'find;
+                }
+                k += 1;
+            }
+        }
+    }
+    let mut sigma = IDENTITY;
+    let mut rest = (0..NPINS as u8).filter(|j| !classes.contains(j));
+    for (j, slot) in sigma.iter_mut().enumerate().take(NPINS) {
+        *slot = if j < classes.len() { classes[j] } else { rest.next().unwrap() };
+    }
+    (&stencils()[NBASE + first as usize + k], sigma)
 }
 
 fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
@@ -1096,20 +1188,60 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     // Sizes: a trailing jump to the piece that follows is dropped.
     let mut size = Vec::with_capacity(np);
     for (i, p) in b.pieces.iter().enumerate() {
-        let s = pick(b, p);
+        let s = pick(b, p).0;
         let strip = match s.tail {
             1 => label(p.cont, i) == Some(i + 1),
             2 => label(p.target, i) == Some(i + 1),
             _ => false,
         };
-        size.push(s.code.len() - if strip { 5 } else { 0 });
+        size.push(s.code.len() - if strip { tables::TAIL_LEN } else { 0 });
     }
+    let ins_ptr = |pc: usize| -> i64 { if pc < f.code.len() { &f.code[pc] as *const I as i64 } else { 0 } };
+    // The value of every hole that is not a jump.
+    let fixed = |p: &Piece, sigma: &Sigma, sym: Sym| -> Option<i64> {
+        if let Some(&(_, v)) = p.vals.iter().find(|(k, _)| *k == sym) {
+            return Some(v);
+        }
+        Some(match sym {
+            Sym::FID => f.id as i64,
+            Sym::PC => p.pc as i64,
+            Sym::INS => ins_ptr(p.pc),
+            Sym::P0 | Sym::P1 | Sym::P2 | Sym::P3 | Sym::P4 | Sym::P5 => {
+                let k = [Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5].iter().position(|&x| x == sym).unwrap();
+                // An unused pin: AArch64 drops its load (-1, see `Patch`);
+                // x86-64 reloads slot 0 (always there).
+                b.pins.get(sigma[k] as usize).map_or(if tables::PIN_REGS.is_empty() { 0 } else { -1 }, |&s| sl(s))
+            }
+            s => return common(s),
+        })
+    };
     let entry_st = &stencils()[St::host_entry as usize];
+    let entry_piece = Piece { st: St::host_entry, pc: 0, vals: Vec::new(), cont: Lbl::None, target: Lbl::None };
+    // The literal pool: values no single instruction makes (AArch64).
+    let mut pool: Vec<i64> = Vec::new();
+    let mut slot_of: HashMap<i64, usize> = HashMap::new();
+    for ((s, sigma), p, len) in std::iter::once(((entry_st, IDENTITY), &entry_piece, entry_st.code.len()))
+        .chain(b.pieces.iter().enumerate().map(|(i, p)| (pick(b, p), p, size[i])))
+    {
+        for h in s.holes.iter().filter(|h| h.kind == Kind::Lit && (h.off as usize) < len) {
+            let v = fixed(p, &sigma, h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?.wrapping_add(h.addend);
+            if one_insn(v, 0).is_none() && !slot_of.contains_key(&v) {
+                slot_of.insert(v, pool.len());
+                pool.push(v);
+            }
+        }
+    }
     let body_len: usize = size.iter().sum();
-    let total = entry_st.code.len() + 16 + body_len;
-    let mem = alloc_code(total)?;
-    let entry = mem as usize;
-    let body = (entry + entry_st.code.len() + 15) & !15;
+    // An `ldr literal` reaches 1 MiB: a longer body gets a second copy
+    // of the pool before it.
+    let pool_len = 8 * pool.len();
+    let pre = body_len + pool_len + 64 > 1 << 20;
+    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 16 + body_len + 8 + pool_len;
+    let mut guard = arena()?;
+    let ar = guard.as_mut().unwrap();
+    let entry = ar.alloc(total)?;
+    let pool_pre = pre.then(|| (entry + entry_st.code.len() + 7) & !7);
+    let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 15) & !15;
     let mut addr = Vec::with_capacity(np + 1);
     let mut a = body;
     for &s in &size {
@@ -1117,47 +1249,47 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
         a += s;
     }
     addr.push(a);
+    let pool_at = (a + 7) & !7;
     // A piece past the end (a fall-through off the last pc) never runs.
     let resolve = |i: usize| -> usize { addr[i.min(np)] };
-    let ins_ptr = |pc: usize| -> i64 { if pc < f.code.len() { &f.code[pc] as *const I as i64 } else { 0 } };
-    unsafe {
-        patch(entry_st, entry as *mut u8, entry_st.code.len(), |sym| match sym {
-            Sym::BODY => Some(body as i64),
-            s => common(s),
-        })?;
-        for (i, p) in b.pieces.iter().enumerate() {
-            let s = pick(b, p);
-            let at = addr[i];
-            let pc = p.pc;
-            let cont = label(p.cont, i).map(resolve);
-            let target = label(p.target, i).map(resolve);
-            patch(s, at as *mut u8, size[i], |sym| {
-                if let Some(&(_, v)) = p.vals.iter().find(|(k, _)| *k == sym) {
-                    return Some(v);
+    crate::runtime::sys::code_writable(true);
+    let r = (|| -> Result<(), String> {
+        let mut cx = Patch { arena: &mut *ar, pool_at, pool_pre, slot_of: &slot_of, rename: [0; 32] };
+        unsafe {
+            for (k, &v) in pool.iter().enumerate() {
+                (pool_at as *mut i64).add(k).write(v);
+                if let Some(a) = pool_pre {
+                    (a as *mut i64).add(k).write(v);
                 }
-                match sym {
+            }
+            cx.patch(entry_st, entry as *mut u8, entry_st.code.len(), |sym| match sym {
+                Sym::BODY => Some(body as i64),
+                s => fixed(&entry_piece, &IDENTITY, s),
+            })?;
+            for (i, p) in b.pieces.iter().enumerate() {
+                let (s, sigma) = pick(b, p);
+                for (r, x) in cx.rename.iter_mut().enumerate() {
+                    *x = r as u8;
+                }
+                for (j, &r) in tables::PIN_REGS.iter().enumerate() {
+                    cx.rename[r as usize] = tables::PIN_REGS[sigma[j] as usize];
+                }
+                let cont = label(p.cont, i).map(resolve);
+                let target = label(p.target, i).map(resolve);
+                cx.patch(s, addr[i] as *mut u8, size[i], |sym| match sym {
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
-                    Sym::FID => Some(f.id as i64),
                     Sym::BODY => Some(body as i64),
-                    Sym::PC => Some(pc as i64),
-                    Sym::INS => Some(ins_ptr(pc)),
-                    Sym::P0 | Sym::P1 | Sym::P2 | Sym::P3 => {
-                        let k = match sym {
-                            Sym::P0 => 0,
-                            Sym::P1 => 1,
-                            Sym::P2 => 2,
-                            Sym::P3 => 3,
-                            _ => 4,
-                        };
-                        // An unused pin reloads slot 0 (always there).
-                        Some(b.pins.get(k).map_or(0, |&s| sl(s)))
-                    }
-                    s => common(s),
-                }
-            })?;
+                    s => fixed(p, &sigma, s),
+                })?;
+            }
         }
-    }
+        Ok(())
+    })();
+    crate::runtime::sys::code_writable(false);
+    crate::runtime::sys::flush_icache(entry as *const u8, total);
+    drop(guard);
+    r?;
     if std::env::var_os("RVM_PERF_MAP").is_some() {
         use std::io::Write;
         let fname = crate::printer::to_string(f.name, false);
@@ -1172,47 +1304,147 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     Ok((entry as *const u8, body as *const u8))
 }
 
-/// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
-unsafe fn patch(s: &Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
-    unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
-    for h in &s.holes {
-        let off = h.off as usize;
-        if off + 4 > len {
-            continue; // in the dropped trailing jump
+/// The one AArch64 instruction that puts `v` in register `rd`: movz or
+/// movn with one 16-bit chunk. None: it goes in the literal pool.
+fn one_insn(v: i64, rd: u32) -> Option<u32> {
+    let u = v as u64;
+    for hw in 0..4u32 {
+        let sh = 16 * hw;
+        if u & !(0xffff << sh) == 0 {
+            return Some(0xd280_0000 | hw << 21 | ((u >> sh) as u32 & 0xffff) << 5 | rd);
         }
-        let v = val(h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
-        let p = unsafe { at.add(off) };
-        let x = v.wrapping_add(h.addend);
-        if h.sym == Sym::IS1 && h.kind != Kind::Abs64 && h.kind != Kind::Rel32 {
-            // Sign-extended by the code: its low 32 bits.
-            if i32::try_from(x).is_err() {
-                return Err(format!("{}: {:?} = {} does not fit 32 bits signed", s.name, h.sym, x));
-            }
-            unsafe { (p as *mut u32).write_unaligned(x as u32) };
-            continue;
-        }
-        match h.kind {
-            Kind::Abs64 => unsafe { (p as *mut i64).write_unaligned(x) },
-            Kind::Abs32 => {
-                if !(0..=u32::MAX as i64).contains(&x) {
-                    return Err(format!("{}: {:?} = {} does not fit 32 bits unsigned", s.name, h.sym, x));
-                }
-                unsafe { (p as *mut u32).write_unaligned(x as u32) }
-            }
-            Kind::Abs32S => {
-                if !(i32::MIN as i64..=i32::MAX as i64).contains(&x) {
-                    return Err(format!("{}: {:?} = {} does not fit 32 bits signed", s.name, h.sym, x));
-                }
-                unsafe { (p as *mut i32).write_unaligned(x as i32) }
-            }
-            Kind::Rel32 => {
-                let r = x - p as i64;
-                if !(i32::MIN as i64..=i32::MAX as i64).contains(&r) {
-                    return Err(format!("{}: {:?} out of rel32 reach", s.name, h.sym));
-                }
-                unsafe { (p as *mut i32).write_unaligned(r as i32) }
-            }
+        if !u & !(0xffff << sh) == 0 {
+            return Some(0x9280_0000 | hw << 21 | ((!u >> sh) as u32 & 0xffff) << 5 | rd);
         }
     }
-    Ok(())
+    None
+}
+
+/// Filling the holes of one function's stencils.
+struct Patch<'a> {
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    arena: &'a mut Arena,
+    /// Where the literal pool starts (and its copy before a long body),
+    /// and each pooled value's slot.
+    pool_at: usize,
+    pool_pre: Option<usize>,
+    slot_of: &'a HashMap<i64, usize>,
+    /// Register renaming for `Reg` holes (AArch64 pins).
+    rename: [u8; 32],
+}
+
+impl Patch<'_> {
+    /// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
+    unsafe fn patch(&mut self, s: &Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
+        unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
+        for h in &s.holes {
+            let off = h.off as usize;
+            if off + 4 > len {
+                continue; // in the dropped trailing jump
+            }
+            if h.kind == Kind::Reg {
+                // A register field (at bit `addend`) that names a pin.
+                let word = unsafe { at.add(off) } as *mut u32;
+                let sh = h.addend as u32;
+                unsafe {
+                    let ins = word.read_unaligned();
+                    let r = self.rename[((ins >> sh) & 31) as usize] as u32;
+                    word.write_unaligned((ins & !(31 << sh)) | r << sh);
+                }
+                continue;
+            }
+            let v = val(h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
+            let p = unsafe { at.add(off) };
+            let x = v.wrapping_add(h.addend);
+            let range = |lo: i64, hi: i64, what: &str| -> Result<(), String> {
+                if (lo..=hi).contains(&x) { Ok(()) } else { Err(format!("{}: {:?} = {} does not fit {}", s.name, h.sym, x, what)) }
+            };
+            // A pc-relative AArch64 branch: the word offset in `bits` bits at bit 0 or 5.
+            let branch = |target: i64, bits: u32, shift: u32| -> Result<u32, String> {
+                let d = (target - p as i64) >> 2;
+                if d >= -(1 << (bits - 1)) && d < 1 << (bits - 1) && (target - p as i64) & 3 == 0 {
+                    Ok(((d as u32) & ((1 << bits) - 1)) << shift)
+                } else {
+                    Err(format!("{}: {:?} out of branch reach", s.name, h.sym))
+                }
+            };
+            let word = p as *mut u32;
+            match h.kind {
+                Kind::Abs64 => unsafe { (p as *mut i64).write_unaligned(x) },
+                Kind::Abs32 | Kind::Abs32S if h.sym == Sym::IS1 => {
+                    // Sign-extended by the code: its low 32 bits.
+                    range(i32::MIN as i64, i32::MAX as i64, "32 bits signed")?;
+                    unsafe { (p as *mut u32).write_unaligned(x as u32) }
+                }
+                Kind::Abs32 => {
+                    range(0, u32::MAX as i64, "32 bits unsigned")?;
+                    unsafe { (p as *mut u32).write_unaligned(x as u32) }
+                }
+                Kind::Abs32S => {
+                    range(i32::MIN as i64, i32::MAX as i64, "32 bits signed")?;
+                    unsafe { (p as *mut i32).write_unaligned(x as i32) }
+                }
+                Kind::Rel32 => {
+                    let r = x - p as i64;
+                    if !(i32::MIN as i64..=i32::MAX as i64).contains(&r) {
+                        return Err(format!("{}: {:?} out of rel32 reach", s.name, h.sym));
+                    }
+                    unsafe { (p as *mut i32).write_unaligned(r as i32) }
+                }
+                Kind::Lit => unsafe {
+                    let ins = word.read_unaligned();
+                    let rd = ins & 31;
+                    let new = match one_insn(x, rd) {
+                        Some(i) => i,
+                        None => {
+                            let k = 8 * self.slot_of[&x];
+                            let near = branch((self.pool_at + k) as i64, 19, 5);
+                            (ins & 0xff00_001f) | near.or_else(|e| self.pool_pre.map_or(Err(e), |a| branch((a + k) as i64, 19, 5)))?
+                        }
+                    };
+                    word.write_unaligned(new)
+                },
+                Kind::Ld8 if x == -1 => {
+                    // The load of a pin the function does not use: a nop.
+                    unsafe { word.write_unaligned(0xd503_201f) }
+                }
+                Kind::Ld8 | Kind::Ld4 | Kind::Ld2 | Kind::Ld1 => {
+                    let scale = match h.kind {
+                        Kind::Ld8 => 3,
+                        Kind::Ld4 => 2,
+                        Kind::Ld2 => 1,
+                        _ => 0,
+                    };
+                    range(0, 4095 << scale, "a 12-bit scaled offset")?;
+                    if x & ((1 << scale) - 1) != 0 {
+                        return Err(format!("{}: {:?} = {} is not aligned", s.name, h.sym, x));
+                    }
+                    unsafe { word.write_unaligned(word.read_unaligned() | ((x >> scale) as u32) << 10) }
+                }
+                Kind::B26 => unsafe { word.write_unaligned((word.read_unaligned() & 0xfc00_0000) | branch(x, 26, 0)?) },
+                Kind::B19 => unsafe { word.write_unaligned((word.read_unaligned() & 0xff00_001f) | branch(x, 19, 5)?) },
+                Kind::B14 => unsafe { word.write_unaligned((word.read_unaligned() & 0xfff8_001f) | branch(x, 14, 5)?) },
+                Kind::B19o | Kind::B14o => {
+                    let (bits, mask) = if h.kind == Kind::B19o { (19, 0xff00_001f) } else { (14, 0xfff8_001f) };
+                    if let Ok(f) = branch(x, bits, 5) {
+                        unsafe { word.write_unaligned((word.read_unaligned() & mask) | f) }
+                    }
+                }
+                Kind::Reg => unreachable!(),
+                Kind::Call => {
+                    #[cfg(target_arch = "aarch64")]
+                    {
+                        let target = match branch(x, 26, 0) {
+                            Ok(_) => x,
+                            Err(_) => self.arena.veneer(x as usize)? as i64,
+                        };
+                        unsafe { word.write_unaligned((word.read_unaligned() & 0xfc00_0000) | branch(target, 26, 0)?) }
+                    }
+                    #[cfg(not(target_arch = "aarch64"))]
+                    return Err("bl hole on x86-64".into());
+                }
+            }
+        }
+        Ok(())
+    }
 }

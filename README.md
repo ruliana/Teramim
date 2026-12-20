@@ -35,8 +35,7 @@ tera -c '(display 42)'  # evaluate an expression
   guile-sqlite3 and Haunt pass their own tests.
 - **Self-hosted:** `eval`, `compile`, the REPL, backtraces, `,break`,
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
-- **Runs on** Linux x86-64, Linux AArch64 and macOS arm64 (the JIT is
-  x86-64 only for now; AArch64 runs the interpreter).
+- **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
 ## Install
 
@@ -212,7 +211,7 @@ Guile's compiler turns Scheme into CPS. Teramim's exporter
 ([export/](export)) writes that CPS out, and a Rust compiler
 ([rvm/](rvm)) turns it into its own register bytecode. The VM runs the
 bytecode and JIT-compiles hot code by copying and patching
-precompiled machine-code templates (stencils, x86-64 for now).
+precompiled machine-code templates (stencils, for x86-64 and AArch64).
 
 The runtime is Rust: numbers (fixnums, self-tagged flonums, bignums and rationals via
 [dashu](https://crates.io/crates/dashu)), UTF-8 strings with a sampled

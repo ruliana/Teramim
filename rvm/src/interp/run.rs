@@ -145,7 +145,6 @@ pub enum Start {
     /// Dispatch the procedure in the entry frame's slot 0.
     Dispatch,
     /// Enter this function at pc 0 (a known call: slot 0 may not hold it).
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
     Func(u32),
     /// Return the `t.nret` values at `t.fp` to the frame below (a fiber
     /// resumes where it suspended).

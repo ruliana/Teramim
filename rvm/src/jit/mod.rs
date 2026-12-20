@@ -1,6 +1,5 @@
 //! Baseline JIT (plugin, section 9): copy-and-patch code (`stencil`)
-//! that runs on the VM's own frames. x86-64 only for now; elsewhere every
-//! function stays interpreted.
+//! that runs on the VM's own frames (x86-64 and AArch64).
 //!
 //! A compiled function has the signature
 //! `extern "C" fn(t: *mut Thread, fp: usize, nargs: usize, entry_pc: u32) -> u32`.
@@ -25,9 +24,7 @@
 //! Compiling copies a stencil per instruction (microseconds per
 //! function), so it happens on the thread that found the function hot.
 
-#[cfg(target_arch = "x86_64")]
 mod helpers;
-#[cfg(target_arch = "x86_64")]
 mod stencil;
 
 use crate::code;
@@ -40,7 +37,6 @@ pub const RETURN: u32 = 0;
 pub const TAILCALL: u32 = 1;
 pub const UNWIND: u32 = 2;
 pub const ERROR: u32 = 3;
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub const FATAL: u32 = 4;
 
 pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
@@ -53,7 +49,7 @@ struct Config {
 fn config() -> &'static Config {
     static C: OnceLock<Config> = OnceLock::new();
     C.get_or_init(|| {
-        let enabled = cfg!(target_arch = "x86_64") && std::env::var("RVM_JIT").map(|v| v != "0").unwrap_or(true);
+        let enabled = std::env::var("RVM_JIT").map(|v| v != "0").unwrap_or(true);
         let threshold = std::env::var("RVM_JIT_THRESHOLD")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -94,10 +90,7 @@ pub fn compiled() -> usize {
 
 /// What the JIT did (printed under RVM_GC_STATS).
 pub fn stats() -> String {
-    #[cfg(target_arch = "x86_64")]
     let bytes = stencil::code_bytes();
-    #[cfg(not(target_arch = "x86_64"))]
-    let bytes = 0;
     format!(
         "{} functions, {} us compiling, {} bytes of code, {} refused",
         compiled(),
@@ -152,10 +145,7 @@ fn compile_now(id: u32) {
         return;
     }
     let t0 = std::time::Instant::now();
-    #[cfg(target_arch = "x86_64")]
     let r = stencil::compile(f);
-    #[cfg(not(target_arch = "x86_64"))]
-    let r: Result<(*const u8, *const u8), String> = Err("no JIT on this architecture".into());
     let dt = t0.elapsed().as_nanos() as u64;
     JIT_NS.fetch_add(dt, Relaxed);
     match r {

@@ -263,6 +263,8 @@ jobs:
           retention-days: 1
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Differential tests with every function compiled on first call
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -314,6 +316,8 @@ jobs:
           key: guile-3.0.12-src
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Differential tests with every function compiled on first call
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite

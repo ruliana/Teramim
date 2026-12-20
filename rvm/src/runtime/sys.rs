@@ -249,3 +249,71 @@ pub fn lconv_item(name: &str, loc: Option<libc::locale_t>) -> Option<Vec<u8>> {
 pub fn lconv_item(_name: &str, _loc: Option<libc::locale_t>) -> Option<Vec<u8>> {
     None
 }
+
+// ---------------------------------------------------------------- machine code
+
+/// Executable memory for generated code: `size` bytes, readable,
+/// writable and executable (macOS: MAP_JIT, written only between
+/// `code_writable(true)` and `code_writable(false)` on the writing thread).
+pub fn map_code(size: usize) -> Option<*mut u8> {
+    #[cfg(target_os = "macos")]
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT;
+    #[cfg(not(target_os = "macos"))]
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    // SAFETY: a fresh anonymous mapping.
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, flags, -1, 0) };
+    (p != libc::MAP_FAILED).then_some(p as *mut u8)
+}
+
+/// Make code memory writable (true) or executable (false) for this
+/// thread. Only Apple's arm64 machines keep the two apart.
+pub fn code_writable(on: bool) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        unsafe extern "C" {
+            fn pthread_jit_write_protect_np(enabled: c_int);
+        }
+        // SAFETY: switches this thread's view of MAP_JIT memory.
+        unsafe { pthread_jit_write_protect_np(!on as c_int) }
+    }
+    let _ = on;
+}
+
+/// After writing `n` bytes of code at `p`: make the instruction stream see
+/// them (x86-64 keeps its caches coherent).
+#[cfg(target_arch = "x86_64")]
+pub fn flush_icache(_: *const u8, _: usize) {}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub fn flush_icache(p: *const u8, n: usize) {
+    unsafe extern "C" {
+        fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
+    }
+    // SAFETY: the range is mapped.
+    unsafe { sys_icache_invalidate(p as *mut libc::c_void, n) }
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+pub fn flush_icache(p: *const u8, n: usize) {
+    // Clean the data cache to the point of unification, then invalidate
+    // the instruction cache, line by line (sizes from CTR_EL0).
+    let ctr: u64;
+    // SAFETY: reading CTR_EL0 is allowed at EL0 on Linux.
+    unsafe { std::arch::asm!("mrs {0}, ctr_el0", out(reg) ctr) };
+    let dline = 4usize << ((ctr >> 16) & 15);
+    let iline = 4usize << (ctr & 15);
+    let (start, end) = (p as usize, p as usize + n);
+    let mut a = start & !(dline - 1);
+    while a < end {
+        // SAFETY: cache maintenance on mapped memory.
+        unsafe { std::arch::asm!("dc cvau, {0}", in(reg) a) };
+        a += dline;
+    }
+    unsafe { std::arch::asm!("dsb ish") };
+    let mut a = start & !(iline - 1);
+    while a < end {
+        unsafe { std::arch::asm!("ic ivau, {0}", in(reg) a) };
+        a += iline;
+    }
+    unsafe { std::arch::asm!("dsb ish", "isb") };
+}
