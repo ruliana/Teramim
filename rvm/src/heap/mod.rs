@@ -131,6 +131,7 @@ pub fn write_barrier(obj: Value, i: usize, x: Value) {
 
 /// Address of a byte that is nonzero when stores need the write barrier
 /// (native code tests it inline).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub fn barrier_flag() -> usize {
     backend::barrier_flag()
 }

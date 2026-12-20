@@ -13,8 +13,9 @@
 //! its eightbytes in integer or vector registers, or memory) or the
 //! AAPCS64 ones (`arm_shape`: a homogeneous float aggregate in vector
 //! registers, up to 16 bytes in integer registers, larger by reference).
-//! `procedure->pointer` makes a C function with Cranelift
-//! (`trampoline`) that calls back into the interpreter (`callback`).
+//! `procedure->pointer` makes a C function (`trampoline`: a stub that
+//! jumps to `callback_regs`, which saves the argument registers)
+//! that calls back into the interpreter (`callback`).
 
 use super::numbers;
 use super::{bytevectors as bv, Builder, Error, R, ALLOCATES};
@@ -737,187 +738,284 @@ extern "C" fn callback(index: u64, argv: *const u64, ret: *mut u64) {
     }
 }
 
-/// Machine code for a C function of these types that calls `callback`
-/// with `index`.
-fn trampoline(index: usize, rt: Value, ats: &[Value]) -> Result<u64, String> {
-    use cranelift_codegen::ir::types::{F32, F64, I8, I16, I32, I64};
-    use cranelift_codegen::ir::{AbiParam, ArgumentPurpose, InstBuilder, Signature, StackSlotData, StackSlotKind};
-    use cranelift_codegen::settings::{self, Configurable};
-    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-    use cranelift_jit::{JITBuilder, JITModule};
-    use cranelift_module::{Linkage, Module, default_libcall_names};
+// ------------------------------------------------------- callback entry
 
-    struct Code(JITModule);
-    unsafe impl Send for Code {}
-    static CODE: std::sync::Mutex<Option<Code>> = std::sync::Mutex::new(None);
+/// What a C caller left in the argument registers of a callback, saved
+/// by `rvm_ffi_entry`, and what goes back in the return registers.
+/// The assembly below knows these offsets.
+#[repr(C)]
+struct CbFrame {
+    ints: [u64; NINT],
+    fps: [u64; NFP],
+    /// The first argument the caller passed on the stack.
+    stack: *const u64,
+    /// x8 on AArch64: where a struct returned through memory goes.
+    sret: u64,
+    rints: [u64; 2],
+    rfps: [u64; 4],
+}
 
-    // (type, signed?) of a scalar in the C signature.
-    let abi = |t: Value| -> AbiParam {
-        if is_ptr_type(t) {
-            return AbiParam::new(I64);
-        }
-        match t.fix_val() {
-            FLOAT => AbiParam::new(F32),
-            DOUBLE => AbiParam::new(F64),
-            UINT8 => AbiParam::new(I8).uext(),
-            INT8 => AbiParam::new(I8).sext(),
-            UINT16 => AbiParam::new(I16).uext(),
-            INT16 => AbiParam::new(I16).sext(),
-            UINT32 => AbiParam::new(I32).uext(),
-            INT32 => AbiParam::new(I32).sext(),
-            _ => AbiParam::new(I64),
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(std::mem::size_of::<CbFrame>() == 176);
+#[cfg(target_arch = "aarch64")]
+const _: () = assert!(std::mem::size_of::<CbFrame>() == 192);
+
+// A callback stub loads its index into r11 (x16) and jumps to
+// `callback_regs`, which saves the argument registers in a `CbFrame`, has
+// `callback_entry` run the callback, and returns what it left.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+extern "C" fn callback_regs() {
+    std::arch::naked_asm!(
+    "push rbp",
+    "mov rbp, rsp",
+    "sub rsp, 176",
+    "mov [rsp], rdi",
+    "mov [rsp + 8], rsi",
+    "mov [rsp + 16], rdx",
+    "mov [rsp + 24], rcx",
+    "mov [rsp + 32], r8",
+    "mov [rsp + 40], r9",
+    "movq [rsp + 48], xmm0",
+    "movq [rsp + 56], xmm1",
+    "movq [rsp + 64], xmm2",
+    "movq [rsp + 72], xmm3",
+    "movq [rsp + 80], xmm4",
+    "movq [rsp + 88], xmm5",
+    "movq [rsp + 96], xmm6",
+    "movq [rsp + 104], xmm7",
+    "lea rax, [rbp + 16]",
+    "mov [rsp + 112], rax",
+    "mov rdi, r11",
+    "mov rsi, rsp",
+    "call {dispatch}",
+    "mov rax, [rsp + 128]",
+    "mov rdx, [rsp + 136]",
+    "movq xmm0, [rsp + 144]",
+    "movq xmm1, [rsp + 152]",
+    "leave",
+    "ret",
+    dispatch = sym callback_entry,
+    )
+}
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+extern "C" fn callback_regs() {
+    std::arch::naked_asm!(
+    "stp x29, x30, [sp, #-16]!",
+    "mov x29, sp",
+    "sub sp, sp, #192",
+    "stp x0, x1, [sp, #0]",
+    "stp x2, x3, [sp, #16]",
+    "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]",
+    "stp d0, d1, [sp, #64]",
+    "stp d2, d3, [sp, #80]",
+    "stp d4, d5, [sp, #96]",
+    "stp d6, d7, [sp, #112]",
+    "add x9, x29, #16",
+    "stp x9, x8, [sp, #128]",
+    "mov x0, x16",
+    "mov x1, sp",
+    "bl {dispatch}",
+    "ldp x0, x1, [sp, #144]",
+    "ldp d0, d1, [sp, #160]",
+    "ldp d2, d3, [sp, #176]",
+    "mov sp, x29",
+    "ldp x29, x30, [sp], #16",
+    "ret",
+    dispatch = sym callback_entry,
+    )
+}
+
+/// Decode the arguments of callback `index` from the registers and stack
+/// in `f` (the same placement rules as `ffi_call`, read backwards), run
+/// it, and leave its result in `f`'s return registers.
+extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
+    let f = unsafe { &mut *f };
+    let (rt, ats) = {
+        let cbs = CALLBACKS.lock().unwrap();
+        let cb = &cbs[index as usize];
+        (cb.ret.get(), cb.args.get())
+    };
+    let types = o::list_to_vec(ats).unwrap_or_default();
+    let ret_plan = if is_struct_type(rt) { plan(rt).ok() } else { None };
+    let ret_memory = ret_plan.as_ref().is_some_and(|p| !p.regs || p.by_ref);
+    // Registers taken, and bytes of the caller's stack arguments read.
+    let (mut ni, mut nf, mut sb) = (0usize, 0usize, 0usize);
+    #[cfg(target_arch = "x86_64")]
+    let sret = if ret_memory {
+        ni = 1;
+        f.ints[0]
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let sret = f.sret;
+    let stack = f.stack as *const u8;
+    // A scalar of `size` bytes from the stack: a slot of eight, or packed
+    // by its own size on Apple (see `stack_place`).
+    let from_stack = |sb: &mut usize, size: usize| {
+        let (at, step) = if PACKED_STACK { (sb.next_multiple_of(size), size) } else { (sb.next_multiple_of(8), 8) };
+        *sb = at + step;
+        let mut b = [0u8; 8];
+        unsafe { std::ptr::copy_nonoverlapping(stack.add(at), b.as_mut_ptr(), size.min(8)) };
+        u64::from_ne_bytes(b)
+    };
+    let next_int = |ni: &mut usize, sb: &mut usize, size: usize| {
+        if *ni < NINT {
+            *ni += 1;
+            f.ints[*ni - 1]
+        } else {
+            from_stack(sb, size)
         }
     };
-    let mut guard = CODE.lock().unwrap();
-    let module = &mut guard
-        .get_or_insert_with(|| {
-            let mut fb = settings::builder();
-            fb.set("is_pic", "false").unwrap();
-            let isa = cranelift_native::builder()
-                .expect("host ISA not supported by Cranelift")
-                .finish(settings::Flags::new(fb))
-                .expect("Cranelift ISA");
-            Code(JITModule::new(JITBuilder::with_isa(isa, default_libcall_names())))
-        })
-        .0;
-    let cc = module.isa().default_call_conv();
-    let fcfg = module.isa().frontend_config();
-    // The signature. A struct is one parameter per piece when the
-    // registers left can carry all of it, else a copy on the stack (or,
-    // on AAPCS64, the address of one).
-    let piece_type = |vector: bool, size: usize| if !vector { I64 } else if size == 4 { F32 } else { F64 };
-    let mut sig = Signature::new(cc);
-    let ret_plan = if is_struct_type(rt) { Some(plan(rt).map_err(|e| e.message())?) } else { None };
-    let ret_memory = ret_plan.as_ref().is_some_and(|p| !p.regs || p.by_ref);
-    let (mut ni, mut nf) = (0, 0);
-    if ret_memory {
-        // Cranelift hands the address back as the convention asks.
-        sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructReturn));
-        ni = 1;
-    } else if let Some(p) = &ret_plan {
-        sig.returns.extend(p.pieces.iter().map(|&(f, _, sz)| AbiParam::new(piece_type(f, sz))));
-    } else if rt != Value::fix(VOID) {
-        sig.returns.push(abi(rt));
-    }
-    // Per argument: how many parameters it takes, or 0 for a stack copy.
-    let mut counts = Vec::new();
-    let mut plans = Vec::new();
-    let mut skips: Vec<(usize, usize)> = Vec::new();
-    for (i_arg, &t) in ats.iter().enumerate() {
+    let mut argv = Vec::with_capacity(types.len());
+    // Copies of structs that came in registers, alive for the call.
+    let mut copies: Vec<Vec<u64>> = Vec::new();
+    for &t in &types {
         if !is_struct_type(t) {
-            sig.params.push(abi(t));
-            counts.push(1);
-            plans.push(None);
             let float = t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE);
-            if float { nf += 1 } else { ni += 1 }
+            let size = size_of_type(t).unwrap_or(8);
+            let w = if float && nf < NFP {
+                nf += 1;
+                f.fps[nf - 1]
+            } else if float {
+                from_stack(&mut sb, size)
+            } else {
+                next_int(&mut ni, &mut sb, size)
+            };
+            argv.push(w);
             continue;
         }
-        let p = plan(t).map_err(|e| e.message())?;
+        let Ok(p) = plan(t) else {
+            argv.push(0);
+            continue;
+        };
         let nsse = p.pieces.iter().filter(|x| x.0).count();
         let fits = nf + nsse <= NFP && ni + p.pieces.len() - nsse <= NINT;
         if p.by_ref {
-            sig.params.push(AbiParam::new(I64));
-            counts.push(0);
-            ni += 1;
+            argv.push(next_int(&mut ni, &mut sb, 8));
         } else if p.regs && fits {
-            sig.params.extend(p.pieces.iter().map(|&(f, _, sz)| AbiParam::new(piece_type(f, sz))));
-            counts.push(p.pieces.len());
-            nf += nsse;
-            ni += p.pieces.len() - nsse;
-        } else if cfg!(target_arch = "x86_64") {
-            sig.params.push(AbiParam::special(I64, ArgumentPurpose::StructArgument(p.size.next_multiple_of(8) as u32)));
-            counts.push(0);
+            let mut words = vec![0u64; p.size.div_ceil(8)];
+            let bytes = words.as_mut_ptr() as *mut u8;
+            for &(fp, off, sz) in &p.pieces {
+                let bits = if fp {
+                    nf += 1;
+                    f.fps[nf - 1]
+                } else {
+                    ni += 1;
+                    f.ints[ni - 1]
+                };
+                unsafe { std::ptr::copy_nonoverlapping(bits.to_ne_bytes().as_ptr(), bytes.add(off), sz) };
+            }
+            argv.push(words.as_ptr() as u64);
+            copies.push(words);
         } else {
-            // AAPCS64 copies it to the stack and leaves the registers of its
-            // class unused, which Cranelift cannot say for a struct. So: the
-            // unused registers as parameters nothing reads, then the words
-            // of the copy as parameters of that class, which land on the stack.
-            let float = nsse > 0;
-            let (left, ty) = if float { (NFP - nf, F64) } else { (NINT - ni, I64) };
-            for _ in 0..left {
-                sig.params.push(AbiParam::new(ty));
-            }
-            for _ in 0..p.size.div_ceil(8) {
-                sig.params.push(AbiParam::new(ty));
-            }
-            counts.push(0);
-            skips.push((i_arg, left));
-            if float { nf = NFP } else { ni = NINT }
-        }
-        plans.push(Some(p));
-    }
-    let mut ctx = module.make_context();
-    ctx.func.signature = sig.clone();
-    let mut fctx = FunctionBuilderContext::new();
-    {
-        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-        let block = b.create_block();
-        b.append_block_params_for_function_params(block);
-        b.switch_to_block(block);
-        b.seal_block(block);
-        let slot = |b: &mut FunctionBuilder, words: usize| {
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8 * words.max(1) as u32, 3))
-        };
-        let argv = slot(&mut b, ats.len());
-        let mut params = b.block_params(block).to_vec().into_iter();
-        let sret = if ret_memory { params.next() } else { None };
-        for (i, ((&_t, &n), p)) in ats.iter().zip(&counts).zip(&plans).enumerate() {
-            // `callback` reads a scalar's word by its type, and a
-            // struct's word as the address of its bytes.
-            let word = match p {
-                Some(p) if n > 0 => {
-                    let copy = slot(&mut b, p.size.div_ceil(8));
-                    for &(_, off, _) in &p.pieces {
-                        let v = params.next().unwrap();
-                        b.ins().stack_store(I64, v, copy, off as i32);
-                    }
-                    b.ins().stack_addr(I64, copy, 0)
+            // The caller's copy on the stack, eightbyte aligned.
+            sb = sb.next_multiple_of(8);
+            argv.push(unsafe { stack.add(sb) } as u64);
+            sb += 8 * p.size.div_ceil(8);
+            // AAPCS64: the registers of its class are used up.
+            if cfg!(not(target_arch = "x86_64")) {
+                if nsse > 0 {
+                    nf = NFP;
+                } else {
+                    ni = NINT;
                 }
-                None => params.next().unwrap(),
-                Some(p) => match skips.iter().find(|s| s.0 == i) {
-                    // A struct copied to the stack (AAPCS64).
-                    Some(&(_, left)) => {
-                        for _ in 0..left {
-                            params.next();
-                        }
-                        let copy = slot(&mut b, p.size.div_ceil(8));
-                        for j in 0..p.size.div_ceil(8) {
-                            let v = params.next().unwrap();
-                            b.ins().stack_store(I64, v, copy, 8 * j as i32);
-                        }
-                        b.ins().stack_addr(I64, copy, 0)
-                    }
-                    None => params.next().unwrap(),
-                },
-            };
-            b.ins().stack_store(I64, word, argv, 8 * i as i32);
+            }
         }
-        let mut csig = Signature::new(cc);
-        for _ in 0..3 {
-            csig.params.push(AbiParam::new(I64));
-        }
-        let sr = b.import_signature(csig);
-        let f = b.ins().iconst(I64, callback as usize as i64);
-        let ix = b.ins().iconst(I64, index as i64);
-        let ap = b.ins().stack_addr(I64, argv, 0);
-        let ret = slot(&mut b, 2);
-        let rp = sret.unwrap_or_else(|| b.ins().stack_addr(I64, ret, 0));
-        b.ins().call_indirect(sr, f, &[ix, ap, rp]);
-        // A struct comes back piece by piece from where `callback` left it.
-        let offsets: Vec<i32> = match &ret_plan {
-            Some(p) if !ret_memory => p.pieces.iter().map(|x| x.1 as i32).collect(),
-            _ => (0..sig.returns.len() as i32).map(|j| 8 * j).collect(),
-        };
-        let vals: Vec<_> = sig.returns.iter().zip(offsets).map(|(r, off)| b.ins().stack_load(I64, r.value_type, ret, off)).collect();
-        b.ins().return_(&vals);
-        b.finalize(fcfg);
     }
-    let id = module
-        .declare_function(&format!("rvm_callback_{}", index), Linkage::Local, &sig)
-        .map_err(|e| e.to_string())?;
-    module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
-    module.finalize_definitions().map_err(|e| e.to_string())?;
-    Ok(module.get_finalized_function(id) as u64)
+    // Large enough for any struct returned in registers (an AAPCS64 HFA of four doubles).
+    let mut ret = [0u64; 4];
+    let rp = if ret_memory { sret as *mut u64 } else { ret.as_mut_ptr() };
+    callback(index, argv.as_ptr(), rp);
+    drop(copies);
+    if ret_memory {
+        // x86-64 hands the address back in rax.
+        f.rints[0] = sret;
+    } else if let Some(p) = &ret_plan {
+        let (mut i, mut j) = (0, 0);
+        for &(fp, off, sz) in &p.pieces {
+            let bits = piece_bits(&ret, off, sz);
+            if fp {
+                f.rfps[j] = bits;
+                j += 1;
+            } else {
+                f.rints[i] = bits;
+                i += 1;
+            }
+        }
+    } else if rt.is_fix() && matches!(rt.fix_val(), FLOAT | DOUBLE) {
+        f.rfps[0] = ret[0];
+    } else {
+        f.rints[0] = ret[0];
+    }
+}
+
+/// Machine code for a C function that runs callback `index`: a stub that
+/// loads the index and jumps to `callback_regs`, in a page of its
+/// own (written, then made executable; callbacks are few).
+fn trampoline(index: usize) -> Result<u64, String> {
+    let entry = callback_regs as usize as u64;
+    #[cfg(target_arch = "x86_64")]
+    let code: Vec<u8> = {
+        // movabs r11, index; movabs rax, entry; jmp rax
+        let mut c = vec![0x49, 0xBB];
+        c.extend_from_slice(&(index as u64).to_le_bytes());
+        c.extend_from_slice(&[0x48, 0xB8]);
+        c.extend_from_slice(&entry.to_le_bytes());
+        c.extend_from_slice(&[0xFF, 0xE0]);
+        c
+    };
+    #[cfg(target_arch = "aarch64")]
+    let code: Vec<u8> = {
+        // ldr x16, [pc, #16]; ldr x17, [pc, #20]; br x17; nop; index; entry
+        let mut c = Vec::new();
+        for w in [0x5800_0090u32, 0x5800_00B1, 0xD61F_0220, 0xD503_201F] {
+            c.extend_from_slice(&w.to_le_bytes());
+        }
+        c.extend_from_slice(&(index as u64).to_le_bytes());
+        c.extend_from_slice(&entry.to_le_bytes());
+        c
+    };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), page, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+    if p == libc::MAP_FAILED {
+        return Err("cannot map memory for a callback".into());
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), p as *mut u8, code.len());
+        if libc::mprotect(p, page, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+            return Err("cannot make a callback executable".into());
+        }
+    }
+    flush_icache(p as *const u8, code.len());
+    Ok(p as u64)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn flush_icache(_: *const u8, _: usize) {}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn flush_icache(p: *const u8, n: usize) {
+    unsafe extern "C" {
+        fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
+    }
+    unsafe { sys_icache_invalidate(p as *mut libc::c_void, n) }
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+fn flush_icache(p: *const u8, n: usize) {
+    // Clean the data cache to the point of unification, invalidate the
+    // instruction cache, for each line (64 bytes covers the stub's 32).
+    let mut a = p as usize & !63;
+    while a < p as usize + n {
+        unsafe { std::arch::asm!("dc cvau, {0}", "dsb ish", "ic ivau, {0}", "dsb ish", in(reg) a) };
+        a += 64;
+    }
+    unsafe { std::arch::asm!("isb") };
 }
 
 /// (procedure->pointer return-type proc arg-types)
@@ -943,7 +1041,7 @@ fn procedure_to_pointer(rt: Value, proc_: Value, ats: Value) -> R<Value> {
         cbs.push(Callback { proc_: o::root(proc_), ret: o::root(rt), args: o::root(ats) });
         cbs.len() - 1
     };
-    let code = trampoline(index, rt, &types).map_err(|e| Error::misc(Some(who), "~A", vec![o::string(&e)]))?;
+    let code = trampoline(index).map_err(|e| Error::misc(Some(who), "~A", vec![o::string(&e)]))?;
     Ok(make(code, proc_))
 }
 
