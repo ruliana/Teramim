@@ -144,6 +144,27 @@ pub fn get(v: Value) -> Option<Num> {
     }
 }
 
+/// The tower rank of a number (as `Num::rank`: 0 integer, 1 fraction,
+/// 2 flonum, 3 complex), read from its tag alone: type predicates need
+/// no `Num` (which copies a bignum).
+fn rank_of(v: Value) -> Option<u8> {
+    if v.is_fix() {
+        return Some(0);
+    }
+    if is_flonum(v) {
+        return Some(2);
+    }
+    if !v.is_heap() {
+        return None;
+    }
+    match o::type_of(v) {
+        o::T_BIGNUM => Some(0),
+        o::T_FRACTION => Some(1),
+        o::T_COMPLEX => Some(3),
+        _ => None,
+    }
+}
+
 pub fn num(v: Value, who: &str, pos: usize) -> R<Num> {
     get(v).ok_or_else(|| Error::wrong_type_pos(who, pos, v))
 }
@@ -474,6 +495,19 @@ fn flo_pair_cmp(a: Value, b: Value) -> Option<(f64, f64)> {
 }
 
 pub fn arith(op: Op, a: Value, b: Value) -> R<Value> {
+    // Two fixnums and a fixnum result: the common case, without `Num`.
+    if a.is_fix() && b.is_fix() {
+        let (x, y) = (a.fix_val(), b.fix_val());
+        let r = match op {
+            Op::Add => x.checked_add(y),
+            Op::Sub => x.checked_sub(y),
+            Op::Mul => x.checked_mul(y),
+            Op::Div => None,
+        };
+        if let Some(r) = r.filter(|&r| Value::fits_fix(r)) {
+            return Ok(Value::fix(r));
+        }
+    }
     if let Some((x, y)) = flo_pair(a, b) {
         return Ok(flonum(match op {
             Op::Add => x + y,
@@ -773,6 +807,9 @@ fn rounding(v: Value, mode: Round) -> R<Value> {
 }
 
 pub fn abs(v: Value) -> R<Value> {
+    if v.is_fix() && v.fix_val() != o::FIX_MIN {
+        return Ok(Value::fix(v.fix_val().abs()));
+    }
     Ok(match real(v, "abs", 1)? {
         Num::I(i) => val(norm_i128((i as i128).abs())),
         Num::B(b) => val(Num::B(b.abs())),
@@ -1996,10 +2033,13 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
     if args.is_empty() {
         return Ok(Value::fix(init));
     }
-    num(args[0], op_name(op), 1)?;
+    // Each argument is checked here, for its position in the message
+    // (`arith` knows only two).
+    let check = |a: Value, pos: usize| if a.is_fix() { Ok(()) } else { num(a, op_name(op), pos).map(drop) };
+    check(args[0], 1)?;
     let mut acc = args[0];
     for (i, &a) in args[1..].iter().enumerate() {
-        num(a, op_name(op), i + 2)?;
+        check(a, i + 2)?;
         acc = arith(op, acc, a)?;
     }
     Ok(acc)
@@ -2007,21 +2047,29 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
 
 fn compare_chain(args: &[Value], ok: fn(Ordering) -> bool, who: &str) -> R<Value> {
     let Some(&first) = args.first() else { return Ok(TRUE) };
+    if args.len() == 1 {
+        real(first, who, 1)?;
+        return Ok(TRUE);
+    }
     // Every argument is checked, also after the answer is known.
     let mut all = true;
-    if args.iter().all(|a| a.is_fix()) {
-        for w in args.windows(2) {
-            all &= ok(w[0].fix_val().cmp(&w[1].fix_val()));
-        }
-        return Ok(Value::bool(all));
-    }
-    let mut prev = real(first, who, 1)?;
-    for (i, &a) in args.iter().enumerate().skip(1) {
-        let n = real(a, who, i + 1)?;
-        all &= matches!(cmp_num(&prev, &n), Some(o) if ok(o));
-        prev = n;
+    for (i, w) in args.windows(2).enumerate() {
+        all &= matches!(cmp_reals(w[0], w[1], who, i + 1)?, Some(o) if ok(o));
     }
     Ok(Value::bool(all))
+}
+
+/// Order of reals `a` (argument `pos`) and `b`; None when unordered
+/// (NaN). Fixnums and flonums without decoding into `Num`.
+fn cmp_reals(a: Value, b: Value, who: &str, pos: usize) -> R<Option<Ordering>> {
+    if a.is_fix() && b.is_fix() {
+        return Ok(Some(a.fix_val().cmp(&b.fix_val())));
+    }
+    if let Some((x, y)) = flo_pair_cmp(a, b) {
+        return Ok(x.partial_cmp(&y));
+    }
+    let (x, y) = (real(a, who, pos)?, real(b, who, pos + 1)?);
+    Ok(cmp_num(&x, &y))
 }
 
 fn num_eq_chain(args: &[Value]) -> R<Value> {
@@ -2037,6 +2085,9 @@ fn num_eq_chain(args: &[Value]) -> R<Value> {
 }
 
 fn sign_test(v: Value, who: &str) -> R<Ordering> {
+    if v.is_fix() {
+        return Ok(v.fix_val().cmp(&0));
+    }
     let n = real(v, who, 1)?;
     Ok(match n {
         Num::I(i) => i.cmp(&0),
@@ -2048,6 +2099,9 @@ fn sign_test(v: Value, who: &str) -> R<Ordering> {
 }
 
 fn parity(v: Value, who: &str) -> R<bool> {
+    if v.is_fix() {
+        return Ok(v.fix_val() & 1 == 0);
+    }
     Ok(match integer(v, who, 1)? {
         Num::I(i) => i & 1 == 0,
         Num::B(b) => !b.bit(0),
@@ -2112,6 +2166,10 @@ pub fn register(b: &mut Builder) {
     divs!(Round::Euclidean, "euclidean-quotient", "euclidean-remainder", "%euclidean/");
     divs!(Round::Centered, "centered-quotient", "centered-remainder", "%centered/");
     fn minmax(a: &[Value], who: &str, is_max: bool, take: fn(&Num, &Num) -> bool) -> R<Value> {
+        if a.iter().all(|x| x.is_fix()) {
+            let it = a.iter().copied();
+            return Ok(if is_max { it.max_by_key(|x| x.fix_val()) } else { it.min_by_key(|x| x.fix_val()) }.unwrap());
+        }
         let mut m = real(a[0], who, 1)?;
         let mut mv = a[0];
         let mut inexact = !m.exact();
@@ -2253,25 +2311,33 @@ pub fn register(b: &mut Builder) {
         };
         Ok(if inexact { flonum(r.to_f64().value()) } else { val(norm_rat(r)) })
     });
-    prim!(b, "zero?", 1, 1, PURE, |_c, a| Ok(Value::bool(num(a[0], "zero?", 1)?.is_zero())));
+    prim!(b, "zero?", 1, 1, PURE, |_c, a| {
+        if a[0].is_fix() {
+            return Ok(Value::bool(a[0].fix_val() == 0));
+        }
+        Ok(Value::bool(num(a[0], "zero?", 1)?.is_zero()))
+    });
     prim!(b, "positive?", 1, 1, PURE, |_c, a| Ok(Value::bool(sign_test(a[0], "positive?")? == Ordering::Greater)));
     prim!(b, "negative?", 1, 1, PURE, |_c, a| Ok(Value::bool(sign_test(a[0], "negative?")? == Ordering::Less)));
     prim!(b, "even?", 1, 1, PURE, |_c, a| Ok(Value::bool(parity(a[0], "even?")?)));
     prim!(b, "odd?", 1, 1, PURE, |_c, a| Ok(Value::bool(!parity(a[0], "odd?")?)));
     prim!(b, "1+", 1, 1, PURE, |_c, a| arith(Op::Add, a[0], Value::fix(1)));
     prim!(b, "1-", 1, 1, PURE, |_c, a| arith(Op::Sub, a[0], Value::fix(1)));
-    prim!(b, "number?", 1, 1, PURE, |_c, a| Ok(Value::bool(get(a[0]).is_some())));
-    prim!(b, "complex?", 1, 1, PURE, |_c, a| Ok(Value::bool(get(a[0]).is_some())));
-    prim!(b, "real?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(n) if n.rank() < 3))));
+    prim!(b, "number?", 1, 1, PURE, |_c, a| Ok(Value::bool(rank_of(a[0]).is_some())));
+    prim!(b, "complex?", 1, 1, PURE, |_c, a| Ok(Value::bool(rank_of(a[0]).is_some())));
+    prim!(b, "real?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(rank_of(a[0]), Some(r) if r < 3))));
     prim!(b, "rational?", 1, 1, PURE, |_c, a| Ok(Value::bool(match get(a[0]) {
         Some(Num::F(f)) => f.is_finite(),
         Some(n) => n.exact(),
         None => false,
     })));
     prim!(b, "integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_integer(a[0]))));
-    prim!(b, "exact?", 1, 1, PURE, |_c, a| Ok(Value::bool(num(a[0], "exact?", 1)?.exact())));
-    prim!(b, "inexact?", 1, 1, PURE, |_c, a| Ok(Value::bool(!num(a[0], "inexact?", 1)?.exact())));
-    prim!(b, "exact-integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(matches!(get(a[0]), Some(Num::I(_) | Num::B(_))))));
+    fn exactness(v: Value, who: &str) -> R<bool> {
+        rank_of(v).map(|r| r <= 1).ok_or_else(|| Error::wrong_type_pos(who, 1, v))
+    }
+    prim!(b, "exact?", 1, 1, PURE, |_c, a| Ok(Value::bool(exactness(a[0], "exact?")?)));
+    prim!(b, "inexact?", 1, 1, PURE, |_c, a| Ok(Value::bool(!exactness(a[0], "inexact?")?)));
+    prim!(b, "exact-integer?", 1, 1, PURE, |_c, a| Ok(Value::bool(rank_of(a[0]) == Some(0))));
     prim!(b, "nan?", 1, 1, PURE, |_c, a| Ok(Value::bool(match real(a[0], "nan?", 1)? {
         Num::F(f) => f.is_nan(),
         _ => false,

@@ -1406,20 +1406,25 @@ impl<'a> Gen<'a> {
         miss
     }
 
-    /// The procedure a hinted call site's top-level binding holds now, if
-    /// it is immortal (never moves or dies, so its address can be
-    /// compiled in) and `nargs` arguments can be passed to it without the
-    /// dispatcher: a closure, or a primitive that takes that many.
+    /// The procedure a hinted call site calls (a primitive constant, or
+    /// what its top-level binding holds now), if it is immortal (never
+    /// moves or dies, so its address can be compiled in) and `nargs`
+    /// arguments can be passed to it without the dispatcher: a closure,
+    /// or a primitive that takes that many.
     fn hint_target(&self, pc: usize, nargs: u16) -> Option<(Value, Callee)> {
         if std::env::var_os("RVM_NO_HINTS").is_some() { return None; }
         let hs = &self.f.call_hints;
         let i = hs.binary_search_by_key(&(pc as u32), |&(p, _)| p).ok()?;
-        let cell = hs[i].1;
-        let var = o::get(cell, 0);
-        if !o::is_variable(var) {
-            return None;
-        }
-        let c = o::get(var, 0);
+        let hint = hs[i].1;
+        let c = if o::is(hint, o::T_PRIM) {
+            hint
+        } else {
+            let var = o::get(hint, 0);
+            if !o::is_variable(var) {
+                return None;
+            }
+            o::get(var, 0)
+        };
         if !c.is_heap() || o::header(c) & o::F_RO == 0 {
             return None;
         }
@@ -1467,6 +1472,45 @@ impl<'a> Gen<'a> {
             ("write-char", 2) => {
                 let (x, y) = (arg(self, 0), arg(self, 1));
                 return self.call(h::write_char_fast as usize, &[I64, I64], Some(I64), &[x, y]);
+            }
+            ("even?", 1) | ("odd?", 1) => {
+                // A fixnum (tag 01): its lowest bit is bit 2 of the word.
+                let x = arg(self, 0);
+                let low = self.b.ins().band_imm_s(x, 3);
+                let fix = self.b.ins().icmp_imm_s(IntCC::Equal, low, 1);
+                let bit = self.b.ins().band_imm_s(x, 4);
+                let cc = if name == "even?" { IntCC::Equal } else { IntCC::NotEqual };
+                let c = self.b.ins().icmp_imm_s(cc, bit, 0);
+                let (tv, fv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, FALSE.0 as i64), self.iconst(I64, 0));
+                let v = self.b.ins().select(c, tv, fv);
+                return Some(self.b.ins().select(fix, v, zero));
+            }
+            ("number?" | "complex?" | "real?" | "rational?" | "integer?" | "exact-integer?" | "exact?", 1) => {
+                // True of a fixnum (tag 01); the primitive answers the rest.
+                let x = arg(self, 0);
+                let low = self.b.ins().band_imm_s(x, 3);
+                let fix = self.b.ins().icmp_imm_s(IntCC::Equal, low, 1);
+                let (tv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, 0));
+                return Some(self.b.ins().select(fix, tv, zero));
+            }
+            ("eq?", 2) | ("eqv?", 2) | ("equal?", 2) => {
+                // The same word, or two different words one of which is
+                // immediate (one representation per number, character,
+                // constant): decided here; two heap objects go to the
+                // primitive.
+                let (a, b) = (arg(self, 0), arg(self, 1));
+                let heap = |g: &mut Self, x: CV| {
+                    let low = g.b.ins().band_imm_s(x, 7);
+                    let obj = g.b.ins().icmp_imm_s(IntCC::Equal, low, 0);
+                    let pair = g.b.ins().icmp_imm_s(IntCC::Equal, low, crate::object::PAIR_TAG as i64);
+                    g.b.ins().bor(obj, pair)
+                };
+                let (ha, hb) = (heap(self, a), heap(self, b));
+                let both = self.b.ins().band(ha, hb);
+                let same = self.b.ins().icmp(IntCC::Equal, a, b);
+                let (tv, fv, zero) = (self.iconst(I64, crate::object::TRUE.0 as i64), self.iconst(I64, FALSE.0 as i64), self.iconst(I64, 0));
+                let differ = self.b.ins().select(both, zero, fv);
+                return Some(self.b.ins().select(same, tv, differ));
             }
             ("eof-object?", 1) => {
                 let x = arg(self, 0);

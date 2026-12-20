@@ -139,19 +139,30 @@ struct FnC<'a> {
     poll_maps: Vec<(u32, BitSet)>,
     loop_heads: Vec<Label>,
     handlers: rustc_hash::FxHashSet<Label>,
-    fix_consts: HashMap<Var, i32>,
+    /// Variables bound once to a constant or a primitive.
+    consts_of: HashMap<Var, &'a Exp>,
     check_err: Option<String>,
-    /// Call sites whose callee is a cached top-level binding: (pc, cache
-    /// cell), for the JIT (`Func::call_hints`).
+    /// Call sites whose callee is known: (pc, the cache cell of the
+    /// top-level binding it is read from, or the primitive itself), for
+    /// the JIT (`Func::call_hints`).
     hints: Vec<(u32, Value)>,
-    pending_hint: Option<String>,
+    pending_hint: Option<Hint>,
     dbg: Dbg,
     /// `Program::strs` index -> `dbg.strs` index.
     dbg_strs: HashMap<u32, u32>,
 }
 
-/// Variables of this function bound to small fixnum constants.
-fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
+/// Where a call's callee comes from.
+enum Hint {
+    /// A cached top-level binding (its cache key).
+    Top(String),
+    /// A primitive.
+    Prim(Value),
+}
+
+/// Variables of this function bound to a constant or a primitive by
+/// their only definition.
+fn consts_of<'a>(prog: &'a Program, info: &FnInfo) -> HashMap<Var, &'a Exp> {
     // Only labels with a single predecessor: a join's vars have several
     // definitions.
     let mut npred: HashMap<Label, u32> = HashMap::default();
@@ -166,18 +177,16 @@ fn fix_consts(prog: &Program, info: &FnInfo) -> HashMap<Var, i32> {
     let mut m = HashMap::default();
     for &l in &info.labels {
         if let Cont::Kargs {
-            term: Term::Continue { k, exp: Exp::Const(c) },
+            term: Term::Continue { k, exp: exp @ (Exp::Const(_) | Exp::Prim(_)) },
             ..
         } = &prog.conts[l as usize]
         {
             if npred.get(k) != Some(&1) {
                 continue;
             }
-            if let (Some(i), Cont::Kargs { vars, .. }) = (c.int(), &prog.conts[*k as usize]) {
-                if let (Ok(i), [v]) = (i32::try_from(i), vars.as_slice()) {
-                    if Value::fits_fix(i as i64) {
-                        m.insert(*v, i);
-                    }
+            if let Cont::Kargs { vars, .. } = &prog.conts[*k as usize] {
+                if let [v] = vars.as_slice() {
+                    m.insert(*v, exp);
                 }
             }
         }
@@ -250,7 +259,7 @@ impl<'a> FnC<'a> {
             poll_maps: vec![],
             loop_heads: vec![],
             handlers: Default::default(),
-            fix_consts: fix_consts(prog, info),
+            consts_of: consts_of(prog, info),
             check_err: None,
             hints: Vec::new(),
             pending_hint: None,
@@ -261,7 +270,9 @@ impl<'a> FnC<'a> {
 
     /// The fixnum constant bound to `v`, if it fits an immediate.
     fn fix_const(&self, v: Var) -> Option<i32> {
-        self.fix_consts.get(&v).copied()
+        let Some(Exp::Const(c)) = self.consts_of.get(&v) else { return None };
+        let i = i32::try_from(c.int()?).ok()?;
+        Value::fits_fix(i as i64).then_some(i)
     }
 
     fn cont(&self, l: Label) -> &'a Cont {
@@ -588,9 +599,13 @@ impl<'a> FnC<'a> {
     }
     fn emit(&mut self, i: I) {
         if let I::Call { .. } | I::TailCall { .. } = i {
-            if let Some(key) = self.pending_hint.take() {
-                let cell = self.env.cache_cell(&key);
-                self.hints.push((self.code.len() as u32, cell));
+            let hint = match self.pending_hint.take() {
+                Some(Hint::Top(key)) => Some(self.env.cache_cell(&key)),
+                Some(Hint::Prim(p)) => Some(p),
+                None => None,
+            };
+            if let Some(h) = hint {
+                self.hints.push((self.code.len() as u32, h));
             }
         }
         self.code.push(i);
@@ -994,7 +1009,11 @@ impl<'a> FnC<'a> {
             Some(p) => {
                 let s = self.s(p)?;
                 self.emit(I::Mov(f, s));
-                self.pending_hint = self.prog.top_procs.get(&p).cloned();
+                self.pending_hint = match (self.prog.top_procs.get(&p), self.consts_of.get(&p)) {
+                    (Some(key), _) => Some(Hint::Top(key.clone())),
+                    (None, Some(Exp::Prim(name))) => self.env.builtin(name).map(Hint::Prim),
+                    _ => None,
+                };
             }
             // A known callee without a closure never reads its slot 0.
             None => {}

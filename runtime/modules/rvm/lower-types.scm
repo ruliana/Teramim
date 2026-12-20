@@ -48,7 +48,29 @@
 ;; Guile 3.0.10 added inferrers for its own high-level primcalls.  Where
 ;; rvm's primcall of the same name takes other operands (allocate-vector
 ;; with a size operand or an immediate; struct-ref and struct-set! with
-;; an index operand), there is no inferrer, as in 3.0.9: the result is
-;; any type.
+;; an index operand), rvm's own inferrer or none, as in 3.0.9.  `cons'
+;; is defined again below.
 (for-each (lambda (op) (hashq-remove! *type-inferrers* op))
-          '(allocate-vector struct-ref struct-set!))
+          '(allocate-vector struct-ref struct-set! cons))
+
+;; Fresh objects: their type, and a vector's exact length, so that
+;; type-fold turns `vector-length' of one into a constant.
+(define-type-inferrer (cons a b result)
+  (define! result &pair -inf.0 +inf.0))
+(define-type-inferrer/param (allocate-vector size result)
+  (define! result &mutable-vector size size))
+(define-type-inferrer/param (make-vector/immediate size init result)
+  (define! result &mutable-vector size size))
+
+;; Accesses whose type checks inference proves: the check cannot fail,
+;; so DCE may drop an unused access and the object it reads.
+(define-simple-type-checker (car &pair))
+(define-simple-type-checker (cdr &pair))
+(define-type-checker (vector-length v)
+  (check-type v &vector 0 (scm-size-max)))
+(define-type-checker (vector-ref v idx)
+  (and (check-type v &vector 0 (scm-size-max))
+       (check-type idx &fixnum 0 (1- (&min v)))))
+(define-type-checker/param (vector-ref/immediate idx v)
+  (and (check-type v &vector 0 (scm-size-max))
+       (< idx (&min v))))
