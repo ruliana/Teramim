@@ -842,7 +842,8 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
     let types = o::list_to_vec(ats).unwrap_or_default();
     let ret_plan = if is_struct_type(rt) { plan(rt).ok() } else { None };
     let ret_memory = ret_plan.as_ref().is_some_and(|p| !p.regs || p.by_ref);
-    let (mut ni, mut nf, mut sw) = (0usize, 0usize, 0usize);
+    // Registers taken, and bytes of the caller's stack arguments read.
+    let (mut ni, mut nf, mut sb) = (0usize, 0usize, 0usize);
     #[cfg(target_arch = "x86_64")]
     let sret = if ret_memory {
         ni = 1;
@@ -852,14 +853,22 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
     };
     #[cfg(not(target_arch = "x86_64"))]
     let sret = f.sret;
-    let stack = f.stack;
-    let next_int = |ni: &mut usize, sw: &mut usize| {
+    let stack = f.stack as *const u8;
+    // A scalar of `size` bytes from the stack: a slot of eight, or packed
+    // by its own size on Apple (see `stack_place`).
+    let from_stack = |sb: &mut usize, size: usize| {
+        let (at, step) = if PACKED_STACK { (sb.next_multiple_of(size), size) } else { (sb.next_multiple_of(8), 8) };
+        *sb = at + step;
+        let mut b = [0u8; 8];
+        unsafe { std::ptr::copy_nonoverlapping(stack.add(at), b.as_mut_ptr(), size.min(8)) };
+        u64::from_ne_bytes(b)
+    };
+    let next_int = |ni: &mut usize, sb: &mut usize, size: usize| {
         if *ni < NINT {
             *ni += 1;
             f.ints[*ni - 1]
         } else {
-            *sw += 1;
-            unsafe { *stack.add(*sw - 1) }
+            from_stack(sb, size)
         }
     };
     let mut argv = Vec::with_capacity(types.len());
@@ -868,14 +877,14 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
     for &t in &types {
         if !is_struct_type(t) {
             let float = t.is_fix() && matches!(t.fix_val(), FLOAT | DOUBLE);
+            let size = size_of_type(t).unwrap_or(8);
             let w = if float && nf < NFP {
                 nf += 1;
                 f.fps[nf - 1]
             } else if float {
-                sw += 1;
-                unsafe { *stack.add(sw - 1) }
+                from_stack(&mut sb, size)
             } else {
-                next_int(&mut ni, &mut sw)
+                next_int(&mut ni, &mut sb, size)
             };
             argv.push(w);
             continue;
@@ -887,7 +896,7 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
         let nsse = p.pieces.iter().filter(|x| x.0).count();
         let fits = nf + nsse <= NFP && ni + p.pieces.len() - nsse <= NINT;
         if p.by_ref {
-            argv.push(next_int(&mut ni, &mut sw));
+            argv.push(next_int(&mut ni, &mut sb, 8));
         } else if p.regs && fits {
             let mut words = vec![0u64; p.size.div_ceil(8)];
             let bytes = words.as_mut_ptr() as *mut u8;
@@ -905,8 +914,9 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
             copies.push(words);
         } else {
             // The caller's copy on the stack, eightbyte aligned.
-            argv.push(unsafe { stack.add(sw) } as u64);
-            sw += p.size.div_ceil(8);
+            sb = sb.next_multiple_of(8);
+            argv.push(unsafe { stack.add(sb) } as u64);
+            sb += 8 * p.size.div_ceil(8);
             // AAPCS64: the registers of its class are used up.
             if cfg!(not(target_arch = "x86_64")) {
                 if nsse > 0 {
