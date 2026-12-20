@@ -1304,8 +1304,12 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
     let jit = crate::jit::pause();
     let pid = crate::interp::thread::exclusive(|| {
         super::threads::wait_started();
-        let _lock = crate::AllocatorForkLock::take();
-        f()
+        let lock = crate::AllocatorForkLock::take();
+        let pid = f();
+        if pid == 0 {
+            lock.child();
+        }
+        pid
     });
     if pid == Some(0) {
         jit.child();

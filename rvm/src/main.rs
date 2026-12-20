@@ -99,6 +99,17 @@ impl AllocatorForkLock {
     }
 }
 
+impl AllocatorForkLock {
+    /// In the child of the fork: the lock starts over, unheld.
+    pub fn child(self) {
+        #[cfg(not(feature = "tsan"))]
+        unsafe {
+            tera_mi_fork_child()
+        };
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for AllocatorForkLock {
     fn drop(&mut self) {
         #[cfg(not(feature = "tsan"))]
@@ -112,6 +123,7 @@ impl Drop for AllocatorForkLock {
 unsafe extern "C" {
     fn tera_mi_fork_prepare();
     fn tera_mi_fork_release();
+    fn tera_mi_fork_child();
 }
 
 /// Return the calling thread's free allocator pages to the system now
