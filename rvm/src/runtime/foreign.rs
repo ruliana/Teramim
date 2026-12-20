@@ -917,7 +917,8 @@ extern "C" fn callback_entry(index: u64, f: *mut CbFrame) {
             }
         }
     }
-    let mut ret = [0u64; 2];
+    // Large enough for any struct returned in registers (an AAPCS64 HFA of four doubles).
+    let mut ret = [0u64; 4];
     let rp = if ret_memory { sret as *mut u64 } else { ret.as_mut_ptr() };
     callback(index, argv.as_ptr(), rp);
     drop(copies);
