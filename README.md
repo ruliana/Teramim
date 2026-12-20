@@ -24,9 +24,9 @@ tera -c '(display 42)'  # evaluate an expression
   compiler and the standard library are Guile's. Teramim replaces
   libguile and Guile's bytecode VM, plus a few modules tied to them
   ([runtime/](runtime)).
-- **Faster:** an interpreter plus a [Cranelift](https://cranelift.dev)
-  JIT. 50 of 56 r7rs-benchmarks programs are faster than Guile with its
-  JIT, 2.33x by geometric mean ([numbers](#performance)).
+- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64). 45 of
+  56 r7rs-benchmarks programs are faster than Guile with its JIT, 1.97x
+  by geometric mean ([numbers](#performance)).
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
   scheduler with per-task heaps and a garbage collector that marks in
   parallel. Fibers is bundled.
@@ -35,7 +35,8 @@ tera -c '(display 42)'  # evaluate an expression
   guile-sqlite3 and Haunt pass their own tests.
 - **Self-hosted:** `eval`, `compile`, the REPL, backtraces, `,break`,
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
-- **Runs on** Linux x86-64, Linux AArch64 and macOS arm64.
+- **Runs on** Linux x86-64, Linux AArch64 and macOS arm64 (the JIT is
+  x86-64 only for now; AArch64 runs the interpreter).
 
 ## Install
 
@@ -137,21 +138,23 @@ works the same way, except what is listed under
 ## Performance
 
 Measured on a 4-vCPU cloud VM against Guile 3.0.9 with its JIT
-(`compile-file -O3`), on 2026-12-17. Wall time including start-up, warm
-caches, median of 3 alternating runs. Raw data:
-[bench/baselines/2026-12-17-cloud-vm-4.json](bench/baselines/2026-12-17-cloud-vm-4.json).
+(`compile-file -O3`), on 2026-12-20. Wall time including start-up, warm
+caches, one run per program. Raw data:
+[bench/baselines/2026-12-20-cloud-vm-4.json](bench/baselines/2026-12-20-cloud-vm-4.json).
 
 | | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
 |---|---|---|---|---|
-| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 50 | 2.33x | 2.9x |
-| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 19 | 1.56x | 2.0x |
+| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 45 | 1.97x | 1.9x |
+| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 18 | 1.51x | 1.7x |
 
-- Largest gains: `sumfp` 12.2x, `fibfp` 10.0x, `pnpoly` 8.1x, `nucleic` 7.8x.
-- Slower than Guile: `array1` 0.39x, `chudnovsky` 0.69x, `pi` 0.72x,
-  `slatex` 0.89x, `ack` 0.93x, `gcbench` 0.95x (set A); `hello` 0.41x,
-  `repl` 0.42x, `bytevectors` 0.78x, `match` 0.96x (set B).
-- Memory, set A: from 1.2x Guile's (`gcbench`) to 17.6x (`compiler`);
-  set B: from 0.63x to 4.1x.
+- Largest gains: `sumfp` 11.2x, `fibfp` 9.1x, `ray` 7.5x, `nucleic` 6.9x.
+- Slower than Guile: `array1` 0.51x, `chudnovsky` 0.70x, `pi` 0.73x,
+  `parsing` 0.73x, `gcbench` 0.78x, `ack` 0.79x, `bv2string` 0.93x,
+  `sum` 0.93x, `triangl` 0.96x, `ntakl` 0.98x, `takl` 0.99x (set A);
+  `bytevectors` 0.38x, `repl` 0.46x, `hello` 0.63x, `alists` 0.89x,
+  `rationals` 0.99x (set B).
+- Memory, set A: from 1.03x Guile's (`gcbench`) to 4.7x (`graphs`);
+  set B: from 0.45x to 4.7x.
 - Parallel `par-map` ([bench/par](bench/par)), 1 to 4 cores: about
   0.65 s to 0.25 s (Guile: 1.0 s to 0.28 s).
 
@@ -201,14 +204,15 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G35): [docs/guile-bugs.md](docs/guile-bugs.md).
+G39): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
 Guile's compiler turns Scheme into CPS. Teramim's exporter
 ([export/](export)) writes that CPS out, and a Rust compiler
 ([rvm/](rvm)) turns it into its own register bytecode. The VM runs the
-bytecode and JIT-compiles hot code with Cranelift.
+bytecode and JIT-compiles hot code by copying and patching
+precompiled machine-code templates (stencils, x86-64 for now).
 
 The runtime is Rust: numbers (fixnums, self-tagged flonums, bignums and rationals via
 [dashu](https://crates.io/crates/dashu)), UTF-8 strings with a sampled

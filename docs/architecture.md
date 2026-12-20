@@ -29,7 +29,7 @@ Every later section refers to these by number.
 | R8 | Differential testing against stock Guile | 7 |
 | R9 | Simple, extensible component structure | 8 |
 | R10 | Verification beyond examples: property-based tests per requirement, TLA+ models for the concurrency protocols | 7 |
-| R11 | A JIT built into the compiler and interpreter, sooner rather than later (Cranelift) | 9 |
+| R11 | A JIT built into the compiler and interpreter, sooner rather than later (stencils; Cranelift until 2026-12-20) | 9 |
 | R12 | Parallel runtime: structured tasks on per-task heaps, deep-immutable bit, heartbeat work stealing, purity inference, fibers, no shared hot state. Single-threaded code does not pay for it | 10 |
 
 ## The honest scope problem
@@ -621,7 +621,7 @@ flowchart TD
         bufs["buffers: bytevectors, SRFI-4"]
         opt["optimization passes:<br/>escape analysis, specialization"]
         arrays["arrays (later): expression graph<br/>+ KernelBackend plugins (SIMD, GPU)"]
-        jit["JIT: Cranelift (M2.4)"]
+        jit["JIT: stencils (copy and patch)"]
     end
 
     P ==>|"register types, primitives, passes"| REG
@@ -679,7 +679,7 @@ How each requirement lands:
 | R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
 | R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
-| R11 JIT | `jit` plugin, `code`, `interp` | Cranelift on VM frames; entry-point swap in the code table (section 9) |
+| R11 JIT | `jit` plugin, `code`, `interp` | Stencils on VM frames; entry-point swap in the code table (section 9) |
 | R12 parallel runtime | `heap`, `interp`, `object`, `passes`, `sched` (new) | Heap tree, deep bit, heartbeat scheduler, effect summaries (section 10) |
 | R9 extensibility | all | Three registries (8.2) and the extension points in the table above |
 
@@ -728,200 +728,90 @@ comes first, because every later primitive is written against it:
 
 ## 9. JIT
 
-Decided 2026-12-06: a baseline JIT on [Cranelift](https://cranelift.dev/)
-(R11). Stock Guile has a JIT that is 2 to 4 times faster than our M1
-interpreter; without one we lose to it on scalar code.
+A baseline JIT built by copy and patch (stencils), x86-64 only for now.
+History: a Cranelift JIT from M2.4 (2026-12-07) to 2026-12-20, replaced
+by this one (Ronie, 2026-12-20): about 100x less compile time and 3 to 8x
+less peak memory on large programs, for code 1.18x slower by geometric
+mean over sets A and B (measurements in PR 109 and its results doc).
 
 **Design**
-- **Native code runs on the VM's own stack and frames.** Same frame layout,
-  same slots, same stack maps as the interpreter. This is how Guile's JIT
-  works. Continuations, tail calls, GC scanning and safepoints then have one
+- **Native code runs on the VM's own stack and frames.** Same frame
+  layout, same slots, same stack maps as the interpreter, as in Guile's
+  JIT. Continuations, tail calls, GC scanning and safepoints have one
   implementation, and either tier can call or resume the other.
 - **Baseline, not speculative.** It compiles what the bytecode says: no
-  type feedback, no inline caches, no deoptimization. Those would be a
-  separate, much larger project.
-- **Cranelift holds values in registers between safepoints** and writes
-  every live value back to its frame slot before any call, allocation or
-  poll. That keeps constraint 1 of section 3 (nothing points into the
-  stack, nothing lives only in a native frame).
-- **Input:** per-function CPS from the store, after the same pass list, with
-  the slot assignment and stack maps the bytecode backend computed. One
-  analysis, two emitters.
-- **Tiering:** functions start in the interpreter. A call counter and the
-  loop back-edge counter trigger compilation; the function's entry point in
-  the code table is then swapped atomically.
-- **Tail calls** use Cranelift's `tail` calling convention between
-  compiled functions. Unverified: that it composes with our VM-stack frames
-  without a trampoline. If not, compiled code returns to a dispatch loop for
-  tail calls, which is slower but still constant-stack (R1).
-- In the terms of 8.2 the JIT is a plugin: it reads the CPS store and adds
-  native entry points to the code table. The groundwork below is kernel.
+  type feedback, no inline caches, no deoptimization.
+- **Input is the bytecode**, with the slot assignment and stack maps the
+  backend computed. One analysis, two executors.
+- **Tiering:** a counter at `Enter` and `Loop`, threshold 1000
+  (`RVM_JIT_THRESHOLD`; `RVM_JIT=0` turns it off). The thread that finds a
+  function hot compiles it (microseconds) and publishes its entry; OSR at
+  loop heads. Functions the JIT refuses stay interpreted (only `Decode`
+  stubs, which `code::full` replaces first).
+- **Status-return protocol.** A compiled function
+  `f(thread, fp, nargs, entry_pc) -> status` returns RETURN, TAILCALL,
+  UNWIND, ERROR or FATAL (`jit/mod.rs`). Non-tail calls recurse natively
+  behind a machine-stack check; unknown tail calls return TAILCALL to the
+  caller's dispatch, known ones jump. Aborts and continuation reinstatement
+  return UNWIND down to the interpreter activation that owns the target
+  frame, which resumes it in bytecode: frames are tier-agnostic, so no
+  deoptimization.
 
-**Groundwork, built in M2 so the JIT is not a retrofit.** Assumed
-placement; not yet confirmed by Ronie.
-
-| # | Item | Step |
-|---|------|------|
-| J1 | Interpreter slow paths are standalone functions with a fixed calling convention; native code calls the same ones | M2.1 |
-| J2 | Per-thread state is a fixed-layout struct, with the safepoint flag at a known offset | M2.1 |
-| J3 | Each function in the code table has an entry-point slot and a call counter | M2.1 |
-| J4 | Bytecode is fixed-width with explicit operand types | M2.1 |
-| J5 | Frames record their return point so either tier can resume them, including from a captured continuation | M2.2 |
-| J6 | Stack maps can be looked up by native return address as well as by bytecode position | Dropped: native frames record bytecode return points (J5), so lookup by bytecode position is enough |
-| J7 | Property P10: interpreter and JIT give the same output for every generated program | M2.4 |
-
-**As built (M2.4, 2026-12-07).** Code in `rvm/src/jit/`.
-- **Input is the bytecode**, not the CPS: it already carries the slot
-  assignment and stack maps, so this is still one analysis with two
-  emitters, and the CPS store is not needed at run time for it.
-- **Status-return protocol instead of native recursion everywhere.** A
-  compiled function `f(thread, fp, nargs, entry_pc) -> status` returns
-  RETURN, TAILCALL, UNWIND, ERROR or FATAL. Non-tail calls recurse
-  natively (a machine-stack limit check raises stack overflow). Unknown
-  tail calls return TAILCALL to the caller's dispatch loop; known tail
-  calls to compiled code use Cranelift's `tail` convention and
-  `return_call_indirect`. Both keep the native stack constant (R1).
-- **Aborts and continuation reinstatement** return UNWIND through the
-  native activations to the interpreter activation that owns the target
-  frame; it resumes that frame in bytecode. Frames are tier-agnostic, so
-  this needs no deoptimization. An interpreter activation's own entry frame
-  is recognized by position (`fp == fp0`), not by a return-address flag.
-- **Registers:** frame slots live in Cranelift variables and every write
-  goes through to the frame (write-through). The frame is therefore always
-  current for the GC, helpers and the interpreter; live tagged slots are
-  reloaded after calls and polls because the GC may move them. This
-  replaces "write every live value back before any call": stores are cheap,
-  and it removed all flush logic.
-- **Inline fast paths** for fixnum and flonum arithmetic, type tests,
-  `car`/`cdr`, vectors (with an inline write-barrier flag test), variables,
-  closures and structs. Everything else calls the same `extern "C"`
-  helpers the interpreter's semantics come from (J1).
-- **Tiering:** counter at `Enter` and `Loop`, threshold 1000
-  (`RVM_JIT_THRESHOLD`; `RVM_JIT=0` turns it off). OSR at loop heads.
-- **Not yet done:** AArch64 is untested (Cranelift supports it; no CI
-  machine). Polymorphic inline caches, type feedback and deoptimization
-  stay out (baseline by design).
-
-Benchmarks, 2026-12-07, best of 3, seconds, same machine:
-
-| bench | rvm interpreter | rvm JIT | Guile JIT | Guile no JIT |
-|---|---|---|---|---|
-| fib | 0.47 | 0.13 | 0.17 | 0.69 |
-| tak | 1.22 | 0.23 | 0.35 | 1.32 |
-| nqueens | 0.73 | 0.21 | 0.29 | 0.84 |
-| fpsum | 1.49 | 0.21 | 0.37 | 1.19 |
-| sieve | 1.94 | 1.01 | 1.33 | 3.82 |
-
-**As built (M9, 2026-12-14).** What changed since the M2.4 text above;
-where the two differ, this is current.
-- **Lazy saves replace write-through.** A slot written by an inline
-  instruction lives in its Cranelift variable and is marked dirty; dirty
-  slots are stored to the frame only before something that can observe
-  the frame (a call, an allocation slow path, a poll, a raise). `Gen::call`
-  and `raise_at` flush; an instruction outside `lazy_ins` flushes before
-  it starts. The stack maps list the slots the GC scans, not liveness:
-  a raw loop counter is in no map, so a call flushes every dirty slot,
-  not only the mapped ones (property P10 hangs otherwise). `dirty0` is
-  the dirty set at the start of the instruction: a slow path must not
-  save the instruction's own destination. `RVM_JIT_EAGER=1` turns lazy
-  saves off.
-- **Cold paths call through a trampoline.** A helper called from a cold
-  block (error, cache miss, barrier) goes through one of two
-  `preserve_all` trampolines: arguments in `Thread::targ`, result in
-  `Thread::ret`, no register clobbered. Hot code then keeps its values in
-  caller-saved registers and a function saves no callee-saved register
-  on entry. Coldness is a property of the block (`Gen::sw`, `mark_cold`,
-  `blk`), and `Gen::call` picks the trampoline by it.
-- **Call protocol between compiled functions.** The thread pointer is in
-  Cranelift's pinned register (r15). A body takes (frame address, nargs,
-  entry pc) and returns (status, frame address, number of values, first
-  value), all in registers; the caller computes its own frame address
-  from the one the callee returns, so nothing has to survive a call. The
-  host-callable wrapper saves and restores r15 and writes the value count
-  and first value where the interpreter expects them.
-- **Known callees.** A call whose callee comes from a top-level binding
-  (`Func::call_hints`) is compiled against the procedure the binding
-  holds now, behind one compare: a direct call for a closure, `h::prim`
-  for a primitive, and for a few primitives the answer itself
-  (`fast_prim`: char comparisons and `eof-object?` inline; `read-char`,
-  `peek-char`, `write-char` and char predicates through the first step
-  of the primitive, which declines when the buffer or the arguments are
-  not the common kind). An unknown callee that is a primitive is called
-  through `h::prim_object`, an applicable struct (a GOOPS generic) is
-  replaced by its procedure, both without the dispatcher.
-- **Type facts.** A forward pass over the bytecode records what each slot
-  is known to be at each pc (fixnum, flonum, pair, mutable vector, ...)
-  and the inline paths drop the guards the facts make redundant
-  (`RVM_JIT_NOFACTS=1` turns it off).
-- **Inline allocation and more inline operations.** Pairs, closures,
-  boxes and plain records (`allocate-struct` on a vtable whose
-  instances are not applicable and have no unboxed fields)
-  bump-allocate inline; strings, bytevectors, structs,
-  `class-of`, `variable-set!` and multiple-value receive have inline
-  paths.
-- **Two compiler threads** (`RVM_JIT_THREADS`), each with its own
-  Cranelift module, take the hottest pending function. Compiling costs
-  25 to 50 us per bytecode instruction (register allocation dominates);
-  a 7,000-instruction function takes a third of a second, during which
-  it runs interpreted. Not solved. Compiling is also the peak of
-  memory on programs with large functions: one bytecode instruction
-  becomes 33 Cranelift instructions and 4 blocks on average, and
-  Cranelift with its register allocator needs about 650 bytes per IR
-  instruction, so a 12,891-instruction function takes 470 MB for a
-  second and a half. Not solved either.
-- **Knobs:** `RVM_JIT_DUMP=1` prints bytecode and call hints of each
-  compiled function (`=2` adds the Cranelift IR), `RVM_JIT_DISASM=1` the
-  machine code, `RVM_JIT_TIMES=1` the time and the IR size
-  per function,
-  `RVM_PERF_MAP=1` writes a perf map.
-- **Tried and dropped:** `opt_level=speed` (no gain), the `fastalloc`
-  register allocator (crashes), frame pointers off (crashes), a warm-up
-  compile at start (1 ms saved, 3 MB and a compile on every start).
-
-**As built (J1 of docs/memory-plan.md, 2026-12-17).** Slow paths are one
-shape, so the IR per bytecode instruction fell by 42% (26.1 to 15.0 on
-`tests/jit-ir.sh`, which CI ratchets against `tests/jit-ir.limit`):
-- **One slow-path helper.** An operation, store or test whose inline
-  path fails calls `h::slow(thread, frame, &instruction)`: it runs the
-  instruction as the interpreter does, on the frame (results stored
-  there), and returns 0, the test's truth, or 2 for an error. The
-  instruction's address is compiled in (function code never moves), so
-  nothing is decoded but the instruction itself. It replaced the
-  per-operation helpers (`op1`, `op2`, `set3`, `br2`, `lt`, ...).
-- **One slow end per call.** A call native code cannot make (not a
-  compiled closure or primitive, frame does not fit, hinted binding
-  changed) and a callee status other than `RETURN` both go to
-  `h::call_slow`, which dispatches and resolves a returned tail call.
-  An unknown callee that is a primitive keeps its direct
-  `h::prim_object` call: it is a hot case (`(map car l)`), and through
-  the trampoline it cost conform 12%.
-- **Shared blocks per function.** The raise (pc as parameter, computing
-  the frame index there), passing a callee's status out, the stack
-  overflow of a known callee, and "wrong number of values" are one
-  block each; a site jumps there from a small cold block that makes the
-  arguments (`Gen::cold_exit`), so the hot path carries none of them. A
-  raise does not flush: every raise follows the helper call that made
-  the error, which flushed.
-- **Facts drop dead slow paths.** A constant variable is known to be
-  one (`K_VAR`), so `variable-ref` of it has no guard, and a slow path
-  no guard branches to is not emitted (`Gen::slow_reached`).
-- **Tried and dropped:** trampoline arguments in registers (fib 17%
-  slower: fixed registers split the loop's values); a direct call to
-  `call_slow` (callee-saved registers on every entry); `h::slow` with
-  every kind inlined into it (its prologue cost pnpoly 20%). Cranelift's
-  `preserve_all` restores the return register in its epilogue, so a
-  trampoline's result still goes through `Thread::ret`.
+**Stencils** (`rvm/stencils/`, `rvm/src/jit/stencil/`)
+- **Templates in C, cut at build time.** `stencils.c` holds one C function
+  per operation shape, compiled by clang 19 with the `preserve_none`
+  convention; each ends in a `musttail` jump to the next piece. Constants
+  are holes: the address of an `extern` symbol (32-bit) or a `movabs`
+  (64-bit, `BIG`). `gen.py` compiles the file, cuts each function out of
+  the object file, records its holes and writes `stencils.bin` and
+  `tables.rs`. Both are committed: clang is needed only to change a
+  stencil, and no C runs at run time.
+- **Compiling** a function is one pass over its bytecode: pick a stencil
+  per instruction, copy its bytes into an executable arena, patch the
+  holes, drop a trailing jump to the next piece. No IR, no register
+  allocator; memory is the machine code plus one small vector.
+- **Pinned slots.** The 4 hottest body slots of a function (static read
+  counts, times 8 per loop depth) live in registers as well as in the
+  frame (written through, read again after anything that may move
+  objects). Each stencil has a variant per location of its operands
+  (frame or register), 4,911 variants in all. `RVM_STENCIL_PINS` (0 to 4,
+  default 4).
+- **Fast paths inline, the rest through helpers.** Fixnum and flonum
+  arithmetic and compares, raw (unboxed) operations, type tests, pairs,
+  vectors and structs (inline store when the barrier flag is off),
+  variables, closures, allocation; calls to compiled closures and
+  applicable structs. An operation, store or test whose inline path fails
+  calls `h::slow(thread, frame, &instruction)`, which runs the instruction
+  as the interpreter does (`jit/helpers.rs`).
+- **Primitives.** A known callee (a top-level binding, `Func::call_hints`)
+  is called behind one compare. Short forms decide common cases without
+  the primitive: char compares and predicates, buffered `read-char`,
+  `peek-char`, `write-char`, `even?`/`odd?`, fixnum `+ - * < > <= >= =`,
+  `max`, `min`, `quotient`, `remainder`, `modulo`, `zero?`, `1+`, `abs`,
+  `not`, `null?`, the `number?` family, `eq?`/`eqv?`/`equal?`, `assq`,
+  `memq`. The same table (`stencil::fast_table`, by primitive id) serves a
+  primitive object called as an unknown callee or tail callee
+  (`(filter even? l)`, a reducer `+`); 0 from a short form means the
+  primitive runs.
+- **Writing a stencil:** see "Extending" in `rvm/stencils/stencils.c`.
+  Pitfalls: a 32-bit hole is zero-extended (a negative immediate needs
+  `SI`/hole `IS1` or `BIG`); clang assumes a hole's address is not 0, so a
+  hole that can be 0 goes through `SMV`.
+- **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
+  `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
 
 **Costs and unknowns**
-- Cranelift is a large dependency and adds compile latency per function. A
-  template JIT compiles faster and produces slower code; that trade was
-  declined.
-- The gain is unmeasured for us. Other baseline JITs give 2 to 3 times over
-  their interpreters; register allocation should add to that.
-- Writing every live value back at calls limits what register allocation
-  can win in call-heavy code.
+- No optimization across instructions (scheduling, global register
+  allocation, compare-and-branch fusion): tight scalar loops lose to an
+  optimizing compiler. Known gaps: return value and count through memory,
+  the thread pointer saved at every call, write-through stores, cold paths
+  inline between hot ones, only 4 pinned slots.
+- Emitted code is larger than an optimizing compiler's (slow paths inline
+  in every stencil): 7.8 MB for the `compiler` benchmark's 405 functions.
 - Executable memory is append-only and never freed, like the code table.
-  Redefinition leaks the old code until that changes.
+- **AArch64 (Linux, macOS) has no JIT yet**: everything runs in the
+  interpreter until the stencils are ported (relocations in `gen.py`,
+  Mach-O for macOS).
 
 ## 10. Parallel runtime
 
@@ -1326,8 +1216,11 @@ Deviations found in the fidelity check:
   AArch64 and, on x86-64, structs by value (classified by the System V
   rules in `runtime/foreign.rs`; small struct returns come back in two
   registers, large ones through memory). On other machines a struct
-  type raises an error. `procedure->pointer` generates a C function with
-  Cranelift that stores its arguments and calls back into the
+  type raises an error. `procedure->pointer` makes a C function: a
+  32-byte stub (its own page) that loads the callback's index and jumps
+  to `callback_regs`, a naked function per architecture that saves the
+  argument registers; `callback_entry` reads the arguments back by the
+  same placement rules as a call out and calls back into the
   interpreter above the frame of the foreign call
   (`run::call_from_native`); the callback's code and its procedure live
   as long as the process. C frames cannot be unwound: a throw in a
@@ -1341,10 +1234,9 @@ Deviations found in the fidelity check:
 - The exporter adds Guile type inferrers for the high-level primcalls it
   keeps (`vector-ref`, `string-length`, `car`, ...), since Guile's own
   inferrers only know the lowered forms.
-- The JIT compiles on a background thread; the interpreter keeps running
-  the function until the native code is published. Cranelift runs with
-  `opt_level` none: "speed" measured no faster (fib, nqueens, array1, ack,
-  compiler: equal or up to 12% slower, from compile time).
+- The JIT compiles on the thread that found the function hot (stencils
+  take microseconds; the Cranelift JIT before 2026-12-20 needed
+  background threads).
 - Heap sizing is our own live-ratio trigger with pause-cost feedback
   (section 4), not MMTk's MemBalancer.
 
@@ -2237,7 +2129,7 @@ This plan only guarantees they need no change to the core.
   Replaces the entry above: a string points to a buffer, and the
   buffer is UTF-8. Design, measurements and what was rejected:
   [utf8-strings.md](utf8-strings.md).
-- **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06. See section 9.
+- **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06; replaced by stencils 2026-12-20. See section 9.
   Template JIT, copy-and-patch and a speculative optimizing JIT were the
   alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.
 - **No `eval` before M6,** 2026-12-06. Facts checked in Guile 3.0.9: stock

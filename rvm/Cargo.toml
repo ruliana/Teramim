@@ -20,11 +20,6 @@ alloc-stats = []
 tsan = []
 
 [dependencies]
-cranelift-codegen = "0.138"
-cranelift-frontend = "0.138"
-cranelift-jit = "0.138"
-cranelift-module = "0.138"
-cranelift-native = "0.138"
 # no_thp: with transparent huge pages a 10 MB live set costs 80 MB of RSS.
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 # Named for its headers only (build.rs, c/mi_fork.c): the same crate as mimalloc's.

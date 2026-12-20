@@ -1,5 +1,5 @@
 // Teramim site: tabs, copy buttons, and charts drawn from the benchmark
-// baseline itself (bench.json is bench/baselines/2026-12-17-cloud-vm-4.json,
+// baseline itself (bench.json is bench/baselines/2026-12-20-cloud-vm-4.json,
 // copied by .github/workflows/pages.yml), so the numbers cannot drift.
 "use strict";
 

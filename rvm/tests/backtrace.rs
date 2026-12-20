@@ -56,5 +56,5 @@ fn check(err: &str) {
 fn uncaught_error_names_every_frame() {
     check(&backtrace(&[]));
     check(&backtrace(&[("RVM_JIT", "0")]));
-    check(&backtrace(&[("RVM_JIT_EAGER", "1"), ("RVM_JIT_THREADS", "1")]));
+    check(&backtrace(&[("RVM_JIT_THRESHOLD", "1")]));
 }

@@ -1,7 +1,7 @@
 ;; Structs by value through the FFI, on every machine: libm's complex
 ;; functions take and return a pair of floats (a homogeneous float
 ;; aggregate on AArch64, two vector registers on x86-64), and callbacks
-;; check the rest against Cranelift's own idea of the convention:
+;; check the rest of the calling convention:
 ;; larger structs, argument registers running out, narrow stack arguments.
 (use-modules (system foreign) (system foreign-library))
 (define (fn name ret args) (foreign-library-function #f name #:return-type ret #:arg-types args))

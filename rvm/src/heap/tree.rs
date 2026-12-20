@@ -918,6 +918,7 @@ pub fn leave_native() {
     hs().leave_native();
 }
 
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub fn barrier_flag() -> usize {
     &PAR as *const AtomicBool as usize
 }

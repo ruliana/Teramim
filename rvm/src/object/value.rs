@@ -43,9 +43,11 @@ pub const EOF: Value = Value(SPECIAL | (7 << 3));
 /// `v | FALSE_MASK == FALSE.0 | FALSE_MASK` exactly for #f and #nil.
 pub const FALSE_MASK: u64 = FALSE.0 ^ ELISP_NIL.0;
 /// `v | NULL_MASK == NIL.0 | NULL_MASK` exactly for () and #nil.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub const NULL_MASK: u64 = NIL.0 ^ ELISP_NIL.0;
 /// `v | LISP_FALSE_MASK == NIL.0 | LISP_FALSE_MASK` exactly for #f, #nil
 /// and () (what Elisp takes for false).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub const LISP_FALSE_MASK: u64 = FALSE_MASK | NULL_MASK;
 
 const FLO_ROT: u32 = 5;
@@ -118,11 +120,6 @@ impl Value {
     }
 }
 
-/// Raw encoding helpers for the JIT, which emits the same operations.
-pub mod enc {
-    pub const FLO_ROT: u32 = super::FLO_ROT;
-    pub const FLO_BIAS: u64 = super::FLO_BIAS;
-}
 
 impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
