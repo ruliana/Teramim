@@ -202,6 +202,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_PUSH_FLUID => h::push_fluid as usize as i64,
         Sym::H_PRIM => h::prim as usize as i64,
         Sym::H_PRIM_OBJECT => h::prim_object as usize as i64,
+        Sym::H_FASTTAB => fast_table().as_ptr() as usize as i64,
         _ => return None,
     })
 }
@@ -387,14 +388,152 @@ extern "C" fn fp_char_le(a: u64, b: u64) -> u64 {
 extern "C" fn fp_char_ge(a: u64, b: u64) -> u64 {
     if chars(a, b) { bool_w(a >= b) } else { 0 }
 }
+fn fixes(a: u64, b: u64) -> bool {
+    ((a ^ 1) | (b ^ 1)) & 3 == 0
+}
+fn fix_w(i: i64) -> u64 {
+    // In fixnum range: the shift round-trips.
+    let w = ((i << 2) | 1) as u64;
+    if ((w as i64) >> 2) == i { w } else { 0 }
+}
+extern "C" fn fp_add(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { (a as i64).checked_add(b as i64 - 1).map_or(0, |r| r as u64) } else { 0 }
+}
+extern "C" fn fp_sub(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { (a as i64).checked_sub(b as i64 - 1).map_or(0, |r| r as u64) } else { 0 }
+}
+extern "C" fn fp_mul(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { ((a as i64) >> 2).checked_mul(b as i64 - 1).map_or(0, |r| (r | 1) as u64) } else { 0 }
+}
+extern "C" fn fp_lt(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { bool_w((a as i64) < (b as i64)) } else { 0 }
+}
+extern "C" fn fp_gt(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { bool_w((a as i64) > (b as i64)) } else { 0 }
+}
+extern "C" fn fp_le(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { bool_w((a as i64) <= (b as i64)) } else { 0 }
+}
+extern "C" fn fp_ge(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { bool_w((a as i64) >= (b as i64)) } else { 0 }
+}
+extern "C" fn fp_numeq(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { bool_w(a == b) } else { 0 }
+}
+extern "C" fn fp_max(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { (a as i64).max(b as i64) as u64 } else { 0 }
+}
+extern "C" fn fp_min(a: u64, b: u64) -> u64 {
+    if fixes(a, b) { (a as i64).min(b as i64) as u64 } else { 0 }
+}
+extern "C" fn fp_quo(a: u64, b: u64) -> u64 {
+    if fixes(a, b) && b != 1 { fix_w(((a as i64) >> 2).wrapping_div((b as i64) >> 2)) } else { 0 }
+}
+extern "C" fn fp_rem(a: u64, b: u64) -> u64 {
+    if fixes(a, b) && b != 1 { fix_w(((a as i64) >> 2).wrapping_rem((b as i64) >> 2)) } else { 0 }
+}
+extern "C" fn fp_mod(a: u64, b: u64) -> u64 {
+    if fixes(a, b) && b != 1 {
+        let (x, y) = ((a as i64) >> 2, (b as i64) >> 2);
+        let r = x.wrapping_rem(y);
+        fix_w(if r != 0 && (r < 0) != (y < 0) { r + y } else { r })
+    } else { 0 }
+}
+extern "C" fn fp_zero(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 { bool_w(a == 1) } else { 0 }
+}
+extern "C" fn fp_positive(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 { bool_w((a as i64) > 1) } else { 0 }
+}
+extern "C" fn fp_negative(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 { bool_w((a as i64) < 0) } else { 0 }
+}
+extern "C" fn fp_add1(a: u64, _: u64) -> u64 {
+    fp_add(a, 5)
+}
+extern "C" fn fp_sub1(a: u64, _: u64) -> u64 {
+    fp_sub(a, 5)
+}
+extern "C" fn fp_abs(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 { fix_w(((a as i64) >> 2).wrapping_abs()) } else { 0 }
+}
+extern "C" fn fp_not(a: u64, _: u64) -> u64 {
+    bool_w(a == FALSE.0)
+}
+extern "C" fn fp_null(a: u64, _: u64) -> u64 {
+    bool_w(a == o::NIL.0)
+}
 extern "C" fn fp_even(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { bool_w(a & 4 == 0) } else { 0 }
 }
 extern "C" fn fp_odd(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { bool_w(a & 4 != 0) } else { 0 }
 }
+/// Not a number of any kind (decided without looking at its value).
+fn non_number(a: u64) -> bool {
+    let v = Value(a);
+    if a & 3 == 1 || a & 6 == 6 {
+        return false;
+    }
+    !v.is_heap() || !matches!(o::header(v) as u16, o::T_FLONUM | o::T_BIGNUM | o::T_FRACTION | o::T_COMPLEX)
+}
 extern "C" fn fp_number(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 || a & 6 == 6 {
+        TRUE_W
+    } else if non_number(a) {
+        FALSE.0
+    } else {
+        0
+    }
+}
+extern "C" fn fp_rational(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 {
+        TRUE_W
+    } else if non_number(a) {
+        FALSE.0
+    } else {
+        0
+    }
+}
+extern "C" fn fp_exact_integer(a: u64, _: u64) -> u64 {
+    if a & 3 == 1 {
+        TRUE_W
+    } else if non_number(a) || a & 6 == 6 {
+        FALSE.0
+    } else {
+        0
+    }
+}
+extern "C" fn fp_exact(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { TRUE_W } else { 0 }
+}
+extern "C" fn fp_assq(k: u64, l: u64) -> u64 {
+    let mut l = Value(l);
+    loop {
+        if l == NIL {
+            return FALSE.0;
+        }
+        let (Some(e), Some(rest)) = (o::car(l), o::cdr(l)) else { return 0 };
+        match o::car(e) {
+            Some(x) if x.0 == k => return e.0,
+            Some(_) => {}
+            None => return 0,
+        }
+        l = rest;
+    }
+}
+extern "C" fn fp_memq(k: u64, l: u64) -> u64 {
+    let mut l = Value(l);
+    loop {
+        if l == NIL {
+            return FALSE.0;
+        }
+        let (Some(x), Some(rest)) = (o::car(l), o::cdr(l)) else { return 0 };
+        if x.0 == k {
+            return l.0;
+        }
+        l = rest;
+    }
 }
 extern "C" fn fp_eq(a: u64, b: u64) -> u64 {
     let heap = |x: u64| x & 7 == 0 || x & 7 == o::PAIR_TAG;
@@ -441,12 +580,55 @@ fn fast_prim(id: u16, nargs: u16) -> Option<usize> {
         ("write-char", 2) => h::write_char_fast,
         ("even?", 1) => fp_even,
         ("odd?", 1) => fp_odd,
-        ("number?" | "complex?" | "real?" | "rational?" | "integer?" | "exact-integer?" | "exact?", 1) => fp_number,
+        ("number?" | "complex?" | "real?", 1) => fp_number,
+        ("rational?" | "integer?", 1) => fp_rational,
+        ("exact-integer?", 1) => fp_exact_integer,
+        ("exact?", 1) => fp_exact,
+        ("assq", 2) => fp_assq,
+        ("memq", 2) => fp_memq,
         ("eq?", 2) | ("eqv?", 2) | ("equal?", 2) => fp_eq,
         ("eof-object?", 1) => fp_eof,
+        ("+", 2) => fp_add,
+        ("-", 2) => fp_sub,
+        ("*", 2) => fp_mul,
+        ("<", 2) => fp_lt,
+        (">", 2) => fp_gt,
+        ("<=", 2) => fp_le,
+        (">=", 2) => fp_ge,
+        ("=", 2) => fp_numeq,
+        ("max", 2) => fp_max,
+        ("min", 2) => fp_min,
+        ("quotient", 2) => fp_quo,
+        ("remainder", 2) => fp_rem,
+        ("modulo", 2) => fp_mod,
+        ("zero?", 1) => fp_zero,
+        ("positive?", 1) => fp_positive,
+        ("negative?", 1) => fp_negative,
+        ("1+", 1) => fp_add1,
+        ("1-", 1) => fp_sub1,
+        ("abs", 1) => fp_abs,
+        ("not", 1) => fp_not,
+        ("null?", 1) => fp_null,
         _ => return None,
     };
     Some(f as usize)
+}
+
+/// Short forms by primitive id, for a primitive object called as an
+/// unknown callee: entry `2 * id + nargs - 1` (1 or 2 arguments), 0 when
+/// there is none.
+pub fn fast_table() -> &'static [usize] {
+    static T: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let n = crate::runtime::registry().prims.len();
+        let mut v = vec![0usize; 2 * n];
+        for id in 0..n {
+            for k in 1..=2u16 {
+                v[2 * id + k as usize - 1] = fast_prim(id as u16, k).unwrap_or(0);
+            }
+        }
+        v
+    })
 }
 
 fn sl(s: S) -> i64 {
@@ -516,7 +698,22 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             I::BrLt { neg, a, b: y, t } => b.branch(St::brlt, &[(A, sl(a)), (B, sl(y)), (INS, insp)], neg, t),
             I::BrNumEq { neg, a, b: y, t } => b.branch(St::brnumeq, &[(A, sl(a)), (B, sl(y)), (INS, insp)], neg, t),
             I::Br2 { op: B2::Le, neg, a, b: y, t } => b.branch(St::brle, &[(A, sl(a)), (B, sl(y)), (INS, insp)], neg, t),
-            I::Br2 { neg, t, .. } => b.branch(St::br_slow, &[(INS, insp)], neg, t),
+            I::Br2 { op, neg, a, b: y, t } => {
+                let st = match op {
+                    B2::U64Lt => Some(St::br2_ult),
+                    B2::S64Lt => Some(St::br2_slt),
+                    B2::U64Eq | B2::S64Eq => Some(St::breq),
+                    B2::F64Lt => Some(St::br2_flt),
+                    B2::F64Le => Some(St::br2_fle),
+                    B2::F64Eq => Some(St::br2_feq),
+                    B2::Eqv => Some(St::br2_eqv),
+                    _ => None,
+                };
+                match st {
+                    Some(st) => b.branch(st, &[(A, sl(a)), (B, sl(y)), (INS, insp)], neg, t),
+                    None => b.branch(St::br_slow, &[(INS, insp)], neg, t),
+                }
+            }
             I::BrEq { neg, a, b: y, t } => b.branch(St::breq, &[(A, sl(a)), (B, sl(y))], neg, t),
             I::BrConst { neg, a, t, c } => b.branch(St::brconst, &[(A, sl(a)), (K, c.0 as i64)], neg, t),
             I::BrFalse { neg, a, t } => {

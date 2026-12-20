@@ -105,12 +105,34 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
     prim_slow(t, nfp, nargs, p, r, tail)
 }
 
+/// The short form of primitive `id` on the arguments of the frame at
+/// `nfp` (see `stencil::fast_table`), when it has one and it decides.
+#[inline(always)]
+fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
+    if nargs != 1 && nargs != 2 {
+        return None;
+    }
+    let f = super::stencil::fast_table()[2 * id as usize + nargs - 1];
+    if f == 0 {
+        return None;
+    }
+    let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(f) };
+    let r = f(t.word(nfp + 1), if nargs == 2 { t.word(nfp + 2) } else { 0 });
+    (r != 0).then_some(r)
+}
+
 /// Call the primitive object in the callee slot of the frame at `base`
 /// (a callee that turned out to be a primitive: `(sort l <)`). What
 /// `prim` cannot do itself (a wrong argument count, a control
 /// primitive) goes to `dispatch`.
 pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usize) -> u32 {
     let id = o::prim_id(Value(unsafe { *base }));
+    let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
+    if let Some(v) = fast_word(th(t), nfp, id, nargs) {
+        unsafe { *base = v };
+        th(t).nret = 1;
+        return RETURN;
+    }
     let pd = &runtime::registry().prims[id as usize];
     if pd.flags & runtime::CONTROL != 0 || nargs < pd.min || nargs > pd.max {
         let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
@@ -239,6 +261,11 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                             Ctl::Return | Ctl::Goto => return UNWIND,
                             Ctl::Err(e) => raise!(e),
                         }
+                    }
+                    if let Some(v) = fast_word(t, nfp, id, nargs) {
+                        t.set_word(nfp, v);
+                        t.nret = 1;
+                        return RETURN;
                     }
                     let r = call_prim_at(t, pd, p, nfp, nargs);
                     match prim_result(t, nfp, &mut nargs, p, r) {

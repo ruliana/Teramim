@@ -331,24 +331,39 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     if id == ids.apply {
         // (apply f a ... lst)
         let lst = arg(t, nargs - 1);
-        let items = match o::list_to_vec(lst) {
-            Some(v) => v,
-            None => return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst]))),
-        };
+        // Length first (a proper list), then the items straight into the
+        // frame: nothing allocates in between.
+        let mut len = 0usize;
+        let (mut l, mut slow) = (lst, lst);
+        while let Some(rest) = o::cdr(l) {
+            len += 1;
+            l = rest;
+            if len % 2 == 0 {
+                slow = o::get(slow, 1);
+                if slow == l {
+                    break; // circular
+                }
+            }
+        }
+        if l != o::NIL {
+            return Ctl::Err(Error::throw("wrong-type-arg", Some("apply"), "Apply to non-list: ~S", vec![lst], Some(vec![lst])));
+        }
         let f = arg(t, 0);
         let fixed = nargs - 2;
         for i in 0..fixed {
             let v = t.word(nfp + 2 + i);
             t.set_word(nfp + 1 + i, v);
         }
-        if nfp + 1 + fixed + items.len() + 64 > t.cx.stack_words {
+        if nfp + 1 + fixed + len + 64 > t.cx.stack_words {
             return Ctl::Err(Error::stack_overflow());
         }
-        for (i, v) in items.iter().enumerate() {
-            t.set_word(nfp + 1 + fixed + i, v.0);
+        let mut l = lst;
+        for i in 0..len {
+            t.set_word(nfp + 1 + fixed + i, o::get(l, 0).0);
+            l = o::get(l, 1);
         }
         t.set_word(nfp, f.0);
-        return Ctl::Redispatch(fixed + items.len());
+        return Ctl::Redispatch(fixed + len);
     }
     if id == ids.values {
         for i in 0..nargs {

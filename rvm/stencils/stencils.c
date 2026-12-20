@@ -248,6 +248,18 @@ PN u32 S_br1_null(ARGS) { BRANCH((RD(A) | (u64)SM(I1)) == (u64)SM(I2)); }
 PN u32 S_br1_type(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2)); }
 PN u32 S_br1_flonum(ARGS) { u64 v = RD(A); BRANCH((v & 6) == 6 || (IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2))); }
 PN u32 S_br1_char(ARGS) { BRANCH((RD(A) & 7) == 4); }
+// Raw unboxed compares (Br2 on u64/s64/f64 slots).
+PN u32 S_br2_ult(ARGS) { BRANCH(RD(A) < RD(B)); }
+PN u32 S_br2_slt(ARGS) { BRANCH((i64)RD(A) < (i64)RD(B)); }
+PN u32 S_br2_flt(ARGS) { BRANCH(dbl(RD(A)) < dbl(RD(B))); }
+PN u32 S_br2_fle(ARGS) { BRANCH(dbl(RD(A)) <= dbl(RD(B))); }
+PN u32 S_br2_feq(ARGS) { BRANCH(dbl(RD(A)) == dbl(RD(B))); }
+// eqv?: identical, or not both boxed (a bignum or flonum pair needs the slow test).
+PN u32 S_br2_eqv(ARGS) {
+    u64 a = RD(A), b = RD(B);
+    if (a == b) BRANCH(1);
+    if (!(IS_HEAP(a) && IS_HEAP(b))) BRANCH(0);
+    BRANCH(SLOW_TEST()); }
 // Any other test: the interpreter's code.
 PN u32 S_br_slow(ARGS) { BRANCH(SLOW_TEST()); }
 
@@ -390,7 +402,13 @@ typedef u32 (*h_prim_t)(char *, u64 *, u64, u32, u32);
         u64 fl = (u64)*(u32 *)(func + SM(C)) * 8; \
         if (LIKELY(b != 0 && (u64)nfp + fl <= TW(T_LIMIT_PTR))) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0); \
     } else if (IS_HEAP(p) && *(uint16_t *)p == T_PRIM) { \
-        st = ((h_prim_object_t)BIG(H_PRIM_OBJECT))(t, nfp, SM(N)); \
+        u64 n_ = SMV(N), r_ = 0; \
+        if (n_ - 1 < 2) { \
+            u64 f_ = ((u64 *)BIG(H_FASTTAB))[2 * *(uint16_t *)(p + 8) + n_ - 1]; \
+            if (f_) r_ = ((u64 (*)(u64, u64))f_)(nfp[1], n_ == 2 ? nfp[2] : 0); \
+        } \
+        if (r_) { nfp[0] = r_; TW(T_NRET) = 1; st = RETURN; } \
+        else st = ((h_prim_object_t)BIG(H_PRIM_OBJECT))(t, nfp, SM(N)); \
     } } while (0)
 
 PN u32 S_call(ARGS) {
@@ -516,6 +534,13 @@ PN u32 S_tail(ARGS) {
         u64 fl = (u64)*(u32 *)(func + SM(C)) * 8;
         if (LIKELY(b != 0 && (u64)fp + fl <= TW(T_LIMIT_PTR))) {
             __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+        }
+    } else if (IS_HEAP(p) && *(uint16_t *)p == T_PRIM) {
+        u64 n_ = SMV(N);
+        if (n_ - 1 < 2) {
+            u64 f_ = ((u64 *)BIG(H_FASTTAB))[2 * *(uint16_t *)(p + 8) + n_ - 1];
+            u64 r_ = f_ ? ((u64 (*)(u64, u64))f_)(fp[1], n_ == 2 ? fp[2] : 0) : 0;
+            if (r_) { fp[0] = r_; TW(T_NRET) = 1; return RETURN; }
         }
     }
     return tail_out(t, 0xffffffffu, SM(N));
