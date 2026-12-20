@@ -812,11 +812,23 @@ pub fn register(b: &mut Builder) {
     // The `task-cancel' async: whether to throw `%task-cancelled' here,
     // inside the catch that runs a cancelled fork. Outside it the fork is
     // about to start (`%task-arm!' tells it again) or has finished.
+    // The throw ends the run, so it disarms: a second cancel announced
+    // while the first throw unwinds must not throw again. That throw
+    // would run under raise-exception's skip of the catch's own handler
+    // and reach the handlers the fork inherited from its joiner, whose
+    // prompts are on another thread ("Abort to unknown prompt", raised
+    // to the same handler until the stack overflows).
     prim!(b, "%task-interrupt?", 0, 0, 0, |c, a| {
         let t = me();
         let depth = t.cx.dynstack.len();
-        let armed = t.tasks.iter().rev().find(|s| s.fut != 0).is_some_and(|s| s.armed <= depth);
-        Ok(Value::bool(armed && cancelled(t)))
+        let cancel = cancelled(t);
+        let Some(s) = t.tasks.iter_mut().rev().find(|s| s.fut != 0).filter(|s| s.armed <= depth) else {
+            return Ok(FALSE);
+        };
+        if cancel {
+            s.armed = usize::MAX;
+        }
+        Ok(Value::bool(cancel))
     });
     prim!(b, "%task-collapse", 0, 0, 0, |c, a| {
         heap::task_collapse();

@@ -103,9 +103,15 @@ const B_CUR: usize = 1;
 const B_END: usize = 2;
 const B_EOF: usize = 3;
 // Slot 4 holds the port's position pair; Scheme reads it, Rust uses the port field.
+/// A Scheme port's write buffer: the offsets at which Guile would have
+/// called the write procedure (newest first), for the kernel to call it
+/// there after the primitive returns.
+const B_MARKS: usize = 5;
 
 /// libguile's default_buffer_size.
 const DEFAULT_BUF: usize = 1024;
+/// libguile's AUXILIARY_WRITE_BUFFER_SIZE.
+const AUX_BUF_SIZE: usize = 256;
 const MEMORY_BUF: usize = 64;
 const EILSEQ: i64 = libc::EILSEQ as i64;
 
@@ -189,7 +195,7 @@ pub fn class_key(p: Value) -> (String, u8) {
 // ---------------------------------------------------------------- buffers
 
 fn make_buffer(size: usize, position: Value) -> Value {
-    o::vector(&[bv::make(size, 0), Value::fix(0), Value::fix(0), FALSE, position])
+    o::vector(&[bv::make(size, 0), Value::fix(0), Value::fix(0), FALSE, position, NIL])
 }
 fn rbuf(p: Value) -> Value {
     o::get(p, READ_BUF)
@@ -218,6 +224,19 @@ fn set_beof(b: Value, eof: bool) {
 fn breset(b: Value) {
     set_fx(b, B_CUR, 0);
     set_fx(b, B_END, 0);
+    o::set(b, B_MARKS, NIL);
+}
+/// Where the bytes after the newest flush mark start.
+fn segment_start(b: Value) -> usize {
+    let m = o::get(b, B_MARKS);
+    o::car(m).map_or(bcur(b), |m| m.fix_val() as usize)
+}
+/// A Scheme port's buffered bytes up to here are to be written now.
+fn mark_flush(c: &mut Ctx, p: Value, b: Value) {
+    if bend(b) > segment_start(b) {
+        o::set(b, B_MARKS, o::cons(Value::fix(bend(b) as i64), o::get(b, B_MARKS)));
+        c.drain = p;
+    }
 }
 /// The bytes between `cur` and `end`.
 fn bbytes<'a>(b: Value) -> &'a [u8] {
@@ -680,7 +699,8 @@ fn stream_seek(p: Value, off: i64, whence: i64) -> R<i64> {
             let target = match whence {
                 0 => off,
                 1 => pos + off,
-                _ => len + off,
+                2 => len + off,
+                _ => return Err(Error::throw("wrong-type-arg", Some("string_port_seek"), "Wrong type (expecting ~A): ~S", vec![o::string("invalid `seek' parameter"), p], Some(vec![p]))),
             };
             // A bytevector output port grows; the others end at their
             // contents.
@@ -1176,35 +1196,6 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
     Ok(out)
 }
 
-/// Every byte up to end of file (`get-bytevector-all`).
-fn read_all(c: &mut Ctx, p: Value) -> R<Vec<u8>> {
-    if kind(p) != K_SCHEME {
-        let mut out = Vec::new();
-        loop {
-            let chunk = read_bytes(c, p, 4096)?;
-            let n = chunk.len();
-            out.extend_from_slice(&chunk);
-            if n < 4096 {
-                return Ok(out);
-            }
-        }
-    }
-    let b = rbuf(p);
-    if !beof(b) {
-        if flags(p) & F_BOM_READ != 0 {
-            clear_bom_read(p);
-        }
-        let have = bend(b) - bcur(b);
-        let e = redirect(c, p, have + 1, "%rvm-port-fill-retry");
-        c.slow_grow = true;
-        return Err(e);
-    }
-    let out = bbytes(b).to_vec();
-    set_fx(b, B_CUR, bend(b));
-    set_beof(b, false);
-    Ok(out)
-}
-
 /// Bytes of the port's encoding as text (libguile's
 /// scm_from_port_stringn); bytes that are no character become `?`.
 fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
@@ -1321,8 +1312,14 @@ fn put_bytes(c: &mut Ctx, p: Value, src: &[u8]) -> R<()> {
         breset(b);
     }
     if kind(p) == K_SCHEME {
-        // The kernel writes it out after the primitive returns; until
-        // then the buffer holds whatever the primitive writes.
+        // The kernel calls the write procedure after the primitive
+        // returns; until then the buffer grows, and marks where Guile
+        // would have flushed (the branches below, for the other ports).
+        let size = fx(p, WRITE_BUFFERING);
+        let large = src.len() >= size;
+        if large || size - (bend(b) - segment_start(b)) < src.len() {
+            mark_flush(c, p, b);
+        }
         let end = bend(b);
         if end + src.len() > bsize(b) {
             let nb = bv::make((end + src.len()).max(2 * bsize(b)), 0);
@@ -1331,8 +1328,8 @@ fn put_bytes(c: &mut Ctx, p: Value, src: &[u8]) -> R<()> {
         }
         bv::bytes(bbv(b))[end..end + src.len()].copy_from_slice(src);
         set_fx(b, B_END, end + src.len());
-        if bend(b) - bcur(b) >= fx(p, WRITE_BUFFERING) {
-            c.drain = p;
+        if large || bend(b) - segment_start(b) == size {
+            mark_flush(c, p, b);
         }
         return Ok(());
     }
@@ -1432,30 +1429,48 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
     if f & F_BOM_WRITE != 0 {
         bom_write(c, p)?;
     }
+    // libguile encodes text into its 256-byte auxiliary buffer and
+    // writes each fill of it (scm_c_put_latin1_chars): the port's write
+    // buffer sees the same writes here, so it flushes where Guile's does.
     if f & E_MASK == E_UTF8 {
-        put_bytes(c, p, s.as_bytes())?;
+        // A character goes in while fewer than 252 bytes are in.
+        let mut rest = s;
+        while !rest.is_empty() {
+            let mut cut = (AUX_BUF_SIZE - 4).min(rest.len());
+            while !rest.is_char_boundary(cut) {
+                cut += 1;
+            }
+            put_bytes(c, p, &rest.as_bytes()[..cut])?;
+            rest = &rest[cut..];
+        }
         track(p, s.chars());
     } else {
-        let mut out = Vec::with_capacity(s.len());
+        let mut out = Vec::with_capacity(s.len().min(AUX_BUF_SIZE));
+        let mut one = Vec::new();
         let mut failed = None;
         for (i, ch) in s.chars().enumerate() {
-            if encode_char(p, ch, &mut out)? {
-                continue;
-            }
-            match f & C_MASK {
-                C_ESCAPE => {
-                    for e in escape_sequence(ch).chars() {
-                        encode_char(p, e, &mut out)?;
+            one.clear();
+            if !encode_char(p, ch, &mut one)? {
+                match f & C_MASK {
+                    C_ESCAPE => {
+                        for e in escape_sequence(ch).chars() {
+                            encode_char(p, e, &mut one)?;
+                        }
+                    }
+                    C_SUBSTITUTE => {
+                        encode_char(p, '?', &mut one)?;
+                    }
+                    _ => {
+                        failed = Some((i, ch));
+                        break;
                     }
                 }
-                C_SUBSTITUTE => {
-                    encode_char(p, '?', &mut out)?;
-                }
-                _ => {
-                    failed = Some((i, ch));
-                    break;
-                }
             }
+            if out.len() + one.len() > AUX_BUF_SIZE {
+                put_bytes(c, p, &out)?;
+                out.clear();
+            }
+            out.extend_from_slice(&one);
         }
         put_bytes(c, p, &out)?;
         if let Some((i, ch)) = failed {
@@ -1466,7 +1481,7 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
     }
     if f & F_LINEBUF != 0 && s.contains('\n') {
         if kind(p) == K_SCHEME {
-            c.drain = p;
+            mark_flush(c, p, wbuf(p));
         } else {
             flush(c, p)?;
         }
@@ -1608,6 +1623,8 @@ fn needs_scheme(v: Value, depth: u32) -> bool {
         o::T_PAIR => needs_scheme(o::get(v, 0), depth + 1) || needs_scheme(o::get(v, 1), depth + 1),
         o::T_VECTOR => (0..o::len_of(v)).any(|i| needs_scheme(o::get(v, i), depth + 1)),
         o::T_STRUCT => true,
+        // A Scheme port with a print procedure (custom ports).
+        t if t == ty() => kind(v) == K_SCHEME && o::get(procs(v), 10) != FALSE,
         _ => false,
     }
 }
@@ -1896,8 +1913,9 @@ pub fn register(b: &mut Builder) {
     // --- Scheme ports (runtime/kernel.scm)
     // (%rvm-make-scheme-port mode procs encoding conversion): `procs` is
     // #(type-name read write seek close truncate input-waiting?
-    // random-access? (read-size . write-size) close-on-gc?); `encoding` is a string,
-    // #f for ISO-8859-1 or #t for the default.
+    // random-access? (read-size . write-size) close-on-gc? print
+    // read-wait-fd write-wait-fd); `encoding` is a string, #f for
+    // ISO-8859-1 or #t for the default.
     prim!(b, "%rvm-make-scheme-port", 4, 4, ALLOCATES, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
         let mut fl = K_SCHEME | mode_flags(&m, "make-port")?;
@@ -1909,6 +1927,24 @@ pub fn register(b: &mut Builder) {
         let s = o::get(a[1], 8);
         let sizes = if o::is_pair(s) { (fx(s, 0), fx(s, 1)) } else { (DEFAULT_BUF, DEFAULT_BUF) };
         Ok(new_port(fl, a[1], FALSE, enc.as_deref(), conv, sizes))
+    });
+    // (%rvm-port-init! port random-access? read-size write-size): what
+    // a custom port's procedures answer for the new port (ports.c asks
+    // the port type once the port exists).
+    prim!(b, "%rvm-port-init!", 4, 4, 0, |_c, a| {
+        let p = port_arg(a[0], "%rvm-port-init!", 1)?;
+        let size = |v: Value, i| match v.fix_val() {
+            n if v.is_fix() && n > 0 => Ok(n as usize),
+            _ => Err(Error::wrong_type("get-natural-buffer-sizes", i, "positive integer", v)),
+        };
+        let sizes = (size(a[2], 1)?, size(a[3], 2)?);
+        if a[1] != FALSE {
+            set_flags(p, flags(p) | F_RANDOM);
+        }
+        o::set(procs(p), 7, Value::bool(a[1] != FALSE));
+        o::set(procs(p), 8, o::cons(a[2], a[3]));
+        init_buffers(p, sizes);
+        Ok(UNSPECIFIED)
     });
     // The port a redirected primitive is about, how many unread bytes it
     // needs and whether it accumulates: (port need . grow?).
@@ -1943,23 +1979,38 @@ pub fn register(b: &mut Builder) {
         set_beof(b, n == 0);
         Ok(UNSPECIFIED)
     });
-    // (%rvm-port-pending port) => (bytevector start . count) of buffered
-    // output, taken from the buffer, or #f.
-    prim!(b, "%rvm-port-pending", 1, 1, ALLOCATES, |_c, a| {
+    // (%rvm-port-pending port all?) => (bytevector (start . count) ...):
+    // buffered output taken from the buffer, one pair per call of the
+    // write procedure; up to the last flush mark, or all of it with
+    // `all?`. #f when there is none.
+    prim!(b, "%rvm-port-pending", 2, 2, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-pending", 1)?;
         let b = wbuf(p);
         let (cur, end) = (bcur(b), bend(b));
-        if end == cur {
+        let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
+        let stop = if a[1] != FALSE { end } else { marks.first().map_or(cur, |m| m.fix_val() as usize) };
+        if stop == cur {
             return Ok(FALSE);
         }
         clear_bom_write(p);
         let data = bbv(b);
-        breset(b);
-        // A primitive may have grown the buffer past the port's size.
-        if bv::len(data) > fx(p, WRITE_BUFFERING) {
-            o::set(b, B_BV, bv::make(fx(p, WRITE_BUFFERING), 0));
+        let mut at = stop;
+        let mut segments = NIL;
+        for m in marks.iter().map(|m| m.fix_val() as usize).filter(|&m| m < stop).chain([cur]) {
+            segments = o::cons(o::cons(Value::fix(m as i64), Value::fix((at - m) as i64)), segments);
+            at = m;
         }
-        Ok(o::cons(data, o::cons(Value::fix(cur as i64), Value::fix((end - cur) as i64))))
+        if stop == end {
+            breset(b);
+            // A primitive may have grown the buffer past the port's size.
+            if bv::len(data) > fx(p, WRITE_BUFFERING) {
+                o::set(b, B_BV, bv::make(fx(p, WRITE_BUFFERING), 0));
+            }
+        } else {
+            set_fx(b, B_CUR, stop);
+            o::set(b, B_MARKS, NIL);
+        }
+        Ok(o::cons(data, segments))
     });
     // (%rvm-port-buffered port) => (unread . unwritten) byte counts.
     prim!(b, "%rvm-port-buffered", 1, 1, ALLOCATES, |_c, a| {
@@ -2107,7 +2158,7 @@ pub fn register(b: &mut Builder) {
         unget_char(c, p, a[0].char_val())?;
         Ok(a[0])
     });
-    prim!(b, "unread-string", 2, 2, BLOCKS, |c, a| {
+    prim!(b, "unread-string", 1, 2, BLOCKS, |c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("unread-string", 1, "string", a[0]));
         }
@@ -2206,7 +2257,9 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "seek", 3, 3, BLOCKS, |c, a| {
         let whence = int_arg(a[2], "seek", 3)?;
-        if !(0..=2).contains(&whence) {
+        // SEEK_SET, SEEK_CUR, SEEK_END, and SEEK_DATA and SEEK_HOLE where
+        // the system has them.
+        if !(0..=2).contains(&whence) && ![super::posix::cvar("SEEK_DATA"), super::posix::cvar("SEEK_HOLE")].contains(&Some(whence)) {
             return Err(Error::out_of_range("seek", 3, a[2]));
         }
         let off = super::numbers::to_i128(a[1]).ok_or_else(|| Error::wrong_type("seek", 2, "integer", a[1]))? as i64;
@@ -2285,7 +2338,7 @@ pub fn register(b: &mut Builder) {
         let p = open_port_arg(a[0], "port-auxiliary-write-buffer", 1)?;
         if o::get(p, AUX_BUF) == FALSE {
             // libguile's AUXILIARY_WRITE_BUFFER_SIZE.
-            o::set(p, AUX_BUF, make_buffer(256, o::get(p, POSITION)));
+            o::set(p, AUX_BUF, make_buffer(AUX_BUF_SIZE, o::get(p, POSITION)));
         }
         Ok(o::get(p, AUX_BUF))
     });
@@ -2415,13 +2468,41 @@ pub fn register(b: &mut Builder) {
             // Nothing to wait for: the port is ready.
             return Ok(Value::fix(events as i64));
         }
-        let mut pfd = libc::pollfd { fd: fd_of(p), events, revents: 0 };
-        // SAFETY: poll on one local pollfd.
-        let r = crate::interp::thread::blocking(|| unsafe { libc::poll(&mut pfd, 1, timeout) });
-        if r < 0 {
+        // An async for this thread ends the wait (a byte on `wake`); the
+        // kernel runs it and polls again, as Guile 3.0.12 does.
+        let mut wake = [0; 2];
+        // SAFETY: two descriptors into a local array.
+        if unsafe { super::sys::pipe2(wake.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
             return Err(sys_err("port-poll", p));
         }
-        Ok(Value::fix(pfd.revents as i64))
+        let mut pfds = [libc::pollfd { fd: fd_of(p), events, revents: 0 }, libc::pollfd { fd: wake[0], events: libc::POLLIN, revents: 0 }];
+        let r = {
+            let w = wake[1];
+            let _s = super::asyncs::sleeping(Box::new(move || {
+                // SAFETY: one byte to a pipe this call owns until `_s` ends.
+                unsafe { libc::write(w, [0u8].as_ptr() as *const libc::c_void, 1) };
+            }));
+            if super::asyncs::interrupted() {
+                Err(super::asyncs::retry())
+            } else {
+                // SAFETY: poll on two local pollfds.
+                let r = crate::interp::thread::blocking(|| unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout) });
+                let e = std::io::Error::last_os_error();
+                if (r < 0 && e.raw_os_error() == Some(libc::EINTR) || pfds[1].revents != 0) && super::asyncs::interrupted() {
+                    Err(super::asyncs::retry())
+                } else if r < 0 {
+                    Err(super::system::sys_error("port-poll", e, vec![p]))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        // SAFETY: the pipe's own descriptors; the waker is gone.
+        unsafe {
+            libc::close(wake[0]);
+            libc::close(wake[1]);
+        }
+        r.map(|()| Value::fix(pfds[0].revents as i64))
     });
     prim!(b, "port-line-buffered?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-line-buffered?", 1)?) & F_LINEBUF != 0)));
     prim!(b, "port-random-access?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-random-access?", 1)?) & F_RANDOM != 0)));
@@ -2747,11 +2828,6 @@ pub fn register(b: &mut Builder) {
         bv::bytes(dst)[start..start + k].copy_from_slice(&s[..k]);
         set_fx(b, B_CUR, bcur(b) + k);
         Ok(Value::fix(k as i64))
-    });
-    prim!(b, "get-bytevector-all", 1, 1, BLOCKS, |c, a| {
-        let p = in_arg(a[0], "get-bytevector-all", 1)?;
-        let v = read_all(c, p)?;
-        Ok(if v.is_empty() { EOF } else { bv::from_bytes(&v, 0) })
     });
     prim!(b, "get-string-n!", 4, 4, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-string-n!", 1)?;

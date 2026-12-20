@@ -108,7 +108,7 @@ fn guile_command_line() {
 
     // Version, help, an unknown switch.
     let (out, status) = run(&["--version"]);
-    assert!(out.starts_with("guile (GNU Guile) 3.0.9\nPackaged by Teramim ("), "{out}");
+    assert!(out.starts_with("guile (GNU Guile) 3.0.12\nPackaged by Teramim ("), "{out}");
     assert_eq!(status, 0);
     let (out, status) = run(&["--help"]);
     assert!(out.starts_with("Usage: tera [OPTION]... [FILE]...\n"), "{out}");

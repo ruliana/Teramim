@@ -122,7 +122,8 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
         }
     }
     let defn = |v: Var| def.get(&v).copied().flatten();
-    let alloc = |v: Var| matches!(defn(v), Some(Exp::Primcall { name, .. }) if name.starts_with("allocate"));
+    // Closure conversion initializes closures, pairs and vectors it made.
+    let alloc = |v: Var| matches!(defn(v), Some(Exp::Primcall { name, .. }) if name.starts_with("allocate") || name == "make-closure" || name == "cons");
     let box_of = |v: Var, fun: Label| match defn(v) {
         Some(Exp::Primcall { name, param, .. }) => top_name(name, param, fun),
         _ => None,
@@ -155,7 +156,7 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
                         _ if Some(*proc) == *self_var => s.callees.push(me),
                         Some(Exp::Prim(name)) => s.local |= prim_named(name).unwrap_or(WRITE | IO),
                         Some(Exp::ConstFun(f)) => s.callees.push(*f),
-                        Some(Exp::Primcall { name, param, args }) if name == "scm-ref/immediate" && is_box_ref(param) => {
+                        Some(Exp::Primcall { name, param, args }) if is_box_ref(name, param) => {
                             match args.first().and_then(|&b| box_of(b, me)) {
                                 Some(t) => s.tops.push(t),
                                 None => s.local |= UNKNOWN,
@@ -175,7 +176,7 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
                         } else if n.ends_with('!') || n.contains("-set!") {
                             // Initializing a fresh allocation is not an effect.
                             let fresh = args.first().is_some_and(|&o| alloc(o));
-                            if n == "scm-set!/immediate" && is_box_ref(param) {
+                            if is_box_set(n, param) {
                                 if let Some((_, nm)) = args.first().and_then(|&b| box_of(b, me)) {
                                     assigned.push(nm);
                                 }
@@ -229,7 +230,17 @@ pub fn note_mutations(assigned: Vec<String>, defined: Vec<String>) {
     }
 }
 
+/// A read of a variable's value: `box-ref` (Guile 3.0.10 on), or
+/// `scm-ref/immediate (box . 1)`, which `passes::toplevel` emits.
+pub fn is_box_ref(name: &str, param: &Sexp) -> bool {
+    matches!(name, "box-ref" | "%box-ref") || (name == "scm-ref/immediate" && is_box_field(param))
+}
+
+fn is_box_set(name: &str, param: &Sexp) -> bool {
+    matches!(name, "box-set!" | "%box-set!") || (name == "scm-set!/immediate" && is_box_field(param))
+}
+
 /// `(box . 1)`: the value field of a variable.
-fn is_box_ref(param: &Sexp) -> bool {
+fn is_box_field(param: &Sexp) -> bool {
     matches!(param, Sexp::List(items, Some(t)) if items.len() == 1 && matches!(&items[0], Sexp::Sym(s) if &**s == "box") && matches!(**t, Sexp::Int(1)))
 }

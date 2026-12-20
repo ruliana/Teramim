@@ -200,10 +200,16 @@ fn ra_func(ra: u64) -> u32 {
 /// describes. Returns `callee`, with the call set up.
 fn place_raise(t: &mut Thread, callee: usize, delta: usize, ra: u64, e: &Error) -> Result<usize, Error> {
     // As Guile's scm_error: (throw key subr message args rest).
-    let (key, rest) = e.to_key_args();
-    let mut args = vec![key];
-    args.extend(o::list_to_vec(rest).unwrap_or_default());
-    let proc_ = match globals().lookup("throw") {
+    let (name, args) = match e {
+        Error::Raise(v) => ("raise-exception", vec![*v]),
+        _ => {
+            let (key, rest) = e.to_key_args();
+            let mut args = vec![key];
+            args.extend(o::list_to_vec(rest).unwrap_or_default());
+            ("throw", args)
+        }
+    };
+    let proc_ = match globals().lookup(name) {
         Some(r) if o::is_procedure(r) => r,
         _ => return Err(e.clone()),
     };

@@ -29,13 +29,18 @@
             vector-set!/immediate vector-init! allocate-vector make-vector
             make-vector/immediate
             cons car cdr set-car! set-cdr!
-            box %box-ref %box-set! box-ref box-set!
             struct-vtable allocate-struct struct-ref/immediate
             struct-set!/immediate struct-init! struct-ref struct-set!
-            bv-length string-length string-ref string-set!
+            string-length string-ref string-set!
             integer->char char->integer
             make-atomic-box atomic-box-ref atomic-box-set! atomic-box-swap!
             atomic-box-compare-and-swap!))
+
+;;; A flonum is an immediate here, not a heap object: `flonum?' (a
+;;; primitive for (rnrs arithmetic flonums) since Guile 3.0.12) needs no
+;;; `heap-object?' guard in front of it.
+(hashq-remove! (@@ (language tree-il cps-primitives) *heap-type-predicates*)
+               'flonum?)
 
 ;;; Effects for the primcalls we keep.  Guile's effects analysis only
 ;;; knows the lowered forms (scm-ref/immediate, ...); without entries
@@ -60,7 +65,8 @@
 ;;; this with a bootstrap compiler; load them all up front instead.
 (for-each resolve-interface
           '((language tree-il resolve-free-vars) (language tree-il primitives)
-            (language tree-il letrectify) (language tree-il peval)
+            (language tree-il letrectify) (language tree-il demux-lambda)
+            (language tree-il peval)
             (language tree-il eta-expand) (language tree-il inlinable-exports)
             (language tree-il debug)))
 

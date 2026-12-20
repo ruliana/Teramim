@@ -124,6 +124,14 @@ pub fn register(b: &mut Builder) {
         crate::heap::request_full_collection();
         Ok(o::UNSPECIFIED)
     });
+    b.add("gc-disable", 0, 0, 0, |_, _| {
+        crate::heap::disable();
+        Ok(o::UNSPECIFIED)
+    });
+    b.add("gc-enable", 0, 0, 0, |_, _| {
+        crate::heap::enable();
+        Ok(o::UNSPECIFIED)
+    });
     let _ = (ids.resumed_cont, ids.resumed_start, ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
     IDS.set(ids).ok();
 }
@@ -181,6 +189,7 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
             let a = o::list(&[subr, msg, o::list(&[v]), rest]);
             Error::KeyArgs(key, a)
         }
+        "raise-exception" => Error::Raise(args[0]),
         _ => Error::misc(None, &format!("throw ~A"), vec![key]),
     }
 }

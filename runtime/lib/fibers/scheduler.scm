@@ -247,7 +247,7 @@ in the order they were added to the timer, not the order of their times."
   (timer-wheel-advance! (scheduler-timers sched) (get-internal-real-time)
                         schedule-on-current!))
 
-(define (schedule-tasks-for-next-turn sched)
+(define (schedule-tasks-for-next-turn sched finished?)
   ;; Called when all tasks from the current turn have been run.
   ;; Note that there may be tasks already scheduled for the next
   ;; turn; one way this can happen is if a fiber suspended itself
@@ -259,7 +259,13 @@ in the order they were added to the timer, not the order of their times."
   (define (update-expiry expiry)
     ;; If there are pending tasks, cause the events backend to return
     ;; immediately.
-    (if (stack-empty? (scheduler-next-runqueue sched))
+    ;; Teramim: also if the group finished meanwhile.  The peer that
+    ;; finished it wakes this scheduler, but `epoll-wake!' skips the pipe
+    ;; while the state is not `waiting', trusting this check (made after
+    ;; the state is set) to see the reason to wake; without FINISHED? here
+    ;; that wake was lost and run-fibers slept for good.
+    (if (and (stack-empty? (scheduler-next-runqueue sched))
+             (not (finished?)))
         expiry
         0))
   ;; Teramim: with tasks waiting and no fd waited on, the turn starts at
@@ -440,7 +446,7 @@ value.  Return zero values."
         (for-each (lambda (peer) (events-impl-wake! (scheduler-events-impl peer)))
                   (scheduler-remote-peers sched)))
        (else
-        (schedule-tasks-for-next-turn sched)
+        (schedule-tasks-for-next-turn sched finished?)
         (stack-push-list! cur (reverse (stack-pop-all! next)))
         (next-task))))
     (define (run-scheduler/error-handling)

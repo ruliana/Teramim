@@ -88,7 +88,7 @@ What `export/export.scm` does (implemented in M1):
   definitions are expanded by Guile and not emitted.
 
 Rules:
-- Pin one Guile 3.0.x release (currently 3.0.9). The CPS format and the
+- Pin one Guile 3.0.x release (currently 3.0.12; 3.0.9 until 2026-12-19). The CPS format and the
   converter table are internal and change between releases.
 - The text format is the contract between Guile and us. A binary form and a
   compiled-code cache come in M4, when `boot-9.scm` makes load time matter.

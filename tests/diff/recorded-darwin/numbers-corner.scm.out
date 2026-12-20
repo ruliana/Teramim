@@ -326,13 +326,13 @@
 (" 1" #f #f #f #f)
 ("+5" 5 #t 5 0)
 ("1_000" #f #f #f #f)
-(out-of-range "string->number" "Value out of range: ~S" (400) (400))
-(out-of-range "string->number" "Value out of range: ~S" (-400) (-400))
++inf.0
+0.0
 1.0e-320
 1.0e308
-(out-of-range "string->number" "Value out of range: ~S" (309) (309))
-(out-of-range "string->number" "Value out of range: ~S" (141414) (141414))
-(out-of-range "string->number" "Value out of range: ~S" (400) (400))
++inf.0
++inf.0
+(out-of-range "inexact->exact" "Argument ~A out of range: ~S" (1 +inf.0) (+inf.0))
 0.0
 5.0e-324
 2.225073858507201e-308

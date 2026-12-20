@@ -36,6 +36,7 @@ fn main() {
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
     link_unistring();
     build_regex();
+    build_mi_fork();
     probe_constants("cvars.txt", "cvars.rs", "CVARS");
     probe_constants("langinfo.txt", "langinfo.rs", "NL_ITEMS");
 }
@@ -90,7 +91,7 @@ fn probe_constants(list: &str, out_name: &str, table: &str) {
     let names = std::fs::read_to_string(list).unwrap();
     let mut c = String::from("#define _GNU_SOURCE 1\n#define _DARWIN_C_SOURCE 1\n");
     for h in [
-        "stdio.h", "errno.h", "fcntl.h", "signal.h", "unistd.h", "limits.h", "locale.h", "poll.h", "netdb.h",
+        "stdio.h", "stdlib.h", "errno.h", "fcntl.h", "signal.h", "unistd.h", "limits.h", "locale.h", "poll.h", "netdb.h",
         "sys/types.h", "sys/stat.h", "sys/socket.h", "sys/resource.h", "sys/wait.h", "sys/time.h", "sys/un.h",
         "netinet/in.h", "netinet/tcp.h", "arpa/inet.h", "langinfo.h",
     ] {
@@ -134,6 +135,17 @@ fn host_type() -> String {
         o => o,
     };
     format!("{}-{}-{}{}", p[0], p[1], os, if p.len() > 3 { format!("-{}", p[3]) } else { String::new() })
+}
+
+/// The fork lock of mimalloc (c/mi_fork.c); not with the system
+/// allocator of the `tsan` build.
+fn build_mi_fork() {
+    println!("cargo:rerun-if-changed=c/mi_fork.c");
+    if std::env::var_os("CARGO_FEATURE_TSAN").is_some() {
+        return;
+    }
+    let inc = std::env::var("DEP_MIMALLOC_INCLUDE_DIR").expect("libmimalloc-sys include dir");
+    cc::Build::new().include(&inc).file("c/mi_fork.c").opt_level(2).compile("tera_mi_fork");
 }
 
 /// gnulib's regex (c/regex/README.md): the same engine on every platform.

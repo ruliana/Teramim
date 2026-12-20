@@ -291,12 +291,10 @@ pub fn hash_equal(v: Value) -> u64 {
     go(v, 4)
 }
 
+/// Guile's hash (runtime/hashtab.rs), which `hash', `hashv' and `hashq'
+/// return.
 pub fn hash_for(kind: Kind, v: Value) -> u64 {
-    match kind {
-        Kind::Eq => hash_eq(v),
-        Kind::Eqv => hash_eqv(v),
-        Kind::Equal => hash_equal(v),
-    }
+    crate::runtime::hashtab::guile_hash(kind, v)
 }
 
 fn same(kind: Kind, a: Value, b: Value) -> bool {

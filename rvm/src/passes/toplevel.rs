@@ -88,7 +88,7 @@ pub fn box_key(name: &str, param: &Sexp, fun: Label) -> Option<String> {
 }
 
 /// Record which variables hold the value of a cached binding (the box,
-/// then `scm-ref/immediate (box . 1)` of it).
+/// then `box-ref` of it).
 fn find_top_procs(prog: &mut Program) {
     let mut boxes: rustc_hash::FxHashMap<Var, String> = Default::default();
     let first_var = |prog: &Program, k: Label| match prog.conts.get(k as usize) {
@@ -106,7 +106,7 @@ fn find_top_procs(prog: &mut Program) {
     let mut procs: rustc_hash::FxHashMap<Var, String> = Default::default();
     for c in &prog.conts {
         if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, param, args } }, .. } = c {
-            if name == "scm-ref/immediate" && args.len() == 1 && key_text(param) == "(box . 1)" {
+            if args.len() == 1 && super::effects::is_box_ref(name, param) {
                 if let (Some(key), Some(v)) = (boxes.get(&args[0]), first_var(prog, *k)) {
                     procs.insert(v, key.clone());
                 }

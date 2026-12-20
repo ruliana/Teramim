@@ -101,10 +101,13 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string_concat(&parts))
     });
-    prim!(b, "substring", 2, 3, ALLOCATES, |_c, a| {
+    prim!(b, "substring", 1, 3, ALLOCATES, |_c, a| {
         let sv = str_arg(a[0], "substring", 1)?;
         let len = o::string_len(sv);
-        let start = int_arg(a[1], "substring", 2)?;
+        let start = match a.get(1) {
+            Some(&x) => int_arg(x, "substring", 2)?,
+            None => 0,
+        };
         let end = match a.get(2) {
             Some(&e) => int_arg(e, "substring", 3)?,
             None => len as i64,
@@ -492,13 +495,13 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&out))
     });
     // strings.c, scm_substring_shared: the whole string is the string itself.
-    prim!(b, "substring/shared", 2, 3, ALLOCATES, |_c, a| {
+    prim!(b, "substring/shared", 1, 3, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "substring/shared", 1)?;
         let (st, en) = range(a, 1, o::string_len(s), "substring/shared")?;
         Ok(if en - st == o::string_len(s) { s } else { o::shared_substring(s, st, en) })
     });
-    prim!(b, "substring/copy", 2, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/copy")?)));
-    prim!(b, "substring/read-only", 2, 3, ALLOCATES, |_c, a| Ok(o::read_only_string(&sub(a, 0, "substring/read-only")?)));
+    prim!(b, "substring/copy", 1, 3, ALLOCATES, |_c, a| Ok(o::string_from_chars(&sub(a, 0, "substring/copy")?)));
+    prim!(b, "substring/read-only", 1, 3, ALLOCATES, |_c, a| Ok(o::read_only_string(&sub(a, 0, "substring/read-only")?)));
     prim!(b, "string-copy!", 3, 5, 0, |_c, a| {
         let t = mut_str_arg(a[0], "string-copy!", 1)?;
         let at = int_arg(a[1], "string-copy!", 2)? as usize;
@@ -614,18 +617,61 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-normalize-nfkd", 1, 1, ALLOCATES, |_c, a| {
         Ok(o::string_from_chars(&unicode::normalize(unicode::Form::Nfkd, &chars(a[0], "string-normalize-nfkd", 1)?)))
     });
-    prim!(b, "xsubstring", 2, 6, ALLOCATES, |_c, a| {
+    // srfi-13.c since Guile 3.0.12: the characters at `from` up to `to`
+    // of the substring repeated in both directions, with Guile's errors.
+    fn cyclic(a: &[Value], who: &str, src: &[char], at: usize) -> R<(usize, usize)> {
+        let idx = |i: usize| super::numbers::to_i128(a[i]).ok_or_else(|| Error::wrong_type(who, i + 1, "exact integer", a[i]));
+        let from = idx(at)?;
+        let n = match a.get(at + 1) {
+            None => src.len() as i128,
+            Some(_) => {
+                let to = idx(at + 1)?;
+                if to < from {
+                    return Err(Error::throw("out-of-range", Some(who), "to (~s) is less than from (~s)", vec![a[at + 1], a[at]], Some(vec![a[at + 1]])));
+                }
+                to - from
+            }
+        };
+        if src.is_empty() && n > 0 {
+            let given = |i: usize| a.get(i).copied().unwrap_or(o::UNSPECIFIED);
+            let v = [a[at], given(at + 1), given(at + 2), given(at + 3)];
+            return Err(Error::throw("out-of-range", Some(who), "start (~s) and end (~s) equal when from (~s) is not to (~s)", v.to_vec(), Some(vec![o::list(&v)])));
+        }
+        let n = usize::try_from(n).map_err(|_| Error::value_out_of_range(who, a[at + 1]))?;
+        let first = if src.is_empty() { 0 } else { from.rem_euclid(src.len() as i128) as usize };
+        Ok((first, n))
+    }
+    prim!(b, "xsubstring", 2, 5, ALLOCATES, |_c, a| {
         let s = chars(a[0], "xsubstring", 1)?;
-        let from = int_arg(a[1], "xsubstring", 2)?;
-        let to = match a.get(2) { Some(&v) => int_arg(v, "xsubstring", 3)?, None => from + s.len() as i64 };
         let (st, en) = range(a, 3, s.len(), "xsubstring")?;
         let src = &s[st..en];
-        if src.is_empty() {
-            return Err(Error::misc(Some("xsubstring"), "empty string", vec![]));
+        let (first, n) = cyclic(a, "xsubstring", src, 1)?;
+        Ok(o::string_from_chars(&src.iter().cycle().skip(first).take(n).copied().collect::<Vec<_>>()))
+    });
+    prim!(b, "string-xcopy!", 4, 7, 0, |_c, a| {
+        let s = chars(a[2], "string-xcopy!", 3)?;
+        let (st, en) = range(a, 5, s.len(), "string-xcopy!")?;
+        let src = &s[st..en];
+        let t = mut_str_arg(a[0], "string-xcopy!", 1)?;
+        let tlen = o::string_len(t);
+        let at = int_arg(a[1], "string-xcopy!", 2)?;
+        if at < 0 || at as usize > tlen {
+            return Err(Error::throw("out-of-range", Some("string-xcopy!"), "tstart (~s) is outside target", vec![a[1]], Some(vec![a[1]])));
         }
-        let n = src.len() as i64;
-        let out: Vec<char> = (from..to).map(|i| src[i.rem_euclid(n) as usize]).collect();
-        Ok(o::string_from_chars(&out))
+        let (first, n) = cyclic(a, "string-xcopy!", src, 3)?;
+        if n == 0 && src.is_empty() {
+            return Ok(o::string(""));
+        }
+        if tlen - (at as usize) < n {
+            // (Guile names the source start where the target's belongs.)
+            let given = |i: usize| a.get(i).copied().unwrap_or(o::UNSPECIFIED);
+            let v = [Value::fix(st as i64), Value::fix(tlen as i64), a[3], given(4)];
+            return Err(Error::throw("out-of-range", Some("string-xcopy!"), "target range [~s, ~s) too small for from and to [~s, ~s)", v.to_vec(), Some(v.to_vec())));
+        }
+        for (i, c) in src.iter().cycle().skip(first).take(n).enumerate() {
+            o::string_set(t, at as usize + i, *c);
+        }
+        Ok(o::UNSPECIFIED)
     });
     prim!(b, "%string-dump", 1, 1, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "%string-dump", 1)?;

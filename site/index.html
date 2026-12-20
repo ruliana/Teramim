@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teramim: Guile 3.0.9, reimplemented in Rust</title>
+<title>Teramim: Guile 3.0.12, reimplemented in Rust</title>
 <meta name="description" content="Teramim runs Guile Scheme programs unchanged, on a new VM written in Rust with a copy-and-patch JIT and a parallel runtime. Faster than Guile on 45 of 56 r7rs benchmarks.">
 <meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15140f" media="(prefers-color-scheme: dark)">
-<meta property="og:title" content="Teramim: Guile 3.0.9, reimplemented in Rust">
+<meta property="og:title" content="Teramim: Guile 3.0.12, reimplemented in Rust">
 <meta property="og:description" content="Runs Guile programs unchanged. A new VM, a copy-and-patch JIT, a parallel runtime.">
 <meta property="og:image" content="https://ruliana.github.io/Teramim/logo.png">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -33,7 +33,7 @@
 <section class="hero">
   <div class="hero-text">
     <p class="eyebrow"><code>(define teramim 'guile)</code></p>
-    <h1>Guile 3.0.9,<br>reimplemented in&nbsp;Rust.</h1>
+    <h1>Guile 3.0.12,<br>reimplemented in&nbsp;Rust.</h1>
     <p class="lede">Teramim runs Guile Scheme programs unchanged, and runs most of them faster than Guile.
       Guile's own compiler and libraries sit on a new VM, with a copy-and-patch JIT and a parallel garbage-collected runtime.</p>
     <p class="lede small">The command is <code>tera</code>. It takes <code>guile</code>'s options and installs nothing named <code>guile</code>, so the two live side by side.</p>
@@ -54,7 +54,7 @@
 </section>
 
 <section class="facts" aria-label="Key facts">
-  <a class="fact" href="#compatibility"><b>99.52%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
+  <a class="fact" href="#compatibility"><b>99.56%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
   <a class="fact" href="#speed"><b data-stat="geo-a">1.97x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
   <a class="fact" href="#limits"><b data-stat="mem-a">2.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
   <a class="fact" href="#install"><b>3</b><span>platforms: Linux x86-64, Linux AArch64, macOS arm64.</span></a>
@@ -96,7 +96,7 @@ export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"</code></pre>
     <div class="panel" role="tabpanel" data-panel="source" hidden>
 <pre class="term copyable"><code><span class="c"># Rust 1.85+, a C compiler, libunistring</span>
 git clone https://github.com/ruliana/teramim && cd teramim
-make install PREFIX=$HOME/.local                 <span class="c"># with Guile 3.0.9 installed</span>
+make install PREFIX=$HOME/.local                 <span class="c"># with Guile 3.0.12 installed</span>
 make install PREFIX=$HOME/.local IMAGE=tera.rvi  <span class="c"># without Guile</span></code></pre>
     </div>
   </div>
@@ -203,26 +203,26 @@ In ice-9/boot-9.scm:
 <section id="compatibility" class="band">
   <div class="sec-head">
     <h2>Compatibility</h2>
-    <p>Guile's test suite has 42,948 result lines that pass on Guile 3.0.9. On Linux, Teramim matches all but 208. CI fails on any new difference.</p>
+    <p>Guile's test suite has 45,141 result lines that pass on Guile 3.0.12. On Linux, Teramim matches all but 199. CI fails on any new difference.</p>
   </div>
   <div class="compat">
-    <div class="compat-num"><b>42,740</b><span>of 42,948 lines match (99.52%)</span></div>
-    <div class="compat-bar" role="img" aria-label="The 208 differences: 107 Guile bytecode and ELF, 83 Guile object layout, 15 C API, 2 Guile bugs fixed here, 1 VM stack accounting.">
-      <span style="--n:107"></span><span style="--n:83"></span><span style="--n:15"></span><span style="--n:2"></span><span style="--n:1"></span>
+    <div class="compat-num"><b>44,942</b><span>of 45,141 lines match (99.56%)</span></div>
+    <div class="compat-bar" role="img" aria-label="The 199 differences: 107 Guile bytecode and ELF, 83 Guile object layout, 5 C API, 2 Guile bugs fixed here, 2 VM stack accounting.">
+      <span style="--n:107"></span><span style="--n:83"></span><span style="--n:5"></span><span style="--n:2"></span><span style="--n:2"></span>
     </div>
     <table class="compat-table">
-      <caption>Where the 208 differences are</caption>
+      <caption>Where the 199 differences are</caption>
       <tbody>
         <tr><td class="n">107</td><th>Guile bytecode and ELF</th><td><code>.go</code> files, <code>load-thunk-from-memory</code>, the assembler's output</td></tr>
         <tr><td class="n">83</td><th>Guile object layout</th><td>code that looks inside libguile's objects</td></tr>
-        <tr><td class="n">15</td><th>C API</th><td>there is no libguile</td></tr>
+        <tr><td class="n">5</td><th>C API</th><td>there is no libguile</td></tr>
         <tr><td class="n">2</td><th>Guile bugs fixed here</th><td>tests that expect the bug</td></tr>
-        <tr><td class="n">1</td><th>VM stack accounting</th><td>Guile's own stack limit arithmetic</td></tr>
+        <tr><td class="n">2</td><th>VM stack accounting</th><td>Guile's own stack limit arithmetic</td></tr>
       </tbody>
     </table>
-    <p class="aside">macOS arm64 matches 42,735 lines (99.50%): the same 208 plus 15 where macOS differs from Linux.
+    <p class="aside">macOS arm64 matches 44,909 lines (99.49%): the same 199 plus 33 where macOS differs from Linux.
       <a href="https://github.com/ruliana/teramim/blob/main/tests/guile-suite/known-differences.txt">Full list</a> ·
-      <a href="https://github.com/ruliana/teramim/blob/main/docs/guile-bugs.md">35 bugs found in Guile itself</a> ·
+      <a href="https://github.com/ruliana/teramim/blob/main/docs/guile-bugs.md">38 bugs found in Guile itself</a> ·
       <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Differences a Guile user should know</a></p>
   </div>
 </section>
@@ -245,7 +245,7 @@ In ice-9/boot-9.scm:
 <section id="how" class="band">
   <div class="sec-head">
     <h2>How it works</h2>
-    <p>Guile 3.0.9 compiles the compiler once, to build the bootstrap image. From then on Teramim compiles everything itself, including its own compiler.</p>
+    <p>Guile 3.0.12 compiles the compiler once, to build the bootstrap image. From then on Teramim compiles everything itself, including its own compiler.</p>
   </div>
   <ol class="pipeline">
     <li><span class="stage">Scheme</span><small>your program</small></li>
@@ -264,7 +264,7 @@ In ice-9/boot-9.scm:
     <p>Teramim was written by AI agents (Claude), directed by Ronie Uliana, with no human code review. The bet: a large rewrite is cheap if something checks every step without a person.</p>
   </div>
   <div class="checks">
-    <div><b>42,948</b><span>lines of Guile's own test suite as a ratchet</span></div>
+    <div><b>45,141</b><span>lines of Guile's own test suite as a ratchet</span></div>
     <div><b>109</b><span>differential programs whose output must equal Guile's</span></div>
     <div><b>Property tests</b><span>thousands of random programs, checked against Guile or a simpler model</span></div>
     <div><b>9</b><span>TLA+ models of the collector, scheduler and threads</span></div>

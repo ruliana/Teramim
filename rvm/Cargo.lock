@@ -492,6 +492,7 @@ dependencies = [
  "dashu-ratio",
  "flate2",
  "libc",
+ "libmimalloc-sys",
  "mimalloc",
  "proptest",
  "rustc-hash",

@@ -1,6 +1,6 @@
 ;;; Continuation-passing style (CPS) intermediate language (IL)
 
-;; Copyright (C) 2013-2021 Free Software Foundation, Inc.
+;; Copyright (C) 2013-2021, 2023 Free Software Foundation, Inc.
 
 ;;;; This library is free software; you can redistribute it and/or
 ;;;; modify it under the terms of the GNU Lesser General Public
@@ -16,10 +16,10 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.9's module with one change: the stores rvm
-;;; keeps high-level (vector-init!, set-car!, struct-set!/immediate, ...)
-;;; into an object allocated here and otherwise dead are dead too, as
-;;; Guile's own scm-set! is (see `visit-exp').
+;;; rvm: copy of Guile 3.0.12's module with one change: the stores rvm
+;;; keeps high-level (vector-init!, struct-init!, struct-set!/immediate,
+;;; %box-set!) into an object allocated here and otherwise dead are dead
+;;; too, as Guile's own vector-set! and scm-set! are (see `visit-exp').
 
 ;;; Commentary:
 ;;;
@@ -165,6 +165,8 @@ sites."
                  (adjoin-vars args (if proc
                                        (adjoin-var proc live-vars)
                                        live-vars))))
+        (($ $calli args callee)
+         (values live-labels (adjoin-var callee (adjoin-vars args live-vars))))
         (($ $primcall name param args)
          (values live-labels (adjoin-vars args live-vars)))
         (($ $values args)
@@ -203,11 +205,15 @@ sites."
                   (($ $primcall
                       (or 'scm-set! 'scm-set!/tag 'scm-set!/immediate
                           'word-set! 'word-set!/immediate
-                          'vector-init! 'vector-set! 'vector-set!/immediate
-                          'set-car! 'set-cdr! 'struct-init!
-                          'struct-set! 'struct-set!/immediate
-                          '%box-set! 'box-set!) _
-                      (obj . _))
+                          'vector-set! 'vector-set!/immediate
+                          'set-car! 'set-cdr!
+                          'box-set!
+                          'struct-set!
+                          'closure-set!
+                          ;; rvm: high-level stores rvm keeps.
+                          'vector-init! 'struct-init! 'struct-set!/immediate
+                          '%box-set!)
+                      _ (obj . _))
                    (or (var-live? obj live-vars)
                        (not (intset-ref known-allocations obj))))
                   (_ #t)))))
@@ -230,17 +236,41 @@ sites."
               (($ $kargs _ _ ($ $continue k*))
                (lp (intset-add seen k) k*))
               (_ k))))))
+      (define (constant-return-signature k)
+        ;; If two continuations both return the same constant to the
+        ;; same eventual successor, they are equivalent for branch
+        ;; liveness.  Normalize away trivial value-forwarding
+        ;; continuations of the form:
+        ;;   (kargs names vars (continue k (values vars...)))
+        (define (normalize-successor k seen)
+          (if (intset-ref seen k)
+              k
+              (match (intmap-ref conts k)
+                (($ $kargs _ vars ($ $continue k* _ ($ $values args)))
+                 (if (equal? vars args)
+                     (normalize-successor k* (intset-add seen k))
+                     k))
+                (_ k))))
+        (match (intmap-ref conts k)
+          (($ $kargs _ _ ($ $continue k* _ ($ $const val)))
+           (cons (normalize-successor k* empty-intset) val))
+          (_ #f)))
       (define (distinct-continuations?)
-        (let ((kf' (next-live-term kf)))
+        (let* ((kf* (next-live-term kf))
+               (kf-sig (constant-return-signature kf*)))
           (let lp ((kt* kt*))
             (match kt*
               (() #f)
               ((kt . kt*)
-               (cond
-                ((or (eqv? kf kt)
-                     (eqv? kf' (next-live-term kt)))
-                 (lp kt*))
-                (else #t)))))))
+               (let ((kt** (next-live-term kt)))
+                 (cond
+                  ((or (eqv? kf kt)
+                       (eqv? kf* kt**)
+                       (and kf-sig
+                            (let ((kt-sig (constant-return-signature kt**)))
+                              (and kt-sig (equal? kf-sig kt-sig)))))
+                   (lp kt*))
+                  (else #t))))))))
       (cond
        ((intset-ref live-labels label)
         ;; Branch live already.

@@ -1,6 +1,6 @@
 ;;; Continuation-passing style (CPS) intermediate language (IL)
 
-;; Copyright (C) 2013-2021 Free Software Foundation, Inc.
+;; Copyright (C) 2013-2021, 2023 Free Software Foundation, Inc.
 
 ;;;; This library is free software; you can redistribute it and/or
 ;;;; modify it under the terms of the GNU Lesser General Public
@@ -16,7 +16,7 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.9's module with two changes: equal constants
+;;; rvm: copy of Guile 3.0.12's module with two changes: equal constants
 ;;; that are distinct heap objects are not one expression (see
 ;;; `compute-expr-key'), and the high-level stores and constructors rvm
 ;;; keeps (cons, vector-init!, set-car!, struct-init!, ...) define what a
@@ -435,7 +435,7 @@ for a label, it isn't known to be constant at that label."
       (('eq-constant? c v)
        (match (intmap-ref consts v (lambda (v) #f))
          (#f   #f)
-         ((c') (if (eq? c c')
+         ((c*) (if (eq? c c*)
                    (vector kt kf)
                    (vector kf kt)))
          (c*   (if (memq c c*)
@@ -493,6 +493,7 @@ for a label, it isn't known to be constant at that label."
       (($ $code label)                      (cons 'code label))
       (($ $call proc args)                  #f)
       (($ $callk k proc args)               #f)
+      (($ $calli args callee)               #f)
       (($ $primcall name param args)        (cons* name param args))
       (($ $values args)                     #f)))
   (define (compute-term-key term)
@@ -517,10 +518,6 @@ for a label, it isn't known to be constant at that label."
          (match term-key
            (('op arg ...)
             (match defs
-              (#f
-               ;; If the successor is a control-flow join, don't
-               ;; pretend to know the values of its defs.
-               #f)
               ((def) (add-def! (list 'op* arg* ...) aux) ...)))
            (_ (add-definitions . clauses))))
         ((add-definitions
@@ -537,13 +534,25 @@ for a label, it isn't known to be constant at that label."
      ((word-set! p s i x)              (x <- word-ref p s i))
      ((word-set!/immediate p s x)      (x <- word-ref/immediate p s))
      ((pointer-set!/immediate p s x)   (x <- pointer-ref/immediate p s))
-     ((p <- cons #f a d)               (a <- car #f p) (d <- cdr #f p))
-     ((set-car! #f p x)                (x <- car #f p))
-     ((set-cdr! #f p x)                (x <- cdr #f p))
+     ;; rvm: stores and constructors rvm keeps that Guile lowers.
      ((vector-init! i v x)             (x <- vector-ref/immediate i v))
-     ((vector-set!/immediate i v x)    (x <- vector-ref/immediate i v))
      ((struct-init! i s x)             (x <- struct-ref/immediate i s))
      ((struct-set!/immediate i s x)    (x <- struct-ref/immediate i s))
+
+     ((p <- cons #f x y)               (x <- car #f p)
+                                       (y <- cdr #f p))
+     ((set-car! #f p x)                (x <- car #f p))
+     ((set-cdr! #f p y)                (y <- cdr #f p))
+
+     ((b <- box #f x)                  (x <- box-ref #f b))
+     ((box-set! #f b x)                (x <- box-ref #f b))
+
+     ((v <- allocate-vector #f n)      (n <- vector-length #f v))
+     ((vector-set!/immediate p v x)    (x <- vector-ref/immediate p v))
+     ((vector-set! #f v i x)           (x <- vector-ref #f v i))
+
+     ((s <- allocate-struct n v)       (v <- struct-vtable #f s))
+     ((struct-set! p s x)              (x <- struct-ref p s))
 
      ((u <- scm->f64 #f s)             (s <- f64->scm #f u))
      ((s <- f64->scm #f u)             (u <- scm->f64 #f s))
@@ -578,6 +587,8 @@ for a label, it isn't known to be constant at that label."
          ($call (subst-var proc) ,(map subst-var args)))
         (($ $callk k proc args)
          ($callk k (and proc (subst-var proc)) ,(map subst-var args)))
+        (($ $calli args callee)
+         ($calli ,(map subst-var args) (subst-var callee)))
         (($ $primcall name param args)
          ($primcall name param ,(map subst-var args)))
         (($ $values args)
@@ -721,7 +732,7 @@ for a label, it isn't known to be constant at that label."
                       ;; Orphan loop; branch folding must have removed
                       ;; entry.  Could still be alive though.
                       (visit-term-normally))
-                     (($ $kargs names' vars' ($ $continue _ _ ($ $values vals)))
+                     (($ $kargs names* vars* ($ $continue _ _ ($ $values vals)))
                       ;; Substitute dominating definitions, and try to elide the
                       ;; predecessor entirely.
                       (let ((substs (fold (lambda (var val substs)
@@ -733,7 +744,7 @@ for a label, it isn't known to be constant at that label."
                            ;; backwards branch.
                            (visit-term label names vars term out substs analysis))
                           ((out . analysis)
-                           (visit-term label names' vars' term out substs analysis)))))
+                           (visit-term label names* vars* term out substs analysis)))))
                      (($ $kargs _ _ term)
                       (match (compute-term-key term)
                         (#f #f)

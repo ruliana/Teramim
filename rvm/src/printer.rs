@@ -435,9 +435,11 @@ fn symbol_needs_braces(n: &str, r7: bool) -> bool {
     n.chars().skip(1).any(|c| !subsequent_ok(c) || c == '"' || c == ';' || c == '#' || (r7 && (c == '|' || c == '\\')))
 }
 
-/// The `r7rs-symbols` print option.
 /// The read option `r6rs-hex-escapes`, which the printer follows too.
 pub static R6RS_ESCAPES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The `bytestrings` print option (SRFI 207).
+pub static BYTESTRINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The `r7rs-symbols` print option.
 pub static R7RS_SYMBOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A procedure as Guile's `print-program` writes it: its name, or its

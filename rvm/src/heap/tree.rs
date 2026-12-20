@@ -581,6 +581,11 @@ const MIN_HEAP: usize = 8 << 20;
 /// next poll when a budget is spent (never collect here: section 4).
 fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     m.allocated += bytes as u64;
+    if m.allocated > m.limit_at {
+        m.limit_at = u64::MAX;
+        m.over_limit = true;
+        (super::hooks().over_limit)();
+    }
     TOTAL_ALLOCATED.fetch_add(bytes as u64, Relaxed);
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
@@ -1542,6 +1547,22 @@ pub fn request_collection() {
     }
 }
 
+/// `gc-disable` calls not yet matched by `gc-enable`: no collection runs
+/// while there are any (GC_disable). A collection asked for meanwhile
+/// runs at the first poll after the last `gc-enable`.
+static DISABLED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn disable() {
+    DISABLED.fetch_add(1, SeqCst);
+}
+
+pub fn enable() {
+    let was = DISABLED.fetch_update(SeqCst, SeqCst, |n| Some(n.saturating_sub(1))).unwrap();
+    if was == 1 && GLOBAL_REQ.load(SeqCst) {
+        request_collection();
+    }
+}
+
 pub fn request_full_collection() {
     request_collection();
 }
@@ -1559,7 +1580,9 @@ pub fn request_local_collection() {
 /// Thread side of the safepoint protocol: the thread is at a poll with
 /// its top frame published.
 pub fn safepoint(tls: *mut u8) {
-    if GLOBAL_REQ.load(SeqCst) {
+    if DISABLED.load(SeqCst) > 0 {
+        // Collections wait for the last `gc-enable`.
+    } else if GLOBAL_REQ.load(SeqCst) {
         global_collect();
     } else if PAR.load(Relaxed) {
         let m = vm_mutator(tls as usize);

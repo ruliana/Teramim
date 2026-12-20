@@ -1294,6 +1294,8 @@ impl<'a> FnC<'a> {
                 };
                 self.emit(I::Op1 { op, d, a: arg(0)? });
             }
+            // The raw hash `case` dispatch reads (Guile 3.0.10 on).
+            "symbol-hash" => self.emit(I::Op1 { op: O1::SymbolHash, d, a: arg(0)? }),
             "pointer-ref/immediate" => {
                 let (k, i) = ann()?;
                 if (k.as_str(), i) != ("bytevector", 2) {
@@ -1301,10 +1303,16 @@ impl<'a> FnC<'a> {
                 }
                 self.emit(I::Op1 { op: O1::BvPointer, d, a: arg(0)? });
             }
-            // A Scheme value (the fixnum length), unlike word-ref.
-            "bv-length" => {
-                self.emit(I::Op1 { op: O1::BvLength, d, a: arg(0)? });
-                self.emit(I::Op1 { op: O1::TagFixnum, d, a: d });
+            // Raw words, as Guile 3.0.10's high-level primcalls.
+            "bv-length" => self.emit(I::Op1 { op: O1::BvLength, d, a: arg(0)? }),
+            "bv-contents" => self.emit(I::Op1 { op: O1::BvPointer, d, a: arg(0)? }),
+            "string-utf8-length" => {
+                let id = self.env.prim_index(name).ok_or("string-utf8-length: no primitive")?;
+                let f = self.f();
+                self.emit(I::Mov(f + 1, arg(0)?));
+                self.max_out = self.max_out.max(2);
+                self.emit(I::PrimCall { d, id, f, nargs: 1 });
+                self.emit(I::Op1 { op: O1::UntagFixnum, d, a: d });
             }
             // (X-ref bv ptr idx): the data pointer is not used, so a
             // moving collector between the two loads cannot break it.
@@ -1369,6 +1377,32 @@ impl<'a> FnC<'a> {
                 self.konst(t, cell);
                 self.emit(I::Set2 { op: O2Set::CacheSet, a: t, b: arg(0)? });
                 return Ok(false);
+            }
+
+            // --- closures (Guile 3.0.10's closure conversion) ---
+            // Built in the scratch slot: `d` may reuse the code's slot.
+            "make-closure" => {
+                let t = self.scratch;
+                self.emit(I::MakeClosure { d: t, nfree: imm()? as u32 });
+                self.emit(I::SetCode { c: t, code: arg(0)? });
+                if d != t {
+                    self.emit(I::Mov(d, t));
+                }
+            }
+            // Param (index . number of free variables).
+            "closure-ref" => {
+                let i = param.pair().and_then(|(i, _)| i.int()).ok_or("closure-ref: bad param")?;
+                self.emit(I::OpI { op: OI::FreeRef, d, a: arg(0)?, imm: i });
+            }
+            "closure-set!" => {
+                let i = param.pair().and_then(|(i, _)| i.int()).ok_or("closure-set!: bad param")?;
+                self.emit(I::SetI { op: OISet::FreeSet, a: arg(0)?, b: arg(1)?, imm: i });
+                return Ok(false);
+            }
+            "allocate-vector/immediate" => {
+                let t = self.scratch;
+                self.emit(I::Const(t, FALSE));
+                self.emit(I::OpI { op: OI::MakeVectorImm, d, a: t, imm: imm()? });
             }
 
             // --- memory ops on Guile-annotated objects ---
@@ -1493,9 +1527,10 @@ impl<'a> FnC<'a> {
             "set-car!" => set2!(SetCar),
             "set-cdr!" => set2!(SetCdr),
             "box" => op1!(BoxNew),
-            "%box-ref" => op1!(VarRef),
-            "box-ref" => op1!(VarRefChecked),
-            "%box-set!" | "box-set!" => set2!(VarSet),
+            // Guile 3.0.10's high-level box-ref: its converters emit the
+            // checks.
+            "box-ref" => op1!(VarRef),
+            "box-set!" => set2!(VarSet),
             "vector-length" => op1!(VectorLength),
             "vector-ref" => op2!(VectorRef),
             "vector-ref/immediate" => opi!(VectorRefImm),
@@ -1627,6 +1662,12 @@ impl<'a> FnC<'a> {
                 a: arg(0)?,
                 b: arg(1)?,
             }),
+            // (- 0 x), as Guile's lower-primcalls has it.
+            "neg" => {
+                let t = self.scratch;
+                self.konst(t, crate::object::Value::fix(0));
+                self.emit(I::Sub { d, a: t, b: arg(0)? });
+            }
             // An immediate beyond the fixnum range (a folded bignum) is an
             // ordinary constant operand.
             "add/immediate" | "sub/immediate" | "mul/immediate"
@@ -1667,6 +1708,12 @@ impl<'a> FnC<'a> {
             "abs" => op1!(Abs),
             "inexact" => op1!(Inexact),
             "logand" => op2!(Logand),
+            "logand/immediate" => {
+                let t = self.scratch;
+                let v = param.to_literal();
+                self.konst(t, v);
+                self.emit(I::Op2 { op: O2::Logand, d, a: arg(0)?, b: t });
+            }
             "logior" => op2!(Logior),
             "logxor" => op2!(Logxor),
             "logsub" => op2!(Logsub),
@@ -1679,7 +1726,8 @@ impl<'a> FnC<'a> {
             // --- unboxed ---
             "scm->f64" => op1!(ScmToF64),
             "f64->scm" => op1!(F64ToScm),
-            "scm->u64" | "scm->u64/truncate" => op1!(ScmToU64),
+            "scm->u64" => op1!(ScmToU64),
+            "scm->u64/truncate" => op1!(ScmToU64Truncate),
             "scm->s64" => op1!(ScmToS64),
             "u64->scm" | "u64->scm/unlikely" => op1!(U64ToScm),
             "s64->scm" | "s64->scm/unlikely" => op1!(S64ToScm),
@@ -1714,6 +1762,7 @@ impl<'a> FnC<'a> {
             "fdiv" => op2!(FDiv),
             "fsqrt" => op1!(FSqrt),
             "fabs" => op1!(FAbs),
+            "fneg" => op1!(FNeg),
             "ffloor" => op1!(FFloor),
             "fceiling" => op1!(FCeiling),
             "fsin" => op1!(FSin),
@@ -1736,6 +1785,16 @@ impl<'a> FnC<'a> {
             "ssub/immediate" => opi!(SSubImm),
             "smul/immediate" => opi!(SMulImm),
             "ulogand" => op2!(ULogand),
+            "ulogand/immediate" => {
+                let t = self.scratch;
+                // A mask may be up to 2^64 - 1.
+                let m = match param {
+                    Sexp::BigInt(t) => t.parse::<u64>().ok(),
+                    _ => param.int().map(|i| i as u64),
+                };
+                self.emit(I::Raw(t, m.ok_or("ulogand/immediate: bad param")?));
+                self.emit(I::Op2 { op: O2::ULogand, d, a: arg(0)?, b: t });
+            }
             "ulogior" => op2!(ULogior),
             "ulogxor" => op2!(ULogxor),
             "ulogsub" => op2!(ULogsub),

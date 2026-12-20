@@ -162,6 +162,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::ScmToF64 => num::to_f64(x, "scm->f64")?.to_bits(),
         O1::F64ToScm => flonum(f64::from_bits(rx)).0,
         O1::ScmToU64 => if x.is_fix() && x.fix_val() >= 0 { x.fix_val() as u64 } else { num::scm_to_u64(x, "scm->u64")? },
+        O1::ScmToU64Truncate => if x.is_fix() { x.fix_val() as u64 } else { num::scm_to_u64_truncate(x, "scm->u64/truncate")? },
         O1::ScmToS64 => if x.is_fix() { x.fix_val() as u64 } else { num::scm_to_s64(x, "scm->s64")? as u64 },
         O1::U64ToScm => num::from_i128(rx as i128)?.0,
         O1::S64ToScm => num::from_i128(rx as i64 as i128)?.0,
@@ -189,6 +190,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         }
         O1::FSqrt => f64::from_bits(rx).sqrt().to_bits(),
         O1::FAbs => f64::from_bits(rx).abs().to_bits(),
+        O1::FNeg => (-f64::from_bits(rx)).to_bits(),
         O1::FFloor => f64::from_bits(rx).floor().to_bits(),
         O1::FCeiling => f64::from_bits(rx).ceil().to_bits(),
         O1::FSin => f64::from_bits(rx).sin().to_bits(),

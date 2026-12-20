@@ -454,16 +454,27 @@ pub fn guile_string_hash(s: &str) -> u64 {
     // Code points: ASCII (the common case) straight from the bytes,
     // without allocating.
     let mut buf = [0u32; 48];
-    let heap: Vec<u32>;
-    let k: &[u32] = if s.len() <= buf.len() && s.is_ascii() {
+    if s.len() <= buf.len() && s.is_ascii() {
         for (d, &b) in buf.iter_mut().zip(s.as_bytes()) {
             *d = b as u32;
         }
-        &buf[..s.len()]
-    } else {
-        heap = s.chars().map(|c| c as u32).collect();
-        &heap
-    };
+        return hashword2(&buf[..s.len()]);
+    }
+    hashword2(&s.chars().map(|c| c as u32).collect::<Vec<u32>>())
+}
+
+/// `guile_string_hash` of a Scheme string, without copying it to a Rust
+/// string first.
+pub fn guile_string_value_hash(v: Value) -> u64 {
+    if let Some(s) = view(v).utf8().and_then(|b| std::str::from_utf8(b).ok()) {
+        return guile_string_hash(s);
+    }
+    let mut k = Vec::with_capacity(string_len(v));
+    string_for_each(v, |c| k.push(c as u32));
+    hashword2(&k)
+}
+
+fn hashword2(k: &[u32]) -> u64 {
     let mut length = k.len();
     let init = 0xdeadbeefu32.wrapping_add((length as u32) << 2).wrapping_add(47);
     let (mut a, mut b, mut c) = (init, init, init);

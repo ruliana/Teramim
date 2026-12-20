@@ -271,6 +271,18 @@ pub fn scm_to_u64(v: Value, who: &str) -> R<u64> {
     }
 }
 
+/// `scm->u64/truncate`: the low 64 bits of an exact integer (two's
+/// complement).
+pub fn scm_to_u64_truncate(v: Value, who: &str) -> R<u64> {
+    if let Some(i) = to_i128(v) {
+        return Ok(i as u64);
+    }
+    let b = exact_int(v, who, 1)?;
+    let m = IBig::from(1u8) << 64;
+    let r = ((b % &m) + &m) % &m;
+    Ok(u64::try_from(r).unwrap_or(0))
+}
+
 pub fn scm_to_s64(v: Value, who: &str) -> R<i64> {
     match to_i128(v) {
         Some(i) if (i64::MIN as i128..=i64::MAX as i128).contains(&i) => Ok(i as i64),
@@ -1656,11 +1668,12 @@ enum Exactness {
     Exact,
 }
 
-/// Why a string is no number: its syntax, or (an error in Guile) a
-/// decimal exponent beyond the flonum range, with the exponent's text.
+/// Why a string is no number.
 enum Bad {
     Syntax,
-    Exponent(String),
+    /// `#e` on an exponent past the range of a double, which reads as an
+    /// infinity (Guile 3.0.12): Guile's `inexact->exact' of it fails.
+    InfiniteExact,
 }
 
 /// An unsigned real as read: an exact number, or decimal digits `m` times
@@ -1774,7 +1787,6 @@ impl NumReader<'_> {
         }
         if !self.at_end() && matches!(self.b[self.i].to_ascii_lowercase(), b'd' | b'e' | b'f' | b'l' | b's') {
             self.i += 1;
-            let start = self.i;
             let negative = match self.b.get(self.i) {
                 Some(b'-') => {
                     self.i += 1;
@@ -1799,7 +1811,11 @@ impl NumReader<'_> {
                 self.i += 1;
             }
             if e > if negative { MAXEXP + 15 + 1 } else { MAXEXP } {
-                return Err(Bad::Exponent(String::from_utf8_lossy(&self.b[start..self.i]).into_owned()));
+                // Infinity or zero, and the rest of the text taken as
+                // read (mem2decimal_from_point since Guile 3.0.12).
+                self.i = self.b.len();
+                *x = Exactness::Inexact;
+                return Ok(Ureal::N(Num::F(if negative { 0.0 } else { f64::INFINITY })));
             }
             p += if negative { -e } else { e };
             lx = Exactness::Inexact;
@@ -1856,7 +1872,11 @@ impl NumReader<'_> {
             }
         };
         Ok(match (forced, implicit) {
-            (Exactness::Exact, _) | (Exactness::Unstated, Exactness::Unstated | Exactness::Exact) => u.exact(),
+            (Exactness::Exact, _) | (Exactness::Unstated, Exactness::Unstated | Exactness::Exact) => match u {
+                Ureal::N(Num::F(f)) if f.is_infinite() => return Err(Bad::InfiniteExact),
+                Ureal::N(Num::F(f)) => f64_to_exact(f),
+                u => u.exact(),
+            },
             _ => Num::F(u.inexact()),
         })
     }
@@ -1993,20 +2013,17 @@ fn read_number(s: &str, radix: u32) -> Result<Num, Bad> {
     NumReader { b, i }.complex(stated_radix.unwrap_or(radix), forced)
 }
 
-/// The number `s` denotes, if any (None also for an exponent out of
-/// range, which `string->number` reports as an error).
+/// The number `s` denotes, if any.
 pub fn parse(s: &str, radix: u32) -> Option<Num> {
     read_number(s, radix).ok()
 }
 
+/// `string->number`: #f for no number, an error where Guile raises one.
 fn string_to_number(s: &str, radix: u32) -> R<Value> {
     match read_number(s, radix) {
         Ok(n) => Ok(val(n)),
         Err(Bad::Syntax) => Ok(FALSE),
-        Err(Bad::Exponent(text)) => {
-            let e = parse(&text, 10).map(val).unwrap_or(FALSE);
-            Err(Error::throw("out-of-range", Some("string->number"), "Value out of range: ~S", vec![e], Some(vec![e])))
-        }
+        Err(Bad::InfiniteExact) => to_exact(val(Num::F(f64::INFINITY)), "inexact->exact"),
     }
 }
 
@@ -2178,6 +2195,11 @@ pub fn register(b: &mut Builder) {
     }
     prim!(b, "max", 1, VARIADIC, PURE, |_c, a| minmax(a, "max", true, |m, x| cmp_num(m, x) == Some(Ordering::Less)));
     prim!(b, "min", 1, VARIADIC, PURE, |_c, a| minmax(a, "min", false, |m, x| cmp_num(x, m) == Some(Ordering::Less)));
+    // numbers.c defines these with two optional arguments and a rest.
+    for name in ["+", "*", "-", "/", "<", ">", "<=", ">=", "=", "max", "min"] {
+        let id = b.id(name);
+        b.declare_arity(id, 0, 2, true);
+    }
     prim!(b, "abs", 1, 1, PURE, |_c, a| abs(a[0]));
     prim!(b, "magnitude", 1, 1, PURE, |_c, a| match num(a[0], "magnitude", 1)? {
         Num::C(re, im) => Ok(flonum(re.hypot(im))),

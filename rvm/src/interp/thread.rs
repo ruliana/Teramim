@@ -213,7 +213,8 @@ pub struct TaskSave {
     /// The stolen fork this entry runs (0: a fork run by its joiner).
     pub fut: u64,
     /// Dynamic-stack depth inside the catch that runs the fork's thunk
-    /// (`%task-arm!`), usize::MAX before: a cancel throws only there.
+    /// (`%task-arm!`), usize::MAX before and once a cancel has thrown: a
+    /// cancel throws only there, and once.
     pub armed: usize,
 }
 

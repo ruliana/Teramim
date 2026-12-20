@@ -210,6 +210,9 @@ pub fn element(v: Value, i: usize) -> Value {
 }
 
 fn print_bv(v: Value, _w: bool, out: &mut String) {
+    if crate::printer::BYTESTRINGS.load(std::sync::atomic::Ordering::Relaxed) {
+        return print_bytestring(bytes(v), out);
+    }
     let et = ETYPES[etype(v)].0;
     out.push('#');
     out.push_str(et);
@@ -226,8 +229,33 @@ fn print_bv(v: Value, _w: bool, out: &mut String) {
     out.push(')');
 }
 
+/// SRFI 207's `#u8"..."` notation, as libguile's print_bytestring
+/// writes it (for any element type).
+fn print_bytestring(b: &[u8], out: &mut String) {
+    out.push_str("#u8\"");
+    for &c in b {
+        match c {
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'|' => out.push_str("\\|"),
+            7 => out.push_str("\\a"),
+            8 => out.push_str("\\b"),
+            0x20..=0x7e => out.push(c as char),
+            _ => out.push_str(&format!("\\x{c:x};")),
+        }
+    }
+    out.push('"');
+}
+
+/// Guile's `equal?` (scm_array_equal_p) takes a vu8 and a u8 bytevector
+/// with the same bytes as equal: both are bytes, so they share one
+/// element-type class here.
 fn equal_bv(a: Value, b: Value) -> bool {
-    etype(a) == etype(b) && bytes(a) == bytes(b)
+    let class = |v| etype(v).max(1);
+    class(a) == class(b) && bytes(a) == bytes(b)
 }
 
 fn literal(a: &[Value]) -> Value {
@@ -418,7 +446,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector=?", 2, 2, PURE, |c, a| {
         let x = bv_arg(a[0], "bytevector=?", 1)?;
         let y = bv_arg(a[1], "bytevector=?", 2)?;
-        Ok(Value::bool(bytes(x) == bytes(y)))
+        Ok(Value::bool(etype(x) == etype(y) && bytes(x) == bytes(y)))
     });
     prim!(b, "bytevector-fill!", 2, 4, 0, |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-fill!", 1)?;
@@ -745,6 +773,14 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
+    b.end_extension();
+
+    // CPS branch predicates of Guile 3.0.12 (bytevector setters check
+    // `mutable-bytevector?`), bound in no module: no C init function
+    // has this name.
+    b.begin_extension("rvm_cps_bytevector_predicates");
+    prim!(b, "mutable-bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is_mut(a[0], ty()))));
+    prim!(b, "immutable-bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bv(a[0]) && !o::is_mut(a[0], ty()))));
     b.end_extension();
     let _ = VARIADIC;
 }

@@ -1,6 +1,6 @@
 # Teramim user manual
 
-Teramim runs Guile 3.0.9 programs. The command is `tera`; it takes the
+Teramim runs Guile 3.0.12 programs. The command is `tera`; it takes the
 options of `guile`. This page lists what a Guile user has to know:
 what differs, what is left out, and the settings.
 
@@ -38,7 +38,7 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 ## What behaves differently
 
 - **Guile bugs.** docs/guile-bugs.md lists every place where Guile
-  3.0.9 was found wrong (G1 to G37) and what tera does: most are fixed,
+  was found wrong (G1 to G39, with the version) and what tera does: most are fixed,
   three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
 - **Error messages.** The key and the arguments an exception handler
   gets are Guile's in what its test-suite checks. The text of some

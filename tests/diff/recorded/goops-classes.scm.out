@@ -14,7 +14,7 @@
 <fluid>
 (<file-output-port> <file-port> <output-port> <port> <top>)
 (<string-input-port> <string-port> <input-port> <port> <top>)
-(<soft-input-port> <soft-port> <input-port> <port> <top>)
+(wrong-type-arg "deprecated-soft-port-read" "Wrong type (expecting `~S'): ~S" ("procedure" #f) (#f))
 (<void-output-port> <void-port> <output-port> <port> <top>)
 #t
 <<foo>>

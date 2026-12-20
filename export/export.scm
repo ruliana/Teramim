@@ -31,7 +31,8 @@
          (resolve-module name)
          (compile-file source))))
    '((language cps switch) (language cps type-fold) (language cps cse)
-     (language cps specialize-numbers) (language tree-il peval)
+     (language cps specialize-numbers) (language cps rotate-loops)
+     (language tree-il peval)
      (language tree-il fix-letrec))))
 
 (use-modules (ice-9 match)
@@ -66,14 +67,15 @@
     (%rvm-end-program-manifest)))
 
 (define (export-file file env-name uses)
-  ;; User programs are declarative, as `guile FILE' and compile-file
-  ;; compile them (top-level definitions may be inlined and called
-  ;; directly).  Not the kernel and boot files: the VM looks their
-  ;; definitions up by name, so -O3 must not drop or inline them away.
+  ;; Modules are declarative, as Guile compiles them (top-level
+  ;; definitions may be inlined and called directly, and a definition may
+  ;; use one further down: srfi-207 does).  The kernel and boot files
+  ;; define no module; their definitions stay in the root module, which
+  ;; is not declarative.
   (finish-compiler-manifest!)
-  (user-modules-declarative? (equal? env-name '(guile-user)))
+  (user-modules-declarative? #t)
   (let* ((env (if (equal? env-name '(guile-user))
-                  (make-fresh-user-module)
+                  (fresh-guile-user)
                   (resolve-module env-name)))
          ;; The imports of the module the file is loaded from.
          (_ (for-each (lambda (name) (module-use! env (resolve-interface name)))
@@ -84,9 +86,14 @@
                   (set-port-encoding! port (or (file-encoding port) "UTF-8"))
                   (read-and-compile port #:from 'scheme #:to 'cps #:env env
                                     #:optimization-level level
+                                    ;; Only a program's private definitions
+                                    ;; may leave its module (-O3 seals them):
+                                    ;; the kernel, `@@' and `eval' find a
+                                    ;; library's by name, as Guile's -O2.
                                     #:opts (if (and (= level 3)
-                                                    (equal? env-name '(guile-user))
-                                                    (or uses (reflective-file? file)))
+                                                    (or (not (equal? env-name '(guile-user)))
+                                                        uses
+                                                        (reflective-file? file)))
                                                '(#:seal-private-bindings? #f)
                                                '()))))))
     ;; What the expansion loaded (modules of macros and imports): the
@@ -101,6 +108,19 @@
                       (lset-difference* (loaded-module-files) %loaded-before)))
     (newline %cps-out)
     (emit-program (lower cps (opts-for-level level)) %cps-out)))
+
+;; A fresh (guile-user) for the program: its imports, nothing of the
+;; exporter's, under the name the program runs in.  Since Guile 3.0.10 an
+;; identifier a macro introduces is looked up in the module named in its
+;; syntax object (not the module of the use, when that name is unbound
+;; there), and a macro the program defines can be used by a file it
+;; loads: so the name compiled in is the one `resolve-module' finds at
+;; run time, and during the export it is this module.
+(define (fresh-guile-user)
+  (let ((m (make-fresh-user-module)))
+    (set-module-name! m '(guile-user))
+    (module-define-submodule! (resolve-module '() #f) 'guile-user m)
+    m))
 
 ;; Absolute file names of the modules loaded so far.
 (define (loaded-module-files)

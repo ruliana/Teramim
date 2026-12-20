@@ -36,6 +36,7 @@ pub fn init_heap() {
         process_weak: object::weak::process,
         scan_task: interp::roots::scan_thread,
         scan_tasks: runtime::tasks::scan_queues,
+        over_limit: runtime::asyncs::over_limit,
     });
     object::register_kernel_types();
     object::hashtab::register_type();
@@ -83,6 +84,47 @@ pub fn init_runtime() {
 #[cfg(not(feature = "tsan"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// mimalloc's lock on thread start and end, held across fork(2) and
+/// clone(2) so that the child does not inherit it taken (c/mi_fork.c).
+pub struct AllocatorForkLock(());
+
+impl AllocatorForkLock {
+    pub fn take() -> AllocatorForkLock {
+        #[cfg(not(feature = "tsan"))]
+        unsafe {
+            tera_mi_fork_prepare()
+        };
+        AllocatorForkLock(())
+    }
+}
+
+impl AllocatorForkLock {
+    /// In the child of the fork: the lock starts over, unheld.
+    pub fn child(self) {
+        #[cfg(not(feature = "tsan"))]
+        unsafe {
+            tera_mi_fork_child()
+        };
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for AllocatorForkLock {
+    fn drop(&mut self) {
+        #[cfg(not(feature = "tsan"))]
+        unsafe {
+            tera_mi_fork_release()
+        };
+    }
+}
+
+#[cfg(not(feature = "tsan"))]
+unsafe extern "C" {
+    fn tera_mi_fork_prepare();
+    fn tera_mi_fork_release();
+    fn tera_mi_fork_child();
+}
 
 /// Return the calling thread's free allocator pages to the system now
 /// (mimalloc otherwise keeps them a while for reuse).
