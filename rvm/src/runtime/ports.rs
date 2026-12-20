@@ -659,6 +659,9 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
                 }
                 match last_errno() {
                     libc::EINTR => {}
+                    // macOS reports EPROTOTYPE for a write that races the peer's
+                    // close; the retry gets EPIPE, as libuv does (G40).
+                    libc::EPROTOTYPE if cfg!(target_os = "macos") => {}
                     libc::EAGAIN => return Ok(None),
                     _ => return Err(sys_err("fport_write", p)),
                 }
