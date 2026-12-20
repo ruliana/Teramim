@@ -121,6 +121,8 @@ HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(
 #define T32(n) (*(u32 *)(t + SM(n)))
 #define T32S(n, v) (T32(n) = (v))
 #define ST64O(b, n, o, v) (*(u64 *)((char *)(b) + SM(n) o) = (v))
+#define EXIT_ST(w, n, v) TWS(n, v)
+#define EXIT_LD(n) TW(n)
 #define GET_SP() ({ u64 sp_; __asm__ volatile("movq %%rsp, %0" : "=r"(sp_)); sp_; })
 #elif defined(__aarch64__)
 // Every value is one `ldr Xd, =hole` (a literal load) that the JIT turns
@@ -146,6 +148,12 @@ HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(
 #define T32(n) ((u32)LD_("w", t, n))
 #define T32S(n, v) ST_("w", t, n, v)
 #define ST64O(b, n, o, v) __asm__("str %1, [%2, #:lo12:" #n #o "]" : "+m"(MEM_(b)) : "r"((u64)(v)), "r"(b))
+// A store to the thread right before `return`: no memory operand. Any
+// asm that says it writes memory, placed after a helper call, stops
+// clang from shrink-wrapping: x30 would be saved at entry, on the fast
+// path too.
+#define EXIT_ST(w, n, v) __asm__ volatile("str %" w "0, [%1, #:lo12:" #n "]" : : "r"((u64)(v)), "r"(t))
+#define EXIT_LD(n) ({ u64 v_; __asm__ volatile("ldr %0, [%1, #:lo12:" #n "]" : "=r"(v_) : "r"(t)); v_; })
 #define GET_SP() ({ u64 sp_; __asm__ volatile("mov %0, sp" : "=r"(sp_)); sp_; })
 #endif
 
@@ -180,7 +188,7 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK));
 
 // Leave through the error exit: the error is in the thread (`t.err`).
 #define RAISE_AT(fpv, fid, pc) do { \
-    TWS(T_FP, fpi(t, (fpv))); T32S(T_FUNC, (u32)(fid)); T32S(T_PC, (u32)(pc)); \
+    EXIT_ST("", T_FP, (u64)((fpv) - (u64 *)EXIT_LD(T_STACK))); EXIT_ST("w", T_FUNC, (u32)(fid)); EXIT_ST("w", T_PC, (u32)(pc)); \
     return ERROR; } while (0)
 #define RAISE() RAISE_AT(fp, SM(FID), SM(PC))
 
@@ -203,7 +211,9 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK));
 // clang then never borrows a pin's register (x22..x27, kept by C
 // helpers) for a temporary, which keeps the code the same under any
 // permutation of the pins. Across a body call nothing survives in a
-// register, so there they are plain assignments.
+// register, so there they are plain assignments. The load is volatile
+// asm with no memory operand: one that says it reads memory, after a
+// helper call, keeps clang from shrink-wrapping (see EXIT_ST).
 #if defined(__x86_64__)
 #define NOPIN_ 0
 #define RL(k) c##k = NPIN > k ? SLOT(P##k) : NOPIN_
@@ -211,7 +221,7 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK));
 #define RELOAD_CALL() RELOAD()
 #else
 #define NOPIN_ UNDEF()
-#define RL(k) do { if (NPIN > k) __asm__("ldr %0, [%1, #:lo12:P" #k "]" : "+r"(c##k) : "r"(fp), "m"(MEM_(fp))); \
+#define RL(k) do { if (NPIN > k) __asm__ volatile("ldr %0, [%1, #:lo12:P" #k "]" : "+r"(c##k) : "r"(fp)); \
                    else c##k = NOPIN_; } while (0)
 #define RLC(k) c##k = NPIN > k ? SLOT(P##k) : NOPIN_
 #define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); RL(5); } while (0)
@@ -438,33 +448,39 @@ PN u32 S_cdr(ARGS) {
 // Closure free variable I1 (no check: the compiler made the closure).
 PN u32 S_freeref(ARGS) { WR(D, *(u64 *)(RD(A) + SM(I1))); NEXT(); }
 
-static inline u64 *alloc_words(char *t, u64 words) {
-    u64 cur = TW(T_ALLOC), nw = cur + 8 * words;
-    if (LIKELY(nw <= TWO(T_ALLOC, +8))) { TWS(T_ALLOC, nw); return (u64 *)cur; }
-    return ((h_alloc_t)HFN(H_ALLOC))(words);
-}
+// Allocate WORDS words to P, then run the rest of the stencil, REST, which
+// ends in NEXT. REST is written twice: after the bump and after the
+// helper, so the fast path has no call in its way (AArch64: no x30 save
+// at entry) and only the helper's path reloads the pins (the collector
+// never moves objects; x86-64 reloads what the call clobbered, AArch64's
+// pins live in registers the helper keeps).
+#if defined(__x86_64__)
+#define RELOAD_ALLOC() RELOAD()
+#else
+#define RELOAD_ALLOC() do {} while (0)
+#endif
+#define ALLOC_THEN(p, words, REST) do { \
+    u64 cur_ = TW(T_ALLOC), nw_ = cur_ + 8 * (words); \
+    if (LIKELY(nw_ <= TWO(T_ALLOC, +8))) { TWS(T_ALLOC, nw_); u64 *p = (u64 *)cur_; REST; } \
+    u64 *p = ((h_alloc_t)HFN(H_ALLOC))(words); \
+    RELOAD_ALLOC(); \
+    REST; } while (0)
 // A pair: two words, no header. The allocation may collect: the
 // operands are read after it.
 PN u32 S_cons(ARGS) {
-    u64 *p = alloc_words(t, 2);
-    p[0] = RD(A);
-    p[1] = RD(B);
-    WR(D, (u64)p | 3);
-    RELOAD();
-    NEXT();
+    ALLOC_THEN(p, 2, { p[0] = RD(A); p[1] = RD(B); WR(D, (u64)p | 3); NEXT(); });
 }
 // A closure with no code and N free variables set to #f (K = header,
 // K2 = #f).
 PN u32 S_make_closure(ARGS) {
     u64 n = SMV(N);  // may be 0: laundered (see SMV)
-    u64 *p = alloc_words(t, 2 + n);
-    p[0] = BIG(K);
-    p[1] = 0xffffffffu;
-    u64 f = BIG(K2);
-    for (u64 i = 0; i < n; i++) { __asm__ volatile("" ::: "memory"); p[2 + i] = f; }
-    WR(D, (u64)p);
-    RELOAD();
-    NEXT();
+    ALLOC_THEN(p, 2 + n, {
+        p[0] = BIG(K);
+        p[1] = 0xffffffffu;
+        u64 f = BIG(K2);
+        for (u64 i = 0; i < n; i++) { __asm__ volatile("" ::: "memory"); p[2 + i] = f; }
+        WR(D, (u64)p);
+        NEXT(); });
 }
 PN u32 S_set_code(ARGS) { *(u64 *)(SLOT(C) + 8) = RD(D); NEXT(); }
 
@@ -728,12 +744,7 @@ PN u32 S_unreachable(ARGS) {
 
 // A pair of two #f (K): the environment of a letrec cycle.
 PN u32 S_make_pair_env(ARGS) {
-    u64 *p = alloc_words(t, 2);
-    p[0] = BIG(K);
-    p[1] = BIG(K);
-    WR(D, (u64)p | 3);
-    RELOAD();
-    NEXT();
+    ALLOC_THEN(p, 2, { p[0] = BIG(K); p[1] = BIG(K); WR(D, (u64)p | 3); NEXT(); });
 }
 
 // Dynamic stack.
@@ -867,11 +878,5 @@ SET(free_set,
 
 // A variable box (K2: its header) holding A.
 PN u32 S_box_new(ARGS) {
-    u64 *p = alloc_words(t, 3);
-    p[0] = BIG(K2);
-    p[1] = RD(A);
-    p[2] = FALSE_V;
-    WR(D, (u64)p);
-    RELOAD();
-    NEXT();
+    ALLOC_THEN(p, 3, { p[0] = BIG(K2); p[1] = RD(A); p[2] = FALSE_V; WR(D, (u64)p); NEXT(); });
 }
