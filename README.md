@@ -24,7 +24,7 @@ tera -c '(display 42)'  # evaluate an expression
   compiler and the standard library are Guile's. Teramim replaces
   libguile and Guile's bytecode VM, plus a few modules tied to them
   ([runtime/](runtime)).
-- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64). 45 of
+- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64 and AArch64). 45 of
   56 r7rs-benchmarks programs are faster than Guile with its JIT, 1.97x
   by geometric mean ([numbers](#performance)).
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
@@ -33,9 +33,38 @@ tera -c '(display 42)'  # evaluate an expression
 - **Compatible:** 99.5% of Guile's own test suite matches, and the rest
   is listed line by line. guile-json, guile-lib, guile-gcrypt,
   guile-sqlite3 and Haunt pass their own tests.
+- **Error reports that name the mistake:** an uncaught error shows
+  the source as written and the likely cause: a missing `)` found from
+  the indentation, a typo in a name, the module that exports it
+  ([details](docs/manual.md#error-reports)).
 - **Self-hosted:** `eval`, `compile`, the REPL, backtraces, `,break`,
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
+
+## What's new in 1.1.0
+
+- **Guile 3.0.12.** Teramim now tracks Guile 3.0.12 (1.0.0 tracked
+  3.0.9). 99.56% of its test suite matches on Linux.
+- **New JIT.** Cranelift is gone. The JIT copies and patches
+  precompiled machine-code templates (stencils), on x86-64 and AArch64,
+  Linux and macOS. Compiling the compiler takes 25 ms of JIT time
+  instead of 3 s. Peak memory against Guile dropped from 2.9x to 1.9x
+  (r7rs set) and from 2.0x to 1.7x (set B). The price is speed on
+  x86-64: 45 of 56 r7rs programs beat Guile (1.0.0: 50), 1.97x by
+  geometric mean (1.0.0: 2.33x).
+- **Error reports.** An uncaught error prints a report that shows the
+  source as written and names the likely mistake: a missing or extra
+  `)` found by comparing the indentation with the parens, a call
+  without its `(`, a misshapen `let` or `cond`, a typo in a name or the
+  module that exports it, `()` from running past a list's end. A stack
+  overflow shows the depth and marks the call that recurses.
+- **Faster code that uses primitives as values** (`(filter even? xs)`,
+  transducers) and pattern matching on freshly built vectors and pairs,
+  which the optimizer now folds away as Guile's does.
+- **Fixes:** `tera -L DIR script.scm` finds modules in `DIR`; Fibers'
+  `#:drain?` waits for fibers that other schedulers stole (G37);
+  `(system base types)` raises instead of crashing; racy upstream tests patched
+  (G36).
 
 ## Install
 
@@ -46,17 +75,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.0.0-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.0-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.0.0-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.0-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.0-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -66,7 +95,7 @@ export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.0.0-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.0-aarch64-apple-darwin`.
 - **First run:** takes a few seconds (about 7 s on a 4-core VM): the
   compiler is unpacked from the bundled image into `~/.cache/rvm`. The
   first use of a large module that is not in the image (Fibers, for
@@ -163,8 +192,8 @@ on a shared VM single programs move by 10% or more between runs.
 
 ## Why not use Teramim
 
-- **Memory.** Peak resident memory is 2.9x Guile's on the r7rs set and
-  2.0x on set B. Symbols and code compiled at run time are never freed.
+- **Memory.** Peak resident memory is 1.9x Guile's on the r7rs set and
+  1.7x on set B. Symbols and code compiled at run time are never freed.
   Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
   [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
 - **Start-up.** `hello world` takes about 28 ms against Guile's 10 ms
@@ -247,7 +276,7 @@ without a person. Teramim had four kinds of checks:
 What happened:
 
 - **About a week of work.** The first plan was merged on 2026-12-06 and
-  1.0.0 on 2026-12-16, with a five-day pause in between. That covered 89
+  1.1.0 on 2026-12-16, with a five-day pause in between. That covered 89
   merged pull requests, about 42,000 lines of Rust and 5,000 of
   Scheme of its own.
 - **Rewrites inside the rewrite were cheap too.** I approved moving every
