@@ -57,15 +57,9 @@ pub enum Kind {
     // A register field naming a pin, renamed for where the pins live.
     Reg,
     // A conditional or test-bit branch to a local jump to the label:
-    // pointed at the label itself when in reach, else at its local target
-    // (the addend, a stencil offset).
+    // pointed at the label itself when in reach, else left as it is.
     B19o,
     B14o,
-    // A local branch between the hot and the cold part of a stencil
-    // (AArch64): b, b.cond/cbz, tbz to the stencil offset in the addend.
-    L26,
-    L19,
-    L14,
 }
 
 pub struct Hole {
@@ -79,13 +73,8 @@ pub struct Stencil {
     pub name: &'static str,
     pub code: &'static [u8],
     pub holes: Vec<Hole>,
-    /// Bytes of the hot part: the code up to the first `b CONT` that is
-    /// followed by more (AArch64, gen.py `split`); the rest, the cold
-    /// part, goes after the function. All of it when not split.
-    pub hot: usize,
-    /// The hot part ends with a jump to CONT (1) or TARGET (2),
-    /// `tables::TAIL_LEN` bytes, dropped when that label is the next
-    /// piece; 0: neither.
+    /// Ends with a jump to CONT (1) or TARGET (2), `tables::TAIL_LEN`
+    /// bytes, dropped when that label is the next piece; 0: neither.
     pub tail: u8,
 }
 
@@ -99,13 +88,13 @@ fn stencils() -> &'static [Stencil] {
         let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
         let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         let (n, nh) = (u32_at(0) as usize, u32_at(4) as usize);
-        let holes0 = 12 + 20 * n;
+        let holes0 = 12 + 16 * n;
         let code0 = holes0 + 8 * nh;
         use Kind::*;
-        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o, L26, L19, L14];
+        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
         (0..n)
             .map(|k| {
-                let r = 12 + 20 * k;
+                let r = 12 + 16 * k;
                 let (co, ho, cl, hn) = (u32_at(r) as usize, u32_at(r + 4) as usize, u16_at(r + 8) as usize, u16_at(r + 10) as usize);
                 let holes = (0..hn)
                     .map(|j| {
@@ -118,13 +107,7 @@ fn stencils() -> &'static [Stencil] {
                         }
                     })
                     .collect();
-                Stencil {
-                    name: tables::NAMES[u16_at(r + 12) as usize],
-                    code: &b[code0 + co..code0 + co + cl],
-                    holes,
-                    hot: u16_at(r + 14) as usize,
-                    tail: b[r + 16],
-                }
+                Stencil { name: tables::NAMES[u16_at(r + 12) as usize], code: &b[code0 + co..code0 + co + cl], holes, tail: b[r + 14] }
             })
             .collect()
     })
@@ -1202,23 +1185,16 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
             Lbl::None => None,
         }
     };
-    // Layout: hot parts end to end, then cold parts (AArch64, see
-    // `Stencil::hot`), then the literal pool. A jump that ends a hot part
-    // is dropped when its label is the piece that follows.
-    let picked: Vec<(&Stencil, Sigma)> = b.pieces.iter().map(|p| pick(b, p)).collect();
-    let strip: Vec<bool> = b
-        .pieces
-        .iter()
-        .enumerate()
-        .map(|(i, p)| match picked[i].0.tail {
+    // Sizes: a trailing jump to the piece that follows is dropped.
+    let mut size = Vec::with_capacity(np);
+    for (i, p) in b.pieces.iter().enumerate() {
+        let s = pick(b, p).0;
+        let strip = match s.tail {
             1 => label(p.cont, i) == Some(i + 1),
             2 => label(p.target, i) == Some(i + 1),
             _ => false,
-        })
-        .collect();
-    let mut lay = layout(&picked, &strip, true);
-    if !lay.fits(&picked) {
-        lay = layout(&picked, &strip, false);
+        };
+        size.push(s.code.len() - if strip { tables::TAIL_LEN } else { 0 });
     }
     let ins_ptr = |pc: usize| -> i64 { if pc < f.code.len() { &f.code[pc] as *const I as i64 } else { 0 } };
     // The value of every hole that is not a jump.
@@ -1244,11 +1220,10 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     // The literal pool: values no single instruction makes (AArch64).
     let mut pool: Vec<i64> = Vec::new();
     let mut slot_of: HashMap<i64, usize> = HashMap::new();
-    let whole = Part { hot_len: entry_st.code.len(), cold_from: entry_st.code.len(), hot_rel: 0, cold_rel: 0 };
-    for ((s, sigma), p, part) in std::iter::once(((entry_st, IDENTITY), &entry_piece, &whole))
-        .chain(b.pieces.iter().enumerate().map(|(i, p)| (picked[i], p, &lay.parts[i])))
+    for ((s, sigma), p, len) in std::iter::once(((entry_st, IDENTITY), &entry_piece, entry_st.code.len()))
+        .chain(b.pieces.iter().enumerate().map(|(i, p)| (pick(b, p), p, size[i])))
     {
-        for h in s.holes.iter().filter(|h| h.kind == Kind::Lit && part.kept(h.off as usize)) {
+        for h in s.holes.iter().filter(|h| h.kind == Kind::Lit && (h.off as usize) < len) {
             let v = fixed(p, &sigma, h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?.wrapping_add(h.addend);
             if one_insn(v, 0).is_none() && !slot_of.contains_key(&v) {
                 slot_of.insert(v, pool.len());
@@ -1256,7 +1231,7 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
             }
         }
     }
-    let body_len = lay.end;
+    let body_len: usize = size.iter().sum();
     // An `ldr literal` reaches 1 MiB: a longer body gets a second copy
     // of the pool before it.
     let pool_len = 8 * pool.len();
@@ -1267,9 +1242,16 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     let entry = ar.alloc(total)?;
     let pool_pre = pre.then(|| (entry + entry_st.code.len() + 7) & !7);
     let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 15) & !15;
-    let pool_at = (body + body_len + 7) & !7;
+    let mut addr = Vec::with_capacity(np + 1);
+    let mut a = body;
+    for &s in &size {
+        addr.push(a);
+        a += s;
+    }
+    addr.push(a);
+    let pool_at = (a + 7) & !7;
     // A piece past the end (a fall-through off the last pc) never runs.
-    let resolve = |i: usize| -> usize { body + if i < np { lay.parts[i].hot_rel } else { lay.hot_end } };
+    let resolve = |i: usize| -> usize { addr[i.min(np)] };
     crate::runtime::sys::code_writable(true);
     let r = (|| -> Result<(), String> {
         let mut cx = Patch { arena: &mut *ar, pool_at, pool_pre, slot_of: &slot_of, rename: [0; 32] };
@@ -1280,12 +1262,12 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
                     (a as *mut i64).add(k).write(v);
                 }
             }
-            cx.patch(entry_st, entry, &whole, |sym| match sym {
+            cx.patch(entry_st, entry as *mut u8, entry_st.code.len(), |sym| match sym {
                 Sym::BODY => Some(body as i64),
                 s => fixed(&entry_piece, &IDENTITY, s),
             })?;
             for (i, p) in b.pieces.iter().enumerate() {
-                let (s, sigma) = picked[i];
+                let (s, sigma) = pick(b, p);
                 for (r, x) in cx.rename.iter_mut().enumerate() {
                     *x = r as u8;
                 }
@@ -1294,7 +1276,7 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
                 }
                 let cont = label(p.cont, i).map(resolve);
                 let target = label(p.target, i).map(resolve);
-                cx.patch(s, body, &lay.parts[i], |sym| match sym {
+                cx.patch(s, addr[i] as *mut u8, size[i], |sym| match sym {
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
                     Sym::BODY => Some(body as i64),
@@ -1320,71 +1302,6 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
         let _ = std::fs::write(format!("{}/s{}-{:x}.bin", dir, f.id, body), bytes);
     }
     Ok((entry as *const u8, body as *const u8))
-}
-
-/// Where a piece's bytes go, relative to the body: its first `hot_len`
-/// bytes at `hot_rel`, its bytes from `cold_from` on at `cold_rel`.
-struct Part {
-    hot_len: usize,
-    cold_from: usize,
-    hot_rel: usize,
-    cold_rel: usize,
-}
-
-impl Part {
-    /// Body offset of stencil offset `off`.
-    fn at(&self, off: usize) -> usize {
-        if off < self.cold_from { self.hot_rel + off } else { self.cold_rel + off - self.cold_from }
-    }
-    /// Is the instruction at `off` copied (not in a dropped jump)?
-    fn kept(&self, off: usize) -> bool {
-        off + 4 <= self.hot_len || off >= self.cold_from
-    }
-}
-
-struct Layout {
-    parts: Vec<Part>,
-    hot_end: usize,
-    end: usize,
-}
-
-/// Hot parts end to end, then cold parts; `split` false: every stencil
-/// whole, in place (a jump inside it is never dropped).
-fn layout(picked: &[(&Stencil, Sigma)], strip: &[bool], split: bool) -> Layout {
-    let mut parts = Vec::with_capacity(picked.len());
-    let mut a = 0;
-    for (i, (s, _)) in picked.iter().enumerate() {
-        let (hot_len, cold_from) = if split || s.hot == s.code.len() {
-            (s.hot - if strip[i] { tables::TAIL_LEN } else { 0 }, s.hot)
-        } else {
-            (s.code.len(), s.code.len())
-        };
-        parts.push(Part { hot_len, cold_from, hot_rel: a, cold_rel: 0 });
-        a += hot_len;
-    }
-    let hot_end = a;
-    for (i, (s, _)) in picked.iter().enumerate() {
-        parts[i].cold_rel = a;
-        a += s.code.len() - parts[i].cold_from;
-    }
-    Layout { parts, hot_end, end: a }
-}
-
-impl Layout {
-    /// Do the local branches between hot and cold parts reach?
-    fn fits(&self, picked: &[(&Stencil, Sigma)]) -> bool {
-        picked.iter().zip(&self.parts).all(|((s, _), part)| {
-            s.holes.iter().all(|h| {
-                let bits = match h.kind {
-                    Kind::L19 | Kind::B19o => 19,
-                    Kind::L14 | Kind::B14o => 14,
-                    _ => return true,
-                };
-                let d = (part.at(h.addend as usize) as i64 - part.at(h.off as usize) as i64) >> 2;
-                !part.kept(h.off as usize) || (-(1 << (bits - 1))..1 << (bits - 1)).contains(&d)
-            })
-        })
-    }
 }
 
 /// The one AArch64 instruction that puts `v` in register `rd`: movz or
@@ -1417,22 +1334,17 @@ struct Patch<'a> {
 }
 
 impl Patch<'_> {
-    /// Copy stencil `s` where `part` says (offsets from `base`) and fill
-    /// its holes.
-    unsafe fn patch(&mut self, s: &Stencil, base: usize, part: &Part, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
-        let place = |off: usize| -> *mut u8 { (base + part.at(off)) as *mut u8 };
-        unsafe {
-            std::ptr::copy_nonoverlapping(s.code.as_ptr(), place(0), part.hot_len);
-            std::ptr::copy_nonoverlapping(s.code[part.cold_from..].as_ptr(), place(part.cold_from), s.code.len() - part.cold_from);
-        }
+    /// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
+    unsafe fn patch(&mut self, s: &Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
+        unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
         for h in &s.holes {
             let off = h.off as usize;
-            if !part.kept(off) {
-                continue; // in a dropped jump
+            if off + 4 > len {
+                continue; // in the dropped trailing jump
             }
             if h.kind == Kind::Reg {
                 // A register field (at bit `addend`) that names a pin.
-                let word = place(off) as *mut u32;
+                let word = unsafe { at.add(off) } as *mut u32;
                 let sh = h.addend as u32;
                 unsafe {
                     let ins = word.read_unaligned();
@@ -1441,26 +1353,9 @@ impl Patch<'_> {
                 }
                 continue;
             }
-            let p = place(off);
-            if let Kind::L26 | Kind::L19 | Kind::L14 = h.kind {
-                // A local branch between the hot and the cold part.
-                let (bits, mask) = match h.kind {
-                    Kind::L26 => (26, 0xfc00_0000u32),
-                    Kind::L19 => (19, 0xff00_001f),
-                    _ => (14, 0xfff8_001f),
-                };
-                let d = (place(h.addend as usize) as i64 - p as i64) >> 2;
-                if !(-(1i64 << (bits - 1))..1 << (bits - 1)).contains(&d) {
-                    return Err(format!("{}: local branch out of reach", s.name));
-                }
-                let sh = if bits == 26 { 0 } else { 5 };
-                let word = p as *mut u32;
-                unsafe { word.write_unaligned((word.read_unaligned() & mask) | ((d as u32) & ((1 << bits) - 1)) << sh) }
-                continue;
-            }
             let v = val(h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
-            // B19o/B14o: the addend is the local target, not part of the value.
-            let x = if let Kind::B19o | Kind::B14o = h.kind { v } else { v.wrapping_add(h.addend) };
+            let p = unsafe { at.add(off) };
+            let x = v.wrapping_add(h.addend);
             let range = |lo: i64, hi: i64, what: &str| -> Result<(), String> {
                 if (lo..=hi).contains(&x) { Ok(()) } else { Err(format!("{}: {:?} = {} does not fit {}", s.name, h.sym, x, what)) }
             };
@@ -1531,10 +1426,11 @@ impl Patch<'_> {
                 Kind::B14 => unsafe { word.write_unaligned((word.read_unaligned() & 0xfff8_001f) | branch(x, 14, 5)?) },
                 Kind::B19o | Kind::B14o => {
                     let (bits, mask) = if h.kind == Kind::B19o { (19, 0xff00_001f) } else { (14, 0xfff8_001f) };
-                    let f = branch(x, bits, 5).or_else(|_| branch(place(h.addend as usize) as i64, bits, 5))?;
-                    unsafe { word.write_unaligned((word.read_unaligned() & mask) | f) }
+                    if let Ok(f) = branch(x, bits, 5) {
+                        unsafe { word.write_unaligned((word.read_unaligned() & mask) | f) }
+                    }
                 }
-                Kind::Reg | Kind::L26 | Kind::L19 | Kind::L14 => unreachable!(),
+                Kind::Reg => unreachable!(),
                 Kind::Call => {
                     #[cfg(target_arch = "aarch64")]
                     {

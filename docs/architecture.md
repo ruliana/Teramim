@@ -775,15 +775,8 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   per instruction, copy its bytes into an executable arena, patch the
   holes, drop a trailing jump to the next piece. No IR, no register
   allocator; memory is the machine code plus one small vector.
-- **Hot and cold parts (AArch64).** A stencil is cut after its first
-  `b CONT` that has code after it: fast paths are laid end to end (that
-  jump dropped when the next piece follows) and the slow paths go after
-  the function, so a run of fast paths falls through. gen.py turns the
-  local branches between the parts into holes; when one would not
-  reach (14-bit `tbz` past 32 KiB), the function is laid out unsplit.
-  A body over 1 MiB gets a second copy of its literal pool before it.
-  x86-64 is not split: clang's 8-bit jumps between the parts would have
-  to grow.
+- **Literal pool (AArch64)** after the body; a body over 1 MiB (out of
+  `ldr literal` reach) gets a second copy before it.
 - **Pinned slots.** The hottest body slots of a function (static read
   counts, times 8 per loop depth) live in registers as well as in the
   frame (written through, read again after a helper that may write the
@@ -829,7 +822,7 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   allocation, compare-and-branch fusion): tight scalar loops lose to an
   optimizing compiler. Known gaps: return value and count through memory,
   the thread pointer saved at every call, write-through stores, cold paths
-  inline between hot ones (x86-64), only 4 pinned slots (6 on AArch64).
+  inline between hot ones, only 4 pinned slots (6 on AArch64).
 - Emitted code is larger than an optimizing compiler's (slow paths inline
   in every stencil): 9.2 MB on x86-64 and 7.8 MB on AArch64 for the
   `compiler` benchmark's 403 functions.
