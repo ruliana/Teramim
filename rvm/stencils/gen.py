@@ -32,7 +32,7 @@ ARCHS = {
                            280: 'B19', 279: 'B14'}, tail=4),
 }
 # Every hole kind (the blob stores the index).
-KINDS = ['Abs64', 'Abs32', 'Abs32S', 'Rel32', 'Lit', 'Ld8', 'Ld4', 'Ld2', 'Ld1', 'B26', 'Call', 'B19', 'B14', 'Reg']
+KINDS = ['Abs64', 'Abs32', 'Abs32S', 'Rel32', 'Lit', 'Ld8', 'Ld4', 'Ld2', 'Ld1', 'B26', 'Call', 'B19', 'B14', 'Reg', 'B19o', 'B14o']
 JUMPS = ('CONT', 'TARGET', 'BODY')
 
 
@@ -97,6 +97,8 @@ def parse(obj, arch):
                     if kind.startswith('Ld') and ins & 0x3b000000 != 0x39000000:
                         sys.exit('%s: offset hole %s on %08x (not ldr/str unsigned offset)' % (fn, sym['name'], ins))
                 holes.append((off, kind, sym['name'], addend))
+        if arch == 'aarch64':
+            holes += short_cuts(code, holes)
         holes.sort()
         # A trailing `jmp CONT` (e9 rel32) can be dropped when CONT follows.
         # ... or a trailing `jmp TARGET` when TARGET follows. 0: none, 1: CONT, 2: TARGET.
@@ -110,6 +112,30 @@ def parse(obj, arch):
                 if h[0] == len(code) - 4 and h[1] == 'B26' and h[2] in ('CONT', 'TARGET'):
                     tail = 1 if h[2] == 'CONT' else 2
         out[fn] = (code, holes, tail)
+    return out
+
+
+def short_cuts(code, holes):
+    """AArch64: clang branches to a local `b CONT` / `b TARGET` (it makes no
+    conditional tail calls). A conditional branch to such a jump may go
+    straight to the label: an optional hole (B19o, B14o) the JIT fills when
+    the label is in reach and leaves alone otherwise."""
+    jumps = {h[0]: h[2] for h in holes if h[1] == 'B26' and h[2] in ('CONT', 'TARGET')
+             and struct.unpack_from('<I', code, h[0])[0] & 0xfc000000 == 0x14000000}
+    out = []
+    for off in range(0, len(code), 4):
+        (ins,) = struct.unpack_from('<I', code, off)
+        if ins & 0xff000010 == 0x54000000 or ins & 0x7e000000 == 0x34000000:  # b.cond, cbz/cbnz
+            d, kind = ((ins >> 5) & 0x7ffff), 'B19o'
+            d -= (d & 0x40000) << 1
+        elif ins & 0x7e000000 == 0x36000000:  # tbz/tbnz
+            d, kind = ((ins >> 5) & 0x3fff), 'B14o'
+            d -= (d & 0x2000) << 1
+        else:
+            continue
+        t = off + 4 * d
+        if t in jumps:
+            out.append((off, kind, jumps[t], 0))
     return out
 
 

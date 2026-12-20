@@ -56,6 +56,10 @@ pub enum Kind {
     B14,
     // A register field naming a pin, renamed for where the pins live.
     Reg,
+    // A conditional or test-bit branch to a local jump to the label:
+    // pointed at the label itself when in reach, else left as it is.
+    B19o,
+    B14o,
 }
 
 pub struct Hole {
@@ -87,7 +91,7 @@ fn stencils() -> &'static [Stencil] {
         let holes0 = 12 + 16 * n;
         let code0 = holes0 + 8 * nh;
         use Kind::*;
-        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg];
+        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
         (0..n)
             .map(|k| {
                 let r = 12 + 16 * k;
@@ -1404,6 +1408,12 @@ impl Patch<'_> {
                 Kind::B26 => unsafe { word.write_unaligned((word.read_unaligned() & 0xfc00_0000) | branch(x, 26, 0)?) },
                 Kind::B19 => unsafe { word.write_unaligned((word.read_unaligned() & 0xff00_001f) | branch(x, 19, 5)?) },
                 Kind::B14 => unsafe { word.write_unaligned((word.read_unaligned() & 0xfff8_001f) | branch(x, 14, 5)?) },
+                Kind::B19o | Kind::B14o => {
+                    let (bits, mask) = if h.kind == Kind::B19o { (19, 0xff00_001f) } else { (14, 0xfff8_001f) };
+                    if let Ok(f) = branch(x, bits, 5) {
+                        unsafe { word.write_unaligned((word.read_unaligned() & mask) | f) }
+                    }
+                }
                 Kind::Reg => unreachable!(),
                 Kind::Call => {
                     #[cfg(target_arch = "aarch64")]
