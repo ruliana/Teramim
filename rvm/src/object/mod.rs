@@ -34,6 +34,9 @@ pub const TYPE_MASK: u64 = 0xffff;
 pub const F_RO: u64 = 1 << 16;
 /// Applicable struct: calling it calls payload field 1 (Guile semantics).
 pub const F_APPLICABLE: u64 = 1 << 17;
+/// A GOOPS generic's dispatcher (a struct, `runtime::goops`): calling it
+/// calls the method cached for the classes of the arguments.
+pub const F_DISPATCH: u64 = 1 << 26;
 /// Deeply immutable: this object and everything reachable from it never
 /// changes (docs/architecture.md, 10.4). Reserved; set from M3.2 (G1).
 #[allow(dead_code)]
@@ -1118,7 +1121,7 @@ pub fn is_procedure(v: Value) -> bool {
     let h = header(v);
     match h as u16 {
         T_CLOSURE | T_PRIM | T_CONT => true,
-        T_STRUCT => h & F_APPLICABLE != 0,
+        T_STRUCT => h & (F_APPLICABLE | F_DISPATCH) != 0,
         _ => false,
     }
 }

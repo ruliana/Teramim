@@ -1576,6 +1576,13 @@ Deviations:
   runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).
 - **GOOPS** has a class for every named vtable, port type and
   libguile smob that exists here; guardians are applicable structs.
+  A generic dispatches through a native dispatcher (a struct with
+  `F_DISPATCH`, `runtime/goops.rs`): it searches the generic's cache of
+  effective methods linearly up to 8 entries and through a hash index
+  beyond, where Guile builds one closure per class combination. Our copy
+  of `oop/goops.scm` (runtime/lib) builds it; adding an entry keeps the
+  dispatcher's identity. Interpreter, `dispatch` and the call stencils
+  all resolve it.
 - **Hash tables** use libguile's sizes and its grow and shrink rule (a
   table prints its size). **Procedure metadata** (docstrings,
   properties) travels from the CPS to the code object.

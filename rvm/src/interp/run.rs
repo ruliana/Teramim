@@ -595,6 +595,11 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             setw!(nfp, o::get(p, 1).0);
                             continue;
                         }
+                        o::T_STRUCT if h & o::F_DISPATCH != 0 => {
+                            let m = crate::runtime::goops::dispatch_target(p, nargs, &|i| Value(w!(nfp + 1 + i)));
+                            setw!(nfp, m.0);
+                            continue;
+                        }
                         o::T_CONT => {
                             let apply = match globals().lookup("%continuation-apply") {
                                 Some(a) => a,
