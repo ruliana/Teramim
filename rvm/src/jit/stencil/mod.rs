@@ -248,6 +248,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_PUSH_FLUID => h::push_fluid as usize as i64,
         Sym::H_PRIM => h::prim as usize as i64,
         Sym::H_PRIM_OBJECT => h::prim_object as usize as i64,
+        Sym::H_DISPATCH => h::goops_dispatch as usize as i64,
         Sym::H_FASTTAB => fast_table().as_ptr() as usize as i64,
         _ => return None,
     })

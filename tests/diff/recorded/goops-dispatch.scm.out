@@ -1,0 +1,12 @@
+0
+(0 base 2 base 4 base 6 base 8 base 10 base 12 base 14 base 16 base 18 base 20 base 22 base 24 base 26 base 28 base 30 base 32 base 34 base 36 base 38 base)
+#t
+((ii z) (si z) (tt z) (tt z) (tt z) (ii z) (si z))
+((ii w) (si w) (tt w) (tt w) (tt w) (ii w) (si w) (ii w) (si w) (tt w) (tt w) (tt w) (ii w) (si w))
+(9 12 real 9 real)
+(fraction 9 real)
+goops-error
+(pt 1)
+(pt2 1 2)
+(pt2 1 2)
+(proc proc generic)

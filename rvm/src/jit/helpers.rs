@@ -125,6 +125,12 @@ fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
 /// (a callee that turned out to be a primitive: `(sort l <)`). What
 /// `prim` cannot do itself (a wrong argument count, a control
 /// primitive) goes to `dispatch`.
+/// A GOOPS dispatcher called from JIT code: what to call instead, for
+/// the `nargs` arguments at `args` (`runtime::goops::dispatch_target`).
+pub unsafe extern "C" fn goops_dispatch(d: u64, args: *const u64, nargs: u64) -> u64 {
+    runtime::goops::dispatch_target(Value(d), nargs as usize, &|i| Value(unsafe { *args.add(i) })).0
+}
+
 pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usize) -> u32 {
     let id = o::prim_id(Value(unsafe { *base }));
     let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
@@ -280,6 +286,11 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                 }
                 o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
                     t.set_word(nfp, o::get(p, 1).0);
+                    continue;
+                }
+                o::T_STRUCT if h & o::F_DISPATCH != 0 => {
+                    let m = runtime::goops::dispatch_target(p, nargs, &|i| t.val(nfp + 1 + i));
+                    t.set_word(nfp, m.0);
                     continue;
                 }
                 o::T_CONT => {

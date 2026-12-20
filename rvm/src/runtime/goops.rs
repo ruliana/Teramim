@@ -111,10 +111,15 @@ pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &
 
 static SLOW: Mutex<Option<&'static o::Root>> = Mutex::new(None);
 
+/// The built-in classes, in CLASS_NAMES order. The roots keep them alive;
+/// `class` reads the same values without a lock (dispatch calls it per argument).
 static CLASSES: Mutex<Vec<&'static o::Root>> = Mutex::new(Vec::new());
+static CLASS_TAB: [std::sync::atomic::AtomicU64; CLASS_NAMES.len()] =
+    [const { std::sync::atomic::AtomicU64::new(FALSE.0) }; CLASS_NAMES.len()];
 
+#[inline]
 fn class(i: usize) -> Value {
-    CLASSES.lock().unwrap().get(i).map(|r| r.get()).unwrap_or(FALSE)
+    Value(CLASS_TAB[i].load(std::sync::atomic::Ordering::Relaxed))
 }
 
 pub fn is_instance(x: Value) -> bool {
@@ -128,7 +133,20 @@ pub fn is_instance(x: Value) -> bool {
 /// keeps a weak table instead).
 const I_CLASS_CACHE: usize = 7;
 
+/// Instances of GOOPS classes are checked inline: they are what generics
+/// dispatch on.
+#[inline]
 pub fn class_of(x: Value) -> Value {
+    if x.is_heap() && o::type_of(x) == o::T_STRUCT {
+        let vt = st::vtable_of(x);
+        if st::vtable_flags(vt) & (F_GOOPS_CLASS | F_GOOPS_INDIRECT) == F_GOOPS_CLASS {
+            return vt;
+        }
+    }
+    class_of_any(x)
+}
+
+fn class_of_any(x: Value) -> Value {
     if x.is_fix() {
         return class(C_INTEGER);
     }
@@ -216,6 +234,9 @@ pub fn register(b: &mut Builder) {
         let mut cl = CLASSES.lock().unwrap();
         cl.clear();
         cl.extend(v.into_iter().map(o::root));
+        for (i, slot) in CLASS_TAB.iter().enumerate() {
+            slot.store(cl.get(i).map_or(FALSE, |r| r.get()).0, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(UNSPECIFIED)
     });
     prim!(b, "%set-class-of-slow!", 1, 1, 0, |c, a| {
@@ -247,6 +268,7 @@ pub fn register(b: &mut Builder) {
     });
 
     b.begin_extension("scm_init_goops_builtins");
+    register_dispatch(b);
     prim!(b, "%class-of", 1, 1, PURE, |c, a| Ok(class_of(a[0])));
     // class-of: the slow cases redirect to Scheme (called as (prim x)).
     prim!(b, "class-of", 1, 1, 0, |c, a| {
@@ -428,4 +450,198 @@ pub fn op_generic_resume(i: &crate::code::bytecode::I, pc: usize, v: Value, set:
         }
         _ => pc + 1,
     }
+}
+
+// ---------------------------------------------------------------- dispatch
+
+/// A generic's dispatcher (the `procedure` slot of a `<generic>`, built
+/// by our goops.scm). Guile builds a chain of closures, one per entry of
+/// the generic's cache, so a call costs one closure per class combination
+/// seen. Here the cache is searched natively: linearly up to
+/// `LINEAR_MAX` entries, through a hash index beyond.
+///
+/// A struct with `F_DISPATCH` (not `F_APPLICABLE`): [vtable, miss, table].
+/// `miss` is called with the arguments when no entry matches (it
+/// memoizes, then calls the generic again). `table` is an immutable
+/// vector built from Guile's `effective-methods` alist of (typev . cmethod):
+/// #(index width e...) where each entry e is `nargs k method c0 .. c(k-1)`
+/// (k = classes of typev before its first #f), newest first; `index` is
+/// #f or a vector of entry offsets by hash of `width` classes. Adding an
+/// entry stores a new table (one word), so callers on other threads see
+/// the old table or the new one, and the dispatcher keeps its identity
+/// (call-site caches can key on it).
+const LINEAR_MAX: usize = 8;
+
+fn pair_car(p: Value) -> Value {
+    o::get(p, 0)
+}
+fn pair_cdr(p: Value) -> Value {
+    o::get(p, 1)
+}
+/// The vtable of dispatchers (`<generic-dispatcher>`), made on first use.
+static DISPATCHER_VTABLE: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+const D_MISS: usize = 0;
+const D_TABLE: usize = 1;
+const T_INDEX: usize = 0;
+const T_WIDTH: usize = 1;
+const T_ENTRIES: usize = 2;
+/// Most arguments a cache entry can key on (beyond: always `miss`).
+const MAX_ARGS: usize = 20;
+
+/// Number of classes before the first #f in `typev`.
+fn key_width(typev: Value) -> usize {
+    (0..o::len_of(typev)).take_while(|&i| o::get(typev, i) != FALSE).count()
+}
+
+fn hash_key(nargs: usize, classes: impl Iterator<Item = Value>) -> u64 {
+    let mut h = (nargs as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for c in classes {
+        h = (h ^ (c.0 >> 3)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    h
+}
+
+/// The table for `cache`; a hash index when the cache is long and every
+/// entry keys on min(nargs, width) classes (one `n-specialized`).
+fn make_table(cache: Value) -> R<Value> {
+    let mut typevs = Vec::new();
+    let mut x = cache;
+    while o::is_pair(x) {
+        let e = pair_car(x);
+        if !(o::is_pair(e) && o::is_vector(pair_car(e)) && o::len_of(pair_car(e)) <= MAX_ARGS) {
+            return Err(Error::wrong_type("%make-dispatcher", 1, "list of (typev . method)", cache));
+        }
+        typevs.push((pair_car(e), pair_cdr(e)));
+        x = pair_cdr(x);
+    }
+    let width = typevs.iter().map(|&(t, _)| key_width(t)).max().unwrap_or(0);
+    let mut flat = vec![FALSE, Value::fix(width as i64)];
+    let mut offsets = Vec::new();
+    for &(t, m) in &typevs {
+        offsets.push(flat.len());
+        let k = key_width(t);
+        flat.extend([Value::fix(o::len_of(t) as i64), Value::fix(k as i64), m]);
+        flat.extend((0..k).map(|i| o::get(t, i)));
+    }
+    let uniform = typevs.iter().all(|&(t, _)| key_width(t) == o::len_of(t).min(width));
+    if typevs.len() > LINEAR_MAX && uniform {
+        let bits = (2 * typevs.len()).next_power_of_two().trailing_zeros();
+        let mut index = vec![FALSE; 1 << bits];
+        // Oldest first, so that a newer entry for the same key (the cache
+        // lists newest first, and Guile's chain tries newest first) wins.
+        for (&(t, _), &off) in typevs.iter().zip(&offsets).rev() {
+            let k = key_width(t);
+            let h = hash_key(o::len_of(t), (0..k).map(|i| o::get(t, i)));
+            let mut s = (h >> (64 - bits)) as usize;
+            loop {
+                let cur = index[s];
+                if cur == FALSE || flat[cur.fix_val() as usize..][..3 + k] == flat[off..][..3 + k] {
+                    index[s] = Value::fix(off as i64);
+                    break;
+                }
+                s = (s + 1) & ((1 << bits) - 1);
+            }
+        }
+        flat[T_INDEX] = o::vector(&index);
+    }
+    Ok(o::vector(&flat))
+}
+
+/// Does the entry at `off` match? `classes[..*have]` are the classes of
+/// the first arguments, computed on demand.
+#[inline]
+fn entry_matches(
+    table: Value,
+    off: usize,
+    nargs: usize,
+    classes: &mut [Value; MAX_ARGS],
+    have: &mut usize,
+    arg: &impl Fn(usize) -> Value,
+) -> bool {
+    if o::get(table, off).fix_val() as usize != nargs {
+        return false;
+    }
+    let k = o::get(table, off + 1).fix_val() as usize;
+    for i in 0..k {
+        if i == *have {
+            classes[i] = class_of(arg(i));
+            *have += 1;
+        }
+        if classes[i] != o::get(table, off + 3 + i) {
+            return false;
+        }
+    }
+    true
+}
+
+/// What to call for these arguments: the cached method, or `miss`.
+#[inline]
+pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Value {
+    let table = st::field(d, D_TABLE);
+    let index = o::get(table, T_INDEX);
+    // Only classes[..have] are read.
+    let mut classes = [FALSE; MAX_ARGS];
+    let mut have = 0;
+    if index == FALSE {
+        let len = o::len_of(table);
+        let mut off = T_ENTRIES;
+        while off < len {
+            if entry_matches(table, off, nargs, &mut classes, &mut have, arg) {
+                return o::get(table, off + 2);
+            }
+            off += 3 + o::get(table, off + 1).fix_val() as usize;
+        }
+    } else if nargs <= MAX_ARGS {
+        let width = o::get(table, T_WIDTH).fix_val() as usize;
+        let k = nargs.min(width);
+        for i in 0..k {
+            classes[i] = class_of(arg(i));
+        }
+        have = k;
+        let len = o::len_of(index);
+        let bits = len.trailing_zeros();
+        let mut s = (hash_key(nargs, classes[..k].iter().copied()) >> (64 - bits)) as usize;
+        loop {
+            let e = o::get(index, s);
+            if e == FALSE {
+                break;
+            }
+            let off = e.fix_val() as usize;
+            if entry_matches(table, off, nargs, &mut classes, &mut have, arg) {
+                return o::get(table, off + 2);
+            }
+            s = (s + 1) & (len - 1);
+        }
+    }
+    st::field(d, D_MISS)
+}
+
+pub fn register_dispatch(b: &mut Builder) {
+    // (%make-dispatcher cache miss)
+    prim!(b, "%make-dispatcher", 2, 2, ALLOCATES, |c, a| {
+        let vt = DISPATCHER_VTABLE
+            .get_or_init(|| {
+                let layout = o::intern(&format!("{}pwpw", st::VTABLE_BASE_LAYOUT));
+                let vt = st::make_structv(st::standard_vtable(), &[layout], "%make-dispatcher").unwrap();
+                o::set(vt, 1 + st::I_NAME, o::intern("<generic-dispatcher>"));
+                o::root(vt)
+            })
+            .get();
+        let d = o::new_obj(o::T_STRUCT, o::F_DISPATCH, 3);
+        o::init(d, 0, vt);
+        o::init(d, 1 + D_MISS, a[1]);
+        o::init(d, 1 + D_TABLE, make_table(a[0])?);
+        Ok(d)
+    });
+    prim!(b, "%dispatcher?", 1, 1, PURE, |c, a| {
+        Ok(Value::bool(o::is(a[0], o::T_STRUCT) && o::header(a[0]) & o::F_DISPATCH != 0))
+    });
+    // (%dispatcher-set-cache! d cache): the generic's cache grew.
+    prim!(b, "%dispatcher-set-cache!", 2, 2, ALLOCATES, |c, a| {
+        if !(o::is(a[0], o::T_STRUCT) && o::header(a[0]) & o::F_DISPATCH != 0) {
+            return Err(Error::wrong_type("%dispatcher-set-cache!", 1, "dispatcher", a[0]));
+        }
+        o::set(a[0], 1 + D_TABLE, make_table(a[1])?);
+        Ok(UNSPECIFIED)
+    });
 }
