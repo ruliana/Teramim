@@ -20,6 +20,7 @@
   <a class="brand" href="#" aria-label="Teramim home"><img class="logo" src="logo.svg" alt="" width="30" height="30"> Teramim</a>
   <nav>
     <a href="#install">Install</a>
+    <a href="#new">New in 1.1</a>
     <a href="#speed">Speed</a>
     <a href="#compatibility">Compatibility</a>
     <a href="#limits">Limits</a>
@@ -38,7 +39,7 @@
       Guile's own compiler and libraries sit on a new VM, with a copy-and-patch JIT and a parallel garbage-collected runtime.</p>
     <p class="lede small">The command is <code>tera</code>. It takes <code>guile</code>'s options and installs nothing named <code>guile</code>, so the two live side by side.</p>
     <div class="cta">
-      <a class="btn primary" href="#install">Install 1.0.0</a>
+      <a class="btn primary" href="#install">Install 1.1.0</a>
       <a class="btn" href="https://github.com/ruliana/teramim">Source on GitHub</a>
     </div>
   </div>
@@ -56,7 +57,7 @@
 <section class="facts" aria-label="Key facts">
   <a class="fact" href="#compatibility"><b>99.56%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
   <a class="fact" href="#speed"><b data-stat="geo-a">1.97x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
-  <a class="fact" href="#limits"><b data-stat="mem-a">2.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
+  <a class="fact" href="#limits"><b data-stat="mem-a">1.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
   <a class="fact" href="#install"><b>3</b><span>platforms: Linux x86-64, Linux AArch64, macOS arm64.</span></a>
 </section>
 
@@ -74,24 +75,24 @@
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-x86">
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.0.0-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.0.0-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.0-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-arm" hidden>
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-aarch64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.0.0-aarch64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.0.0-aarch64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-aarch64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.0-aarch64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.0-aarch64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="macos" hidden>
 <pre class="term copyable"><code><span class="c"># macOS 15 or later. Signed ad hoc, not notarized.</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.0.0/tera-1.0.0-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.0.0-aarch64-apple-darwin.tar.gz
-xattr -dr com.apple.quarantine tera-1.0.0-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
-export PATH="$PWD/tera-1.0.0-aarch64-apple-darwin/bin:$PATH"</code></pre>
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.0-aarch64-apple-darwin.tar.gz
+xattr -dr com.apple.quarantine tera-1.1.0-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
+export PATH="$PWD/tera-1.1.0-aarch64-apple-darwin/bin:$PATH"</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="source" hidden>
 <pre class="term copyable"><code><span class="c"># Rust 1.85+, a C compiler, libunistring</span>
@@ -167,6 +168,19 @@ In ice-9/boot-9.scm:
   </ul>
 </section>
 
+<section id="new" class="band">
+  <div class="sec-head">
+    <h2>What's new in 1.1.0</h2>
+    <p>Released 2026-12-20. Full list in the <a href="https://github.com/ruliana/teramim/releases/tag/v1.1.0">release notes</a>.</p>
+  </div>
+  <ul class="grid4">
+    <li><b>Guile 3.0.12.</b> Teramim now tracks Guile 3.0.12 (1.0.0 tracked 3.0.9). 99.56% of its test suite matches on Linux.</li>
+    <li><b>New JIT.</b> Cranelift is gone: the JIT copies and patches precompiled machine-code templates, on x86-64 and AArch64. Peak memory went from 2.9x Guile's to 1.9x. The price: 1.97x faster than Guile by geometric mean, down from 2.33x.</li>
+    <li><b>Error reports.</b> An uncaught error shows the source as written and names the likely mistake: a missing <code>)</code> found from the indentation, a typo in a name, the module that exports it. A stack overflow marks the call that recurses.</li>
+    <li><b>Faster and fixed.</b> Primitives passed as values (<code>(filter even? xs)</code>, transducers) and pattern matching on fresh vectors are faster. <code>tera -L DIR</code> finds modules in compiled scripts; Fibers' <code>#:drain?</code> no longer drops stolen fibers.</li>
+  </ul>
+</section>
+
 <section id="speed" class="band">
   <div class="sec-head">
     <h2>Speed, and its cost</h2>
@@ -233,7 +247,7 @@ In ice-9/boot-9.scm:
     <p>Read this before you switch.</p>
   </div>
   <dl class="limit-list">
-    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">2.9x</span> Guile's on the r7rs set and <span data-stat="mem-b">2.0x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
+    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">1.9x</span> Guile's on the r7rs set and <span data-stat="mem-b">1.7x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
     <div><dt>Start-up</dt><dd><code>hello world</code> takes about 28&nbsp;ms against Guile's 10&nbsp;ms. For many short-lived processes, Guile is faster.</dd></div>
     <div><dt>No C extensions</dt><dd>There is no libguile, so extensions written against <code>libguile.h</code> do not load. Bindings through <code>(system foreign)</code> work.</dd></div>
     <div><dt>No Guile bytecode</dt><dd><code>.go</code> files are neither loaded nor written. Teramim caches its own compiled form in <code>~/.cache/rvm</code>.</dd></div>
@@ -296,7 +310,7 @@ In ice-9/boot-9.scm:
 <footer class="foot">
   <p class="homage">Guile is GNU's Ubiquitous Intelligent Language for Extensions. Teramim is one more way to run it.
     The language, the compiler and the manual are <a href="https://www.gnu.org/software/guile/">Guile's</a>.</p>
-  <p>Teramim 1.0.0 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 Ronie Uliana ·
+  <p>Teramim 1.1.0 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 Ronie Uliana ·
     <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Manual</a> ·
     <a href="https://github.com/ruliana/teramim/releases">Releases</a> ·
     <a href="https://github.com/ruliana/teramim">GitHub</a></p>

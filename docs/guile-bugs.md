@@ -366,6 +366,13 @@ Status values:
 - **Expected:** the file compiles; the evaluator runs it.
 - **rvm:** not fixed (the compiler is Guile's). The kernel's `pointer->procedure` names each branch's procedure in that branch instead of after the join (runtime/kernel.scm).
 
+## G40. macOS: a write that races the peer's close fails with EPROTOTYPE (unconfirmed)
+
+- **Guile version:** 3.0.12 on macOS (Guile's `fport_write` retries only EINTR; not run on Guile).
+- **Seen:** `00-repl-server.test` "HTTP inter-protocol attack" failed once on the macOS CI runner (PR 111, run 50663602001). Since 3.0.12 the test catches the write's error and passes only for ECONNRESET, EPIPE or ECONNABORTED. The errno it got was not recorded.
+- **Cause (suspected):** the XNU kernel returns EPROTOTYPE from a write to a socket the peer is tearing down; a retry returns EPIPE. libuv retries writes on EPROTOTYPE on Apple platforms for this reason.
+- **rvm:** `stream_write` (`rvm/src/runtime/ports.rs`) retries a write that fails with EPROTOTYPE on macOS.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
