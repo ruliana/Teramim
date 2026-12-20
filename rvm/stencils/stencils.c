@@ -40,10 +40,39 @@ typedef int64_t i64;
 
 // The registers every stencil receives and passes on: the thread, the
 // frame address, the argument count (only meaningful before `Arity`), a
-// scratch word (the entry pc at the start), and the pinned slots c0..c4
+// scratch word (the entry pc at the start), and the pinned slots c0..
 // (copies of frame slots; the frame stays the truth, see PIN below).
+// preserve_none passes them in order in x86-64's rdi.. and AArch64's
+// x20..x28, x0..: on AArch64 every pin is in a register a C helper keeps
+// (x22..x28), so the JIT may permute pins freely (jit/stencil/mod.rs).
+// gen.py compiles with PIN_ROT=1 to check that: the pins one register
+// over must give the same code with the registers renamed.
+#if defined(__x86_64__)
 #define ARGS char *t, u64 *fp, u64 nargs, u64 x, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4
 #define PASS t, fp, nargs, x, c0, c1, c2, c3, c4
+// A call to a body (its pins start empty) and a tail call (they pass on).
+#define CALLX(b, nfp, n, xv) (b)(t, nfp, n, xv, 0, 0, 0, 0, 0)
+#define TAILB(b) (b)(t, fp, SM(N), 0, c0, c1, c2, c3, c4)
+#define NPINREG 5
+#elif defined(__aarch64__)
+#ifndef PIN_ROT
+#define ARGS char *t, u64 *fp, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 c5, u64 c6, u64 nargs, u64 x
+#else
+#define ARGS char *t, u64 *fp, u64 c6, u64 c0, u64 c1, u64 c2, u64 c3, u64 c4, u64 c5, u64 nargs, u64 x
+#endif
+#ifndef PIN_ROT
+#define PASS t, fp, c0, c1, c2, c3, c4, c5, c6, nargs, x
+#define PINS_ARGS(a0, a1, a2, a3, a4, a5, a6) a0, a1, a2, a3, a4, a5, a6
+#else
+#define PASS t, fp, c6, c0, c1, c2, c3, c4, c5, nargs, x
+#define PINS_ARGS(a0, a1, a2, a3, a4, a5, a6) a6, a0, a1, a2, a3, a4, a5
+#endif
+#define U_ UNDEF()
+#define CALLX(b, nfp, n, xv) (b)(t, nfp, PINS_ARGS(U_, U_, U_, U_, U_, U_, U_), n, xv)
+#define TAILB(b) (b)(t, fp, PINS_ARGS(c0, c1, c2, c3, c4, c5, c6), SM(N), 0)
+#define NPINREG 7
+#endif
+#define CALLB(b, nfp, n) CALLX(b, nfp, n, 0)
 
 typedef PN u32 (*body_t)(ARGS);
 extern PN u32 CONT(ARGS);
@@ -54,26 +83,67 @@ extern PN u32 BODY(ARGS);
 #define JUMP() __attribute__((musttail)) return TARGET(PASS)
 #define BRANCH(c) do { if (c) { JUMP(); } NEXT(); } while (0)
 
-// Small holes: their address is the value (fits in 32 bits).
 #define HOLE(n) extern char n[];
 HOLE(A) HOLE(B) HOLE(C) HOLE(D) HOLE(F) HOLE(N) HOLE(I1) HOLE(I2) HOLE(I3)
 HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID) HOLE(IS1)
 HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
 HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
+HOLE(H_SLOW) HOLE(H_POLL) HOLE(H_CALL_SLOW) HOLE(H_ERROR) HOLE(H_ARITY_ERROR) HOLE(H_ARITY_FILL)
+HOLE(H_BIND_KW) HOLE(H_ALLOC) HOLE(H_RECV) HOLE(H_RET_LIST) HOLE(H_PRIM_CALL) HOLE(H_THROW)
+HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(H_PRIM_OBJECT) HOLE(KF)
+
+// Hole forms, per machine:
+//   SM(n)     a small value (32 bits, zero-extended), SI(n) signed;
+//   SMV(n)    a small value that may be 0 (see the header);
+//   BIG(n)    any 64-bit word;
+//   HFN(n)    a helper's address, to call;
+//   SLOT(n), SLOT_SET(n, v)      the frame slot at byte offset n;
+//   TW/TWS, T32/T32S, TWO(n, o)  thread fields (TWO: at offset n + o);
+//   ST64O(b, n, o, v)            a word at b + n + o.
+#if defined(__x86_64__)
+// The address of an extern is the value: an immediate or displacement
+// in the instruction (rel32 jumps, abs32 operands).
 #define SM(n) ((i64)(intptr_t)(n))
-// A small hole whose value may be 0, where clang must not assume the
-// address of an extern is non-null (a zero test, a loop count).
-// A signed 32-bit immediate (hole IS1): the code sign-extends it, so the
-// JIT patches its low 32 bits whatever the relocation kind.
 #define SI(n) ((i64)(int32_t)(intptr_t)(n))
 #define SMV(n) ({ i64 v_ = SM(n); __asm__("" : "+r"(v_)); v_; })
-
-// Big holes: a movabs, so the value may be any 64-bit word.
+// A movabs, so the value may be any 64-bit word.
 #define BIG(n) ({ u64 v_; __asm__("movabsq $" #n ", %0" : "=r"(v_)); v_; })
-
+#define HFN(n) BIG(n)
 #define SLOT(n) (*(u64 *)((char *)fp + SM(n)))
-#define TW(off) (*(u64 *)(t + SM(off)))
-#define T32(off) (*(u32 *)(t + SM(off)))
+#define SLOT_SET(n, v) (SLOT(n) = (v))
+#define TW(n) (*(u64 *)(t + SM(n)))
+#define TWS(n, v) (TW(n) = (v))
+#define TWO(n, o) (*(u64 *)(t + SM(n) o))
+#define T32(n) (*(u32 *)(t + SM(n)))
+#define T32S(n, v) (T32(n) = (v))
+#define ST64O(b, n, o, v) (*(u64 *)((char *)(b) + SM(n) o) = (v))
+#define GET_SP() ({ u64 sp_; __asm__ volatile("movq %%rsp, %0" : "=r"(sp_)); sp_; })
+#elif defined(__aarch64__)
+// Every value is one `ldr Xd, =hole` (a literal load) that the JIT turns
+// into the single instruction that makes the value (movz, movn, orr) or
+// keeps as a load from the function's literal pool. Memory at a hole
+// offset is one ldr/str whose 12-bit scaled offset is the hole (the asm
+// says which memory it reads or writes: the whole frame or thread).
+// Helpers are direct calls (bl), through a veneer when out of reach.
+#define VAL_(n) ({ u64 v_; __asm__("ldr %0, " #n : "=r"(v_)); v_; })
+#define SM(n) ((i64)VAL_(n))
+#define SI(n) ((i64)VAL_(n))
+#define SMV(n) ((i64)VAL_(n))
+#define BIG(n) VAL_(n)
+#define HFN(n) ((void *)(n))
+#define MEM_(b) (*(char (*)[32768])(b))
+#define LD_(w, b, n) ({ u64 v_; __asm__("ldr %" w "0, [%1, #:lo12:" #n "]" : "=r"(v_) : "r"(b), "m"(MEM_(b))); v_; })
+#define ST_(w, b, n, v) __asm__("str %" w "1, [%2, #:lo12:" #n "]" : "+m"(MEM_(b)) : "r"((u64)(v)), "r"(b))
+#define SLOT(n) LD_("", fp, n)
+#define SLOT_SET(n, v) ST_("", fp, n, v)
+#define TW(n) LD_("", t, n)
+#define TWS(n, v) ST_("", t, n, v)
+#define TWO(n, o) ({ u64 v_; __asm__("ldr %0, [%1, #:lo12:" #n #o "]" : "=r"(v_) : "r"(t), "m"(MEM_(t))); v_; })
+#define T32(n) ((u32)LD_("w", t, n))
+#define T32S(n, v) ST_("w", t, n, v)
+#define ST64O(b, n, o, v) __asm__("str %1, [%2, #:lo12:" #n #o "]" : "+m"(MEM_(b)) : "r"((u64)(v)), "r"(b))
+#define GET_SP() ({ u64 sp_; __asm__ volatile("mov %0, sp" : "=r"(sp_)); sp_; })
+#endif
 
 // Statuses (jit/mod.rs).
 #define RETURN 0
@@ -102,17 +172,17 @@ typedef void (*h_ret_list_t)(char *, u64, u32, u32);
 typedef u32 (*h_prim_call_t)(char *, u64, u32, u32, u32, u32);
 typedef u32 (*h_throw_t)(char *, u64, u32, u32, u32);
 
-static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - *(u64 **)(t + SM(T_STACK))); }
+static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK)); }
 
 // Leave through the error exit: the error is in the thread (`t.err`).
 #define RAISE_AT(fpv, fid, pc) do { \
-    TW(T_FP) = fpi(t, (fpv)); T32(T_FUNC) = (u32)(fid); T32(T_PC) = (u32)(pc); \
+    TWS(T_FP, fpi(t, (fpv))); T32S(T_FUNC, (u32)(fid)); T32S(T_PC, (u32)(pc)); \
     return ERROR; } while (0)
 #define RAISE() RAISE_AT(fp, SM(FID), SM(PC))
 
 // The generic slow path of the instruction at BIG(INS): what the
 // interpreter does (`helpers::slow`): 0 ok / false, 1 true, 2 error.
-#define SLOW() (((h_slow_t)BIG(H_SLOW))(t, fp, BIG(INS)))
+#define SLOW() (((h_slow_t)HFN(H_SLOW))(t, fp, BIG(INS)))
 
 // Pinned slots: after anything that may move objects (a helper call, a
 // call), the pinned registers are read again from the frame.
@@ -122,9 +192,28 @@ static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - *(u64 **)(t + SM(T_S
 // A value nobody reads: no instruction (an uninitialized read is undef).
 #pragma clang diagnostic ignored "-Wuninitialized"
 #define UNDEF() ({ u64 u_; u_; })
-#define RL(k) c##k = NPIN > k ? *(u64 *)((char *)fp + SM(P##k)) : 0
+// An unused pin: x86-64 zeroes it (measured faster than leaving it
+// undefined); AArch64 leaves it (no instruction).
+// RELOAD follows a helper call, RELOAD_CALL a call to a body. On AArch64
+// a pin stays live across a helper call (the load reads and writes it):
+// clang then never borrows a pin's register (x22..x28, kept by C
+// helpers) for a temporary, which keeps the code the same under any
+// permutation of the pins. Across a body call nothing survives in a
+// register, so there they are plain assignments.
+#if defined(__x86_64__)
+#define NOPIN_ 0
+#define RL(k) c##k = NPIN > k ? SLOT(P##k) : NOPIN_
 #define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); } while (0)
-HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4)
+#define RELOAD_CALL() RELOAD()
+#else
+#define NOPIN_ UNDEF()
+#define RL(k) do { if (NPIN > k) __asm__("ldr %0, [%1, #:lo12:P" #k "]" : "+r"(c##k) : "r"(fp), "m"(MEM_(fp))); \
+                   else c##k = NOPIN_; } while (0)
+#define RLC(k) c##k = NPIN > k ? SLOT(P##k) : NOPIN_
+#define RELOAD() do { RL(0); RL(1); RL(2); RL(3); RL(4); RL(5); RL(6); } while (0)
+#define RELOAD_CALL() do { RLC(0); RLC(1); RLC(2); RLC(3); RLC(4); RLC(5); RLC(6); } while (0)
+#endif
+HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4) HOLE(P5) HOLE(P6)
 
 // Operand locations (gen.py compiles a variant per combination for the
 // stencils whose code depends on them): 0 = the frame slot, k = pinned
@@ -141,24 +230,23 @@ HOLE(P0) HOLE(P1) HOLE(P2) HOLE(P3) HOLE(P4)
 #endif
 #define REG_(L) (*((L) == 1 ? &c0 : (L) == 2 ? &c1 : (L) == 3 ? &c2 : &c3))
 #define RD(X) (L##X ? REG_(L##X) : SLOT(X))
-#define WR(X, v) do { u64 w_ = (v); SLOT(X) = w_; if (L##X) REG_(L##X) = w_; } while (0)
+#define WR(X, v) do { u64 w_ = (v); SLOT_SET(X, w_); if (L##X) REG_(L##X) = w_; } while (0)
 
 // ---- entry -------------------------------------------------------------
 
 // Host entry (System V, the `jit::Entry` signature): frame index to
 // address, then the body.
 u32 S_host_entry(char *t, u64 fpix, u64 nargs, u32 epc) {
-    u64 *fp = *(u64 **)(t + SM(T_STACK)) + fpix;
-    return BODY(t, fp, nargs, epc, 0, 0, 0, 0, 0);
+    u64 *fp = (u64 *)TW(T_STACK) + fpix;
+    return CALLX(BODY, fp, nargs, epc);
 }
 
 // Body start: machine stack check (native recursion).
 PN u32 S_prologue(ARGS) {
     RELOAD();
-    u64 sp;
-    __asm__ volatile("movq %%rsp, %0" : "=r"(sp));
+    u64 sp = GET_SP();
     if (UNLIKELY(sp < TW(T_NATIVE_LIMIT))) {
-        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        ((h_error_t)HFN(H_ERROR))(t, 1, 0);
         RAISE_AT(fp, SM(FID), RA_PC_MASK);
     }
     NEXT();
@@ -176,7 +264,7 @@ PN u32 S_jmp(ARGS) { JUMP(); }
 // Safepoint poll (Enter, Loop).
 PN u32 S_poll(ARGS) {
     if (UNLIKELY(T32(T_POLL))) {
-        if (((h_poll_t)BIG(H_POLL))(t, fpi(t, fp), SM(FID), SM(PC))) RAISE();
+        if (((h_poll_t)HFN(H_POLL))(t, fpi(t, fp), SM(FID), SM(PC))) RAISE();
         RELOAD();
     }
     NEXT();
@@ -187,12 +275,12 @@ PN u32 S_poll(ARGS) {
 // req <= nargs <= req + opt (I1 = req, I2 = opt); else the arity error.
 PN u32 S_arity(ARGS) {
     if (LIKELY(nargs - (u64)SM(I1) <= (u64)SM(I2))) NEXT();
-    ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+    ((h_arity_error_t)HFN(H_ARITY_ERROR))(t, SM(FID), fp[0]);
     RAISE_AT(fp, SM(FID), RA_PC_MASK);
 }
 PN u32 S_arity_rest(ARGS) {
     if (LIKELY(nargs >= (u64)SM(I1))) NEXT();
-    ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+    ((h_arity_error_t)HFN(H_ARITY_ERROR))(t, SM(FID), fp[0]);
     RAISE_AT(fp, SM(FID), RA_PC_MASK);
 }
 // With an alternate clause: TARGET is the alternate.
@@ -200,7 +288,7 @@ PN u32 S_arity_alt(ARGS) { BRANCH(nargs - (u64)SM(I1) > (u64)SM(I2)); }
 PN u32 S_arity_rest_alt(ARGS) { BRANCH(nargs < (u64)SM(I1)); }
 // Optional and rest arguments (I3 = rest).
 PN u32 S_arity_fill(ARGS) {
-    ((h_arity_fill_t)BIG(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SM(I2), SM(I3));
+    ((h_arity_fill_t)HFN(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SM(I2), SM(I3));
     RELOAD();
     NEXT();
 }
@@ -209,10 +297,10 @@ PN u32 S_arity_fill(ARGS) {
 // `bind_kw` answers 0 bound, 1 raised, 2 no match.
 PN u32 S_arity_kw(ARGS) {
     if (UNLIKELY(nargs < (u64)SM(I1))) {
-        ((h_arity_error_t)BIG(H_ARITY_ERROR))(t, SM(FID), fp[0]);
+        ((h_arity_error_t)HFN(H_ARITY_ERROR))(t, SM(FID), fp[0]);
         RAISE_AT(fp, SM(FID), RA_PC_MASK);
     }
-    u32 r = ((h_bind_kw_t)BIG(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
+    u32 r = ((h_bind_kw_t)HFN(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
     if (UNLIKELY(r)) RAISE_AT(fp, SM(FID), RA_PC_MASK);
     RELOAD();
     NEXT();
@@ -220,7 +308,7 @@ PN u32 S_arity_kw(ARGS) {
 // With an alternate clause (TARGET) for too few arguments or no match.
 PN u32 S_arity_kw_alt(ARGS) {
     if (nargs < (u64)SM(I1)) JUMP();
-    u32 r = ((h_bind_kw_t)BIG(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
+    u32 r = ((h_bind_kw_t)HFN(H_BIND_KW))(t, fpi(t, fp), nargs, SM(FID), SMV(I2), BIG(K));
     if (UNLIKELY(r == 1)) RAISE_AT(fp, SM(FID), RA_PC_MASK);
     RELOAD();
     if (r == 2) JUMP();
@@ -348,8 +436,8 @@ PN u32 S_freeref(ARGS) { WR(D, *(u64 *)(RD(A) + SM(I1))); NEXT(); }
 
 static inline u64 *alloc_words(char *t, u64 words) {
     u64 cur = TW(T_ALLOC), nw = cur + 8 * words;
-    if (LIKELY(nw <= *(u64 *)(t + SM(T_ALLOC) + 8))) { TW(T_ALLOC) = nw; return (u64 *)cur; }
-    return ((h_alloc_t)BIG(H_ALLOC))(words);
+    if (LIKELY(nw <= TWO(T_ALLOC, +8))) { TWS(T_ALLOC, nw); return (u64 *)cur; }
+    return ((h_alloc_t)HFN(H_ALLOC))(words);
 }
 // A pair: two words, no header. The allocation may collect: the
 // operands are read after it.
@@ -380,17 +468,16 @@ PN u32 S_set_code(ARGS) { *(u64 *)(SLOT(C) + 8) = RD(D); NEXT(); }
 
 // The frame header of the call to the frame F slots up (I1: F, K: the
 // return address word).
-#define HEADER() do { *(u64 *)((char *)fp + SM(F) - 16) = (u64)SM(I1); \
-    *(u64 *)((char *)fp + SM(F) - 8) = BIG(K); } while (0)
+#define HEADER() do { ST64O(fp, F, -16, (u64)SM(I1)); ST64O(fp, F, -8, BIG(K)); } while (0)
 
 // After a call: anything but RETURN goes to `helpers::call_slow`, which
 // makes a call native code could not and dispatches a tail call; any
 // other status passes to our caller.
 #define CALL_END(st) do { u32 s_ = (st); \
     if (UNLIKELY(s_ != RETURN)) { \
-        s_ = ((h_call_slow_t)BIG(H_CALL_SLOW))(t, fp, BIG(INS), s_); \
+        s_ = ((h_call_slow_t)HFN(H_CALL_SLOW))(t, fp, BIG(INS), s_); \
         if (s_ != RETURN) return s_; } \
-    nargs = 0; x = 0; RELOAD(); NEXT(); } while (0)
+    nargs = 0; x = 0; RELOAD_CALL(); NEXT(); } while (0)
 
 // Known callee: its body if compiled (K2: &Func::native_body), with a
 // stack check for its frame (FLEN bytes).
@@ -398,12 +485,12 @@ PN u32 S_call_k(ARGS) {
     HEADER();
     u64 *nfp = (u64 *)((char *)fp + SM(F));
     if (UNLIKELY((u64)nfp + SM(FLEN) > TW(T_LIMIT_PTR))) {
-        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        ((h_error_t)HFN(H_ERROR))(t, 1, 0);
         RAISE_AT(nfp, SM(I2), RA_PC_MASK);
     }
     body_t b = *(body_t *)BIG(K2);
     u32 st = NOT_CALLED;
-    if (LIKELY(b != 0)) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+    if (LIKELY(b != 0)) st = CALLB(b, nfp, SM(N));
     CALL_END(st);
 }
 
@@ -433,15 +520,15 @@ typedef u32 (*h_prim_t)(char *, u64 *, u64, u32, u32);
         char *func = ((char **)BIG(K2))[id]; \
         body_t b = *(body_t *)(func + SM(I3)); \
         u64 fl = (u64)*(u32 *)(func + SM(C)) * 8; \
-        if (LIKELY(b != 0 && (u64)nfp + fl <= TW(T_LIMIT_PTR))) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0); \
+        if (LIKELY(b != 0 && (u64)nfp + fl <= TW(T_LIMIT_PTR))) st = CALLB(b, nfp, SM(N)); \
     } else if (IS_HEAP(p) && *(uint16_t *)p == T_PRIM) { \
         u64 n_ = SMV(N), r_ = 0; \
         if (n_ - 1 < 2) { \
             u64 f_ = ((u64 *)BIG(H_FASTTAB))[2 * *(uint16_t *)(p + 8) + n_ - 1]; \
             if (f_) r_ = ((u64 (*)(u64, u64))f_)(nfp[1], n_ == 2 ? nfp[2] : 0); \
         } \
-        if (r_) { nfp[0] = r_; TW(T_NRET) = 1; st = RETURN; } \
-        else st = ((h_prim_object_t)BIG(H_PRIM_OBJECT))(t, nfp, SM(N)); \
+        if (r_) { nfp[0] = r_; TWS(T_NRET, 1); st = RETURN; } \
+        else st = ((h_prim_object_t)HFN(H_PRIM_OBJECT))(t, nfp, SM(N)); \
     } } while (0)
 
 PN u32 S_call(ARGS) {
@@ -461,7 +548,7 @@ PN u32 S_call_hk(ARGS) {
     u32 st = NOT_CALLED;
     if (LIKELY(p == BIG(K3))) {
         body_t b = *(body_t *)BIG(K4);
-        if (LIKELY(b != 0 && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = b(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+        if (LIKELY(b != 0 && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = CALLB(b, nfp, SM(N));
     } else CALL_UNKNOWN(p);
     CALL_END(st);
 }
@@ -470,10 +557,10 @@ PN u32 S_call_self(ARGS) {
     HEADER();
     u64 *nfp = (u64 *)((char *)fp + SM(F));
     if (UNLIKELY((u64)nfp + SM(FLEN) > TW(T_LIMIT_PTR))) {
-        ((h_error_t)BIG(H_ERROR))(t, 1, 0);
+        ((h_error_t)HFN(H_ERROR))(t, 1, 0);
         RAISE_AT(nfp, SM(FID), RA_PC_MASK);
     }
-    CALL_END(BODY(t, nfp, SM(N), 0, 0, 0, 0, 0, 0));
+    CALL_END(CALLB(BODY, nfp, SM(N)));
 }
 // Hinted self call: K3 as below.
 PN u32 S_call_hself(ARGS) {
@@ -481,7 +568,7 @@ PN u32 S_call_hself(ARGS) {
     u64 *nfp = (u64 *)((char *)fp + SM(F));
     u64 p = nfp[0];
     u32 st = NOT_CALLED;
-    if (LIKELY(p == BIG(K3) && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = BODY(t, nfp, SM(N), 0, 0, 0, 0, 0, 0);
+    if (LIKELY(p == BIG(K3) && (u64)nfp + SM(FLEN) <= TW(T_LIMIT_PTR))) st = CALLB(BODY, nfp, SM(N));
     else CALL_UNKNOWN(p);
     CALL_END(st);
 }
@@ -494,9 +581,9 @@ PN u32 S_call_hpf(ARGS) {
     u64 p = nfp[0];
     u32 st = NOT_CALLED;
     if (LIKELY(p == BIG(K3))) {
-        u64 v = ((h_fast_t)BIG(KF))(nfp[1], nfp[2]);
-        if (LIKELY(v != 0)) { nfp[0] = v; TW(T_NRET) = 1; st = RETURN; }
-        else st = ((h_prim_t)BIG(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
+        u64 v = ((h_fast_t)HFN(KF))(nfp[1], nfp[2]);
+        if (LIKELY(v != 0)) { nfp[0] = v; TWS(T_NRET, 1); st = RETURN; }
+        else st = ((h_prim_t)HFN(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
     } else CALL_UNKNOWN(p);
     CALL_END(st);
 }
@@ -507,7 +594,7 @@ PN u32 S_call_hp(ARGS) {
     u64 *nfp = (u64 *)((char *)fp + SM(F));
     u64 p = nfp[0];
     u32 st = NOT_CALLED;
-    if (LIKELY(p == BIG(K3))) st = ((h_prim_t)BIG(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
+    if (LIKELY(p == BIG(K3))) st = ((h_prim_t)HFN(H_PRIM))(t, nfp, SM(N), SM(PID), 0);
     else CALL_UNKNOWN(p);
     CALL_END(st);
 }
@@ -516,7 +603,7 @@ PN u32 S_call_hp(ARGS) {
 PN u32 S_recv1(ARGS) {
     u64 n = TW(T_NRET);
     if (UNLIKELY(n != 1)) {
-        ((h_error_t)BIG(H_ERROR))(t, 2, n | ((u64)1 << 32));
+        ((h_error_t)HFN(H_ERROR))(t, 2, n | ((u64)1 << 32));
         RAISE();
     }
     WR(D, SLOT(F));
@@ -530,13 +617,13 @@ PN u32 S_recv1(ARGS) {
 PN u32 S_##name(ARGS) { \
     u64 n = TW(T_NRET); \
     if (LIKELY(OK)) NEXT(); \
-    if (((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), n)) RAISE(); \
+    if (((h_recv_t)HFN(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), n)) RAISE(); \
     RELOAD(); \
     NEXT(); }
 RECV_N(recv_n, n == (u64)SM(N))
 RECV_N(recv_n_more, n >= (u64)SM(N))
 PN u32 S_recv(ARGS) {
-    u32 r = ((h_recv_t)BIG(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), TW(T_NRET));
+    u32 r = ((h_recv_t)HFN(H_RECV))(t, fpi(t, fp), SM(FID), SM(F), SM(I1), SM(I2), TW(T_NRET));
     if (UNLIKELY(r)) RAISE();
     RELOAD();
     NEXT();
@@ -545,15 +632,15 @@ PN u32 S_recv(ARGS) {
 // Tail calls (the arguments are already at the frame base).
 PN u32 S_tail_self(ARGS) { nargs = SM(N); JUMP(); }
 static inline u32 tail_out(char *t, u32 target, u64 n) {
-    TW(T_NARGS) = n;
-    T32(T_TAIL_FUNC) = target;
-    T32(T_FUNC) = SM(FID);
+    TWS(T_NARGS, n);
+    T32S(T_TAIL_FUNC, target);
+    T32S(T_FUNC, SM(FID));
     return TAILCALL;
 }
 PN u32 S_tail_k(ARGS) {
     body_t b = *(body_t *)BIG(K2);
     if (LIKELY(b != 0 && (u64)fp + SM(FLEN) <= TW(T_LIMIT_PTR))) {
-        __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+        __attribute__((musttail)) return TAILB(b);
     }
     return tail_out(t, SM(I2), SM(N));
 }
@@ -566,14 +653,14 @@ PN u32 S_tail(ARGS) {
         body_t b = *(body_t *)(func + SM(I3));
         u64 fl = (u64)*(u32 *)(func + SM(C)) * 8;
         if (LIKELY(b != 0 && (u64)fp + fl <= TW(T_LIMIT_PTR))) {
-            __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+            __attribute__((musttail)) return TAILB(b);
         }
     } else if (IS_HEAP(p) && *(uint16_t *)p == T_PRIM) {
         u64 n_ = SMV(N);
         if (n_ - 1 < 2) {
             u64 f_ = ((u64 *)BIG(H_FASTTAB))[2 * *(uint16_t *)(p + 8) + n_ - 1];
             u64 r_ = f_ ? ((u64 (*)(u64, u64))f_)(fp[1], n_ == 2 ? fp[2] : 0) : 0;
-            if (r_) { fp[0] = r_; TW(T_NRET) = 1; return RETURN; }
+            if (r_) { fp[0] = r_; TWS(T_NRET, 1); return RETURN; }
         }
     }
     return tail_out(t, 0xffffffffu, SM(N));
@@ -584,7 +671,7 @@ PN u32 S_tail_hk(ARGS) {
     if (LIKELY(fp[0] == BIG(K3))) {
         body_t b = *(body_t *)BIG(K4);
         if (LIKELY(b != 0 && (u64)fp + SM(FLEN) <= TW(T_LIMIT_PTR))) {
-            __attribute__((musttail)) return b(t, fp, SM(N), 0, c0, c1, c2, c3, c4);
+            __attribute__((musttail)) return TAILB(b);
         }
         return tail_out(t, SM(I2), SM(N));
     }
@@ -596,42 +683,42 @@ PN u32 S_tail_hself(ARGS) {
 }
 PN u32 S_tail_hpf(ARGS) {
     if (LIKELY(fp[0] == BIG(K3))) {
-        u64 v = ((h_fast_t)BIG(KF))(fp[1], fp[2]);
-        if (LIKELY(v != 0)) { fp[0] = v; TW(T_NRET) = 1; return RETURN; }
-        T32(T_FUNC) = SM(FID);
-        return ((h_prim_t)BIG(H_PRIM))(t, fp, SM(N), SM(PID), 1);
+        u64 v = ((h_fast_t)HFN(KF))(fp[1], fp[2]);
+        if (LIKELY(v != 0)) { fp[0] = v; TWS(T_NRET, 1); return RETURN; }
+        T32S(T_FUNC, SM(FID));
+        return ((h_prim_t)HFN(H_PRIM))(t, fp, SM(N), SM(PID), 1);
     }
     NEXT();
 }
 // The primitive's value is this frame's return value.
 PN u32 S_tail_hp(ARGS) {
     if (LIKELY(fp[0] == BIG(K3))) {
-        T32(T_FUNC) = SM(FID);
-        return ((h_prim_t)BIG(H_PRIM))(t, fp, SM(N), SM(PID), 1);
+        T32S(T_FUNC, SM(FID));
+        return ((h_prim_t)HFN(H_PRIM))(t, fp, SM(N), SM(PID), 1);
     }
     NEXT();
 }
 
 // Returns.
-PN u32 S_ret1(ARGS) { fp[0] = RD(A); TW(T_NRET) = 1; return RETURN; }
+PN u32 S_ret1(ARGS) { fp[0] = RD(A); TWS(T_NRET, 1); return RETURN; }
 PN u32 S_ret_list(ARGS) {
-    ((h_ret_list_t)BIG(H_RET_LIST))(t, fpi(t, fp), SM(FID), SM(I1));
+    ((h_ret_list_t)HFN(H_RET_LIST))(t, fpi(t, fp), SM(FID), SM(I1));
     return RETURN;
 }
 
 // Primitive call into D (I1 = id, F, N).
 PN u32 S_prim_call(ARGS) {
-    u32 r = ((h_prim_call_t)BIG(H_PRIM_CALL))(t, fpi(t, fp), SM(D), SM(I1), SM(F), SM(N));
+    u32 r = ((h_prim_call_t)HFN(H_PRIM_CALL))(t, fpi(t, fp), SM(D), SM(I1), SM(F), SM(N));
     if (UNLIKELY(r)) RAISE();
     RELOAD();
     NEXT();
 }
 PN u32 S_throw(ARGS) {
-    ((h_throw_t)BIG(H_THROW))(t, fpi(t, fp), SM(FID), SM(I1), SM(I2));
+    ((h_throw_t)HFN(H_THROW))(t, fpi(t, fp), SM(FID), SM(I1), SM(I2));
     RAISE();
 }
 PN u32 S_unreachable(ARGS) {
-    ((h_error_t)BIG(H_ERROR))(t, 3, 0);
+    ((h_error_t)HFN(H_ERROR))(t, 3, 0);
     RAISE();
 }
 
@@ -651,14 +738,14 @@ typedef void (*h_unwind_t)(char *);
 typedef void (*h_wind_t)(char *, u64, u64);
 typedef u32 (*h_push_fluid_t)(char *, u64, u64);
 PN u32 S_prompt(ARGS) {
-    ((h_prompt_t)BIG(H_PROMPT))(t, fpi(t, fp), SM(FID), RD(A), SM(I1), SM(I2));
+    ((h_prompt_t)HFN(H_PROMPT))(t, fpi(t, fp), SM(FID), RD(A), SM(I1), SM(I2));
     RELOAD();
     NEXT();
 }
-PN u32 S_unwind(ARGS) { ((h_unwind_t)BIG(H_UNWIND))(t); RELOAD(); NEXT(); }
-PN u32 S_wind(ARGS) { ((h_wind_t)BIG(H_WIND))(t, RD(A), RD(B)); RELOAD(); NEXT(); }
+PN u32 S_unwind(ARGS) { ((h_unwind_t)HFN(H_UNWIND))(t); RELOAD(); NEXT(); }
+PN u32 S_wind(ARGS) { ((h_wind_t)HFN(H_WIND))(t, RD(A), RD(B)); RELOAD(); NEXT(); }
 PN u32 S_push_fluid(ARGS) {
-    if (UNLIKELY(((h_push_fluid_t)BIG(H_PUSH_FLUID))(t, RD(A), RD(B)))) RAISE();
+    if (UNLIKELY(((h_push_fluid_t)HFN(H_PUSH_FLUID))(t, RD(A), RD(B)))) RAISE();
     RELOAD();
     NEXT();
 }

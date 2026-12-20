@@ -2,7 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The JIT writes machine code into memory it then makes executable. -->
+	<!-- The JIT writes machine code into MAP_JIT memory. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<!-- FFI callbacks: a stub written to a page then made executable. -->
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
 	<!-- The foreign function interface loads whatever library a program names. -->

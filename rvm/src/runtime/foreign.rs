@@ -991,31 +991,8 @@ fn trampoline(index: usize) -> Result<u64, String> {
             return Err("cannot make a callback executable".into());
         }
     }
-    flush_icache(p as *const u8, code.len());
+    super::sys::flush_icache(p as *const u8, code.len());
     Ok(p as u64)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn flush_icache(_: *const u8, _: usize) {}
-
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn flush_icache(p: *const u8, n: usize) {
-    unsafe extern "C" {
-        fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
-    }
-    unsafe { sys_icache_invalidate(p as *mut libc::c_void, n) }
-}
-
-#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
-fn flush_icache(p: *const u8, n: usize) {
-    // Clean the data cache to the point of unification, invalidate the
-    // instruction cache, for each line (64 bytes covers the stub's 32).
-    let mut a = p as usize & !63;
-    while a < p as usize + n {
-        unsafe { std::arch::asm!("dc cvau, {0}", "dsb ish", "ic ivau, {0}", "dsb ish", in(reg) a) };
-        a += 64;
-    }
-    unsafe { std::arch::asm!("isb") };
 }
 
 /// (procedure->pointer return-type proc arg-types)

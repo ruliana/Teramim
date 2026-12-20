@@ -1,26 +1,39 @@
 #!/usr/bin/env python3
-"""Build the stencil tables for jit/stencil (experiment).
+"""Build the stencil tables for jit/stencil.
 
-Compiles stencils.c with clang (one object per pin count), cuts every
-`S_*` function out of its section and writes rvm/src/jit/stencil/tables.rs:
+Compiles stencils.c with clang for each machine (x86-64, AArch64; one
+object per operand placement), cuts every `S_*` function out of its
+section and writes rvm/src/jit/stencil/tables_ARCH.rs and stencils_ARCH.bin:
 machine code, holes (offset, kind, symbol, addend) and whether the
-stencil ends with a jump to CONT the JIT may drop.
+stencil ends with a jump to CONT the JIT may drop. The objects are ELF
+for both machines (macOS runs the same AArch64 code: no x18, no Mach-O).
 
 Usage: python3 rvm/stencils/gen.py   (needs clang-19 for preserve_none)
 """
-import os, struct, subprocess, sys, tempfile
+import itertools, os, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, '..', 'src', 'jit', 'stencil', 'tables.rs')
-BLOB = os.path.join(HERE, '..', 'src', 'jit', 'stencil', 'stencils.bin')
+DIR = os.path.join(HERE, '..', 'src', 'jit', 'stencil')
 CLANG = os.environ.get('CLANG', 'clang-19')
-NPINS = int(os.environ.get('NPINS', '4'))
-FLAGS = ['-O2', '-c', '-fno-pic', '-mcmodel=small', '-ffunction-sections', '-fno-asynchronous-unwind-tables',
-         '-fno-stack-protector', '-fomit-frame-pointer', '-fno-builtin', '-fno-math-errno', '-ffreestanding', '-fno-jump-tables',
-         '-mno-red-zone', '-march=x86-64-v2', '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-label']
+COMMON = ['-O2', '-c', '-fno-pic', '-ffunction-sections', '-fno-asynchronous-unwind-tables',
+          '-fno-stack-protector', '-fomit-frame-pointer', '-fno-builtin', '-fno-math-errno', '-ffreestanding', '-fno-jump-tables',
+          '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-label']
 
-R_X86_64_64, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_32, R_X86_64_32S = 1, 2, 4, 10, 11
-KIND = {R_X86_64_64: 'Abs64', R_X86_64_32: 'Abs32', R_X86_64_32S: 'Abs32S', R_X86_64_PC32: 'Rel32', R_X86_64_PLT32: 'Rel32'}
+# Per machine: clang flags, pinned registers, relocation type -> hole kind,
+# bytes of the trailing jump the JIT may drop.
+ARCHS = {
+    'x86_64': dict(flags=['--target=x86_64-linux-gnu', '-mcmodel=small', '-mno-red-zone', '-march=x86-64-v2'], npins=4,
+                   kinds={1: 'Abs64', 10: 'Abs32', 11: 'Abs32S', 2: 'Rel32', 4: 'Rel32'}, tail=5),
+    # x18 is Apple's platform register.
+    # Pins are renamed by the JIT: x22..x28 (`rename`).
+    'aarch64': dict(flags=['--target=aarch64-linux-gnu', '-march=armv8-a', '-ffixed-x18'], npins=7, rename=True,
+                    pinregs=[22, 23, 24, 25, 26, 27, 28],
+                    kinds={273: 'Lit', 286: 'Ld8', 285: 'Ld4', 284: 'Ld2', 278: 'Ld1', 282: 'B26', 283: 'B26',
+                           280: 'B19', 279: 'B14'}, tail=4),
+}
+# Every hole kind (the blob stores the index).
+KINDS = ['Abs64', 'Abs32', 'Abs32S', 'Rel32', 'Lit', 'Ld8', 'Ld4', 'Ld2', 'Ld1', 'B26', 'Call', 'B19', 'B14', 'Reg']
+JUMPS = ('CONT', 'TARGET', 'BODY')
 
 
 def elf_sections(data):
@@ -40,7 +53,8 @@ def cstr(data, off):
     return data[off:data.index(b'\0', off)].decode()
 
 
-def parse(obj):
+def parse(obj, arch):
+    KIND = ARCHS[arch]['kinds']
     data = open(obj, 'rb').read()
     secs = elf_sections(data)
     symtab = next(s for s in secs if s['type'] == 2)
@@ -67,44 +81,94 @@ def parse(obj):
                     sys.exit('%s: reference to a defined symbol %r (section %d): not a hole' % (fn, sym['name'], sym['shndx']))
                 if typ not in KIND:
                     sys.exit('%s: relocation type %d on %s' % (fn, typ, sym['name']))
-                if KIND[typ] == 'Rel32' and sym['name'] not in ('CONT', 'TARGET', 'BODY'):
+                kind = KIND[typ]
+                if kind == 'Rel32' and sym['name'] not in JUMPS:
                     sys.exit('%s: pc-relative reference to small hole %s (would not reach): rewrite the C' % (fn, sym['name']))
-                holes.append((off, KIND[typ], sym['name'], addend))
+                if kind == 'B26' and sym['name'] not in JUMPS:
+                    if typ != 283:
+                        sys.exit('%s: jump to %s' % (fn, sym['name']))
+                    kind = 'Call'  # a helper: through a veneer
+                if kind in ('B19', 'B14') and sym['name'] not in JUMPS:
+                    sys.exit('%s: short branch to %s' % (fn, sym['name']))
+                if arch == 'aarch64':
+                    (ins,) = struct.unpack_from('<I', code, off)
+                    if kind == 'Lit' and ins & 0xff000000 != 0x58000000:
+                        sys.exit('%s: literal hole %s on %08x (not ldr Xt, literal)' % (fn, sym['name'], ins))
+                    if kind.startswith('Ld') and ins & 0x3b000000 != 0x39000000:
+                        sys.exit('%s: offset hole %s on %08x (not ldr/str unsigned offset)' % (fn, sym['name'], ins))
+                holes.append((off, kind, sym['name'], addend))
         holes.sort()
         # A trailing `jmp CONT` (e9 rel32) can be dropped when CONT follows.
         # ... or a trailing `jmp TARGET` when TARGET follows. 0: none, 1: CONT, 2: TARGET.
         tail = 0
-        if len(code) >= 5 and code[-5] == 0xE9:
+        if arch == 'x86_64' and len(code) >= 5 and code[-5] == 0xE9:
             for h in holes:
                 if h[0] == len(code) - 4 and h[1] == 'Rel32' and h[2] in ('CONT', 'TARGET'):
+                    tail = 1 if h[2] == 'CONT' else 2
+        if arch == 'aarch64' and len(code) >= 4 and struct.unpack_from('<I', code, len(code) - 4)[0] == 0x14000000:
+            for h in holes:
+                if h[0] == len(code) - 4 and h[1] == 'B26' and h[2] in ('CONT', 'TARGET'):
                     tail = 1 if h[2] == 'CONT' else 2
         out[fn] = (code, holes, tail)
     return out
 
 
-def compile_set(tmp, defs):
-    obj = os.path.join(tmp, 'o%s.o' % ''.join(d.replace('=', '') for d in defs))
-    subprocess.run([CLANG] + FLAGS + ['-D' + d for d in defs] + [os.path.join(HERE, 'stencils.c'), '-o', obj], check=True)
-    return parse(obj)
+def compile_set(tmp, arch, defs):
+    obj = os.path.join(tmp, '%s-o%s.o' % (arch, ''.join(d.replace('=', '') for d in defs)))
+    subprocess.run([CLANG] + COMMON + ARCHS[arch]['flags'] + ['-D' + d for d in defs] + [os.path.join(HERE, 'stencils.c'), '-o', obj], check=True)
+    return parse(obj, arch)
 
 
 OPS = ['A', 'B', 'D']
-NLOC = NPINS + 1
 
 
 def main():
+    built = {arch: build(arch) for arch in ARCHS}
+    # One symbol list for every machine: the JIT names holes the same way.
+    syms = sorted({h[2] for st in built.values() for (_, _, hs, _) in st[0] for h in hs})
+    for arch, st in built.items():
+        write(arch, syms, *st)
+
+
+def canonical(c):
+    """An alias pattern: operand locations 0 (frame) or a class 1.. of
+    pinned operands that share a register, numbered by first use."""
+    top = 0
+    for v in c:
+        if v > top + 1:
+            return False
+        top = max(top, v)
+    return True
+
+
+# Every pattern of the three operands (A, B, D), in the order the JIT counts them.
+PATTERNS = [c for c in itertools.product(range(4), repeat=3) if canonical(c)]
+
+
+def build(arch):
     from concurrent.futures import ThreadPoolExecutor
-    combos = [(la, lb, ld) for la in range(NLOC) for lb in range(NLOC) for ld in range(NLOC)]
+    NPINS = ARCHS[arch]['npins']
+    rename = ARCHS[arch].get('rename')
+    NLOC = NPINS + 1
+    if rename:
+        combos = PATTERNS
+    else:
+        combos = [(la, lb, ld) for la in range(NLOC) for lb in range(NLOC) for ld in range(NLOC)] if NPINS else []
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(os.cpu_count() or 4) as ex:
-        base = ex.submit(compile_set, tmp, ['NPIN=0'])
-        pinned = {c: ex.submit(compile_set, tmp, ['NPIN=%d' % NPINS, 'LA=%d' % c[0], 'LB=%d' % c[1], 'LD=%d' % c[2]]) for c in combos}
+        base = ex.submit(compile_set, tmp, arch, ['NPIN=0'])
+        defs = lambda c: ['NPIN=%d' % NPINS, 'LA=%d' % c[0], 'LB=%d' % c[1], 'LD=%d' % c[2]]
+        pinned = {c: ex.submit(compile_set, tmp, arch, defs(c)) for c in combos}
+        rotated = {c: ex.submit(compile_set, tmp, arch, defs(c) + ['PIN_ROT=1']) for c in combos} if rename else {}
         base = base.result()
         pinned = {c: f.result() for c, f in pinned.items()}
+        rotated = {c: f.result() for c, f in rotated.items()}
     names = sorted(base)
     # An operand is located when its location changes the code.
-    p0 = pinned[(0, 0, 0)]
+    p0 = pinned.get((0, 0, 0))
     def located(n):
         out = []
+        if not NPINS:
+            return out
         for i, op in enumerate(OPS):
             c = [0, 0, 0]
             c[i] = 1
@@ -117,19 +181,59 @@ def main():
         loc = located(n)
         first = len(variants)
         mask = sum(1 << i for i in loc)
-        # Index = sum(loc_i * NLOC^j) over the located operands, in order.
-        for k in range(NLOC ** len(loc)):
-            c = [0, 0, 0]
-            kk = k
-            for i in loc:
-                c[i] = kk % NLOC
-                kk //= NLOC
-            variants.append((n,) + pinned[tuple(c)][n])
+        if rename:
+            # The patterns with every operand that is not located in the frame.
+            for c in PATTERNS:
+                if all(c[i] == 0 for i in range(3) if i not in loc):
+                    code, holes, tail = pinned[c][n]
+                    regs = reg_fields(arch, n, c, code, holes, rotated[c][n])
+                    variants.append((n, code, sorted(holes + regs), tail))
+        else:
+            # Index = sum(loc_i * NLOC^j) over the located operands, in order.
+            for k in range(NLOC ** len(loc) if NPINS else 0):
+                c = [0, 0, 0]
+                kk = k
+                for i in loc:
+                    c[i] = kk % NLOC
+                    kk //= NLOC
+                variants.append((n,) + pinned[tuple(c)][n])
         index.append((first, mask))
-    syms = sorted({h[2] for st in [base] + list(pinned.values()) for (_, hs, _) in st.values() for h in hs})
-    kinds = ['Abs64', 'Abs32', 'Abs32S', 'Rel32']
-    # The blob: records (16 bytes), then holes (8 bytes), then code.
     allst = [(n,) + base[n] for n in names] + variants
+    return allst, names, variants, index, base
+
+
+def reg_fields(arch, n, c, code, holes, rot):
+    """The register fields that name a pin: where the code compiled with
+    the pins one register over (`rot`) differs, it must differ only by
+    that renaming. Then the JIT may rename pins by any permutation."""
+    regs = ARCHS[arch]['pinregs']
+    nxt = {r: regs[(i + 1) % len(regs)] for i, r in enumerate(regs)}
+    rcode, rholes, rtail = rot
+    if len(rcode) != len(code) or rholes != holes:
+        sys.exit('%s %s: the rotated pins change the code\'s shape' % (n, c))
+    out = []
+    for off in range(0, len(code), 4):
+        (a,) = struct.unpack_from('<I', code, off)
+        (b,) = struct.unpack_from('<I', rcode, off)
+        for sh in (0, 5, 10, 16):
+            fa, fb = (a >> sh) & 31, (b >> sh) & 31
+            if fa != fb:
+                if fa not in nxt or nxt[fa] != fb:
+                    sys.exit('%s %s: +%d: %08x vs %08x: not a renaming of pins' % (n, c, off, a, b))
+                out.append((off, 'Reg', 'REG', sh))
+                a &= ~(31 << sh)
+                b &= ~(31 << sh)
+        if a != b:
+            sys.exit('%s %s: +%d: %08x vs %08x: the rotated pins change more than registers' % (n, c, off, a, b))
+    return out
+
+
+def write(arch, syms, allst, names, variants, index, base):
+    NPINS = ARCHS[arch]['npins']
+    OUT = os.path.join(DIR, 'tables_%s.rs' % arch)
+    BLOB = os.path.join(DIR, 'stencils_%s.bin' % arch)
+    kinds = KINDS
+    # The blob: records (16 bytes), then holes (8 bytes), then code.
     recs, holes, code = [], [], bytearray()
     for n, c, hs, tail in allst:
         recs.append(struct.pack('<IIHHHBx', len(code), len(holes), len(c), len(hs), names.index(n), tail))
@@ -139,7 +243,7 @@ def main():
     blob = struct.pack('<III', len(allst), len(holes), len(code)) + b''.join(recs) + b''.join(holes) + bytes(code)
     open(BLOB, 'wb').write(blob)
     w = []
-    w.append('// Generated by rvm/stencils/gen.py from rvm/stencils/stencils.c. Do not edit.\n')
+    w.append('// Generated by rvm/stencils/gen.py from rvm/stencils/stencils.c (%s). Do not edit.\n' % arch)
     w.append('#![allow(dead_code, non_camel_case_types, clippy::all)]\n\n')
     w.append('#[derive(Clone, Copy, PartialEq, Eq, Debug)]\n#[repr(u8)]\npub enum Sym {\n')
     for s_ in syms:
@@ -154,16 +258,21 @@ def main():
     w.append('pub const NAMES: [&str; %d] = [%s];\n\n' % (len(names), ', '.join('"%s"' % n for n in names)))
     w.append('/// Pinned registers of the pinned variants; operand locations 0..=NPINS.\n')
     w.append('pub const NPINS: usize = %d;\n' % NPINS)
+    w.append('/// The registers of the pins, when the JIT renames them (AArch64); else empty.\n')
+    regs = ARCHS[arch].get('pinregs', []) if ARCHS[arch].get('rename') else []
+    w.append('pub const PIN_REGS: [u8; %d] = [%s];\n' % (len(regs), ', '.join(map(str, regs))))
     w.append('/// Stencils in the blob: the base ones (no pinned registers, in `St` order), then the pinned variants.\n')
     w.append('pub const NBASE: usize = %d;\n' % len(names))
-    w.append('pub static BLOB: &[u8] = include_bytes!("stencils.bin");\n')
+    w.append('pub static BLOB: &[u8] = include_bytes!("stencils_%s.bin");\n' % arch)
+    w.append('/// Bytes of a trailing jump the JIT drops when its target follows.\n')
+    w.append('pub const TAIL_LEN: usize = %d;\n' % ARCHS[arch]['tail'])
     w.append('/// Per stencil: (first pinned variant, counted from NBASE; mask of located operands A=1 B=2 D=4).\n')
     w.append('pub static INDEX: [(u32, u8); %d] = [%s];\n' % (len(names), ', '.join('(%d, %d)' % x for x in index)))
     open(OUT, 'w').write(''.join(w))
     tot = sum(len(c) for c, _, _ in base.values())
     vt = sum(len(v[1]) for v in variants)
-    print('%d stencils, %d pinned variants (%d bytes), %d symbols, base code %d bytes, blob %d bytes -> %s' % (
-        len(names), len(variants), vt, len(syms), tot, len(blob), os.path.relpath(OUT)))
+    print('%s: %d stencils, %d pinned variants (%d bytes), %d symbols, base code %d bytes, blob %d bytes -> %s' % (
+        arch, len(names), len(variants), vt, len(syms), tot, len(blob), os.path.relpath(OUT)))
     for n, (first, mask) in zip(names, index):
         c, h, t = base[n]
         print('  %-22s %4d bytes %2d holes%s  located %s' % (n, len(c), len(h), ' tail' if t else '',

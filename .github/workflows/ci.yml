@@ -263,6 +263,8 @@ jobs:
           retention-days: 1
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Differential tests with every function compiled on first call
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -314,6 +316,8 @@ jobs:
           key: guile-3.0.12-src
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Differential tests with every function compiled on first call
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite
@@ -323,6 +327,53 @@ jobs:
         with:
           name: guile-suite-macos
           path: /tmp/gsuite
+
+  arm64-bench:
+    # TEMPORARY (AArch64 stencil port, removed before merge): JIT against
+    # the interpreter and Guile, and the number of pinned registers.
+    needs: bootstrap
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg: [guile, pins0, pins4, pins7, interp]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+      - name: Locales, libunistring, Guile
+        run: |
+          tests/guile-suite/setup-locales.sh
+          sudo apt-get install -y -qq libunistring-dev guile-3.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Release archive
+        run: |
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf build/tera-*.tar.gz
+      - name: Bench
+        run: |
+          bench/fetch-r7rs.sh
+          export RVM=/tmp/tera/bin/tera RVM_CACHE=/tmp/bench-cache
+          mkdir -p /tmp/b
+          cd bench
+          case ${{ matrix.cfg }} in
+            guile) python3 harness.py run --set AB --runs 1 --impl guile,rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+            pins7) python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+            pins0) RVM_STENCIL_PINS=0 python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+            pins4) RVM_STENCIL_PINS=4 python3 harness.py run --set AB --runs 3 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+            interp) RVM_JIT=0 python3 harness.py run --set AB --runs 1 --impl rvm -o /tmp/b/${{ matrix.cfg }}.json ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-bench-${{ matrix.cfg }}
+          path: /tmp/b
 
   release:
     # A tag vVERSION (Cargo.toml's version; vVERSION-SUFFIX is a

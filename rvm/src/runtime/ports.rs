@@ -997,7 +997,6 @@ pub fn buffered_char(p: Value, peek: bool) -> Option<Value> {
 /// UTF-8 or ISO-8859-1, room for it with a byte to spare (a full buffer
 /// is flushed), no pending input, byte order mark or line flush. Native
 /// code calls this directly; false means `put_str` has to run.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // used by the JIT (x86-64 only for now)
 pub fn buffered_put(p: Value, ch: Value) -> bool {
     if !ch.is_char() || ch.0 >> 3 >= 0x80 || !is_port(p) {
         return false;
