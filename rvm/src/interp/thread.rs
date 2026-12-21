@@ -421,19 +421,8 @@ impl Thread {
         // block by writing it, which touched the whole 256 MiB stack of
         // every new thread (threads.test peaked at 3 GB). Fresh anonymous
         // pages are zero and cost nothing until used.
-        // SAFETY: an anonymous private mapping, unmapped in `drop`.
-        let stack = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                words * 8,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        assert!(stack != libc::MAP_FAILED, "cannot map the VM stack");
-        let stack = stack as *mut u64;
+        // Unmapped in `drop`.
+        let stack = crate::runtime::sys::map_zeroed(words * 8, "the VM stack") as *mut u64;
         let mut t = Box::new(Thread {
             poll: AtomicU32::new(0),
             in_native: AtomicU32::new(0),

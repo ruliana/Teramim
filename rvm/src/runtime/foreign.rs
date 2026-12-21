@@ -1218,7 +1218,7 @@ fn fresh(addr: u64) -> Value {
 /// Run the C function `f` on the address when the pointer dies.
 fn set_finalizer(p: Value, f: u64) {
     let data = Box::into_raw(Box::new((f, address(p)))) as usize;
-    crate::object::weak::add_finalizer(p, data, run_finalizer);
+    crate::object::weak::add_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
 }
 
 fn run_finalizer(data: usize) {

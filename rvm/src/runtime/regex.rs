@@ -3,14 +3,15 @@
 //! Linux (leftmost-longest, back-references, POSIX classes) on every
 //! platform: Apple's regcomp rejects patterns such as `(|x)`.
 //!
-//! A regexp object is pointer-free and holds a pointer to a heap
-//! `regex_t`, freed by a finalizer.
+//! A regexp object is pointer-free and holds a reference to a compiled
+//! `regex_t` (`Compiled`), dropped by a finalizer. Objects made from the
+//! same pattern and flags share one compiled pattern (`CACHE`).
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
 use std::ffi::CString;
-use std::sync::{Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 static T_REGEXP: OnceLock<u16> = OnceLock::new();
 
@@ -20,7 +21,7 @@ fn ty() -> u16 {
 
 fn rx_of(v: Value, who: &str) -> R<*mut Regex> {
     if o::is(v, ty()) {
-        Ok(o::get_raw(v, 0) as *mut Regex)
+        Ok(unsafe { (*(o::get_raw(v, 0) as *const Compiled)).rx })
     } else {
         Err(Error::wrong_type(who, 1, "regexp", v))
     }
@@ -81,6 +82,62 @@ fn re_nsub(rx: *const Regex) -> usize {
     unsafe { tera_regex_nsub(rx) }
 }
 
+/// A compiled pattern. regexec is safe on one from several threads (the
+/// DFA cache it grows takes a lock: GNULIB_PTHREAD in c/regex/config.h).
+struct Compiled {
+    rx: *mut Regex,
+    /// Bytes counted as external memory while it lives (an estimate).
+    bytes: usize,
+}
+
+// SAFETY: the regex_t is only read, or written under its own lock.
+unsafe impl Send for Compiled {}
+unsafe impl Sync for Compiled {}
+
+impl Drop for Compiled {
+    fn drop(&mut self) {
+        unsafe {
+            tera_regfree(self.rx);
+            libc::free(self.rx as *mut _);
+        }
+        crate::heap::external(self.bytes, false);
+    }
+}
+
+/// The patterns compiled last, newest first. `(ice-9 regex)` compiles a
+/// string pattern on every `string-match` or `regexp-substitute/global`
+/// call: 100,000 calls held 157 MB of compiled patterns until a
+/// collection freed them.
+const CACHE_LEN: usize = 32;
+static CACHE: Mutex<Vec<(Vec<u8>, i32, Arc<Compiled>)>> = Mutex::new(Vec::new());
+
+/// `pat` compiled with `cflags`, from the cache or fresh.
+fn compile(pat: &CString, cflags: i32) -> Result<Arc<Compiled>, String> {
+    let key = pat.as_bytes();
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(i) = cache.iter().position(|(p, f, _)| p == key && *f == cflags) {
+        let e = cache.remove(i);
+        let c = e.2.clone();
+        cache.insert(0, e);
+        return Ok(c);
+    }
+    let rx = new_regex();
+    let st = unsafe { tera_regcomp(rx, pat.as_ptr(), cflags) };
+    if st != 0 {
+        let msg = error_message(st, rx);
+        unsafe { libc::free(rx as *mut _) };
+        return Err(msg);
+    }
+    // gnulib does not report the size of a compiled pattern, and regexec
+    // grows it; measured 1.5 KB for a 6-byte pattern after matching.
+    let bytes = 1024 + 64 * key.len();
+    crate::heap::external(bytes, true);
+    let c = Arc::new(Compiled { rx, bytes });
+    cache.insert(0, (key.to_vec(), cflags, c.clone()));
+    cache.truncate(CACHE_LEN);
+    Ok(c)
+}
+
 fn new_regex() -> *mut Regex {
     unsafe {
         assert!(tera_regoff_size() == 8 && tera_regmatch_size() == std::mem::size_of::<Match>());
@@ -114,16 +171,11 @@ pub fn register(b: &mut Builder) {
             }
         }
         let pat = CString::new(o::string_to_rust(a[0])).map_err(|_| Error::wrong_type("make-regexp", 1, "string", a[0]))?;
-        let rx = new_regex();
-        let st = unsafe { tera_regcomp(rx, pat.as_ptr(), cflags & !REG_NOSUB) };
-        if st != 0 {
-            let msg = error_message(st, rx);
-            unsafe { libc::free(rx as *mut _) };
-            return Err(regexp_error("make-regexp", msg, o::list(&[a[0]])));
-        }
+        let c = compile(&pat, cflags & !REG_NOSUB).map_err(|msg| regexp_error("make-regexp", msg, o::list(&[a[0]])))?;
         let v = o::alloc_object(ty(), 1, Value::fix(0));
-        o::set_raw(v, 0, rx as u64);
-        crate::object::weak::add_finalizer(v, rx as usize, free_regex);
+        let p = Arc::into_raw(c);
+        o::set_raw(v, 0, p as u64);
+        crate::object::weak::add_finalizer(v, p as usize, 0, free_regex);
         Ok(v)
     });
     prim!(b, "regexp?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty()))));
@@ -176,11 +228,7 @@ pub fn register(b: &mut Builder) {
     });
 }
 
-/// Finalizer of a compiled regexp.
+/// Finalizer of a regexp object: its reference to the compiled pattern.
 fn free_regex(p: usize) {
-    let rx = p as *mut Regex;
-    unsafe {
-        tera_regfree(rx);
-        libc::free(rx as *mut _);
-    }
+    drop(unsafe { Arc::from_raw(p as *const Compiled) });
 }

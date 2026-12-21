@@ -66,6 +66,8 @@ jobs:
         run: rvm/target/release/tera tests/soak/soak.scm 120
       - name: Dead memory goes back to the system
         run: rvm/target/release/tera tests/soak/give-back.scm
+      - name: Memory outside the heap is collected (regexes, bytevectors)
+        run: rvm/target/release/tera tests/soak/external.scm
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar

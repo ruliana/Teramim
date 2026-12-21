@@ -228,7 +228,7 @@ const MAX_FUNCS: usize = 1 << 20;
 
 /// Append-only, lock-free for readers. Function ids are never reused.
 pub struct CodeTable {
-    slots: Box<[AtomicPtr<Func>]>,
+    slots: &'static [AtomicPtr<Func>],
     len: AtomicUsize,
     append: std::sync::Mutex<()>,
 }
@@ -237,9 +237,12 @@ static TABLE: std::sync::OnceLock<CodeTable> = std::sync::OnceLock::new();
 
 pub fn table() -> &'static CodeTable {
     TABLE.get_or_init(|| CodeTable {
-        // Zeroed pages straight from the system: writing the nulls would
-        // touch all 8 MiB at start-up.
-        slots: unsafe { Box::<[AtomicPtr<Func>]>::new_zeroed_slice(MAX_FUNCS).assume_init() },
+        // Zero pages from the kernel (null pointers), resident only once
+        // an id in them is installed; never unmapped.
+        slots: unsafe {
+            let p = crate::runtime::sys::map_zeroed(MAX_FUNCS * 8, "the code table");
+            std::slice::from_raw_parts(p as *const AtomicPtr<Func>, MAX_FUNCS)
+        },
         len: AtomicUsize::new(0),
         append: std::sync::Mutex::new(()),
     })

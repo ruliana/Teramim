@@ -577,6 +577,29 @@ static GLOBAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
 /// +25% at 4 MiB); above it only RSS grows.
 const MIN_HEAP: usize = 8 << 20;
 
+/// Bytes outside the GC heap that heap objects own (malloc'd buffers
+/// and compiled regexes, freed by finalizers), allocated since the last
+/// global collection, and the external bytes that ask for the next one.
+static EXTERNAL: AtomicUsize = AtomicUsize::new(0);
+static EXTERNAL_SINCE: AtomicUsize = AtomicUsize::new(0);
+static EXTERNAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
+
+/// `bytes` outside the GC heap now owned by a heap object (`grow`), or
+/// given back by its finalizer. A collection is asked for when external
+/// allocation since the last one passes the external budget: the
+/// collector cannot see these bytes, and only a collection frees them.
+pub fn external(bytes: usize, grow: bool) {
+    if !grow {
+        EXTERNAL.fetch_sub(bytes, Relaxed);
+        return;
+    }
+    EXTERNAL.fetch_add(bytes, Relaxed);
+    if EXTERNAL_SINCE.fetch_add(bytes, Relaxed) + bytes > EXTERNAL_BUDGET.load(Relaxed) {
+        EXTERNAL_SINCE.store(0, Relaxed);
+        request_collection();
+    }
+}
+
 /// Account `bytes` of fresh allocation area; ask for a collection at the
 /// next poll when a budget is spent (never collect here: section 4).
 fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
@@ -1162,6 +1185,19 @@ struct Marker {
     shared: *const Shared,
 }
 
+/// A mark stack above this many entries (1 MiB) goes back to the system
+/// when its marker ends, not to the allocator's free lists.
+const BIG_STACK: usize = 1 << 17;
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        if self.stack.capacity() > BIG_STACK {
+            self.stack = Vec::new();
+            crate::release_free_memory();
+        }
+    }
+}
+
 /// Objects a global collection marks alone before it calls in helper
 /// threads: a small heap is done before threads would have started.
 const SOLO_WORK: usize = 1 << 16;
@@ -1259,9 +1295,12 @@ impl Marker {
                     lm[l].store(1, Relaxed);
                 }
             }
+            // The cdr first, so the car is scanned next: a list's spine
+            // then waits one cdr at a time instead of stacking every car
+            // (lists of lists grew the stack to 33 MB on mperm).
             let p = p as *const AtomicU64;
-            self.visit(unsafe { (*p).load(Relaxed) });
             self.visit(unsafe { (*p.add(1)).load(Relaxed) });
+            self.visit(unsafe { (*p).load(Relaxed) });
             return;
         }
         let h = unsafe { *(a as *const u64) };
@@ -1709,6 +1748,11 @@ fn global_collect() {
     GLOBAL_BUDGET.store(budget, Relaxed);
     POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK), end);
     SINCE_GLOBAL.store(0, Relaxed);
+    // The same rule for memory outside the heap, apart: external bytes
+    // do not widen the heap's budget, nor heap bytes the external one.
+    let ext = EXTERNAL.load(Relaxed);
+    EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP), Relaxed);
+    EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, Relaxed);
     PAUSE_NS.fetch_add(end - start, Relaxed);

@@ -250,6 +250,29 @@ pub fn lconv_item(_name: &str, _loc: Option<libc::locale_t>) -> Option<Vec<u8>> 
     None
 }
 
+// ---------------------------------------------------------------- memory
+
+/// `bytes` of fresh zero memory straight from the kernel: no page is
+/// resident until written. Big zeroed tables and stacks come from here,
+/// not from the allocator, which may hand back used memory and zero it
+/// by writing every page (the 8 MiB code table did, in 1 run in 3).
+/// Panics with `what` when the system refuses.
+pub fn map_zeroed(bytes: usize, what: &str) -> *mut u8 {
+    // SAFETY: a fresh anonymous private mapping.
+    let p = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        )
+    };
+    assert!(p != libc::MAP_FAILED, "cannot map {}", what);
+    p as *mut u8
+}
+
 // ---------------------------------------------------------------- machine code
 
 /// Executable memory for generated code: `size` bytes, readable,

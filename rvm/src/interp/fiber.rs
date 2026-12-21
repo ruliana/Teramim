@@ -95,18 +95,7 @@ fn stack_alloc() -> *mut u64 {
     if let Some(p) = POOL.lock().unwrap().pop() {
         return p as *mut u64;
     }
-    let p = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            stack_words() * 8,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-            -1,
-            0,
-        )
-    };
-    assert!(p != libc::MAP_FAILED, "cannot allocate a fiber stack");
-    p as *mut u64
+    crate::runtime::sys::map_zeroed(stack_words() * 8, "a fiber stack") as *mut u64
 }
 
 fn stack_free(p: *mut u64) {
@@ -214,7 +203,7 @@ pub fn register(b: &mut Builder) {
         o::init(f, F_STATE, IDLE);
         o::set_raw(f, F_DATA, d as u64 | 1);
         o::init(f, F_VALUE, a[0]);
-        o::weak::add_finalizer(f, d as usize, free_data);
+        o::weak::add_finalizer(f, d as usize, std::mem::size_of::<Data>(), free_data);
         Ok(f)
     });
     b.add("%fiber?", 1, 1, 0, |_, a| Ok(Value::bool(is_fiber(a[0]))));

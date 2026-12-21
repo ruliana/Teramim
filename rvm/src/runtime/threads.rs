@@ -247,7 +247,7 @@ fn make_mutex(kind: i64) -> Value {
     let m = o::alloc_object(ty(&T_MUTEX), 3, FALSE);
     o::init(m, M_KIND, Value::fix(kind));
     o::init(m, M_INNER, tag_ptr(inner));
-    crate::object::weak::add_finalizer(m, inner as usize, free_box::<MInner>);
+    crate::object::weak::add_finalizer(m, inner as usize, std::mem::size_of::<MInner>(), free_box::<MInner>);
     m
 }
 
@@ -571,7 +571,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "make-condition-variable", 0, 0, ALLOCATES, |c, a| {
         let inner = Box::into_raw(Box::<CInner>::default());
         let v = o::alloc_object(ty(&T_CONDVAR), 1, tag_ptr(inner));
-        crate::object::weak::add_finalizer(v, inner as usize, free_box::<CInner>);
+        crate::object::weak::add_finalizer(v, inner as usize, std::mem::size_of::<CInner>(), free_box::<CInner>);
         Ok(v)
     });
     prim!(b, "condition-variable?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_CONDVAR)))));
