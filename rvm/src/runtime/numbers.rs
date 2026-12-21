@@ -2036,6 +2036,32 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
     // Each argument is checked here, for its position in the message
     // (`arith` knows only two).
     let check = |a: Value, pos: usize| if a.is_fix() { Ok(()) } else { num(a, op_name(op), pos).map(drop) };
+    // Fixnums all the way: no `arith` per argument (`apply` on a list).
+    let mut acc = 0i64;
+    let mut i = 0;
+    while let Some(&a) = args.get(i)
+        && a.is_fix()
+    {
+        let x = a.fix_val();
+        let r = if i == 0 {
+            Some(x)
+        } else {
+            match op {
+                Op::Add => acc.checked_add(x),
+                Op::Sub => acc.checked_sub(x),
+                Op::Mul => acc.checked_mul(x),
+                Op::Div => None,
+            }
+        };
+        match r.filter(|&r| Value::fits_fix(r)) {
+            Some(r) => acc = r,
+            None => break,
+        }
+        i += 1;
+    }
+    if i == args.len() {
+        return Ok(Value::fix(acc));
+    }
     check(args[0], 1)?;
     let mut acc = args[0];
     for (i, &a) in args[1..].iter().enumerate() {

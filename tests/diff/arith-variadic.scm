@@ -1,0 +1,22 @@
+;; Variadic + - * on many arguments (numbers.rs fold_arith): fixnums,
+;; overflow into bignums part way, other numbers after fixnums, and a
+;; wrong argument after fixnums.
+(define big (- (expt 2 61) 1))
+(define (show x) (write x) (newline))
+(define (try thunk)
+  (catch #t thunk (lambda (k . args) (list (quote caught) k (car args)))))
+(show (apply + (iota 10)))
+(show (apply * (iota 10 1)))
+(show (apply - '(100 1 2 3 4)))
+(show (+ big big big 1))
+(show (- (- big) big 5))
+(show (* big 4 4 4))
+(show (apply + 1 2 '(3 4.5 5)))
+(show (apply * '(2 3 1/2 7)))
+(show (+ 1 2 (expt 10 30)))
+(show (apply + '()))
+(show (apply * '()))
+(show (apply - '(5)))
+(show (try (lambda () (apply + 1 2 '(3 x 5)))))
+(show (try (lambda () (apply * 1 2 3 (list "4")))))
+(show (try (lambda () (apply - 1 2 '(y)))))

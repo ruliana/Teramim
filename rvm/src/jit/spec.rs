@@ -356,12 +356,18 @@ enum Target {
     Known(&'static Func),
     /// A primitive object.
     Prim(u16, Value),
+    /// A GOOPS generic (an applicable struct whose procedure is a
+    /// dispatcher): a site inlines the methods it cached (`Method`).
+    Generic(Value),
+    /// A method the dispatcher `d` of generic `g` cached for arguments
+    /// whose first `k` classes are `classes`.
+    Method { g: Value, d: Value, m: Value, f: &'static Func, classes: [Value; 4], k: u8 },
 }
 
 impl Target {
     fn value(self) -> Value {
         match self {
-            Target::Closure(_, p) | Target::Prim(_, p) => p,
+            Target::Closure(_, p) | Target::Prim(_, p) | Target::Generic(p) | Target::Method { g: p, .. } => p,
             Target::Known(_) => FALSE,
         }
     }
@@ -398,6 +404,8 @@ fn variants(f: &Func, pc: usize, now: Target) -> (Vec<Target>, bool) {
         }
         let t = if o::is_closure(p) {
             code::try_get(o::closure_code(p)).map(|_| Target::Closure(code::full(o::closure_code(p)), p))
+        } else if o::is_struct(p) {
+            Some(Target::Generic(p))
         } else {
             Some(Target::Prim(o::prim_id(p), p))
         };
@@ -407,6 +415,34 @@ fn variants(f: &Func, pc: usize, now: Target) -> (Vec<Target>, bool) {
         }
     }
     (v, novel)
+}
+
+/// `vs` with each generic replaced by the methods its dispatcher cached
+/// for `nargs` arguments (none: it stays, as a call made for real).
+fn methods(vs: Vec<Target>, nargs: usize) -> Vec<Target> {
+    let mut out = Vec::new();
+    for t in vs {
+        let Target::Generic(g) = t else {
+            out.push(t);
+            continue;
+        };
+        let Some((d, ms)) = runtime::goops::cached_methods(g, nargs) else {
+            out.push(t);
+            continue;
+        };
+        for (m, cs) in ms {
+            if out.len() == VARIANTS {
+                break;
+            }
+            if o::is_closure(m) && cs.len() <= 4 && code::try_get(o::closure_code(m)).is_some() {
+                let mut classes = [FALSE; 4];
+                classes[..cs.len()].copy_from_slice(&cs);
+                out.push(Target::Method { g, d, m, f: code::full(o::closure_code(m)), classes, k: cs.len() as u8 });
+            }
+        }
+    }
+    out.truncate(VARIANTS);
+    out
 }
 
 /// Remember the procedures inlined at `pc` of function `id`.
@@ -595,6 +631,9 @@ impl Body {
             code::try_get(id)?;
             return Some(Target::Closure(code::full(id), p));
         }
+        if o::is_struct(p) && o::header(p) & o::F_APPLICABLE != 0 {
+            return Some(Target::Generic(p));
+        }
         if o::is(p, o::T_PRIM) && o::header(p) & o::F_RO != 0 {
             let id = o::prim_id(p);
             let pd = &runtime::registry().prims[id as usize];
@@ -724,6 +763,34 @@ impl Out {
             self.bails.push(j);
         }
     }
+    /// Guards that the call at `at` with frame `src` calls method `t`:
+    /// with `full`, that the callee is its generic and the generic's
+    /// dispatcher is the one it came from (failures returned: they skip
+    /// the generic's other methods), then the classes of the first `kk`
+    /// arguments into slots `base..`; then that the classes are the
+    /// method's. What they compare with goes to `held`.
+    #[allow(clippy::too_many_arguments)]
+    fn method_guards(&mut self, t: &Target, src: &[S], base: S, kk: usize, full: bool, at: u32, held: &mut Vec<Value>) -> Vec<usize> {
+        let Target::Method { g, d, m, classes, k, .. } = *t else { unreachable!() };
+        let mut skip = Vec::new();
+        if full {
+            let n = self.bails.len();
+            self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: g }, at);
+            self.region(I::OpI { op: OI::StructRefImm, d: base, a: src[0], imm: 0 });
+            self.fail(I::BrConst { neg: true, a: base, t: 0, c: d }, at);
+            skip = self.bails.split_off(n);
+            for i in 0..kk {
+                self.region(I::Op1 { op: O1::ClassOf, d: base + i as S, a: src[1 + i] });
+            }
+            held.push(d);
+        }
+        for (i, &c) in classes[..k as usize].iter().enumerate() {
+            self.fail(I::BrConst { neg: true, a: base + i as S, t: 0, c }, at);
+        }
+        held.push(m);
+        held.extend_from_slice(&classes[..k as usize]);
+        skip
+    }
     fn mark(&self) -> Mark {
         Mark {
             len: self.code.len(),
@@ -813,13 +880,36 @@ impl Out {
             let mut inlined = 0;
             let (vs, novel) = variants(f, pc, target);
             self.novel |= novel;
-            for t in vs {
+            let mut held = Vec::new();
+            let ts = methods(vs, n as usize);
+            // Methods of one generic in a row share its guards: the
+            // generic and its dispatcher, checked once (a miss skips the
+            // group), and the classes of its arguments, loaded once into
+            // slots above the frame that the inlined code leaves alone.
+            let mut group: Option<(Value, Value, usize, Vec<usize>)> = None;
+            let base = f.frame_len as S;
+            for (ti, &t) in ts.iter().enumerate() {
+                let shared = match (t, &group) {
+                    (Target::Method { g, d, .. }, Some((gg, dd, kk, _))) if g == *gg && d == *dd => Some(*kk),
+                    _ => None,
+                };
+                if shared.is_none()
+                    && let Some((_, _, _, skip)) = group.take()
+                {
+                    fell.extend(skip);
+                }
+                // Classes loaded for this generic's methods.
+                let kk = shared.unwrap_or_else(|| match t {
+                    Target::Method { g, .. } => ts[ti..].iter().map(|u| if let Target::Method { g: h, k, .. } = *u && h == g { k as usize } else { 0 }).max().unwrap_or(0),
+                    _ => 0,
+                });
                 let prev = std::mem::take(&mut fell);
                 let vm = self.mark();
                 self.levels.clear();
                 self.dirty = false;
                 self.cur = pm as u32;
                 let start = self.code.len();
+                let mut skip = Vec::new();
                 let c = match t {
                     Target::Closure(g, p) => {
                         self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32);
@@ -831,7 +921,17 @@ impl Out {
                         self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32);
                         self.prim(id, &src, fs, exit)
                     }
-                    Target::Known(_) => None,
+                    Target::Method { m, f: mf, .. } => {
+                        skip = self.method_guards(&t, &src, base, kk, shared.is_none(), pm as u32, &mut held);
+                        // The method in the callee's slot 0, above the
+                        // classes.
+                        let ms = base + kk as S;
+                        self.region(I::Const(ms, m));
+                        let mut msrc = src.clone();
+                        msrc[0] = ms;
+                        self.inline(mf, Some(m), ms as usize, &msrc, &args, exit, frame)
+                    }
+                    Target::Known(_) | Target::Generic(_) => None,
                 };
                 match c {
                     Some(c) if self.code.len() - start <= MAX_SITE => {
@@ -846,7 +946,8 @@ impl Out {
                         self.dirty = false;
                         match t {
                             Target::Closure(_, p) => self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32),
-                            Target::Prim(_, p) => self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32),
+                            Target::Prim(_, p) | Target::Generic(p) => self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32),
+                            Target::Method { .. } => skip = self.method_guards(&t, &src, base, kk, shared.is_none(), pm as u32, &mut held),
                             Target::Known(_) => {}
                         }
                         plains.push(self.region(I::Jmp(0)));
@@ -854,12 +955,30 @@ impl Out {
                 }
                 self.patch(&prev, start);
                 fell = std::mem::take(&mut self.bails);
+                if let Target::Method { g, d, .. } = t {
+                    match &mut group {
+                        Some(gr) => gr.3.extend(skip),
+                        None => group = Some((g, d, kk, skip)),
+                    }
+                }
                 kept.push(t.value());
+            }
+            if let Some((_, _, _, skip)) = group.take() {
+                fell.extend(skip);
             }
             if inlined == 0 {
                 return None;
             }
             self.bails = fell;
+            // What the guards compare with and the inlined code reads
+            // stays alive with the code (machine code is never freed).
+            if !held.is_empty() {
+                for &v in &held {
+                    crate::heap::publish(v);
+                }
+                o::root_words(&held);
+            }
+            kept.dedup();
             if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
                 eprintln!("spec: {} (#{}) pc {}: {} variants, {} inlined: {:?}", crate::printer::to_string(f.name, false), f.id, pc, kept.len(), inlined, kept.iter().map(|&p| if o::is_closure(p) { o::closure_code(p) as i64 } else { -1 }).collect::<Vec<_>>());
             }
@@ -915,8 +1034,23 @@ impl Out {
         };
         if super::has_fast(id, n) {
             self.fail(I::PrimFast { d, id, a: frame[1], b: frame[n as usize], two: n == 2, t: 0 }, self.cur);
-        } else if pd.flags & (GENERIC | BLOCKS) == 0 && frame.iter().enumerate().all(|(i, &s)| i == 0 || s == frame[1] + i as S - 1) {
-            let f = if n == 0 { scratch } else { frame[1] - 1 };
+        } else if pd.flags & (GENERIC | BLOCKS) == 0 {
+            // The arguments in a row: where they are, else moved to the
+            // call's frame (`scratch`).
+            let f = if n > 0 && frame.iter().enumerate().all(|(i, &s)| i == 0 || s == frame[1] + i as S - 1) {
+                frame[1] - 1
+            } else {
+                let row = scratch + 1..=scratch + n as S;
+                if scratch as usize + n as usize >= self.limit || frame.iter().enumerate().skip(1).any(|(i, s)| row.contains(s) && *s != scratch + i as S) {
+                    return None;
+                }
+                for (i, &s) in frame.iter().enumerate().skip(1) {
+                    if s != scratch + i as S {
+                        self.region(I::Mov(scratch + i as S, s));
+                    }
+                }
+                scratch
+            };
             self.region(I::PrimCall { d, id, f, nargs: n });
         } else {
             return None;
@@ -1175,6 +1309,25 @@ impl Out {
                 self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, st.start as u32);
                 self.prim(id, &src, fs, exit)
             }
+            // One method cached for this many arguments: inlined behind
+            // its guards (several: the call stays).
+            Target::Generic(_) => {
+                let ms = methods(vec![target], n as usize);
+                let [t @ Target::Method { m, f: mf, k, .. }] = ms[..] else { return None };
+                let mut held = Vec::new();
+                let skip = self.method_guards(&t, &src, fs, k as usize, true, st.start as u32, &mut held);
+                self.bails.extend(skip);
+                for &v in &held {
+                    crate::heap::publish(v);
+                }
+                o::root_words(&held);
+                let at = fs + k as S;
+                self.region(I::Const(at, m));
+                let mut msrc = src.clone();
+                msrc[0] = at;
+                self.inline(mf, Some(m), at as usize, &msrc, &args, exit, frame)
+            }
+            Target::Method { .. } => None,
         })();
         self.cur = saved;
         match r {
