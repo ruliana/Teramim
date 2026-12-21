@@ -410,7 +410,7 @@ pub fn guile(src: &str) -> Outcome {
         .arg(&f.0))
 }
 
-/// Stock Guile running the program compiled at -O2, as rvm runs it. The
+/// Stock Guile running the program compiled at -O3, as rvm runs it. The
 /// evaluator and the compiler may order operand evaluation differently
 /// (unspecified in Scheme), so a trace that differs from `guile` is
 /// checked against this before it counts as a failure.
@@ -418,7 +418,7 @@ pub fn guile_compiled(src: &str) -> Outcome {
     let f = write_temp(src);
     let go = f.0.with_extension("go");
     let code = format!(
-        "(use-modules (system base compile)) (compile-file {:?} #:output-file {:?} #:opts (list #:optimization-level 2)) (load-compiled {:?})",
+        "(use-modules (system base compile)) (compile-file {:?} #:output-file {:?} #:optimization-level 3) (load-compiled {:?})",
         f.0.to_str().unwrap(), go.to_str().unwrap(), go.to_str().unwrap());
     let o = run(Command::new("guile").env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile").arg("-c").arg(code));
     let _ = std::fs::remove_file(&go);

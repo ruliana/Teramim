@@ -41,7 +41,7 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") {
             // Operand order is unspecified: the reference is compiled Guile.
             let gc = guile_compiled(&src);
-            if same(&src, &gc, "guile -O2", &r, "rvm").is_err() { prop_assert!(false, "{}", e); }
+            if same(&src, &gc, "guile -O3", &r, "rvm").is_err() { prop_assert!(false, "{}", e); }
         }
     }
 
