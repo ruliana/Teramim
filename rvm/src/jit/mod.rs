@@ -25,10 +25,8 @@
 //! function), so it happens on the thread that found the function hot.
 
 mod helpers;
-mod spec;
+pub mod spec;
 mod stencil;
-
-pub use spec::bail_pc;
 
 use crate::code;
 use crate::interp::thread::Thread;

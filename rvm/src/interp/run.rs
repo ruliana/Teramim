@@ -1152,13 +1152,24 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
         if func == u32::MAX {
             return Err(e);
         }
-        if let Some(at) = crate::jit::bail_pc(err_pc) {
-            // Inlined code (tier 2) raised: the frame goes on at the call
-            // it inlined, which does what the plain code does.
+        if let Some(b) = crate::jit::spec::bail(err_pc) {
+            // Inlined code (tier 2) stopped: the frame goes on at the call
+            // it inlined, or the inlined calls become real frames and go
+            // on where it stopped; either does what the plain code does.
             drop(e);
+            match b {
+                crate::jit::spec::Bail::Rerun(at) => pc = at,
+                crate::jit::spec::Bail::Deopt(idx) => {
+                    // SAFETY: tier-2 code stopped in the frame at fp, with
+                    // its slots above it in the stack.
+                    let (nfp, nf, at) = unsafe { crate::jit::spec::materialize(idx, st, fp) };
+                    fp = nfp;
+                    func = nf;
+                    pc = at;
+                }
+            }
             fun = code::full(func);
             code = &fun.code;
-            pc = at;
             pending_dispatch = false;
             continue;
         }

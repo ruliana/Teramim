@@ -835,26 +835,43 @@ speculative-compilation plan, 2026-12-21)
   way (depth 6). Primitives with a short form become `PrimFast`; other
   pure primitives a `PrimCall`. The moves that set up the call's frame
   are dropped when the inlined code can read the sources directly.
-- **Pure regions only.** Inlined code stores only into objects it
-  allocated, calls only what it inlines (a tail call excepted: made for
-  real from the call site) and has no polls or loops, so it can stop
-  anywhere and the original call run instead: a failed guard jumps to the
-  site's bail block (the original setup, `Call` and `Recv`); an error
-  (its pc carries `spec::BAIL`) makes the interpreter continue the frame
-  in the function's own bytecode at the call (`spec::bail_pc`), which
-  raises the error, or dispatches a GOOPS method, as the plain code
-  does. No frame rebuilding, no deoptimization metadata.
+- **Stopping inlined code.** Inlined code calls only what it inlines (a
+  tail call excepted: made for real from the call site) and has no polls
+  or loops, so no collection or other frame can see it and it can stop
+  anywhere. While it has stored nothing others can see, a failed guard
+  jumps to the site's bail block (the original setup, `Call` and `Recv`)
+  and an error (its pc carries `spec::BAIL`) makes the interpreter
+  continue the frame at the call (`spec::bail`): the plain call raises
+  the error, or dispatches a GOOPS method, as before. After a store
+  (P4: `set!` of a captured variable, `vector-set!`, a struct field), the
+  call cannot run again: a failure there is a deoptimization point
+  (`BAIL | DEOPT | index`) and `spec::materialize` writes the inlined
+  calls' real frames (headers, and each slot from where tier 2 kept it),
+  then the interpreter goes on in the innermost callee at the failing
+  instruction, or at the setup of the failing inner call. A call inside
+  inlined code that cannot be inlined (a cache to fill, an error to
+  report) becomes such a failure point instead of stopping the inlining.
 - **Same function, same pcs.** Tier 2 is compiled under the function's
   own id; each instruction names the function pc it stands for
   (`stencil::Src`), so return addresses, stack maps, debug tables,
   continuations and the interpreter only ever see the function's own
   code. Tier-2 bytecode is never interpreted or cached.
-- **Phase changes.** Every bail block counts its misses (`BailCount`);
-  after 512 the function drops its native code, runs interpreted, counts
-  up again and is compiled from the frame live then. After 3 such rounds
-  it keeps its baseline code. Code already running finishes as it is.
+- **Phase changes.** Every bail block and deoptimization point counts
+  its misses (`BailCount`); after 512 the function drops its native
+  code, runs interpreted, counts up again and is compiled from the frame
+  live then. Code that served 50 ms or more before that met a new phase
+  of the program (another pipeline through a shared loop) and may be
+  replaced freely; replaced sooner 3 times, or compiled 16 times in all,
+  the function keeps its baseline code. A function compiled again no
+  longer turns calls it cannot inline into failure points. Code already
+  running finishes as it is.
+- **Known gap:** one tier-2 version per function. A loop shared by
+  pipelines that alternate quickly (a library's `reduce-list`) settles
+  on baseline code, and a rebuild that finds nothing to inline leaves
+  baseline code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
-  functions tier 2 rewrote, `=2` also prints their tier-2 code.
+  functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
+  says why a call was not inlined and reports each deoptimization.
 
 **Costs and unknowns**
 - No optimization across instructions (scheduling, global register

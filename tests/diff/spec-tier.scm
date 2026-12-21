@@ -1,7 +1,7 @@
 ;; Speculative tier (rvm/src/jit/spec.rs): calls inlined behind guards.
 ;; Each loop runs long enough to be compiled; then what flows to its
 ;; calls changes, fails inside the inlined code, or leaves it.
-(use-modules (oop goops))
+(use-modules (oop goops) (srfi srfi-9))
 
 (define (fold-with f acc lst)
   (let loop ((acc acc) (lst lst))
@@ -86,3 +86,68 @@
 (write (run-step))
 (set! step (lambda (acc x) (- acc x)))
 (write (run-step)) (newline)
+
+;; Inlined code with side effects: after a store, a failure goes on in
+;; the inlined callee (its frames rebuilt), not by calling it again.
+;; Each case has its own loop: a loop recompiled too often stays plain.
+(define-syntax-rule (define-fold name)
+  (begin
+    (define (name f acc lst)
+      (let loop ((acc acc) (lst lst))
+        (if (null? lst) acc (loop (f acc (car lst)) (cdr lst)))))
+    ;; Not a constant: the compiler does not inline it at its one call.
+    (set! name name)))
+(define-fold fold-e1) (define-fold fold-e2) (define-fold fold-e3) (define-fold fold-e4)
+(define-fold fold-e5) (define-fold fold-e6) (define-fold fold-e7) (define-fold fold-e8)
+(define-fold fold-e9) (define-fold fold-e10) (define-fold fold-e11)
+(define n 0)
+(write (try (lambda () (fold-e1 (lambda (acc p) (set! n (+ n 1)) (+ acc (car p))) 0 pairs))))
+(write n) (newline)
+(define (sq x) (* x x))
+(define (cube x) (* x x x))
+(define (stepper)
+  (let ((f sq) (k 0))
+    (lambda (acc x)
+      (set! k (+ k 1))
+      (when (= x 3000) (set! f cube))
+      (+ acc (f x) k))))
+(write (fold-e2 (stepper) 0 xs)) (newline)
+(define hist (make-vector 10 0))
+(write (try (lambda ()
+              (fold-e3 (lambda (acc x)
+                           (let ((b (modulo x 10)))
+                             (vector-set! hist b (+ 1 (vector-ref hist b)))
+                             (+ acc (vector-ref v x))))
+                         0 xs))))
+(write hist) (newline)
+(define log '())
+(write (fold-e4 (lambda (acc x)
+                    (when (zero? (modulo x 1250))
+                      (set! log (cons x log))
+                      (display "."))
+                    (+ acc x))
+                  0 xs))
+(write log) (newline)
+(define-record-type point (make-point x y) point? (x point-x) (y point-y set-point-y!))
+(define pts (map (lambda (i) (make-point i (* 2 i))) xs))
+(write (fold-e5 (lambda (acc p) (set-point-y! p (+ (point-y p) 1)) (if (point? p) (+ acc (point-y p)) acc)) 0 pts))
+(write (cadr (try (lambda () (fold-e6 (lambda (acc p) (set-point-y! p 0) (+ acc (point-x p))) 0 (append pts '(oops)))))))
+(write (point-y (car pts))) (newline)
+;; A stateful step whose next step changes between runs (inner guard
+;; misses after the store).
+(define (every-other rf)
+  (let ((on #t))
+    (lambda (acc x)
+      (set! on (not on))
+      (if on (rf acc x) acc))))
+(write (fold-e7 (every-other +) 0 xs))
+(write (fold-e8 (every-other (lambda (a x) (+ a 1))) 0 xs))
+(write (fold-e9 (every-other max) 0 xs)) (newline)
+;; An error two inlined calls deep, after a store in the outer one.
+(define k2 0)
+(define (getter p) (+ 1 (car p)))
+(set! getter getter)
+(define (deep-step get)
+  (lambda (acc p) (set! k2 (+ k2 1)) (+ acc (get p))))
+(write (try (lambda () (fold-e11 (deep-step getter) 0 pairs))))
+(write k2) (newline)
