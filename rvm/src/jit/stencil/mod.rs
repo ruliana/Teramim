@@ -1298,12 +1298,15 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     // of the pool before it.
     let pool_len = 8 * pool.len();
     let pre = body_len + pool_len + 64 > 1 << 20;
-    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 16 + body_len + 8 + pool_len;
+    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 64 + body_len + 8 + pool_len;
     let mut guard = arena()?;
     let ar = guard.as_mut().unwrap();
     let entry = ar.alloc(total)?;
     let pool_pre = pre.then(|| (entry + entry_st.code.len() + 7) & !7);
-    let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 15) & !15;
+    // Bodies start on a cache line: a function's speed then does not
+    // depend on what was compiled before it (measured: ack 4.3 vs 4.7 s
+    // from a 16-byte shift).
+    let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 63) & !63;
     let mut addr = Vec::with_capacity(np + 1);
     let mut a = body;
     for &s in &size {
