@@ -81,7 +81,6 @@ pub enum B1 {
 #[repr(u8)]
 pub enum B2 {
     Eqv,
-    Equal,
     Le,
     U64Lt,
     U64Eq,

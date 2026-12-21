@@ -9,7 +9,7 @@ use super::structs::{self as st, OFFSET_USER};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use crate::runtime::numbers::{self, Num};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub const F_GOOPS_CLASS: i64 = 1 << 9;
 pub const F_GOOPS_SLOT: i64 = 1 << 10;
@@ -86,8 +86,9 @@ fn generic_of(p: Value) -> Option<(Value, Value)> {
 }
 
 /// Call a primitive generic through the general call path: `write` and
-/// `display` of a GOOPS instance (print.c), `equal?` on two instances
-/// and arguments the primitive rejects go to its generic.
+/// `display` of a GOOPS instance (print.c) and arguments the primitive
+/// rejects go to its generic. (`equal?` finds the instances to ask its
+/// generic about wherever they are: `object::NeedsGeneric`.)
 pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &[Value]) -> R<Value> {
     let inst0 = !args.is_empty() && is_instance(args[0]);
     if inst0 && matches!(pd.name, "write" | "display") {
@@ -96,17 +97,25 @@ pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &
         }
     }
     let r = (pd.f)(ctx, args);
-    let redirect = match &r {
-        Ok(v) => inst0 && *v == FALSE && args.len() == 2 && is_instance(args[1]) && pd.name == "equal?",
-        Err(Error::Throw { key: "wrong-type-arg", .. }) => true,
-        Err(_) => false,
-    };
-    if redirect {
+    if let Err(Error::Throw { key: "wrong-type-arg", .. }) = &r {
         if let Some((_, t)) = generic_of(p) {
             return Err(Error::Redirect(t));
         }
     }
     r
+}
+
+/// The Scheme versions of the primitives that compare with `equal?`
+/// (kernel.scm, `%equal-by-generic`), called with the primitive first.
+static EQUAL_BY_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
+
+/// The generic of `equal?`, also in `GENERICS` (here without a search).
+static EQUAL_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
+
+impl From<o::NeedsGeneric> for Error {
+    fn from(_: o::NeedsGeneric) -> Error {
+        Error::Redirect(EQUAL_BY_GENERIC.get().expect("the kernel is loaded").get())
+    }
 }
 
 static SLOW: Mutex<Option<&'static o::Root>> = Mutex::new(None);
@@ -249,6 +258,25 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
+    prim!(b, "%set-equal-by-generic!", 1, 1, 0, |c, a| {
+        EQUAL_BY_GENERIC.get_or_init(|| o::root(a[0]));
+        Ok(UNSPECIFIED)
+    });
+    // (%equal-parts x y): #t or #f when that is the answer of `equal?`,
+    // the pairs (x . y) of parts to compare in order when it depends on
+    // them, or the generic to ask.
+    prim!(b, "%equal-parts", 2, 2, ALLOCATES, |c, a| {
+        let mut parts = Vec::new();
+        let r = o::equal_with(a[0], a[1], &mut |x, y| {
+            parts.push(o::cons(x, y));
+            Ok(true)
+        });
+        Ok(match r {
+            Err(o::NeedsGeneric) => EQUAL_GENERIC.get().map_or(FALSE, |g| g.get()),
+            Ok(true) if !parts.is_empty() => o::list(&parts),
+            Ok(same) => Value::bool(same),
+        })
+    });
     // (%rvm-class-key x): what the slow path needs to name a class.
     prim!(b, "%rvm-class-key", 1, 1, ALLOCATES, |c, a| {
         let x = a[0];
@@ -364,6 +392,9 @@ pub fn register(b: &mut Builder) {
         // A primitive may now run user code: no function that calls one
         // can be assumed pure any more (10.6).
         EXTENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        if prim_name(a[0]) == Some("equal?") {
+            EQUAL_GENERIC.get_or_init(|| o::root(a[1])).set(a[1]);
+        }
         let mut g = GENERICS.lock().unwrap();
         g.retain(|e| e.0 != a[0]);
         g.push((a[0], o::root(a[1]), o::root(a[2])));

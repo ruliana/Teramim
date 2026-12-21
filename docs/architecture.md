@@ -1311,8 +1311,7 @@ Deviations found in the fidelity check:
   executable, but not the macros a file imports from other files.
 - Primitive generics dispatch on the general call path and on the inline
   arithmetic and comparison instructions (on a wrong-type error, with
-  the frame resumed after the method returns); a nested `equal?` on GOOPS
-  instances does not dispatch.
+  the frame resumed after the method returns).
 - The FFI has no libffi. A call out goes through a variadic function
   pointer: eightbytes for the integer registers, for the vector
   registers and for the stack, which covers scalars on x86-64 and
@@ -1652,8 +1651,12 @@ Deviations:
   Guile's module is GPL (guile-readline) and cannot ship, so it needs a
   module of our own over a Rust line editor; it moves to M10 with the
   REPL and debugger work.
-- **`equal?`** compares a GOOPS instance by identity, as libguile's
-  default method does (classes point at each other in cycles).
+- **`equal?`** asks its generic about two instances of one GOOPS class,
+  wherever they meet: inside a structure, in `member`, `assoc`, `delete`
+  and in hash tables. Native code cannot call a method, so the comparison
+  answers `NeedsGeneric` there (`object::equal_with`) and the primitive
+  redirects to its Scheme version (`%equal-by-generic` in kernel.scm),
+  which starts over. Comparisons without instances stay native.
 - **CI:** `guile-suite` and `bootstrap` are required checks; the suite
   job stops at the first test file with a regression. The local loop
   runs chosen test files (`check.sh OUT NAME.test...`, CLAUDE.md).

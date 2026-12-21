@@ -103,11 +103,11 @@ fn tables() -> &'static Tables {
 
 fn table_ref(r: &o::Root, k: Value) -> Value {
     let _g = tables().lock.lock().unwrap();
-    ht::lookup(r.get(), k).unwrap_or(FALSE)
+    ht::lookup(r.get(), k).expect(ht::OWN_KEYS).unwrap_or(FALSE)
 }
 fn table_set(r: &o::Root, k: Value, v: Value) {
     let _g = tables().lock.lock().unwrap();
-    ht::insert(r.get(), k, v);
+    ht::insert(r.get(), k, v).expect(ht::OWN_KEYS);
 }
 
 fn assq(alist: Value, k: Value) -> Option<Value> {
@@ -347,7 +347,7 @@ pub fn register(b: &mut Builder) {
             scan: o::Scan::From(0),
             print: Some(print_syntax),
             // As eq.c: wrap, module and expression; not the source.
-            equal: Some(|a, b| (0..3).all(|i| o::equal(o::get(a, i), o::get(b, i)))),
+            equal: Some(|a, b, rec| o::all_equal([1, 2, 0].into_iter(), |i| rec(o::get(a, i), o::get(b, i)))),
         })
     });
     T_SRCPROPS.get_or_init(|| {

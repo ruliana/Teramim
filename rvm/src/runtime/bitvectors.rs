@@ -75,8 +75,8 @@ fn print(v: Value, _w: bool, out: &mut String) {
     }
 }
 
-fn equal(a: Value, b: Value) -> bool {
-    len(a) == len(b) && words(a) == words(b)
+fn equal(a: Value, b: Value, _: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    Ok(len(a) == len(b) && words(a) == words(b))
 }
 
 fn literal(a: &[Value]) -> Value {

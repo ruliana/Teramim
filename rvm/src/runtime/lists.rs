@@ -1,7 +1,7 @@
 //! Pairs and lists plugin.
 
 use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list};
-use crate::object::{self as o, FALSE, NIL, TRUE, Value, car, cons, eqv, equal, get, is_pair, list, list_with_tail};
+use crate::object::{self as o, FALSE, NIL, TRUE, Value, car, cons, equal, get, is_pair, list, list_with_tail};
 use crate::prim;
 
 fn pair_parts(v: Value, who: &str) -> R<(Value, Value)> {
@@ -21,11 +21,19 @@ fn cxr(v: Value, path: &str, who: &str) -> R<Value> {
     Ok(v)
 }
 
+/// The equalities the list operations take.
+fn eq_(a: Value, b: Value) -> o::Eq {
+    Ok(a == b)
+}
+fn eqv(a: Value, b: Value) -> o::Eq {
+    Ok(o::eqv(a, b))
+}
+
 /// memq, memv, member (list.c): the list must end in ().
-fn mem_generic(x: Value, l0: Value, eq: fn(Value, Value) -> bool, who: &str) -> R<Value> {
+fn mem_generic(x: Value, l0: Value, eq: fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
     let mut l = l0;
     while is_pair(l) {
-        if eq(x, get(l, 0)) {
+        if eq(x, get(l, 0))? {
             return Ok(l);
         }
         l = get(l, 1);
@@ -35,13 +43,16 @@ fn mem_generic(x: Value, l0: Value, eq: fn(Value, Value) -> bool, who: &str) -> 
 
 /// assq, assv, assoc (alist.c): every element up to the match must be a
 /// pair and the list must end in (). The sloppy forms are `assf` below.
-fn ass_generic(x: Value, l0: Value, eq: fn(Value, Value) -> bool, who: &str) -> R<Value> {
+fn ass_generic(x: Value, l0: Value, eq: fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
     let mut l = l0;
     while is_pair(l) {
         let e = get(l, 0);
         match car(e) {
-            Some(k) if eq(x, k) => return Ok(e),
-            Some(_) => {}
+            Some(k) => {
+                if eq(x, k)? {
+                    return Ok(e);
+                }
+            }
             None => return Err(Error::wrong_type(who, 2, "association list", l0)),
         }
         l = get(l, 1);
@@ -172,16 +183,18 @@ pub fn register(b: &mut Builder) {
         }
         Ok(l)
     });
-    prim!(b, "memq", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], |x, y| x == y, "memq"));
+    prim!(b, "memq", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eq_, "memq"));
     prim!(b, "memv", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eqv, "memv"));
     prim!(b, "member", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], equal, "member"));
-    prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], |x, y| x == y, "assq"));
+    prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eq_, "assq"));
     prim!(b, "assv", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eqv, "assv"));
     prim!(b, "assoc", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
     // libguile: (eq? x ...) holds when every neighbouring pair does.
     prim!(b, "eq?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| crate::object::eq(w[0], w[1])))));
-    prim!(b, "eqv?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| eqv(w[0], w[1])))));
-    prim!(b, "equal?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| equal(w[0], w[1])))));
+    prim!(b, "eqv?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| o::eqv(w[0], w[1])))));
+    prim!(b, "equal?", 0, VARIADIC, PURE, |_c, a| {
+        Ok(Value::bool(o::all_equal(1..a.len(), |i| equal(a[i - 1], a[i]))?))
+    });
     prim!(b, "not", 1, 1, PURE, |_c, a| Ok(Value::bool(!a[0].is_true())));
     prim!(b, "null?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == NIL || a[0] == o::ELISP_NIL)));
     prim!(b, "pair?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_pair(a[0]))));
@@ -192,84 +205,81 @@ pub fn register(b: &mut Builder) {
     // --- deletion (list.c) ---
     // The copying forms are the linear-update ones on `list-copy` of
     // the list, as in list.c (an improper list is `list-copy`'s error).
-    fn del(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> R<Value> {
-        Ok(del_x(x, list(&proper_list(l, "list-copy", 1)?), eq, false))
+    fn del(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq) -> R<Value> {
+        del_x(x, list(&proper_list(l, "list-copy", 1)?), eq, false)
     }
-    fn del_x(x: Value, l: Value, eq: fn(Value, Value) -> bool, once: bool) -> Value {
+    fn del_x(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq, once: bool) -> R<Value> {
         let mut head = l;
         let mut prev: Option<Value> = None;
         let mut w = l;
         while is_pair(w) {
             let next = get(w, 1);
-            if eq(x, get(w, 0)) {
+            if eq(x, get(w, 0))? {
                 match prev {
                     None => head = next,
                     Some(p) => o::set(p, 1, next),
                 }
                 if once {
-                    return head;
+                    return Ok(head);
                 }
             } else {
                 prev = Some(w);
             }
             w = next;
         }
-        head
-    }
-    fn eq_(a: Value, b: Value) -> bool {
-        a == b
+        Ok(head)
     }
     prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], equal));
-    prim!(b, "delete!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], equal, false)));
+    prim!(b, "delete!", 2, 2, 0, |_c, a| del_x(a[0], a[1], equal, false));
     prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], eq_));
-    prim!(b, "delq!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, false)));
+    prim!(b, "delq!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eq_, false));
     prim!(b, "delv", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], eqv));
-    prim!(b, "delv!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, false)));
-    prim!(b, "delq1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eq_, true)));
-    prim!(b, "delv1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], eqv, true)));
-    prim!(b, "delete1!", 2, 2, 0, |_c, a| Ok(del_x(a[0], a[1], equal, true)));
+    prim!(b, "delv!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eqv, false));
+    prim!(b, "delq1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eq_, true));
+    prim!(b, "delv1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eqv, true));
+    prim!(b, "delete1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], equal, true));
     prim!(b, "make-list", 1, 2, ALLOCATES, |_c, a| {
         let n = int_arg(a[0], "make-list", 1)?;
         let fill = a.get(1).copied().unwrap_or(NIL);
         Ok(list(&vec![fill; n.max(0) as usize]))
     });
     // --- association lists (alist.c) ---
-    fn assf(x: Value, l: Value, eq: fn(Value, Value) -> bool) -> Option<Value> {
+    fn assf(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq) -> R<Option<Value>> {
         let mut l = l;
         while is_pair(l) {
             let e = get(l, 0);
-            if is_pair(e) && eq(x, get(e, 0)) {
-                return Some(e);
+            if is_pair(e) && eq(x, get(e, 0))? {
+                return Ok(Some(e));
             }
             l = get(l, 1);
         }
-        None
+        Ok(None)
     }
-    fn aset(l: Value, k: Value, v: Value, eq: fn(Value, Value) -> bool) -> Value {
-        match assf(k, l, eq) {
+    fn aset(l: Value, k: Value, v: Value, eq: fn(Value, Value) -> o::Eq) -> R<Value> {
+        Ok(match assf(k, l, eq)? {
             Some(h) => {
                 o::set(h, 1, v);
                 l
             }
             None => cons(cons(k, v), l),
-        }
+        })
     }
-    fn arem(l: Value, k: Value, eq: fn(Value, Value) -> bool) -> Value {
-        match assf(k, l, eq) {
+    fn arem(l: Value, k: Value, eq: fn(Value, Value) -> o::Eq) -> R<Value> {
+        match assf(k, l, eq)? {
             Some(h) => del_x(h, l, eq_, true),
-            None => l,
+            None => Ok(l),
         }
     }
     prim!(b, "acons", 3, 3, ALLOCATES, |_c, a| Ok(cons(cons(a[0], a[1]), a[2])));
-    prim!(b, "assq-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eq_).map(|h| get(h, 1)).unwrap_or(FALSE)));
-    prim!(b, "assv-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eqv).map(|h| get(h, 1)).unwrap_or(FALSE)));
-    prim!(b, "assoc-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], equal).map(|h| get(h, 1)).unwrap_or(FALSE)));
-    prim!(b, "assq-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], eq_)));
-    prim!(b, "assv-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], eqv)));
-    prim!(b, "assoc-set!", 3, 3, ALLOCATES, |_c, a| Ok(aset(a[0], a[1], a[2], equal)));
-    prim!(b, "assq-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], eq_)));
-    prim!(b, "assv-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], eqv)));
-    prim!(b, "assoc-remove!", 2, 2, ALLOCATES, |_c, a| Ok(arem(a[0], a[1], equal)));
+    prim!(b, "assq-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eq_)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assv-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eqv)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assoc-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], equal)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assq-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], eq_));
+    prim!(b, "assv-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], eqv));
+    prim!(b, "assoc-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], equal));
+    prim!(b, "assq-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], eq_));
+    prim!(b, "assv-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], eqv));
+    prim!(b, "assoc-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], equal));
     // --- the remaining c[ad]{3,4}r ---
     prim!(b, "caaar", 1, 1, PURE, |_c, a| cxr(a[0], "aaa", "caaar"));
     prim!(b, "caadr", 1, 1, PURE, |_c, a| cxr(a[0], "aad", "caadr"));
@@ -346,9 +356,9 @@ pub fn register(b: &mut Builder) {
         o::set(kth_pair(a[0], a[1], "list-cdr-set!")?, 1, a[2]);
         Ok(a[2])
     });
-    prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_).unwrap_or(FALSE)));
-    prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv).unwrap_or(FALSE)));
-    prim!(b, "sloppy-assoc", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], equal).unwrap_or(FALSE)));
+    prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_)?.unwrap_or(FALSE)));
+    prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv)?.unwrap_or(FALSE)));
+    prim!(b, "sloppy-assoc", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], equal)?.unwrap_or(FALSE)));
     // (scm_is_lisp_false: what Elisp takes for false.)
     prim!(b, "nil?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == o::ELISP_NIL || a[0] == FALSE || a[0] == NIL)));
 }

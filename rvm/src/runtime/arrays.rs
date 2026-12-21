@@ -486,35 +486,41 @@ fn print(v: Value, write: bool, out: &mut String) {
     }
 }
 
-fn compare(hx: &H, hy: &H, dim: usize, px: i64, py: i64) -> bool {
+fn compare(hx: &H, hy: &H, dim: usize, px: i64, py: i64, rec: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
     if dim == hx.rank() {
-        return o::equal(hx.get(px), hy.get(py));
+        return rec(hx.get(px), hy.get(py));
     }
     let (dx, dy) = (hx.dims[dim], hy.dims[dim]);
     if dx.lb != dy.lb || dx.ub != dy.ub {
-        return false;
+        return Ok(false);
     }
-    let n = dx.ub - dx.lb + 1;
-    (0..n).all(|i| compare(hx, hy, dim + 1, px + i * dx.inc, py + i * dy.inc))
+    let n = (dx.ub - dx.lb + 1).max(0) as usize;
+    o::all_equal((0..n).rev(), |i| compare(hx, hy, dim + 1, px + i as i64 * dx.inc, py + i as i64 * dy.inc, rec))
 }
 
 /// scm_array_equal_p.
-pub fn array_equal(x: Value, y: Value) -> R<bool> {
+pub fn array_equal(x: Value, y: Value, rec: &mut dyn FnMut(Value, Value) -> o::Eq) -> R<o::Eq> {
     let (hx, hy) = (handle(x)?, handle(y)?);
     let norm = |et: Et| match et {
         Et::Bv(0) => Et::Bv(1),
         e => e,
     };
-    Ok(hx.rank() == hy.rank() && norm(hx.et) == norm(hy.et) && compare(&hx, &hy, 0, 0, 0))
+    if hx.rank() != hy.rank() || norm(hx.et) != norm(hy.et) {
+        return Ok(Ok(false));
+    }
+    Ok(compare(&hx, &hy, 0, 0, 0, rec))
 }
 
 /// equal? on two objects of different types.
-pub fn mixed_equal(a: Value, b: Value) -> bool {
-    T_ARRAY.get().is_some() && is_array(a) && is_array(b) && array_equal(a, b).unwrap_or(false)
+pub fn mixed_equal(a: Value, b: Value, rec: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    if T_ARRAY.get().is_none() || !is_array(a) || !is_array(b) {
+        return Ok(false);
+    }
+    equal(a, b, rec)
 }
 
-fn equal(a: Value, b: Value) -> bool {
-    array_equal(a, b).unwrap_or(false)
+fn equal(a: Value, b: Value, rec: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    array_equal(a, b, rec).unwrap_or(Ok(false))
 }
 
 /// Literal arrays from the CPS reader:
@@ -881,7 +887,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "array-equal?", 0, VARIADIC, PURE, |c, a| {
         for w in a.windows(2) {
-            if !array_equal(w[0], w[1])? {
+            if !array_equal(w[0], w[1], &mut o::equal)?? {
                 return Ok(FALSE);
             }
         }
