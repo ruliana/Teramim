@@ -204,3 +204,14 @@
 (write (fold-g1 by-weight 0 as))
 (write (try (lambda () (fold-g1 by-weight 0 (append as (list "no"))))))
 (newline)
+;; Inlined code that often stops where it cannot go on (a recursive
+;; call, an error it raises, several values): the real frames go on
+;; there, and the next compile leaves that procedure out.
+(define (tree-sum t) (if (pair? t) (apply + (map-with tree-sum t)) t))
+(define trees (map (lambda (i) (if (even? i) i (list i (list i 1) 2))) (iota 3000)))
+(write (fold-with (lambda (acc t) (+ acc (tree-sum t))) 0 trees))
+(define (checked x) (if (zero? (modulo x 7)) (throw 'seven x) x))
+(write (fold-with (lambda (acc x) (+ acc (catch 'seven (lambda () (checked x)) (lambda (k v) (- v))))) 0 xs))
+(define (two x) (if (odd? x) (values x 1) (values x 2)))
+(write (fold-with (lambda (acc x) (call-with-values (lambda () (two x)) (lambda (a b) (+ acc a b)))) 0 xs))
+(newline)

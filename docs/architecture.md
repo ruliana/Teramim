@@ -850,9 +850,12 @@ speculative-compilation plan, 2026-12-21)
   then the interpreter goes on in the innermost callee at the failing
   instruction, or at the setup of the failing inner call. A call inside
   inlined code that cannot be inlined (a cache to fill, an error to
-  report) becomes such a failure point instead of stopping the inlining,
-  unless inlined code already deoptimized there once (`spec::left`: the
-  path is common).
+  report), a `throw` and a return of several values are deoptimization
+  points too, even before a store: running the whole call again would
+  hide that the path is taken, and a common one then cost a miss each
+  time until the function was recompiled the same way 16 times (deriv's
+  `map`). Once inlined code deoptimized at a call (`spec::left`: the
+  path is common), the next compile leaves the procedure out instead.
 - **Variants.** A call site inlines up to 4 procedures, newest first:
   the one the frame shows, then those it inlined before (root words per
   site, `spec::seen`) that differ in shape (closure code, and the code
@@ -884,7 +887,9 @@ speculative-compilation plan, 2026-12-21)
   its misses (`BailCount`); after 512 the function drops its native
   code, runs interpreted, counts up again and is compiled from the frame
   live then. A compile that finds a procedure of a new shape at some
-  call site, or follows a deoptimization, is progress; 3 compiles
+  call site, or follows a deoptimization, is progress (a site remembers
+  what it tried also when it inlined nothing, else it looks new to every
+  compile); 3 compiles
   without either (guards that miss in ways variants do not tell
   apart), or 16 compiles in all, and the function keeps the code it has.
   Code already running finishes as it is.
