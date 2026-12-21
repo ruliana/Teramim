@@ -12,7 +12,7 @@ use crate::interp::safepoint;
 use crate::interp::thread::*;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::runtime::{self, CONTROL, Error};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::Acquire;
 
 #[inline(always)]
 fn th<'a>(t: *mut Thread) -> &'a mut Thread {
@@ -313,7 +313,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
             t.err = Some(Error::stack_overflow());
             return ERROR;
         }
-        let n = f.native.load(Relaxed);
+        let n = f.native.load(Acquire);
         let st = if !n.is_null() {
             super::enter(n, t, nfp, nargs, 0)
         } else {
@@ -346,7 +346,7 @@ pub const NOT_CALLED: u32 = u32::MAX;
 /// back (`TAILCALL`). Returns the call's status; on `RETURN` the values
 /// are where `dispatch` leaves them.
 pub unsafe extern "C" fn call_slow(t: *mut Thread, fp: usize, ins: *const I, st: u32) -> u32 {
-    let (fs, nargs, known) = match unsafe { *ins } {
+    let (fs, nargs, known) = match unsafe { super::spec::ins(ins) } {
         I::Call { f, nargs } => (f, nargs, u32::MAX),
         I::CallK { f, nargs, func } => (f, nargs, func),
         _ => unreachable!("call_slow at a non-call"),
@@ -416,7 +416,7 @@ pub unsafe extern "C" fn slow(t: *mut Thread, fp: usize, ins: *const I) -> u32 {
     // Each kind runs out of line: inlined together they made this a
     // large function whose prologue every slow path paid.
     let fr = fp as *mut u64;
-    let r = match unsafe { *ins } {
+    let r = match unsafe { super::spec::ins(ins) } {
         I::Op1 { op, d, a } => slow_op1(fr, op, d, a),
         I::Op2 { op, d, a, b } => slow_op2(fr, op, d, a, b),
         I::OpI { op, d, a, imm } => slow_opi(fr, op, d, a, imm),

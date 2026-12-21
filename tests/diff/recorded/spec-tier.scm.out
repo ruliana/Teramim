@@ -24,3 +24,4 @@
 25000000wrong-type-arg0
 625000025004999
 (caught wrong-type-arg "car")5001
+((24995000 6250000 4999 12497501 12497500 (caught out-of-range "vector-ref") 4001) (24995000 6250000 4999 12497501 12497500 (caught out-of-range "vector-ref") 8002) (24995000 6250000 4999 12497501 12497500 (caught out-of-range "vector-ref") 12003))

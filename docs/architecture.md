@@ -850,7 +850,17 @@ speculative-compilation plan, 2026-12-21)
   then the interpreter goes on in the innermost callee at the failing
   instruction, or at the setup of the failing inner call. A call inside
   inlined code that cannot be inlined (a cache to fill, an error to
-  report) becomes such a failure point instead of stopping the inlining.
+  report) becomes such a failure point instead of stopping the inlining,
+  unless inlined code already deoptimized there once (`spec::left`: the
+  path is common).
+- **Variants.** A call site inlines up to 4 procedures, newest first:
+  the one the frame shows, then those it inlined before (root words per
+  site, `spec::seen`) that differ in shape (closure code, and the code
+  of procedures in its free variables, two deep). While nothing was
+  stored, a variant that cannot go on starts the next one; the last
+  one's failures go to the bail block. A procedure that cannot be
+  inlined becomes a guard and a jump past the bail block's miss count:
+  it is called for real and stops nothing.
 - **Same function, same pcs.** Tier 2 is compiled under the function's
   own id; each instruction names the function pc it stands for
   (`stencil::Src`), so return addresses, stack maps, debug tables,
@@ -859,16 +869,14 @@ speculative-compilation plan, 2026-12-21)
 - **Phase changes.** Every bail block and deoptimization point counts
   its misses (`BailCount`); after 512 the function drops its native
   code, runs interpreted, counts up again and is compiled from the frame
-  live then. Code that served 50 ms or more before that met a new phase
-  of the program (another pipeline through a shared loop) and may be
-  replaced freely; replaced sooner 3 times, or compiled 16 times in all,
-  the function keeps its baseline code. A function compiled again no
-  longer turns calls it cannot inline into failure points. Code already
-  running finishes as it is.
-- **Known gap:** one tier-2 version per function. A loop shared by
-  pipelines that alternate quickly (a library's `reduce-list`) settles
-  on baseline code, and a rebuild that finds nothing to inline leaves
-  baseline code for good.
+  live then. A compile that finds a procedure of a new shape at some
+  call site, or follows a deoptimization, is progress; 3 compiles
+  without either (guards that miss in ways variants do not tell
+  apart), or 16 compiles in all, and the function keeps the code it has.
+  Code already running finishes as it is.
+- **Known gap:** a loop shared by more than 4 shapes that alternate
+  keeps recompiling until its 16 compiles are used up; a rebuild that
+  finds nothing to inline leaves baseline code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.

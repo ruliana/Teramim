@@ -485,7 +485,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                 err_pc = RA_PC_MASK;
                                 break 'run Error::stack_overflow();
                             }
-                            let n = fun.native.load(Relaxed);
+                            let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
                             if !DEBUG && !n.is_null() {
                                 let st = crate::jit::enter(n, t, fp, nargs, 0);
                                 native_done!(fp, st);
@@ -704,7 +704,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             }
                         }
                         // On-stack replacement at the loop head.
-                        let n = fun.native.load(Relaxed);
+                        let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
                         if !DEBUG && !n.is_null() {
                             t.nret = nret;
                             let st = crate::jit::enter(n, t, fp, nargs, tg);
@@ -891,7 +891,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
-                        let nat = fun.native.load(Relaxed);
+                        let nat = fun.native.load(std::sync::atomic::Ordering::Acquire);
                         if !DEBUG && !nat.is_null() {
                             let st = crate::jit::enter(nat, t, fp, nargs, 0);
                             native_done!(fp, st);
@@ -920,7 +920,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
-                        let nat = fun.native.load(Relaxed);
+                        let nat = fun.native.load(std::sync::atomic::Ordering::Acquire);
                         if !DEBUG && !nat.is_null() {
                             let st = crate::jit::enter(nat, t, fp, nargs, 0);
                             native_done!(fp, st);
