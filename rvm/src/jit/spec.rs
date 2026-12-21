@@ -27,11 +27,16 @@
 //! a deoptimization point (DEOPT), where `materialize` turns the inlined
 //! calls into real frames and the interpreter goes on inside the
 //! innermost one. A call it cannot inline becomes such a failure, as an
-//! uncommon path (a cache to fill, an error to report), unless the
-//! function is compiled again (the path was common after all). A tail call the
+//! uncommon path (a cache to fill, an error to report), unless inlined
+//! code already left there once (the path is common). A tail call the
 //! inliner cannot inline is made for real from the call site, with the
 //! frame as the original call would leave it (the caller's tail call
 //! drops its frame from backtraces anyway).
+//!
+//! A call site inlines up to VARIANTS procedures it has seen, newest
+//! first (`variants`): a variant whose guards fail before any store
+//! starts the next one, the last one's failures go to the bail block,
+//! and a procedure that cannot be inlined is called for real.
 //!
 //! Outside inlined code the frame is the function's own, slot for slot,
 //! and tier 2 is compiled under the function's id with each instruction
@@ -45,11 +50,11 @@
 
 use super::stencil::Src;
 use crate::code::{self, Func, bytecode::*};
-use crate::object::{self as o, Value};
+use crate::object::{self as o, FALSE, Value};
 use crate::runtime::{self, BLOCKS, CONTROL, GENERIC, PURE};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
 /// RVM_JIT_DEBUG=3: why tier 2 did not inline a call.
@@ -109,8 +114,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         cur: 0,
         deopts: Vec::new(),
         djumps: Vec::new(),
-        // Compiled again: its uncommon paths may be common.
-        traps: rounds().get(&f.id).is_none_or(|e| e.rounds == 0),
+        novel: false,
     };
     let n = f.code.len();
     let mut at = vec![0u32; n];
@@ -168,13 +172,16 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         }
     }
     // The miss counter lives as long as the code (a word per compile,
-    // at most ROUNDS + 1 compiles per function).
+    // at most COMPILES per function).
     let misses: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(0)));
     let mut r = rounds();
-    let e = r.entry(f.id).or_insert(Round { rounds: 0, compiles: 0, misses: 0, born: std::time::Instant::now() });
+    let e = r.entry(f.id).or_insert(Round { rounds: 0, compiles: 0, misses: 0, deopted: false });
+    if e.compiles > 0 && !out.novel && !e.deopted {
+        e.rounds += 1;
+    }
     e.compiles += 1;
     e.misses = misses as *const _ as usize;
-    e.born = std::time::Instant::now();
+    e.deopted = false;
     drop(r);
     Some(Src { code: Box::leak(out.code.into_boxed_slice()), origin: out.origin.into(), at: at.into(), misses })
 }
@@ -184,24 +191,23 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
 /// Guard misses (`I::BailCount`) after which a function is compiled
 /// again, from the frame that is live then.
 pub const MISSES: u32 = 512;
-/// Times a function is compiled again soon after the previous time; then
-/// it keeps its own code.
+/// Times a function is compiled again with nothing new to inline (its
+/// guards miss in ways variants do not tell apart); then it keeps its
+/// own code.
 const ROUNDS: u8 = 3;
 /// Tier-2 compiles of one function in all (machine code is never freed).
 const COMPILES: u16 = 16;
-/// Tier-2 code that served this long before it missed too often met a
-/// new phase of the program (another pipeline through a shared loop),
-/// not a call site that keeps changing: compiling again is not counted.
-const PHASE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A function's tier-2 history.
 struct Round {
-    /// Times compiled again within PHASE of the previous compile.
+    /// Compiles that found no procedure of a new shape at a call site.
     rounds: u8,
     compiles: u16,
     /// The miss counter of its current tier-2 code (0: none).
     misses: usize,
-    born: std::time::Instant,
+    /// Its current tier-2 code deoptimized: compiled again, it leaves
+    /// out what it left at (`left`), which is new.
+    deopted: bool,
 }
 
 fn rounds() -> std::sync::MutexGuard<'static, FxHashMap<u32, Round>> {
@@ -222,8 +228,8 @@ pub extern "C" fn respec(id: u32, misses: u64) {
         return;
     }
     e.misses = 0;
-    if e.born.elapsed() < PHASE {
-        e.rounds += 1;
+    if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+        eprintln!("spec: respec #{}: rounds {} compiles {}", id, e.rounds, e.compiles);
     }
     let f = code::full(id);
     f.native.store(std::ptr::null_mut(), Release);
@@ -266,8 +272,21 @@ struct Level {
 /// A point in inlined code after a side effect: the live inlined frames,
 /// outermost first, and the pc of the innermost one to go on at.
 struct Deopt {
+    /// The function whose tier-2 code it is.
+    base: u32,
     frames: Box<[Arc<Level>]>,
     pc: u32,
+}
+
+/// Where deoptimized code went on: (function id, pc).
+fn gone() -> std::sync::MutexGuard<'static, FxHashSet<(u32, u32)>> {
+    static G: std::sync::OnceLock<Mutex<FxHashSet<(u32, u32)>>> = std::sync::OnceLock::new();
+    G.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Inlined code left at pc `pc` of function `id` (a deoptimization).
+fn left(id: u32, pc: u32) -> bool {
+    gone().contains(&(id, pc))
 }
 
 fn deopts() -> std::sync::MutexGuard<'static, Vec<Deopt>> {
@@ -285,10 +304,13 @@ fn deopts() -> std::sync::MutexGuard<'static, Vec<Deopt>> {
 /// `st[fp..]` is the frame tier-2 code stopped in, with MAX_EXTENT slots
 /// above it in the stack.
 pub unsafe fn materialize(idx: usize, st: *mut u64, fp: usize) -> (usize, u32, usize) {
-    let (frames, pc) = {
+    let (base, frames, pc) = {
         let d = deopts();
-        (d[idx].frames.clone(), d[idx].pc)
+        (d[idx].base, d[idx].frames.clone(), d[idx].pc)
     };
+    if let Some(e) = rounds().get_mut(&base) {
+        e.deopted = true;
+    }
     // Read all first: the real frames overlap the tier-2 slots.
     let vals: Vec<Vec<u64>> = frames.iter().map(|l| l.ren.iter().map(|&s| unsafe { *st.add(fp + s as usize) }).collect()).collect();
     let mut prev = 0;
@@ -304,6 +326,7 @@ pub unsafe fn materialize(idx: usize, st: *mut u64, fp: usize) -> (usize, u32, u
         prev = l.pos;
     }
     let last = frames.last().expect("a deoptimization point has a frame");
+    gone().insert((last.func, pc));
     if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
         eprintln!("spec: deopt {}: {} frames, on in #{} at pc {}", idx, frames.len(), last.func, pc);
     }
@@ -319,6 +342,89 @@ enum Target {
     Known(&'static Func),
     /// A primitive object.
     Prim(u16, Value),
+}
+
+impl Target {
+    fn value(self) -> Value {
+        match self {
+            Target::Closure(_, p) | Target::Prim(_, p) => p,
+            Target::Known(_) => FALSE,
+        }
+    }
+}
+
+/// Procedures a call site inlines at once.
+const VARIANTS: usize = 4;
+
+/// The procedures tier 2 saw at call sites (function id, pc), newest
+/// first, FALSE where none: root words, never released (a word per
+/// variant of a site that was inlined).
+fn seen() -> std::sync::MutexGuard<'static, FxHashMap<(u32, u32), &'static [AtomicU64]>> {
+    static R: std::sync::OnceLock<Mutex<FxHashMap<(u32, u32), &'static [AtomicU64]>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the call at `pc` of `f` may call: `now`, what the frame shows,
+/// then the procedures inlined there before that differ from it in
+/// shape (another pipeline through a shared loop); and whether `now`
+/// is of a new shape there.
+fn variants(f: &Func, pc: usize, now: Target) -> (Vec<Target>, bool) {
+    let mut v = vec![now];
+    let Some(w) = seen().get(&(f.id, pc as u32)).copied() else { return (v, true) };
+    let mut shapes = vec![shape(now.value(), 0)];
+    let mut novel = true;
+    for a in w {
+        let p = Value(a.load(Relaxed));
+        let sh = shape(p, 0);
+        if sh == shapes[0] {
+            novel = false;
+        }
+        if p == FALSE || shapes.contains(&sh) || v.len() == VARIANTS {
+            continue;
+        }
+        let t = if o::is_closure(p) {
+            code::try_get(o::closure_code(p)).map(|_| Target::Closure(code::full(o::closure_code(p)), p))
+        } else {
+            Some(Target::Prim(o::prim_id(p), p))
+        };
+        if let Some(t) = t {
+            shapes.push(sh);
+            v.push(t);
+        }
+    }
+    (v, novel)
+}
+
+/// Remember the procedures inlined at `pc` of function `id`.
+fn remember(id: u32, pc: usize, ps: &[Value]) {
+    let mut s = seen();
+    let w = *s.entry((id, pc as u32)).or_insert_with(|| o::root_words(&[FALSE; VARIANTS]));
+    for i in 0..VARIANTS {
+        let p = ps.get(i).copied().unwrap_or(FALSE);
+        // Any thread may compile this function next.
+        crate::heap::publish(p);
+        w[i].store(p.0, Relaxed);
+    }
+}
+
+/// What guards on a procedure check: its code, and that of the
+/// procedures its free variables hold, two deep.
+fn shape(p: Value, depth: u32) -> Vec<u64> {
+    if !o::is_closure(p) {
+        return vec![p.0];
+    }
+    let mut v = vec![o::closure_code(p) as u64];
+    if depth < 2 {
+        for i in 1..o::len_of(p).min(9) {
+            let x = o::get(p, i);
+            if o::is_closure(x) || o::is(x, o::T_PRIM) {
+                v.extend(shape(x, depth + 1));
+            } else {
+                v.push(0);
+            }
+        }
+    }
+    v
 }
 
 /// Where the value of inlined code goes.
@@ -527,9 +633,8 @@ struct Out {
     deopts: Vec<Deopt>,
     /// Jumps to a deoptimization point: (jump, point).
     djumps: Vec<(usize, u32)>,
-    /// A call inlined code cannot inline leaves it (else the call site
-    /// is not inlined).
-    traps: bool,
+    /// A call site sees a procedure of a shape it did not inline before.
+    novel: bool,
 }
 
 struct Mark {
@@ -589,7 +694,7 @@ impl Out {
         }
         let same = self.deopts.last().is_some_and(|d| d.pc == at && d.frames.len() == frames.len() && d.frames.iter().zip(&frames).all(|(a, b)| Arc::ptr_eq(a, b)));
         if !same {
-            self.deopts.push(Deopt { frames: frames.into(), pc: at });
+            self.deopts.push(Deopt { base: self.stack[0], frames: frames.into(), pc: at });
         }
         BAIL | DEOPT | (self.deopts.len() - 1) as u32
     }
@@ -669,6 +774,8 @@ impl Out {
         self.cur = pm as u32;
         self.djumps.clear();
         let exit = if tail { Exit::Ret } else { Exit::Val { d, call: Some(fs) } };
+        // Variants that call for real: to the bail block past its count.
+        let mut plains: Vec<usize> = Vec::new();
         let conts = (|| -> Option<Vec<usize>> {
             // The setup, but the moves the callee reads through.
             let skip: Vec<usize> = setup.src.iter().filter_map(|s| s.1).collect();
@@ -678,28 +785,76 @@ impl Out {
                 }
             }
             let src: Vec<S> = setup.src.iter().map(|s| s.0).collect();
-            match target {
-                Target::Closure(g, p) => {
-                    self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32);
-                    let args: Vec<Option<Value>> = (1..=n).map(|i| base.predict(fs + i, pc, 0)).collect();
-                    // As a real frame: at the call's slot, returning to
-                    // the instruction after it; a tail call's takes the
-                    // place of this one.
-                    let frame = if tail { Frame { pos: 0, ra: None, replaces: true } } else { Frame { pos: fs as u32, ra: Some((f.id, pc as u32 + 1)), replaces: false } };
-                    // Above the frame: the frame being set up stays for
-                    // the bail block.
-                    self.inline(g, Some(p), f.frame_len as usize, &src, &args, exit, frame)
+            let args: Vec<Option<Value>> = (1..=n).map(|i| base.predict(fs + i, pc, 0)).collect();
+            // As a real frame: at the call's slot, returning to the
+            // instruction after it; a tail call's takes the place of
+            // this one.
+            let frame = if tail { Frame { pos: 0, ra: None, replaces: true } } else { Frame { pos: fs as u32, ra: Some((f.id, pc as u32 + 1)), replaces: false } };
+            // One variant per procedure seen here, newest first: while
+            // nothing was stored, a variant that cannot go on starts the
+            // next one; the last one's failures go to the bail block.
+            let mut conts = Vec::new();
+            let mut fell: Vec<usize> = Vec::new();
+            let mut kept = Vec::new();
+            let mut inlined = 0;
+            let (vs, novel) = variants(f, pc, target);
+            self.novel |= novel;
+            for t in vs {
+                let prev = std::mem::take(&mut fell);
+                let vm = self.mark();
+                self.levels.clear();
+                self.dirty = false;
+                self.cur = pm as u32;
+                let start = self.code.len();
+                let c = match t {
+                    Target::Closure(g, p) => {
+                        self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32);
+                        // Above the frame: the frame being set up stays
+                        // for the bail block.
+                        self.inline(g, Some(p), f.frame_len as usize, &src, &args, exit, frame)
+                    }
+                    Target::Prim(id, p) => {
+                        self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32);
+                        self.prim(id, &src, fs, exit)
+                    }
+                    Target::Known(_) => None,
+                };
+                match c {
+                    Some(c) if self.code.len() - start <= MAX_SITE => {
+                        conts.extend(c);
+                        inlined += 1;
+                    }
+                    _ => {
+                        // Not inlined: this procedure is called for
+                        // real, without counting a miss.
+                        self.reset(vm);
+                        self.levels.clear();
+                        self.dirty = false;
+                        match t {
+                            Target::Closure(_, p) => self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32),
+                            Target::Prim(_, p) => self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32),
+                            Target::Known(_) => {}
+                        }
+                        plains.push(self.region(I::Jmp(0)));
+                    }
                 }
-                Target::Prim(id, p) => {
-                    self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32);
-                    self.prim(id, &src, fs, exit)
-                }
-                Target::Known(_) => None,
+                self.patch(&prev, start);
+                fell = std::mem::take(&mut self.bails);
+                kept.push(t.value());
             }
+            if inlined == 0 {
+                return None;
+            }
+            self.bails = fell;
+            if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+                eprintln!("spec: {} (#{}) pc {}: {} variants, {} inlined: {:?}", crate::printer::to_string(f.name, false), f.id, pc, kept.len(), inlined, kept.iter().map(|&p| if o::is_closure(p) { o::closure_code(p) as i64 } else { -1 }).collect::<Vec<_>>());
+            }
+            remember(f.id, pc, &kept);
+            Some(conts)
         })();
-        let ok = conts.is_some() && self.code.len() - m.len <= MAX_SITE;
+        let ok = conts.is_some();
         if !ok {
-            why!(f, pc, "{}", if conts.is_some() { "site too large" } else { "callee not inlined" });
+            why!(f, pc, "callee not inlined");
             self.reset(m);
             for (i, g, o) in taken {
                 self.push(i, g, o);
@@ -728,6 +883,7 @@ impl Out {
         self.push(ins, pc as u32, true);
         let bails = std::mem::take(&mut self.bails);
         self.patch(&bails, bail);
+        self.patch(&plains, bail + 1);
         let recv_at = recv.map(|r| self.push(r, pc as u32 + 1, true));
         let cont = self.code.len();
         self.patch(&conts, cont);
@@ -858,9 +1014,11 @@ impl Out {
                         }
                         // A call that stays a call: an uncommon path (a
                         // cache to fill, an error to report) leaves the
-                        // inlined code, which then makes it. The code
-                        // after it is reached only from elsewhere.
-                        None if self.traps => self.fail(I::Jmp(0), self.cur),
+                        // inlined code, which then makes it, unless
+                        // inlined code left there before (the path is
+                        // common). The code after it is reached only
+                        // from elsewhere.
+                        None if !left(g.id, self.cur) => self.fail(I::Jmp(0), self.cur),
                         None => {
                             why!(g, pc, "a call it cannot inline");
                             return None;

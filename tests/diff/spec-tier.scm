@@ -151,3 +151,20 @@
   (lambda (acc p) (set! k2 (+ k2 1)) (+ acc (get p))))
 (write (try (lambda () (fold-e11 (deep-step getter) 0 pairs))))
 (write k2) (newline)
+;; One shared loop, many procedures (variants per call site): stateless,
+;; stateful, same code with other free variables, one that calls what
+;; cannot be inlined, and an error after a store in a later variant.
+(define-fold fold-e12)
+(define k3 0)
+(define (counting-step acc x) (set! k3 (+ k3 1)) (+ acc (vector-ref v x)))
+(define (pipelines)
+  (map (lambda (round)
+         (list (fold-e12 (adder 2) 0 xs)
+               (fold-e12 (every-other +) 0 xs)
+               (fold-e12 (every-other max) 0 xs)
+               (fold-e12 (lambda (acc x) (+ acc (apply max (list x 1)))) 0 xs)
+               (fold-e12 + 0 xs)
+               (try (lambda () (fold-e12 counting-step 0 (if (= round 2) (append xs '(9999)) xs))))
+               k3))
+       '(0 1 2)))
+(write (pipelines)) (newline)
