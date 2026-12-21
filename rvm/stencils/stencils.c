@@ -99,7 +99,7 @@ HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
 HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
 HOLE(H_SLOW) HOLE(H_POLL) HOLE(H_CALL_SLOW) HOLE(H_ERROR) HOLE(H_ARITY_ERROR) HOLE(H_ARITY_FILL)
 HOLE(H_BIND_KW) HOLE(H_ALLOC) HOLE(H_RECV) HOLE(H_RET_LIST) HOLE(H_PRIM_CALL) HOLE(H_THROW)
-HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(H_PRIM_OBJECT) HOLE(H_DISPATCH) HOLE(KF)
+HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(H_PRIM_OBJECT) HOLE(H_DISPATCH) HOLE(KF) HOLE(SITE)
 
 // Hole forms, per machine:
 //   SM(n)     a small value (32 bits, zero-extended), SI(n) signed;
@@ -535,18 +535,45 @@ typedef u32 (*h_prim_t)(char *, u64 *, u64, u32, u32);
 #define T_STRUCT_ 9
 // An applicable struct (a GOOPS generic, a procedure with setter): its
 // procedure (field 0 after the vtable) takes its place in the callee slot.
-// A GOOPS dispatcher (F_DISPATCH, runtime/goops.rs): the helper returns
-// the method cached for the classes of the N arguments at ARGS (or the
-// generic's cache-miss procedure), which takes its place.
+// A GOOPS generic (an applicable struct whose procedure is a dispatcher,
+// F_DISPATCH, runtime/goops.rs) is looked up in the call site's cache
+// first (SITE: `goops::SiteCell`, whose first word is an entry
+// #(generic dispatcher m0 c0 m1 c1 m2 c2 m3 c3), #f in rows not used):
+// the same generic, still with that dispatcher, and a row whose class is
+// the struct vtable of the first argument give that row's method.
+// Otherwise the dispatcher's helper returns the method cached for the
+// classes of the N arguments at ARGS (or the generic's cache-miss
+// procedure) and may refill the site's cache.
 #define F_DISPATCH_ (1u << 26)
-typedef u64 (*h_dispatch_t)(u64, u64 *, u64);
+typedef u64 (*h_dispatch_t)(u64, u64, u64 *, u64, u64);
+static inline __attribute__((always_inline)) u64 site_method(u64 p, const u64 *args) {
+    const u64 *e = *(const u64 **)BIG(SITE);
+    if (p != e[1] || *(u64 *)(p + 16) != e[2]) return 0;
+    u64 a = args[0];
+    u64 v0 = IS_HEAP(a) && *(uint16_t *)a == T_STRUCT_ ? *(u64 *)(a + 8) : 0;
+    if (e[4] == v0) return e[3];
+    if (e[6] == v0) return e[5];
+    if (e[8] == v0) return e[7];
+    if (e[10] == v0) return e[9];
+    return 0;
+}
+// The procedure the struct P stands for, stored in SLOT: an applicable
+// struct's procedure, a dispatcher's method (G: the applicable struct
+// whose procedure it is, or 0).
+static inline __attribute__((always_inline)) u64 unwrap_struct(u64 p, u64 *slot, u64 *args) {
+    u64 g = 0;
+    for (;;) {
+        u32 h = *(u32 *)p;
+        if (h & F_APPLICABLE_) { g = p; p = *(u64 *)(p + 16); }
+        else if (h & F_DISPATCH_) { p = ((h_dispatch_t)HFN(H_DISPATCH))(g, p, args, SMV(N), BIG(SITE)); g = 0; }
+        else { *slot = p; return p; }
+        if (!(IS_HEAP(p) && *(uint16_t *)p == T_STRUCT_)) { *slot = p; return p; }
+    }
+}
 #define UNWRAP_APPLICABLE(p, slot, args) \
-    while (IS_HEAP(p) && (*(uint16_t *)(p)) == T_STRUCT_) { \
-        u32 h_ = *(u32 *)(p); \
-        if (h_ & F_APPLICABLE_) p = *(u64 *)((p) + 16); \
-        else if (h_ & F_DISPATCH_) p = ((h_dispatch_t)HFN(H_DISPATCH))(p, (args), SMV(N)); \
-        else break; \
-        (slot) = p; }
+    if (UNLIKELY(IS_HEAP(p) && *(uint16_t *)(p) == T_STRUCT_)) { \
+        u64 m_ = site_method(p, (args)); \
+        p = LIKELY(m_ != 0) ? ((slot) = m_) : unwrap_struct(p, &(slot), (args)); }
 #define CALL_UNKNOWN(p) do { \
     UNWRAP_APPLICABLE(p, nfp[0], nfp + 1); \
     if (LIKELY(IS_HEAP(p) && *(uint16_t *)p == (uint16_t)SM(I2))) { \

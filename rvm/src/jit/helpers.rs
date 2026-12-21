@@ -127,8 +127,12 @@ fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
 /// primitive) goes to `dispatch`.
 /// A GOOPS dispatcher called from JIT code: what to call instead, for
 /// the `nargs` arguments at `args` (`runtime::goops::dispatch_target`).
-pub unsafe extern "C" fn goops_dispatch(d: u64, args: *const u64, nargs: u64) -> u64 {
-    runtime::goops::dispatch_target(Value(d), nargs as usize, &|i| Value(unsafe { *args.add(i) })).0
+/// A GOOPS dispatcher `d` at a call site (stencils.c, `unwrap_struct`;
+/// `g`: the applicable struct whose procedure it is, or 0): what to call
+/// for the `nargs` arguments at `args`; refills the site's cache.
+pub unsafe extern "C" fn goops_dispatch(g: u64, d: u64, args: *const u64, nargs: u64, site: *const u64) -> u64 {
+    let site = unsafe { std::slice::from_raw_parts(site as *const std::sync::atomic::AtomicU64, 2) };
+    runtime::goops::dispatch_site(Value(g), Value(d), nargs as usize, &|i| Value(unsafe { *args.add(i) }), site).0
 }
 
 pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usize) -> u32 {

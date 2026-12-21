@@ -1582,7 +1582,12 @@ Deviations:
   beyond, where Guile builds one closure per class combination. Our copy
   of `oop/goops.scm` (runtime/lib) builds it; adding an entry keeps the
   dispatcher's identity. Interpreter, `dispatch` and the call stencils
-  all resolve it.
+  all resolve it. Each unknown-callee call site the JIT compiles has a
+  two-word cache (`goops::SiteCell`, root words): an entry naming a
+  generic, its dispatcher and up to 4 (method, class) rows, checked
+  inline against the first argument's struct vtable; the dispatcher's
+  helper refills it (at most 8 times, then the site stays on the
+  dispatcher). A row is valid while the generic keeps that dispatcher.
 - **Hash tables** use libguile's sizes and its grow and shrink rule (a
   table prints its size). **Procedure metadata** (docstrings,
   properties) travels from the CPS to the code object.

@@ -574,9 +574,9 @@ fn entry_matches(
     true
 }
 
-/// What to call for these arguments: the cached method, or `miss`.
-#[inline]
-pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Value {
+/// The table and offset of the entry for these arguments, if any.
+#[inline(always)]
+fn dispatch_entry(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Option<(Value, usize)> {
     let table = st::field(d, D_TABLE);
     let index = o::get(table, T_INDEX);
     // Only classes[..have] are read.
@@ -587,7 +587,7 @@ pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) ->
         let mut off = T_ENTRIES;
         while off < len {
             if entry_matches(table, off, nargs, &mut classes, &mut have, arg) {
-                return o::get(table, off + 2);
+                return Some((table, off));
             }
             off += 3 + o::get(table, off + 1).fix_val() as usize;
         }
@@ -608,12 +608,104 @@ pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) ->
             }
             let off = e.fix_val() as usize;
             if entry_matches(table, off, nargs, &mut classes, &mut have, arg) {
-                return o::get(table, off + 2);
+                return Some((table, off));
             }
             s = (s + 1) & (len - 1);
         }
     }
-    st::field(d, D_MISS)
+    None
+}
+
+/// What to call for these arguments: the cached method, or `miss`.
+#[inline]
+pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Value {
+    match dispatch_entry(d, nargs, arg) {
+        Some((table, off)) => o::get(table, off + 2),
+        None => st::field(d, D_MISS),
+    }
+}
+
+// ------------------------------------------------------ call-site caches
+
+/// A JIT call site's cache (stencils.c, `site_method`): word 0 is an
+/// entry #(generic dispatcher row*4), a row being `method class` (#f in
+/// rows not used yet), word 1 the number of entries stored (a fixnum).
+/// The site calls a row's method when the callee is the entry's generic
+/// (an applicable struct), its procedure is still the entry's dispatcher,
+/// and the first argument is an instance whose struct vtable is the row's
+/// class (a GOOPS class whose instances need no migration: it is their
+/// vtable), for generics that dispatch on the first argument only. A row
+/// stays right for as long as the dispatcher is the generic's: adding a
+/// method makes a new dispatcher. Both words are roots.
+pub type SiteCell = [std::sync::atomic::AtomicU64];
+
+const SITE_ROWS: usize = 4;
+/// Entries a site may store before it keeps its entry for good (a site
+/// that keeps changing generics uses the dispatcher).
+const SITE_FILLS: i64 = 8;
+
+/// The entry no generic matches.
+fn empty_entry() -> Value {
+    static E: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+    E.get_or_init(|| o::root(o::vector(&[FALSE; 2 + 2 * SITE_ROWS]))).get()
+}
+
+/// A new call-site cache (one per call site the JIT compiles).
+pub fn new_site() -> &'static SiteCell {
+    o::root_words(&[empty_entry(), Value::fix(0)])
+}
+
+/// The JIT's dispatch: as `dispatch_target`, and add the entry found to
+/// `site` when the site can check it inline (`g`: the applicable struct
+/// whose procedure is `d`, or 0).
+#[inline(always)]
+pub fn dispatch_site(g: Value, d: Value, nargs: usize, arg: &impl Fn(usize) -> Value, site: &SiteCell) -> Value {
+    let Some((table, off)) = dispatch_entry(d, nargs, arg) else {
+        return st::field(d, D_MISS);
+    };
+    if g.0 != 0 && Value(site[1].load(std::sync::atomic::Ordering::Relaxed)).fix_val() < SITE_FILLS {
+        refill(g, d, table, off, arg(0), site);
+    }
+    o::get(table, off + 2)
+}
+
+/// Add the dispatcher's entry at `off` of `table` to `site`, if the
+/// site can check it inline for a first argument `a`.
+#[cold]
+#[inline(never)]
+fn refill(g: Value, d: Value, table: Value, off: usize, a: Value, site: &SiteCell) {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    let m = o::get(table, off + 2);
+    let c = o::get(table, off + 3);
+    if !(o::get(table, off + 1) == Value::fix(1)
+        && o::is_struct(a)
+        && st::vtable_of(a) == c
+        && st::vtable_flags(c) & F_GOOPS_INDIRECT == 0)
+    {
+        return;
+    }
+    let old = Value(site[0].load(Acquire));
+    let mut e: Vec<Value> = if o::get(old, 0) == g && o::get(old, 1) == d {
+        (0..o::len_of(old)).map(|i| o::get(old, i)).collect()
+    } else {
+        let mut e = vec![g, d];
+        e.resize(2 + 2 * SITE_ROWS, FALSE);
+        e
+    };
+    let Some(row) = (0..SITE_ROWS).find(|r| e[2 + 2 * r] == FALSE) else {
+        // Megamorphic: straight to the dispatcher from now on.
+        site[1].store(Value::fix(SITE_FILLS).0, Relaxed);
+        site[0].store(empty_entry().0, Release);
+        return;
+    };
+    e[2 + 2 * row] = m;
+    e[3 + 2 * row] = c;
+    let e = o::vector(&e);
+    // Any thread may read it from now on.
+    crate::heap::publish(e);
+    let fills = Value(site[1].load(Relaxed)).fix_val();
+    site[1].store(Value::fix(fills + 1).0, Relaxed);
+    site[0].store(e.0, Release);
 }
 
 pub fn register_dispatch(b: &mut Builder) {

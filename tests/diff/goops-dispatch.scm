@@ -58,3 +58,31 @@
 (define-method (tag (x <procedure>)) 'proc)
 (define-method (tag (x <generic>)) 'generic)
 (display (list (tag car) (tag (lambda () 1)) (tag tag))) (newline)
+
+;; One call site (in `call-all') through the JIT's call-site cache: one
+;; class, a few classes, more classes than the cache holds, a method added
+;; while the site has the old one cached, a generic replaced, and an
+;; applicable struct that is not a generic.
+(define-generic speak)
+(define-class <animal> ())
+(define-class <dog> (<animal>))
+(define-class <cat> (<animal>))
+(define-method (speak (a <animal>)) 'noise)
+(define-method (speak (d <dog>)) 'woof)
+(define (call-all g xs) (map (lambda (x) (g x)) xs))
+(define (repeat n thunk) (let lp ((i 1) (r (thunk))) (if (= i n) r (lp (+ i 1) (thunk)))))
+(display (repeat 50 (lambda () (call-all speak (list (make <dog>) (make <dog>)))))) (newline)
+(display (repeat 50 (lambda () (call-all speak (list (make <dog>) (make <cat>) (make <animal>)))))) (newline)
+(define many (map (lambda (i) (make-class (list <animal>) '() #:name 'many)) (iota 12)))
+(display (repeat 50 (lambda () (call-all speak (map make many))))) (newline)
+(define-method (speak (c <cat>)) 'meow)
+(display (repeat 50 (lambda () (call-all speak (list (make <dog>) (make <cat>)))))) (newline)
+(define-generic speak2)
+(define-method (speak2 (d <dog>)) 'woof2)
+(define-method (speak2 (c <cat>)) 'meow2)
+(display (repeat 50 (lambda () (call-all speak2 (list (make <dog>) (make <cat>)))))) (newline)
+(define (twice x) (* 2 x))
+(define twice* (make-procedure-with-setter twice (lambda (x v) v)))
+(display (repeat 50 (lambda () (call-all twice* '(1 2 3))))) (newline)
+(define-method (speak (x <top>)) 'thing)
+(display (repeat 50 (lambda () (call-all speak (list (make <dog>) 5 "x" (make <cat>)))))) (newline)
