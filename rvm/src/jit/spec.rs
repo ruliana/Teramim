@@ -183,7 +183,21 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     e.misses = misses as *const _ as usize;
     e.deopted = false;
     drop(r);
-    Some(Src { code: Box::leak(out.code.into_boxed_slice()), origin: out.origin.into(), at: at.into(), misses })
+    let code: &'static [I] = Box::leak(out.code.into_boxed_slice());
+    PUBLISHED.fetch_add(1, Release);
+    Some(Src { code, origin: out.origin.into(), at: at.into(), misses })
+}
+
+/// Tier-2 code built so far: `build` releases it, `ins` acquires.
+static PUBLISHED: AtomicU32 = AtomicU32::new(0);
+
+/// Instruction `*p` of a function's code, read by a helper that machine
+/// code called: tier-2 code may come from another thread, and machine
+/// code reaches it through loads that order nothing (`PUBLISHED`).
+#[inline(always)]
+pub unsafe fn ins(p: *const I) -> I {
+    PUBLISHED.load(std::sync::atomic::Ordering::Acquire);
+    unsafe { *p }
 }
 
 /// Bail out of inlined code that raised: the frame goes on at the call
