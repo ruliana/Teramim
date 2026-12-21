@@ -86,7 +86,7 @@ const MAX_BASE: usize = 20_000;
 /// Tier-2 code for `f`, found hot at the poll at `poll` of a frame whose
 /// slots `frame` reads; None when no call can be inlined.
 pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<Src> {
-    if f.code.len() > MAX_BASE || f.code.first().is_some_and(|i| matches!(i, I::Decode)) || rounds().get(&f.id).is_some_and(|e| e.0 >= ROUNDS) {
+    if f.code.len() > MAX_BASE || f.code.first().is_some_and(|i| matches!(i, I::Decode)) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS || e.compiles >= COMPILES) {
         return None;
     }
     let live: FxHashSet<S> = match f.maps.at_poll(poll) {
@@ -110,7 +110,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         deopts: Vec::new(),
         djumps: Vec::new(),
         // Compiled again: its uncommon paths may be common.
-        traps: rounds().get(&f.id).is_none_or(|e| e.0 == 0),
+        traps: rounds().get(&f.id).is_none_or(|e| e.rounds == 0),
     };
     let n = f.code.len();
     let mut at = vec![0u32; n];
@@ -170,7 +170,12 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     // The miss counter lives as long as the code (a word per compile,
     // at most ROUNDS + 1 compiles per function).
     let misses: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(0)));
-    rounds().entry(f.id).or_default().1 = misses as *const _ as usize;
+    let mut r = rounds();
+    let e = r.entry(f.id).or_insert(Round { rounds: 0, compiles: 0, misses: 0, born: std::time::Instant::now() });
+    e.compiles += 1;
+    e.misses = misses as *const _ as usize;
+    e.born = std::time::Instant::now();
+    drop(r);
     Some(Src { code: Box::leak(out.code.into_boxed_slice()), origin: out.origin.into(), at: at.into(), misses })
 }
 
@@ -179,13 +184,28 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
 /// Guard misses (`I::BailCount`) after which a function is compiled
 /// again, from the frame that is live then.
 pub const MISSES: u32 = 512;
-/// Times a function is compiled again; then it keeps its own code.
+/// Times a function is compiled again soon after the previous time; then
+/// it keeps its own code.
 const ROUNDS: u8 = 3;
+/// Tier-2 compiles of one function in all (machine code is never freed).
+const COMPILES: u16 = 16;
+/// Tier-2 code that served this long before it missed too often met a
+/// new phase of the program (another pipeline through a shared loop),
+/// not a call site that keeps changing: compiling again is not counted.
+const PHASE: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Per function: times compiled again, and the miss counter of its
-/// current tier-2 code (0: none).
-fn rounds() -> std::sync::MutexGuard<'static, FxHashMap<u32, (u8, usize)>> {
-    static R: std::sync::OnceLock<Mutex<FxHashMap<u32, (u8, usize)>>> = std::sync::OnceLock::new();
+/// A function's tier-2 history.
+struct Round {
+    /// Times compiled again within PHASE of the previous compile.
+    rounds: u8,
+    compiles: u16,
+    /// The miss counter of its current tier-2 code (0: none).
+    misses: usize,
+    born: std::time::Instant,
+}
+
+fn rounds() -> std::sync::MutexGuard<'static, FxHashMap<u32, Round>> {
+    static R: std::sync::OnceLock<Mutex<FxHashMap<u32, Round>>> = std::sync::OnceLock::new();
     R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -198,11 +218,13 @@ fn rounds() -> std::sync::MutexGuard<'static, FxHashMap<u32, (u8, usize)>> {
 pub extern "C" fn respec(id: u32, misses: u64) {
     let mut r = rounds();
     let Some(e) = r.get_mut(&id) else { return };
-    if e.1 != misses as usize {
+    if e.misses != misses as usize {
         return;
     }
-    e.1 = 0;
-    e.0 += 1;
+    e.misses = 0;
+    if e.born.elapsed() < PHASE {
+        e.rounds += 1;
+    }
     let f = code::full(id);
     f.native.store(std::ptr::null_mut(), Release);
     f.native_body.store(std::ptr::null_mut(), Release);

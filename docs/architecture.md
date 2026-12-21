@@ -856,10 +856,19 @@ speculative-compilation plan, 2026-12-21)
   (`stencil::Src`), so return addresses, stack maps, debug tables,
   continuations and the interpreter only ever see the function's own
   code. Tier-2 bytecode is never interpreted or cached.
-- **Phase changes.** Every bail block counts its misses (`BailCount`);
-  after 512 the function drops its native code, runs interpreted, counts
-  up again and is compiled from the frame live then. After 3 such rounds
-  it keeps its baseline code. Code already running finishes as it is.
+- **Phase changes.** Every bail block and deoptimization point counts
+  its misses (`BailCount`); after 512 the function drops its native
+  code, runs interpreted, counts up again and is compiled from the frame
+  live then. Code that served 50 ms or more before that met a new phase
+  of the program (another pipeline through a shared loop) and may be
+  replaced freely; replaced sooner 3 times, or compiled 16 times in all,
+  the function keeps its baseline code. A function compiled again no
+  longer turns calls it cannot inline into failure points. Code already
+  running finishes as it is.
+- **Known gap:** one tier-2 version per function. A loop shared by
+  pipelines that alternate quickly (a library's `reduce-list`) settles
+  on baseline code, and a rebuild that finds nothing to inline leaves
+  baseline code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.
