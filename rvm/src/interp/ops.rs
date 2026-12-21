@@ -69,7 +69,6 @@ pub fn br2(op: B2, x: Value, y: Value) -> R<bool> {
     let (rx, ry) = (x.0, y.0);
     Ok(match op {
         B2::Eqv => o::eqv(x, y),
-        B2::Equal => o::equal(x, y),
         B2::Le => num::le(x, y)?,
         B2::U64Lt => rx < ry,
         B2::U64Eq => rx == ry,

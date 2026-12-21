@@ -574,6 +574,110 @@
              (vector-set! v i (delq! h (vector-ref v i)))
              (%hashx-resize! hash table (%hashx-count! table -1)))
            h))))
+;; `equal?' where two instances of a GOOPS class meet: only a method of the
+;; generic can say if they are equal, and only Scheme can call it. The
+;; primitives that compare with `equal?' then start over here, with the
+;; primitive first. The entry or element is the first argument of the
+;; comparison, as in libguile.
+(define (%equal? x y)
+  (cond ((eq? x y) #t)
+        ((and (pair? x) (pair? y))
+         (and (%equal? (car x) (car y)) (%equal? (cdr x) (cdr y))))
+        (else
+         (let ((parts (%equal-parts x y)))
+           (cond ((boolean? parts) parts)
+                 ((pair? parts)
+                  (let lp ((ps parts))
+                    (or (null? ps)
+                        (and (%equal? (car (car ps)) (cdr (car ps))) (lp (cdr ps))))))
+                 (else (parts x y)))))))
+(define (%sloppy-assoc key alist)
+  (let lp ((l alist))
+    (and (pair? l)
+         (if (and (pair? (car l)) (%equal? (car (car l)) key))
+             (car l)
+             (lp (cdr l))))))
+;; A weak table compares only keys of the same hash (weak-table.c).
+(define (%hash-assoc table)
+  (if (%weak-table? table)
+      (lambda (key alist)
+        (let ((h (hash key most-positive-fixnum)))
+          (let lp ((l alist))
+            (and (pair? l)
+                 (if (and (= (hash (car (car l)) most-positive-fixnum) h)
+                          (%equal? (car (car l)) key))
+                     (car l)
+                     (lp (cdr l)))))))
+      %sloppy-assoc))
+(define (%delete! x lst once?)
+  (let lp ((l lst) (prev #f) (head lst))
+    (cond ((not (pair? l)) head)
+          ((%equal? (car l) x)
+           (if prev (set-cdr! prev (cdr l)))
+           (let ((head (if prev head (cdr l))))
+             (if once? head (lp (cdr l) prev head))))
+          (else (lp (cdr l) l head)))))
+(define %equal-by-generic
+  (let ((n-ary (lambda args
+                 (let lp ((x (car args)) (rest (cdr args)))
+                   (cond ((null? (cdr rest)) (%equal? x (car rest)))
+                         ((%equal? x (car rest)) (lp (car rest) (cdr rest)))
+                         (else #f)))))
+        (not-a-list (lambda (who type l)
+                      (scm-error 'wrong-type-arg who
+                                 "Wrong type argument in position ~A (expecting ~A): ~S"
+                                 (list 2 type l) (list l)))))
+    (list
+     (cons equal? n-ary)
+     (cons array-equal? n-ary)
+     (cons member
+           (lambda (x lst)
+             (if (not (list? lst)) (not-a-list "member" "list" lst))
+             (let lp ((l lst))
+               (and (pair? l)
+                    (if (%equal? (car l) x) l (lp (cdr l)))))))
+     (cons assoc
+           (lambda (key alist)
+             (let lp ((l alist))
+               (cond ((and (pair? l) (pair? (car l)))
+                      (if (%equal? (car (car l)) key) (car l) (lp (cdr l))))
+                     ((null? l) #f)
+                     (else (not-a-list "assoc" "association list" alist))))))
+     (cons sloppy-assoc %sloppy-assoc)
+     (cons assoc-ref
+           (lambda (alist key)
+             (let ((h (%sloppy-assoc key alist))) (and h (cdr h)))))
+     (cons assoc-set!
+           (lambda (alist key val)
+             (let ((h (%sloppy-assoc key alist)))
+               (cond (h (set-cdr! h val) alist)
+                     (else (acons key val alist))))))
+     (cons assoc-remove!
+           (lambda (alist key)
+             (let ((h (%sloppy-assoc key alist))) (if h (delq1! h alist) alist))))
+     (cons delete (lambda (x lst) (%delete! x (list-copy lst) #f)))
+     (cons delete! (lambda (x lst) (%delete! x lst #f)))
+     (cons delete1! (lambda (x lst) (%delete! x lst #t)))
+     (cons hash-ref
+           (lambda (table key . dflt)
+             (apply hashx-ref hash (%hash-assoc table) table key dflt)))
+     (cons hash-set!
+           (lambda (table key val) (hashx-set! hash (%hash-assoc table) table key val)))
+     (cons hash-remove!
+           (lambda (table key) (hashx-remove! hash (%hash-assoc table) table key)))
+     (cons hash-get-handle
+           (lambda (table key) (hashx-get-handle hash %sloppy-assoc table key)))
+     (cons hash-create-handle!
+           (lambda (table key init)
+             (hashx-create-handle! hash %sloppy-assoc table key init))))))
+(%set-equal-by-generic!
+ (case-lambda
+   ((prim x y)
+    (if (eq? prim equal?)
+        (%equal? x y)
+        ((cdr (assq prim %equal-by-generic)) x y)))
+   ((prim . args)
+    (apply (cdr (assq prim %equal-by-generic)) args))))
 
 
 ;;; ------------------------------------------------------------------

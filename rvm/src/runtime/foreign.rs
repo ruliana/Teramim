@@ -57,8 +57,8 @@ fn print_ptr(v: Value, _w: bool, out: &mut String) {
     out.push_str(&format!("#<pointer 0x{:x}>", address(v)));
 }
 
-fn equal_ptr(a: Value, b: Value) -> bool {
-    address(a) == address(b)
+fn equal_ptr(a: Value, b: Value, _: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    Ok(address(a) == address(b))
 }
 
 pub fn make(addr: u64, keep: Value) -> Value {

@@ -1901,7 +1901,6 @@ impl<'a> FnC<'a> {
                 return Ok(());
             }
             "eqv?" | "heap-numbers-equal?" => Some(B2::Eqv),
-            "equal?" => Some(B2::Equal),
             "<" | "=" if self.fix_const(args[1]).is_some() || self.fix_const(args[0]).is_some() => {
                 let (x, imm, op) = match (self.fix_const(args[0]), self.fix_const(args[1])) {
                     (_, Some(i)) => (a[0], i, if op == "<" { CmpI::Lt } else { CmpI::Eq }),

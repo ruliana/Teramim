@@ -243,9 +243,9 @@ fn print_bytestring(b: &[u8], out: &mut String) {
 /// Guile's `equal?` (scm_array_equal_p) takes a vu8 and a u8 bytevector
 /// with the same bytes as equal: both are bytes, so they share one
 /// element-type class here.
-fn equal_bv(a: Value, b: Value) -> bool {
+fn equal_bv(a: Value, b: Value, _: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
     let class = |v| etype(v).max(1);
-    class(a) == class(b) && bytes(a) == bytes(b)
+    Ok(class(a) == class(b) && bytes(a) == bytes(b))
 }
 
 fn literal(a: &[Value]) -> Value {

@@ -382,7 +382,7 @@ fn new_port(fl: i64, stream: Value, name: Value, encoding: Option<&str>, conv: i
         _ => false,
     };
     if let (true, Some(r), Some(g)) = (listed, PORTS.get(), DEAD_PORTS.get()) {
-        ht::insert(r.get(), p, TRUE);
+        ht::insert(r.get(), p, TRUE).expect(ht::OWN_KEYS);
         o::weak::guard(g.get(), p);
     }
     p
@@ -1502,7 +1502,7 @@ fn print_for(p: Value, x: Value, write: bool) -> String {
 fn mark_closed(p: Value) {
     set_flags(p, flags(p) | F_CLOSED);
     if let Some(r) = PORTS.get() {
-        ht::remove(r.get(), p);
+        ht::remove(r.get(), p).expect(ht::OWN_KEYS);
     }
 }
 

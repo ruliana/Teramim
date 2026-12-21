@@ -71,14 +71,14 @@ impl Globals {
     pub fn variable(&self, name: Value) -> Value {
         let _g = self.lock.lock().unwrap();
         let t = self.obarray();
-        if let Some(v) = hashtab::lookup(t, name) {
+        if let Some(v) = hashtab::lookup(t, name).expect(hashtab::OWN_KEYS) {
             if object::is_variable(v) {
                 return v;
             }
         }
         let var = object::immortal_variable(UNDEFINED, name);
         self.cells.lock().unwrap().push(var);
-        hashtab::insert(t, name, var);
+        hashtab::insert(t, name, var).expect(hashtab::OWN_KEYS);
         var
     }
 
@@ -107,7 +107,7 @@ impl Globals {
     /// Current value of a root variable, if bound.
     pub fn lookup(&self, name: &str) -> Option<Value> {
         let t = self.obarray();
-        let var = hashtab::lookup(t, object::intern(name))?;
+        let var = hashtab::lookup(t, object::intern(name)).expect(hashtab::OWN_KEYS)?;
         if !object::is_variable(var) {
             return None;
         }

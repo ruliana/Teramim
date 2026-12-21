@@ -202,7 +202,9 @@ const FIRST_PLUGIN_TYPE: u16 = 32;
 const MAX_TYPES: usize = 256;
 
 pub type PrintFn = fn(Value, bool, &mut String);
-pub type EqualFn = fn(Value, Value) -> bool;
+/// Whether two objects of the type are `equal?`; the last argument compares
+/// what they contain (`equal_with`).
+pub type EqualFn = fn(Value, Value, &mut dyn FnMut(Value, Value) -> Eq) -> Eq;
 pub type ScanFn = fn(Value, &mut dyn FnMut(*mut u64));
 
 /// Which payload words hold values.
@@ -1315,44 +1317,78 @@ pub fn eqv(a: Value, b: Value) -> bool {
     false
 }
 
-pub fn equal(a: Value, b: Value) -> bool {
+/// The answer of an equality on two objects: `Err` when a method of the
+/// generic `equal?` has to decide, which only Scheme can call.
+pub type Eq = Result<bool, NeedsGeneric>;
+
+/// Two instances of one GOOPS class were compared. A primitive that gets
+/// this answers with `Error::Redirect` to its Scheme version (`From` in
+/// `runtime::goops`), which starts over: it must not have changed
+/// anything its Scheme version would then see.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NeedsGeneric;
+
+pub fn equal(a: Value, b: Value) -> Eq {
+    let (mut a, mut b) = (a, b);
+    while is_pair(a) && is_pair(b) && a != b {
+        if !equal(get(a, 0), get(b, 0))? {
+            return Ok(false);
+        }
+        (a, b) = (get(a, 1), get(b, 1));
+    }
+    equal_with(a, b, &mut equal)
+}
+
+/// `equal?` on `a` and `b`, with `rec` for what they contain, in the
+/// order of eq.c. This is the one definition of what `equal?` compares:
+/// Scheme's walk, which can call the generic, uses it through
+/// `%equal-parts`.
+#[inline(always)]
+pub fn equal_with<F: FnMut(Value, Value) -> Eq>(a: Value, b: Value, rec: &mut F) -> Eq {
     if eqv(a, b) {
-        return true;
+        return Ok(true);
     }
     if !a.is_heap() || !b.is_heap() {
-        return false;
+        return Ok(false);
     }
     let (ta, tb) = (type_of(a), type_of(b));
     if ta != tb {
         // Vectors can be equal to one-dimensional arrays (eq.c).
-        return crate::runtime::arrays::mixed_equal(a, b);
+        return crate::runtime::arrays::mixed_equal(a, b, rec);
     }
     match ta {
-        T_PAIR => equal(get(a, 0), get(b, 0)) && equal(get(a, 1), get(b, 1)),
-        T_STRING => string_len(a) == string_len(b) && with_utf8(a, |x| with_utf8(b, |y| x == y)),
-        T_VECTOR => {
-            len_of(a) == len_of(b) && (0..len_of(a)).all(|i| equal(get(a, i), get(b, i)))
-        }
+        T_PAIR => Ok(rec(get(a, 0), get(b, 0))? && rec(get(a, 1), get(b, 1))?),
+        T_STRING => Ok(string_len(a) == string_len(b) && with_utf8(a, |x| with_utf8(b, |y| x == y))),
+        T_VECTOR => Ok(len_of(a) == len_of(b) && all_equal((0..len_of(a)).rev(), |i| rec(get(a, i), get(b, i)))?),
+        T_STRUCT if get(a, 0) != get(b, 0) => Ok(false),
+        // Classes point at each other in cycles: what makes two instances
+        // equal is for the generic to say, whose default method says #f.
+        T_STRUCT if crate::runtime::goops::is_instance(a) => Err(NeedsGeneric),
         // Same vtable and equal fields (scm_i_struct_equalp); unboxed
         // fields hold fixnums, so `equal` on them is `eqv`. A field that
         // points at its own struct is skipped (R6RS enums).
-        // A GOOPS instance is equal to itself only (eq.c leaves instances
-        // to the generic, whose default method is `eqv?`): classes point
-        // at each other in cycles.
-        T_STRUCT => {
-            get(a, 0) == get(b, 0)
-                && !crate::runtime::goops::is_instance(a)
-                && len_of(a) == len_of(b)
-                && (1..len_of(a)).all(|i| {
-                    let (x, y) = (get(a, i), get(b, i));
-                    x == y || x == a || y == b || equal(x, y)
-                })
-        }
+        T_STRUCT => Ok(len_of(a) == len_of(b)
+            && all_equal(1..len_of(a), |i| {
+                let (x, y) = (get(a, i), get(b, i));
+                if x == a || y == b { Ok(true) } else { rec(x, y) }
+            })?),
         t => match desc(t).and_then(|d| d.equal) {
-            Some(f) => f(a, b),
-            None => false,
+            Some(f) => f(a, b, rec),
+            None => Ok(false),
         },
     }
+}
+
+/// Whether `f` holds for every index, asked in order (libguile compares
+/// the elements of vectors and arrays from the last one).
+#[inline]
+pub fn all_equal(ix: impl Iterator<Item = usize>, mut f: impl FnMut(usize) -> Eq) -> Eq {
+    for i in ix {
+        if !f(i)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---------------------------------------------------------------- literals

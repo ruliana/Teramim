@@ -17,7 +17,7 @@ fn len(wv: Value) -> usize {
 }
 
 fn at(wv: Value, i: usize) -> Value {
-    ht::lookup(o::get(wv, 1), Value::fix(i as i64)).unwrap_or(FALSE)
+    ht::lookup(o::get(wv, 1), Value::fix(i as i64)).expect(ht::OWN_KEYS).unwrap_or(FALSE)
 }
 
 fn make(items: &[Value]) -> Value {
@@ -26,7 +26,7 @@ fn make(items: &[Value]) -> Value {
     let t = ht::make(ht::Kind::Eqv, ht::WEAK_VALUE, items.len());
     o::set(wv, 1, t);
     for (i, &x) in items.iter().enumerate() {
-        ht::insert(t, Value::fix(i as i64), x);
+        ht::insert(t, Value::fix(i as i64), x).expect(ht::OWN_KEYS);
     }
     wv
 }
@@ -42,8 +42,8 @@ fn print(wv: Value, write: bool, out: &mut String) {
     out.push(')');
 }
 
-fn equal(a: Value, b: Value) -> bool {
-    len(a) == len(b) && (0..len(a)).all(|i| o::equal(at(a, i), at(b, i)))
+fn equal(a: Value, b: Value, rec: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    Ok(len(a) == len(b) && o::all_equal((0..len(a)).rev(), |i| rec(at(a, i), at(b, i)))?)
 }
 
 fn arg(v: Value, who: &str) -> R<Value> {
@@ -84,7 +84,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "weak-vector-set!", 3, 3, ALLOCATES, |_c, a| {
         let wv = arg(a[0], "weak-vector-set!")?;
-        ht::insert(o::get(wv, 1), Value::fix(index(wv, a[1], "weak-vector-set!")? as i64), a[2]);
+        ht::insert(o::get(wv, 1), Value::fix(index(wv, a[1], "weak-vector-set!")? as i64), a[2])?;
         Ok(UNSPECIFIED)
     });
     b.end_extension();

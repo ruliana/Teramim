@@ -46,8 +46,8 @@ fn print_charset(v: Value, _w: bool, out: &mut String) {
     out.push_str("}>");
 }
 
-fn equal_charset(a: Value, b: Value) -> bool {
-    ranges(a) == ranges(b)
+fn equal_charset(a: Value, b: Value, _: &mut dyn FnMut(Value, Value) -> o::Eq) -> o::Eq {
+    Ok(ranges(a) == ranges(b))
 }
 
 // ------------------------------------------------------------ range algebra

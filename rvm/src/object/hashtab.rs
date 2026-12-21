@@ -297,11 +297,17 @@ pub fn hash_for(kind: Kind, v: Value) -> u64 {
     crate::runtime::hashtab::guile_hash(kind, v)
 }
 
-fn same(kind: Kind, a: Value, b: Value) -> bool {
+/// Whether the key `a` of an entry matches `b`. As in weak-table.c, a weak
+/// table compares only keys of the same hash (looked at last here: it is
+/// not stored).
+fn same(kind: Kind, weak: bool, a: Value, b: Value) -> Eq {
     match kind {
-        Kind::Eq => a == b,
-        Kind::Eqv => eqv(a, b),
-        Kind::Equal => equal(a, b),
+        Kind::Eq => Ok(a == b),
+        Kind::Eqv => Ok(eqv(a, b)),
+        Kind::Equal => match equal(a, b) {
+            Err(_) if weak && hash_for(kind, a) != hash_for(kind, b) => Ok(false),
+            r => r,
+        },
     }
 }
 
@@ -352,41 +358,41 @@ fn bucket_of(t: Value, key: Value) -> (Value, usize) {
 }
 
 /// `get_handle` without the lock (the caller holds it).
-fn get_handle_u(t: Value, key: Value) -> Option<Value> {
+fn get_handle_u(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
     let kind = kind(t);
     let w = is_weak(t);
     let (b, j) = bucket_of(t, key);
     let mut l = get(b, j);
     while l != NIL {
         let h = link_handle(w, l);
-        if same(kind, get(h, 0), key) {
-            return Some(h);
+        if same(kind, w, get(h, 0), key)? {
+            return Ok(Some(h));
         }
         l = link_next(w, l);
     }
-    None
+    Ok(None)
 }
 
 /// The handle `(key . value)` for `key`, if present.
-pub fn get_handle(t: Value, key: Value) -> Option<Value> {
+pub fn get_handle(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
     let _g = lock(t);
     get_handle_u(t, key)
 }
 
-pub fn lookup(t: Value, key: Value) -> Option<Value> {
+pub fn lookup(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
     let _g = lock(t);
-    get_handle_u(t, key).map(|h| get(h, 1))
+    Ok(get_handle_u(t, key)?.map(|h| get(h, 1)))
 }
 
 /// The handle for `key`, created with `init` if absent.
-pub fn create_handle(t: Value, key: Value, init_val: Value) -> Value {
+pub fn create_handle(t: Value, key: Value, init_val: Value) -> Result<Value, NeedsGeneric> {
     let _g = lock(t);
     create_handle_u(t, key, init_val)
 }
 
-fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
-    if let Some(h) = get_handle_u(t, key) {
-        return h;
+fn create_handle_u(t: Value, key: Value, init_val: Value) -> Result<Value, NeedsGeneric> {
+    if let Some(h) = get_handle_u(t, key)? {
+        return Ok(h);
     }
     let (b, j) = bucket_of(t, key);
     let h = if is_weak(t) {
@@ -403,17 +409,21 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Value {
     if let Some(size) = wanted_size(t) {
         rehash(t, size);
     }
-    h
+    Ok(h)
 }
 
-pub fn insert(t: Value, key: Value, val: Value) {
+/// `expect` text of the VM's own tables, which are keyed by `eq?` or `eqv?`.
+pub const OWN_KEYS: &str = "eq? and eqv? keys need no generic";
+
+pub fn insert(t: Value, key: Value, val: Value) -> Result<(), NeedsGeneric> {
     let _g = lock(t);
-    let h = create_handle_u(t, key, val);
+    let h = create_handle_u(t, key, val)?;
     if is_weak(t) { super::weak::put(h, 1, val) } else { set(h, 1, val) }
+    Ok(())
 }
 
 /// Remove `key`; returns its handle if it was present.
-pub fn remove(t: Value, key: Value) -> Option<Value> {
+pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
     let _g = lock(t);
     let kind = kind(t);
     let w = is_weak(t);
@@ -422,7 +432,7 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
     let mut l = get(b, j);
     while l != NIL {
         let h = link_handle(w, l);
-        if same(kind, get(h, 0), key) {
+        if same(kind, w, get(h, 0), key)? {
             let next = link_next(w, l);
             if prev == FALSE {
                 set_bucket(w, b, j, next);
@@ -434,12 +444,12 @@ pub fn remove(t: Value, key: Value) -> Option<Value> {
             if let Some(size) = wanted_size(t) {
                 rehash(t, size);
             }
-            return Some(if w { cons(get(h, 0), get(h, 1)) } else { h });
+            return Ok(Some(if w { cons(get(h, 0), get(h, 1)) } else { h }));
         }
         prev = l;
         l = link_next(w, l);
     }
-    None
+    Ok(None)
 }
 
 pub fn clear(t: Value) {
