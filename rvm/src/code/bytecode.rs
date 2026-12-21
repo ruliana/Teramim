@@ -345,6 +345,15 @@ pub enum I {
         t: u32,
         c: Value,
     },
+    /// Branch if the slot holds a closure whose code is function `code`:
+    /// the guard of a call the speculative tier inlined (`jit::spec`).
+    /// Only tier-2 code has it, and tier-2 code is never cached.
+    BrCode {
+        neg: bool,
+        a: S,
+        t: u32,
+        code: u32,
+    },
     BrImm {
         op: BImm,
         neg: bool,
@@ -490,6 +499,21 @@ pub enum I {
         f: S,
         nargs: u16,
     },
+    /// The short form of primitive `id` (`jit::prim_fast`) on argument
+    /// `a` (and `b`, with two), result to `d`; when it has none for them,
+    /// jump to `t`. Only tier-2 code has it (`jit::spec`).
+    PrimFast {
+        d: S,
+        id: u16,
+        a: S,
+        b: S,
+        two: bool,
+        t: u32,
+    },
+    /// A guard of tier-2 code failed: count it; enough of them and the
+    /// function is compiled again from a fresh frame (`jit::spec`). Only
+    /// tier-2 code has it.
+    BailCount,
     /// Raise from a `throw` term: `Func::throws[idx]` holds key/param, the
     /// arguments are `Func::lists[list]`.
     Throw {

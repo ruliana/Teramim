@@ -25,7 +25,10 @@
 //! function), so it happens on the thread that found the function hot.
 
 mod helpers;
+mod spec;
 mod stencil;
+
+pub use spec::bail_pc;
 
 use crate::code;
 use crate::interp::thread::Thread;
@@ -44,6 +47,8 @@ pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
 struct Config {
     enabled: bool,
     threshold: u32,
+    /// Tier 2 (`spec`); `RVM_SPEC=0` turns it off.
+    spec: bool,
 }
 
 fn config() -> &'static Config {
@@ -55,7 +60,8 @@ fn config() -> &'static Config {
             .and_then(|s| s.parse().ok())
             .unwrap_or(1000u32)
             .max(1);
-        Config { enabled, threshold }
+        let spec = std::env::var("RVM_SPEC").map(|v| v != "0").unwrap_or(true);
+        Config { enabled, threshold, spec }
     })
 }
 
@@ -79,6 +85,22 @@ pub fn enter(f: *mut u8, t: &mut Thread, fp: usize, nargs: usize, entry_pc: u32)
     unsafe { f(t as *mut Thread, fp, nargs, entry_pc) }
 }
 
+/// The short form of primitive `id` for `nargs` (1 or 2) arguments `a`,
+/// `b` (unused with one): its value, or None when it has none or the
+/// arguments are not the kind it handles.
+pub fn prim_fast(id: u16, nargs: u16, a: u64, b: u64) -> Option<u64> {
+    if nargs != 1 && nargs != 2 {
+        return None;
+    }
+    let f = stencil::fast_table()[2 * id as usize + nargs as usize - 1];
+    if f == 0 {
+        return None;
+    }
+    let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(f) };
+    let r = f(a, if nargs == 2 { b } else { 0 });
+    (r != 0).then_some(r)
+}
+
 static COMPILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static JIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -100,15 +122,23 @@ pub fn stats() -> String {
     )
 }
 
+/// Whether primitive `id` has a short form for `nargs` arguments.
+pub fn has_fast(id: u16, nargs: u16) -> bool {
+    (nargs == 1 || nargs == 2) && stencil::fast_table()[2 * id as usize + nargs as usize - 1] != 0
+}
+
 /// Held while a function is compiled (one at a time; also across `fork`).
 static COMPILING: Mutex<()> = Mutex::new(());
 
 /// Compile function `id` on this thread and publish its entry point
 /// (calls and loop heads pick it up). The compiler reads only the
-/// immutable `Func` and the constants it embeds (which never move).
-pub fn compile(id: u32) {
+/// immutable `Func` and the constants it embeds (which never move), and
+/// the frame that found the function hot: `frame` is its slot 0, stopped
+/// at the safepoint poll at `poll`, whose live slots show the procedures
+/// tier 2 inlines (`spec`).
+pub fn tier_up(id: u32, frame: *const u64, poll: u32) {
     let _one = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
-    compile_now(id);
+    compile_now(id, frame, poll);
 }
 
 /// The compiler held still (across `fork`).
@@ -139,13 +169,28 @@ pub unsafe fn reset<T>(p: *const T, v: T) {
 
 /// Compile function `id` and publish its entry point. Functions the JIT
 /// cannot compile stay interpreted.
-fn compile_now(id: u32) {
+fn compile_now(id: u32, frame: *const u64, poll: u32) {
     let f = code::full(id);
     if !f.native.load(Relaxed).is_null() {
         return;
     }
     let t0 = std::time::Instant::now();
-    let r = stencil::compile(f);
+    let tier2 = if config().spec {
+        // SAFETY: the frame's live slots hold values (its poll map).
+        spec::build(f, poll, &|s| crate::object::Value(unsafe { *frame.add(s as usize) }))
+    } else {
+        None
+    };
+    let r = match tier2.map(|src| stencil::compile(f, &src)) {
+        Some(Ok(r)) => Ok(r),
+        Some(Err(e)) => {
+            if std::env::var("RVM_JIT_DEBUG").is_ok() {
+                eprintln!("jit: tier 2 of function {} not compiled: {}", id, e);
+            }
+            stencil::compile(f, &stencil::Src::own(f))
+        }
+        None => stencil::compile(f, &stencil::Src::own(f)),
+    };
     let dt = t0.elapsed().as_nanos() as u64;
     JIT_NS.fetch_add(dt, Relaxed);
     match r {

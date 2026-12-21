@@ -241,6 +241,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_RECV => h::recv as usize as i64,
         Sym::H_RET_LIST => h::ret_list as usize as i64,
         Sym::H_PRIM_CALL => h::prim_call as usize as i64,
+        Sym::H_RESPEC => super::spec::respec as usize as i64,
         Sym::H_THROW => h::throw as usize as i64,
         Sym::H_PROMPT => h::prompt as usize as i64,
         Sym::H_UNWIND => h::unwind as usize as i64,
@@ -255,7 +256,7 @@ fn common(sym: Sym) -> Option<i64> {
 }
 
 struct Builder<'a> {
-    f: &'a Func,
+    src: &'a Src,
     pieces: Vec<Piece>,
     /// First piece of each pc.
     start: Vec<usize>,
@@ -280,7 +281,7 @@ impl Builder<'_> {
         }
     }
     fn ins_ptr(&self) -> i64 {
-        &self.f.code[self.pc] as *const I as i64
+        &self.src.code[self.pc] as *const I as i64
     }
 }
 
@@ -687,25 +688,63 @@ fn sl(s: S) -> i64 {
     8 * s as i64
 }
 
-/// Compile `f`: (host entry, body).
-pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
+/// The code `compile` turns into machine code: a function's own
+/// bytecode, or tier-2 code made from it (`spec`), which runs on the
+/// same frames and names every program point by the function's own pc.
+pub struct Src {
+    pub code: &'static [I],
+    /// Per pc of `code`, the function's pc it stands for, with the
+    /// `spec::BAIL`/`spec::INLINED` flags (empty: the function's own code).
+    pub origin: Box<[u32]>,
+    /// Per pc of the function's own code, its pc in `code` (empty: the same).
+    pub at: Box<[u32]>,
+    /// The guard-miss counter of tier-2 code (`I::BailCount`).
+    pub misses: *const std::sync::atomic::AtomicU32,
+}
+
+impl Src {
+    pub fn own(f: &'static Func) -> Src {
+        Src { code: &f.code, origin: Box::new([]), at: Box::new([]), misses: std::ptr::null() }
+    }
+    /// The function's pc that `pc` stands for, with its flags.
+    fn origin(&self, pc: usize) -> u32 {
+        self.origin.get(pc).copied().unwrap_or(pc as u32)
+    }
+    fn base(&self, pc: usize) -> usize {
+        (self.origin(pc) & !super::spec::FLAGS) as usize
+    }
+    /// Whether `pc` is the function's own instruction (call hints apply).
+    fn own_pc(&self, pc: usize) -> bool {
+        self.origin(pc) & super::spec::FLAGS == 0
+    }
+    fn at(&self, base_pc: usize) -> usize {
+        self.at.get(base_pc).map_or(base_pc, |&x| x as usize)
+    }
+}
+
+/// Compile `f` from `src`: (host entry, body).
+pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), String> {
     let npin = pins();
-    let n = f.code.len();
-    let mut b = Builder { f, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(f, npin) };
+    let code = src.code;
+    let n = code.len();
+    let mut b = Builder { src, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(code, npin) };
     use Sym::*;
     // Body: stack check, then the loop-head entries.
     b.next(St::prologue, &[]);
     for &e in f.entries.iter() {
         if e != 0 {
-            b.put(St::entry_cmp, &[(I1, e as i64)], Lbl::Next, Lbl::Pc(e as usize));
+            b.put(St::entry_cmp, &[(I1, e as i64)], Lbl::Next, Lbl::Pc(src.at(e as usize)));
         }
     }
     let fid = f.id;
     for pc in 0..n {
         b.pc = pc;
         b.start[pc] = b.pieces.len();
-        let ins = f.code[pc];
+        let ins = code[pc];
         let insp = b.ins_ptr();
+        // Return address and call hints by the function's own pc.
+        let ret = ra(fid, (src.base(pc) + 1) as u32) as i64;
+        let hint = |nargs| if src.own_pc(pc) { hint_target(f, src.base(pc), nargs) } else { None };
         match ins {
             I::Mov(d, s) => b.next(St::mov, &[(D, sl(d)), (A, sl(s))]),
             I::Const(d, v) => b.next(St::r#const, &[(D, sl(d)), (K, v.0 as i64)]),
@@ -768,6 +807,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             }
             I::BrEq { neg, a, b: y, t } => b.branch(St::breq, &[(A, sl(a)), (B, sl(y))], neg, t),
             I::BrConst { neg, a, t, c } => b.branch(St::brconst, &[(A, sl(a)), (K, c.0 as i64)], neg, t),
+            I::BrCode { neg, a, t, code } => b.branch(St::brcode, &[(A, sl(a)), (I1, code as i64)], neg, t),
             I::BrFalse { neg, a, t } => {
                 let m = o::FALSE_MASK;
                 b.branch(St::brfalse, &[(A, sl(a)), (I1, m as i64), (I2, (FALSE.0 | m) as i64)], neg, t)
@@ -816,9 +856,9 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 // A compare per entry, then the default.
                 let tab = &f.tables[table as usize];
                 for (i, &tg) in tab.iter().enumerate().take(tab.len() - 1) {
-                    b.put(St::brimm_eq, &[(A, sl(a)), (IS1, i as i64)], Lbl::Next, Lbl::Pc(tg as usize));
+                    b.put(St::brimm_eq, &[(A, sl(a)), (IS1, i as i64)], Lbl::Next, Lbl::Pc(src.at(tg as usize)));
                 }
-                b.put(St::jmp, &[], Lbl::None, Lbl::Pc(*tab.last().unwrap() as usize));
+                b.put(St::jmp, &[], Lbl::None, Lbl::Pc(src.at(*tab.last().unwrap() as usize)));
             }
             I::ArityKw { req, opt, rest, alt, kw } => {
                 let packed = (req as u32) | ((opt as u32) << 16) | (((alt != NO_ALT) as u32) << 30) | ((rest as u32) << 31);
@@ -921,7 +961,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 let mut v = vec![
                     (F, sl(fs)),
                     (I1, fs as i64),
-                    (K, ra(fid, (pc + 1) as u32) as i64),
+                    (K, ret),
                     (N, nargs as i64),
                     (I2, o::T_CLOSURE as i64),
                     (K2, code::slots() as i64),
@@ -930,7 +970,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                     (INS, insp),
                     (SITE, site()),
                 ];
-                let st = match hint_target(f, pc, nargs) {
+                let st = match hint(nargs) {
                     Some((c, Callee::Func(id))) if id == fid => {
                         v.extend([(K3, c.0 as i64), (FLEN, 8 * f.frame_len as i64)]);
                         St::call_hself
@@ -959,7 +999,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                 &[
                     (F, sl(fs)),
                     (I1, fs as i64),
-                    (K, ra(fid, (pc + 1) as u32) as i64),
+                    (K, ret),
                     (FLEN, 8 * f.frame_len as i64),
                     (N, nargs as i64),
                     (INS, insp),
@@ -972,7 +1012,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                     &[
                         (F, sl(fs)),
                         (I1, fs as i64),
-                        (K, ra(fid, (pc + 1) as u32) as i64),
+                        (K, ret),
                         (FLEN, 8 * tf.frame_len as i64),
                         (K2, &tf.native_body as *const _ as i64),
                         (N, nargs as i64),
@@ -1000,7 +1040,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                     }
                 }
                 match ins {
-                    I::TailCallK { func, .. } if func == fid => b.put(St::tail_self, &[(N, nargs as i64)], Lbl::None, Lbl::Pc(0)),
+                    I::TailCallK { func, .. } if func == fid => b.put(St::tail_self, &[(N, nargs as i64)], Lbl::None, Lbl::Pc(src.at(0))),
                     I::TailCallK { func, .. } => {
                         let tf = code::full(func);
                         b.put(
@@ -1011,9 +1051,9 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                         );
                     }
                     _ => {
-                        match hint_target(f, pc, nargs) {
+                        match hint(nargs) {
                             Some((c, Callee::Func(id))) if id == fid => {
-                                b.put(St::tail_hself, &[(K3, c.0 as i64), (N, nargs as i64)], Lbl::Next, Lbl::Pc(0))
+                                b.put(St::tail_hself, &[(K3, c.0 as i64), (N, nargs as i64)], Lbl::Next, Lbl::Pc(src.at(0)))
                             }
                             Some((c, Callee::Func(id))) => {
                                 let tf = code::full(id);
@@ -1052,6 +1092,11 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
             }
             I::Ret1(s) => b.put(St::ret1, &[(A, sl(s))], Lbl::None, Lbl::None),
             I::Ret { list } => b.put(St::ret_list, &[(I1, list as i64)], Lbl::None, Lbl::None),
+            I::BailCount => b.next(St::bail_count, &[(K, src.misses as i64), (I1, super::spec::MISSES as i64)]),
+            I::PrimFast { d, id, a, b: y, two, t } => match fast_prim(id, 1 + two as u16) {
+                Some(kf) => b.branch(St::prim_fast, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (KF, kf as i64)], false, t),
+                None => b.put(St::jmp, &[], Lbl::None, Lbl::Pc(t as usize)),
+            },
             I::PrimCall { d, id, f: fs, nargs } => b.next(St::prim_call, &[(D, d as i64), (I1, id as i64), (F, fs as i64), (N, nargs as i64)]),
             I::Throw { idx, list } => b.put(St::throw, &[(I1, idx as i64), (I2, list as i64)], Lbl::None, Lbl::None),
             I::Unreachable => b.put(St::unreachable, &[], Lbl::None, Lbl::None),
@@ -1067,14 +1112,14 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
 
 /// The body slots kept in registers (at most `npin`): the most read
 /// ones, counted statically, a read inside a loop counting 8.
-fn pin_slots(f: &Func, npin: usize) -> Vec<S> {
+fn pin_slots(code: &[I], npin: usize) -> Vec<S> {
     if npin == 0 {
         return Vec::new();
     }
-    let n = f.code.len();
+    let n = code.len();
     // Loop depth by pc: each back edge `Loop(t)` at pc covers t..=pc.
     let mut depth = vec![0u32; n + 1];
-    for (pc, ins) in f.code.iter().enumerate() {
+    for (pc, ins) in code.iter().enumerate() {
         if let I::Loop(t) = *ins {
             for d in depth.iter_mut().take(pc + 1).skip(t as usize) {
                 *d += 1;
@@ -1082,7 +1127,7 @@ fn pin_slots(f: &Func, npin: usize) -> Vec<S> {
         }
     }
     let mut score: HashMap<S, u64> = HashMap::new();
-    for (pc, ins) in f.code.iter().enumerate() {
+    for (pc, ins) in code.iter().enumerate() {
         let w = 8u64.pow(depth[pc].min(4));
         let mut read = |s: S| *score.entry(s).or_default() += w;
         match *ins {
@@ -1090,6 +1135,7 @@ fn pin_slots(f: &Func, npin: usize) -> Vec<S> {
             | I::Br1 { a, .. }
             | I::BrFalse { a, .. }
             | I::BrConst { a, .. }
+            | I::BrCode { a, .. }
             | I::BrImm { a, .. }
             | I::BrCmpI { a, .. }
             | I::Switch { a, .. }
@@ -1210,7 +1256,8 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
         };
         size.push(s.code.len() - if strip { tables::TAIL_LEN } else { 0 });
     }
-    let ins_ptr = |pc: usize| -> i64 { if pc < f.code.len() { &f.code[pc] as *const I as i64 } else { 0 } };
+    let code = b.src.code;
+    let ins_ptr = |pc: usize| -> i64 { if pc < code.len() { &code[pc] as *const I as i64 } else { 0 } };
     // The value of every hole that is not a jump.
     let fixed = |p: &Piece, sigma: &Sigma, sym: Sym| -> Option<i64> {
         if let Some(&(_, v)) = p.vals.iter().find(|(k, _)| *k == sym) {
@@ -1218,7 +1265,8 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
         }
         Some(match sym {
             Sym::FID => f.id as i64,
-            Sym::PC => p.pc as i64,
+            // An error in inlined code carries spec::BAIL (`spec::bail`).
+            Sym::PC => (b.src.origin(p.pc) & !super::spec::INLINED) as i64,
             Sym::INS => ins_ptr(p.pc),
             Sym::P0 | Sym::P1 | Sym::P2 | Sym::P3 | Sym::P4 | Sym::P5 => {
                 let k = [Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5].iter().position(|&x| x == sym).unwrap();
@@ -1250,12 +1298,15 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     // of the pool before it.
     let pool_len = 8 * pool.len();
     let pre = body_len + pool_len + 64 > 1 << 20;
-    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 16 + body_len + 8 + pool_len;
+    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 64 + body_len + 8 + pool_len;
     let mut guard = arena()?;
     let ar = guard.as_mut().unwrap();
     let entry = ar.alloc(total)?;
     let pool_pre = pre.then(|| (entry + entry_st.code.len() + 7) & !7);
-    let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 15) & !15;
+    // Bodies start on a cache line: a function's speed then does not
+    // depend on what was compiled before it (measured: ack 4.3 vs 4.7 s
+    // from a 16-byte shift).
+    let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 63) & !63;
     let mut addr = Vec::with_capacity(np + 1);
     let mut a = body;
     for &s in &size {
