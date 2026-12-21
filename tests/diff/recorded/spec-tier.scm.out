@@ -17,3 +17,10 @@
 4500001000
 (caught goops-error #f)
 12497500-12497500
+(caught wrong-type-arg "car")5001
+135960012003000
+(caught out-of-range "vector-ref")#(401 400 400 400 400 400 400 400 400 400)
+....12497500(3750 2500 1250 0)
+25000000wrong-type-arg0
+625000025004999
+(caught wrong-type-arg "car")5001

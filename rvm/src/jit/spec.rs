@@ -17,16 +17,21 @@
 //!   bail: the original call
 //! ```
 //!
-//! Inlined code is pure: no stores to objects it did not allocate, no
-//! calls it could not inline (a tail call excepted, below), no
-//! safepoint polls. So it may stop at any point and the original call
-//! run instead: a failed guard jumps to the bail block, and an error
-//! (its pc carries BAIL) makes the interpreter go on in the frame at the
-//! call (`bail`), which then raises the error, or calls a GOOPS method,
-//! as the plain code does. A tail call the inliner cannot inline is made
-//! for real from the call site, with the frame as the original call
-//! would leave it (the caller's tail call drops its frame from
-//! backtraces anyway).
+//! Inlined code makes no call it could not inline (a tail call excepted,
+//! below) and polls no safepoint, so it may stop at any point. While it
+//! has stored nothing others can see, the original call runs instead: a
+//! failed guard jumps to the bail block, and an error (its pc carries
+//! BAIL) makes the interpreter go on in the frame at the call (`bail`),
+//! which then raises the error, or calls a GOOPS method, as the plain
+//! code does. After such a store the call cannot run again: a failure is
+//! a deoptimization point (DEOPT), where `materialize` turns the inlined
+//! calls into real frames and the interpreter goes on inside the
+//! innermost one. A call it cannot inline becomes such a failure, as an
+//! uncommon path (a cache to fill, an error to report), unless the
+//! function is compiled again (the path was common after all). A tail call the
+//! inliner cannot inline is made for real from the call site, with the
+//! frame as the original call would leave it (the caller's tail call
+//! drops its frame from backtraces anyway).
 //!
 //! Outside inlined code the frame is the function's own, slot for slot,
 //! and tier 2 is compiled under the function's id with each instruction
@@ -43,16 +48,29 @@ use crate::code::{self, Func, bytecode::*};
 use crate::object::{self as o, Value};
 use crate::runtime::{self, BLOCKS, CONTROL, GENERIC, PURE};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::{Relaxed, Release};
+
+/// RVM_JIT_DEBUG=3: why tier 2 did not inline a call.
+macro_rules! why {
+    ($g:expr, $pc:expr, $($m:tt)*) => {
+        if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+            eprintln!("spec: not inlined: {} (#{}) pc {}: {}", crate::printer::to_string($g.name, false), $g.id, $pc, format!($($m)*));
+        }
+    };
+}
 
 /// Origin flag: inlined code. An error there bails (`bail`).
 pub const BAIL: u32 = 1 << 31;
 /// Origin flag: a call made from inlined code (the function's call
 /// hints do not apply).
 pub const INLINED: u32 = 1 << 30;
-pub const FLAGS: u32 = BAIL | INLINED;
+/// Origin flag (with BAIL): inlined code after a side effect, where the
+/// original call can no longer run instead; the low bits index the
+/// deoptimization table (`materialize`).
+pub const DEOPT: u32 = 1 << 29;
+pub const FLAGS: u32 = BAIL | INLINED | DEOPT;
 
 /// Slots inlined code may use above the frame.
 const MAX_EXTENT: usize = 1024;
@@ -86,6 +104,13 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         bails: Vec::new(),
         stack: vec![f.id],
         limit: f.frame_len as usize + MAX_EXTENT,
+        levels: Vec::new(),
+        dirty: false,
+        cur: 0,
+        deopts: Vec::new(),
+        djumps: Vec::new(),
+        // Compiled again: its uncommon paths may be common.
+        traps: rounds().get(&f.id).is_none_or(|e| e.0 == 0),
     };
     let n = f.code.len();
     let mut at = vec![0u32; n];
@@ -125,6 +150,20 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
             for (i, ins) in out.code.iter().enumerate() {
                 let g = out.origin[i];
                 eprintln!("  {:4} {:5}{} {:?}", i, g & !FLAGS, if g & BAIL != 0 { "*" } else if g & INLINED != 0 { "+" } else { " " }, ins);
+            }
+        }
+    }
+    // Publish the deoptimization points: global indices in the origins.
+    if !out.deopts.is_empty() {
+        let mut d = deopts();
+        let first = d.len() as u32;
+        if (first as usize + out.deopts.len()) as u64 > RA_PC_MASK {
+            return None;
+        }
+        d.extend(out.deopts);
+        for g in out.origin.iter_mut() {
+            if *g & DEOPT != 0 {
+                *g += first;
             }
         }
     }
@@ -170,8 +209,83 @@ pub extern "C" fn respec(id: u32, misses: u64) {
     f.counter.store(0, Relaxed);
 }
 
-pub fn bail_pc(pc: u64) -> Option<usize> {
-    (pc & BAIL as u64 != 0).then_some((pc & RA_PC_MASK) as usize)
+/// How the frame goes on after inlined code stopped at `pc` (an error,
+/// or a guard that failed after a side effect).
+pub enum Bail {
+    /// At this pc of the function: the original call runs instead.
+    Rerun(usize),
+    /// Rebuild the frames of the inlined calls: `materialize(idx)`.
+    Deopt(usize),
+}
+
+pub fn bail(pc: u64) -> Option<Bail> {
+    if pc & BAIL as u64 == 0 {
+        None
+    } else if pc & DEOPT as u64 != 0 {
+        Some(Bail::Deopt((pc & RA_PC_MASK) as usize))
+    } else {
+        Some(Bail::Rerun((pc & RA_PC_MASK) as usize))
+    }
+}
+
+/// An inlined call, as a real frame: function `func` at `pos` words
+/// above the frame of the function that inlined it, its slot j in tier-2
+/// slot `ren[j]`; `ra`: its header (None: the header there stays, the
+/// frame took the place of the one below by a tail call), `replaces`:
+/// it took its caller's place (an inlined tail call).
+struct Level {
+    func: u32,
+    ren: Box<[S]>,
+    pos: u32,
+    ra: Option<(u32, u32)>,
+    replaces: bool,
+}
+
+/// A point in inlined code after a side effect: the live inlined frames,
+/// outermost first, and the pc of the innermost one to go on at.
+struct Deopt {
+    frames: Box<[Arc<Level>]>,
+    pc: u32,
+}
+
+fn deopts() -> std::sync::MutexGuard<'static, Vec<Deopt>> {
+    static D: std::sync::OnceLock<Mutex<Vec<Deopt>>> = std::sync::OnceLock::new();
+    D.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Write the frames of deoptimization point `idx` above the frame at
+/// `fp` of the stack `st`: (frame, function, pc) the interpreter goes on
+/// at. The inlined code made no call and polled no safepoint, so every
+/// value is still in its tier-2 slot; a slot the innermost pc does not
+/// use yet holds what was there (stack maps never name it live).
+///
+/// # Safety
+/// `st[fp..]` is the frame tier-2 code stopped in, with MAX_EXTENT slots
+/// above it in the stack.
+pub unsafe fn materialize(idx: usize, st: *mut u64, fp: usize) -> (usize, u32, usize) {
+    let (frames, pc) = {
+        let d = deopts();
+        (d[idx].frames.clone(), d[idx].pc)
+    };
+    // Read all first: the real frames overlap the tier-2 slots.
+    let vals: Vec<Vec<u64>> = frames.iter().map(|l| l.ren.iter().map(|&s| unsafe { *st.add(fp + s as usize) }).collect()).collect();
+    let mut prev = 0;
+    for (l, v) in frames.iter().zip(&vals) {
+        let nfp = fp + l.pos as usize;
+        if let Some((f, p)) = l.ra {
+            unsafe {
+                *st.add(nfp - 2) = (l.pos - prev) as u64;
+                *st.add(nfp - 1) = ra(f, p);
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), st.add(nfp), v.len()) };
+        prev = l.pos;
+    }
+    let last = frames.last().expect("a deoptimization point has a frame");
+    if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+        eprintln!("spec: deopt {}: {} frames, on in #{} at pc {}", idx, frames.len(), last.func, pc);
+    }
+    (fp + last.pos as usize, last.func, pc as usize)
 }
 
 /// What a call calls.
@@ -379,12 +493,39 @@ struct Out {
     stack: Vec<u32>,
     /// Slots inlined code may use.
     limit: usize,
+    /// The inlined calls being emitted, as frames (`Level`).
+    levels: Vec<Arc<Level>>,
+    /// A side effect may have happened in the site's code so far.
+    dirty: bool,
+    /// The pc of the innermost inlined function a failure there goes on
+    /// at, once dirty.
+    cur: u32,
+    /// This function's deoptimization points (indices from 0 until
+    /// `build` publishes them).
+    deopts: Vec<Deopt>,
+    /// Jumps to a deoptimization point: (jump, point).
+    djumps: Vec<(usize, u32)>,
+    /// A call inlined code cannot inline leaves it (else the call site
+    /// is not inlined).
+    traps: bool,
 }
 
 struct Mark {
     len: usize,
     bails: usize,
     stack: usize,
+    levels: usize,
+    dirty: bool,
+    deopts: usize,
+    djumps: usize,
+}
+
+/// Where an inlined call's frame would be (`Level`).
+#[derive(Clone, Copy)]
+struct Frame {
+    pos: u32,
+    ra: Option<(u32, u32)>,
+    replaces: bool,
 }
 
 /// A call's frame setup right before it: the slots its procedure and
@@ -405,15 +546,53 @@ impl Out {
         self.own.push(own);
         self.code.len() - 1
     }
+    /// Inlined code at the current point: an error there bails.
     fn region(&mut self, ins: I) -> usize {
-        self.push(ins, self.bail_at | BAIL, false)
+        let o = self.here(self.cur);
+        self.push(ins, o, false)
     }
-    fn to_bail(&mut self, ins: I) {
-        let j = self.region(ins);
-        self.bails.push(j);
+    /// The origin of inlined code that would go on at pc `at` of the
+    /// innermost inlined function: the original call while no side
+    /// effect can have happened, else a deoptimization point.
+    fn here(&mut self, at: u32) -> u32 {
+        if !self.dirty || self.levels.is_empty() {
+            return self.bail_at | BAIL;
+        }
+        let mut frames: Vec<Arc<Level>> = Vec::with_capacity(self.levels.len());
+        for l in &self.levels {
+            if l.replaces {
+                frames.pop();
+            }
+            frames.push(l.clone());
+        }
+        let same = self.deopts.last().is_some_and(|d| d.pc == at && d.frames.len() == frames.len() && d.frames.iter().zip(&frames).all(|(a, b)| Arc::ptr_eq(a, b)));
+        if !same {
+            self.deopts.push(Deopt { frames: frames.into(), pc: at });
+        }
+        BAIL | DEOPT | (self.deopts.len() - 1) as u32
+    }
+    /// A jump (or branch) taken when inlined code cannot go on: to the
+    /// site's bail block, or once dirty, to the deoptimization point at
+    /// pc `at` of the innermost inlined function.
+    fn fail(&mut self, ins: I, at: u32) {
+        let o = self.here(at);
+        let j = self.push(ins, o, false);
+        if o & DEOPT != 0 {
+            self.djumps.push((j, o & !FLAGS));
+        } else {
+            self.bails.push(j);
+        }
     }
     fn mark(&self) -> Mark {
-        Mark { len: self.code.len(), bails: self.bails.len(), stack: self.stack.len() }
+        Mark {
+            len: self.code.len(),
+            bails: self.bails.len(),
+            stack: self.stack.len(),
+            levels: self.levels.len(),
+            dirty: self.dirty,
+            deopts: self.deopts.len(),
+            djumps: self.djumps.len(),
+        }
     }
     fn reset(&mut self, m: Mark) {
         self.code.truncate(m.len);
@@ -421,6 +600,10 @@ impl Out {
         self.own.truncate(m.len);
         self.bails.truncate(m.bails);
         self.stack.truncate(m.stack);
+        self.levels.truncate(m.levels);
+        self.dirty = m.dirty;
+        self.deopts.truncate(m.deopts);
+        self.djumps.truncate(m.djumps);
     }
     fn patch(&mut self, jumps: &[usize], to: usize) {
         for &j in jumps {
@@ -445,7 +628,7 @@ impl Out {
             let r = *f.code.get(pc + 1)?;
             (Some(r), value_slot(f, &r, fs)?)
         };
-        let target = base.callee_of(&ins, pc)?;
+        let Some(target) = base.callee_of(&ins, pc) else { why!(f, pc, "callee not known or not inlinable: {:?}", base.predict(fs, pc, 0).map(|v| crate::printer::to_string(v, true))); return None };
         let setup = setup(base, pc, &|s| s);
         // The setup becomes part of the site: take back its own code.
         let pm = setup.start;
@@ -459,6 +642,10 @@ impl Out {
         self.bail_at = pm as u32;
         self.recv = recv;
         self.bails.clear();
+        self.levels.clear();
+        self.dirty = false;
+        self.cur = pm as u32;
+        self.djumps.clear();
         let exit = if tail { Exit::Ret } else { Exit::Val { d, call: Some(fs) } };
         let conts = (|| -> Option<Vec<usize>> {
             // The setup, but the moves the callee reads through.
@@ -471,14 +658,18 @@ impl Out {
             let src: Vec<S> = setup.src.iter().map(|s| s.0).collect();
             match target {
                 Target::Closure(g, p) => {
-                    self.to_bail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) });
+                    self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, pm as u32);
                     let args: Vec<Option<Value>> = (1..=n).map(|i| base.predict(fs + i, pc, 0)).collect();
+                    // As a real frame: at the call's slot, returning to
+                    // the instruction after it; a tail call's takes the
+                    // place of this one.
+                    let frame = if tail { Frame { pos: 0, ra: None, replaces: true } } else { Frame { pos: fs as u32, ra: Some((f.id, pc as u32 + 1)), replaces: false } };
                     // Above the frame: the frame being set up stays for
                     // the bail block.
-                    self.inline(g, Some(p), f.frame_len as usize, &src, &args, exit)
+                    self.inline(g, Some(p), f.frame_len as usize, &src, &args, exit, frame)
                 }
                 Target::Prim(id, p) => {
-                    self.to_bail(I::BrConst { neg: true, a: src[0], t: 0, c: p });
+                    self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, pm as u32);
                     self.prim(id, &src, fs, exit)
                 }
                 Target::Known(_) => None,
@@ -486,6 +677,7 @@ impl Out {
         })();
         let ok = conts.is_some() && self.code.len() - m.len <= MAX_SITE;
         if !ok {
+            why!(f, pc, "{}", if conts.is_some() { "site too large" } else { "callee not inlined" });
             self.reset(m);
             for (i, g, o) in taken {
                 self.push(i, g, o);
@@ -493,6 +685,19 @@ impl Out {
             return None;
         }
         let conts = conts.unwrap();
+        // Deoptimization points: count the miss, then leave through the
+        // error exit, which `materialize`s the frames.
+        let mut djumps = std::mem::take(&mut self.djumps);
+        djumps.sort_by_key(|&(_, d)| d);
+        let mut last = None;
+        for (j, d) in djumps {
+            if last.is_none_or(|(ld, _)| ld != d) {
+                let at = self.push(I::BailCount, pm as u32, true);
+                self.push(I::Unreachable, BAIL | DEOPT | d, false);
+                last = Some((d, at));
+            }
+            *target_mut(&mut self.code[j]).unwrap() = last.unwrap().1 as u32;
+        }
         let bail = self.code.len();
         self.push(I::BailCount, pm as u32, true);
         for q in pm..pc {
@@ -517,7 +722,7 @@ impl Out {
             _ => scratch,
         };
         if super::has_fast(id, n) {
-            self.to_bail(I::PrimFast { d, id, a: frame[1], b: frame[n as usize], two: n == 2, t: 0 });
+            self.fail(I::PrimFast { d, id, a: frame[1], b: frame[n as usize], two: n == 2, t: 0 }, self.cur);
         } else if pd.flags & (GENERIC | BLOCKS) == 0 && frame.iter().enumerate().all(|(i, &s)| i == 0 || s == frame[1] + i as S - 1) {
             let f = if n == 0 { scratch } else { frame[1] - 1 };
             self.region(I::PrimCall { d, id, f, nargs: n });
@@ -537,21 +742,25 @@ impl Out {
     /// `j` is tier-2 slot `k + j`, but a procedure or argument slot it
     /// never writes reads `src[j]`, where the value is. Returns the jumps
     /// to the code after it. Leaves nothing behind when it fails.
-    fn inline(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit) -> Option<Vec<usize>> {
+    fn inline(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit, frame: Frame) -> Option<Vec<usize>> {
         let m = self.mark();
-        let r = self.inline_clause(g, slot0, k, src, args, exit);
+        let saved = self.cur;
+        let r = self.inline_clause(g, slot0, k, src, args, exit, frame);
+        self.cur = saved;
         if r.is_none() {
             self.reset(m);
         }
         r
     }
 
-    fn inline_clause(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit) -> Option<Vec<usize>> {
+    fn inline_clause(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit, frame: Frame) -> Option<Vec<usize>> {
         let nargs = (src.len() - 1) as u16;
         if self.stack.len() > MAX_DEPTH || self.stack.contains(&g.id) || k + g.frame_len as usize > self.limit {
+            why!(g, 0, "depth {}, recursive {}, slots {}", self.stack.len(), self.stack.contains(&g.id), k + g.frame_len as usize);
             return None;
         }
-        let pcs = reachable(g, clause(g, nargs)?)?;
+        let Some(c0) = clause(g, nargs) else { why!(g, 0, "no clause for {} arguments", nargs); return None };
+        let Some(pcs) = reachable(g, c0) else { why!(g, c0, "a loop, or too large"); return None };
         let body = Body::callee(g, &pcs, slot0, args);
         let mut ren: Vec<S> = (0..g.frame_len as usize).map(|j| (k + j) as S).collect();
         for (j, &s) in src.iter().enumerate() {
@@ -578,12 +787,24 @@ impl Out {
         }
         let is_fresh = |s: S| fresh.get(s as usize) == Some(&1);
         self.stack.push(g.id);
+        self.levels.push(Arc::new(Level { func: g.id, ren: ren.clone().into(), pos: frame.pos, ra: frame.ra, replaces: frame.replaces }));
         let mut map: FxHashMap<usize, usize> = FxHashMap::default();
         // (tier-2 jump, pc of g it goes to)
         let mut fix: Vec<(usize, usize)> = Vec::new();
         let mut conts: Vec<usize> = Vec::new();
         let mut taken: Option<usize> = None;
         let r = |s: S| ren[s as usize];
+        // A failure in a call or its setup goes on at the setup's start:
+        // the setup moves the callee reads through are not made.
+        let mut resume: FxHashMap<usize, usize> = FxHashMap::default();
+        for &pc in &pcs {
+            if matches!(g.code[pc], I::Call { .. } | I::CallK { .. } | I::TailCall { .. } | I::TailCallK { .. }) {
+                let st = setup(&body, pc, &|s| ren[s as usize]);
+                for q in st.start..=pc {
+                    resume.insert(q, st.start);
+                }
+            }
+        }
         for &pc in &pcs {
             map.insert(pc, self.code.len());
             if taken == Some(pc) {
@@ -591,6 +812,7 @@ impl Out {
                 continue;
             }
             let ins = g.code[pc];
+            self.cur = *resume.get(&pc).unwrap_or(&pc) as u32;
             match ins {
                 I::Enter => {}
                 I::Ret1(s) => match exit {
@@ -605,22 +827,37 @@ impl Out {
                     }
                 },
                 I::Call { f: fs, .. } | I::CallK { f: fs, .. } => {
-                    let d = value_slot(g, g.code.get(pc + 1)?, fs)?.map(r);
                     taken = Some(pc + 1);
-                    let c = self.call(&body, pc, k, &ren, &map, Exit::Val { d, call: None })?;
-                    let here = self.code.len();
-                    self.patch(&c, here);
+                    let d = g.code.get(pc + 1).and_then(|x| value_slot(g, x, fs));
+                    match d.and_then(|d| self.call(&body, pc, k, &ren, &map, Exit::Val { d: d.map(r), call: None })) {
+                        Some(c) => {
+                            let here = self.code.len();
+                            self.patch(&c, here);
+                        }
+                        // A call that stays a call: an uncommon path (a
+                        // cache to fill, an error to report) leaves the
+                        // inlined code, which then makes it. The code
+                        // after it is reached only from elsewhere.
+                        None if self.traps => self.fail(I::Jmp(0), self.cur),
+                        None => {
+                            why!(g, pc, "a call it cannot inline");
+                            return None;
+                        }
+                    }
                 }
                 I::TailCall { f: fs, nargs: n } | I::TailCallK { f: fs, nargs: n, .. } => match self.call(&body, pc, k, &ren, &map, exit) {
                     Some(c) => conts.extend(c),
                     None => {
                         let frame: Vec<S> = (0..=n).map(|i| r(fs + i)).collect();
-                        self.commit(ins, &frame, k + g.frame_len as usize, exit, &mut conts)?;
+                        if self.commit(ins, &frame, k + g.frame_len as usize, exit, &mut conts).is_none() {
+                            why!(g, pc, "tail call out of reach");
+                            return None;
+                        }
                     }
                 },
                 // Error paths and multiple values: the original call
                 // does them.
-                I::Throw { .. } | I::Unreachable | I::Ret { .. } => self.to_bail(I::Jmp(0)),
+                I::Throw { .. } | I::Unreachable | I::Ret { .. } => self.fail(I::Jmp(0), self.cur),
                 I::Switch { a, table } => {
                     let tab = &g.tables[table as usize];
                     for (i, &t) in tab.iter().enumerate() {
@@ -632,15 +869,20 @@ impl Out {
                         fix.push((j, t as usize));
                     }
                 }
+                I::Set2 { op: O2Set::FluidSet, .. } => return None,
                 I::Set2 { a, .. } | I::Set3 { a, .. } | I::SetI { a, .. } | I::SetCode { c: a, .. } => {
-                    if !is_fresh(a) {
-                        return None;
+                    // A store others can see: from here on a failure
+                    // cannot run the original call again.
+                    if !is_fresh(a) && !matches!(ins, I::Set2 { op: O2Set::CacheSet, .. }) {
+                        self.dirty = true;
                     }
-                    self.region(rename(ins, &ren)?);
+                    let Some(ri) = rename(ins, &ren) else { why!(g, pc, "{:?}", ins); return None };
+                    self.region(ri);
                 }
                 I::PrimCall { id, .. } => {
                     let fl = runtime::registry().prims[id as usize].flags;
                     if fl & PURE == 0 || fl & (BLOCKS | CONTROL) != 0 {
+                        why!(g, pc, "impure primitive");
                         return None;
                     }
                     self.region(rename(ins, &ren)?);
@@ -670,7 +912,8 @@ impl Out {
                 | I::MakeClosure { .. }
                 | I::MakePairEnv { .. }
                 | I::PrimFast { .. } => {
-                    let j = self.region(rename(ins, &ren)?);
+                    let Some(ri) = rename(ins, &ren) else { why!(g, pc, "{:?}", ins); return None };
+                    let j = self.region(ri);
                     if let Some(t) = target(&ins) {
                         fix.push((j, t));
                     }
@@ -686,13 +929,18 @@ impl Out {
                 | I::Wind { .. }
                 | I::PushFluid { .. }
                 | I::PopFluid
-                | I::BailCount => return None,
+                | I::BailCount => {
+                    why!(g, pc, "{:?}", ins);
+                    return None;
+                }
             }
         }
         for (j, t) in fix {
-            *target_mut(&mut self.code[j]).unwrap() = *map.get(&t)? as u32;
+            let Some(&tt) = map.get(&t) else { why!(g, t, "jump out of the clause"); return None };
+            *target_mut(&mut self.code[j]).unwrap() = tt as u32;
         }
         self.stack.pop();
+        self.levels.pop();
         Some(conts)
     }
 
@@ -712,17 +960,29 @@ impl Out {
         let m = self.mark();
         let st = setup(body, pc, &|s| ren[s as usize]);
         let src: Vec<S> = st.src.iter().map(|s| s.0).collect();
+        // Once dirty, a failure here goes on at the call's setup in the
+        // caller's code; the callee's frame is the caller's call slot
+        // (a tail call's takes the caller's place).
+        let saved = self.cur;
+        self.cur = st.start as u32;
+        let up = self.levels.last().expect("an inner call has an inlined caller").clone();
+        let frame = if matches!(ins, I::TailCall { .. } | I::TailCallK { .. }) {
+            Frame { pos: up.pos, ra: up.ra, replaces: true }
+        } else {
+            Frame { pos: up.pos + cs as u32, ra: Some((body.f.id, pc as u32 + 1)), replaces: false }
+        };
         let r = (|| match target {
             Target::Closure(g, p) => {
-                self.to_bail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) });
-                self.inline(g, Some(p), fs as usize, &src, &args, exit)
+                self.fail(I::BrCode { neg: true, a: src[0], t: 0, code: o::closure_code(p) }, st.start as u32);
+                self.inline(g, Some(p), fs as usize, &src, &args, exit, frame)
             }
-            Target::Known(g) => self.inline(g, None, fs as usize, &src, &args, exit),
+            Target::Known(g) => self.inline(g, None, fs as usize, &src, &args, exit, frame),
             Target::Prim(id, p) => {
-                self.to_bail(I::BrConst { neg: true, a: src[0], t: 0, c: p });
+                self.fail(I::BrConst { neg: true, a: src[0], t: 0, c: p }, st.start as u32);
                 self.prim(id, &src, fs, exit)
             }
         })();
+        self.cur = saved;
         match r {
             None => self.reset(m),
             Some(_) => {
@@ -756,7 +1016,7 @@ impl Out {
                 self.push(r, (self.site + 1) | INLINED, false);
                 conts.push(self.region(I::Jmp(0)));
             }
-            Exit::Val { call: None, .. } => self.to_bail(I::Jmp(0)),
+            Exit::Val { call: None, .. } => self.fail(I::Jmp(0), self.cur),
             Exit::Ret => {
                 let fs = if frame.iter().enumerate().all(|(i, &s)| s == frame[0] + i as S) {
                     frame[0]
