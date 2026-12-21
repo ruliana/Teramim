@@ -574,6 +574,35 @@ fn entry_matches(
     true
 }
 
+/// What generic `g` (an applicable struct) calls for `nargs` arguments
+/// as far as its dispatcher has seen: the dispatcher and, per entry of
+/// its table, the method and the classes of the first arguments it is
+/// for. None unless `g`'s procedure is a dispatcher whose table is still
+/// a list (beyond LINEAR_MAX entries it is hashed: too many to inline).
+pub fn cached_methods(g: Value, nargs: usize) -> Option<(Value, Vec<(Value, Vec<Value>)>)> {
+    if !(o::is_struct(g) && o::header(g) & o::F_APPLICABLE != 0) {
+        return None;
+    }
+    let d = st::field(g, 0);
+    if !(o::is_struct(d) && o::header(d) & o::F_DISPATCH != 0) {
+        return None;
+    }
+    let table = st::field(d, D_TABLE);
+    if o::get(table, T_INDEX) != FALSE {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut off = T_ENTRIES;
+    while off < o::len_of(table) {
+        let k = o::get(table, off + 1).fix_val() as usize;
+        if o::get(table, off).fix_val() as usize == nargs {
+            out.push((o::get(table, off + 2), (0..k).map(|i| o::get(table, off + 3 + i)).collect()));
+        }
+        off += 3 + k;
+    }
+    Some((d, out))
+}
+
 /// The table and offset of the entry for these arguments, if any.
 #[inline(always)]
 fn dispatch_entry(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Option<(Value, usize)> {

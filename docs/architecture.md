@@ -861,6 +861,20 @@ speculative-compilation plan, 2026-12-21)
   one's failures go to the bail block. A procedure that cannot be
   inlined becomes a guard and a jump past the bail block's miss count:
   it is called for real and stops nothing.
+- **GOOPS methods.** A generic at a call site stands for the methods its
+  dispatcher cached for that many arguments (`goops::cached_methods`,
+  while its table is a list: at most 8 entries), each a variant. The
+  guards: the callee is the generic and its procedure is that dispatcher
+  (once for the generic's methods in a row; a miss skips them), the
+  classes of the arguments the entry keys on (`ClassOf`, loaded once
+  into slots above the frame), then the method is inlined with itself in
+  slot 0. Adding a method makes a new dispatcher, so old code misses and
+  is compiled again. A generic called from inlined code is inlined only
+  when one method is cached. Generic, dispatcher, method and classes are
+  kept alive with the code (root words).
+- **Primitive calls in inlined code** move their arguments into a row
+  when they are not in one (`PrimCall`), instead of staying real calls,
+  which lost the call hint and were slower than baseline code.
 - **Same function, same pcs.** Tier 2 is compiled under the function's
   own id; each instruction names the function pc it stands for
   (`stencil::Src`), so return addresses, stack maps, debug tables,
