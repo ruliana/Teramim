@@ -1295,12 +1295,14 @@ impl Marker {
                     lm[l].store(1, Relaxed);
                 }
             }
-            // The cdr first, so the car is scanned next: a list's spine
-            // then waits one cdr at a time instead of stacking every car
-            // (lists of lists grew the stack to 33 MB on mperm).
+            // The spine next (pushed last), in allocation order, which is
+            // fastest (earley 2.5 vs 3.1 s). That stacks every car of a
+            // list, so past BIG_STACK the car goes next instead and a
+            // spine waits one cdr at a time (mperm's stack was 33 MB).
             let p = p as *const AtomicU64;
-            self.visit(unsafe { (*p.add(1)).load(Relaxed) });
-            self.visit(unsafe { (*p).load(Relaxed) });
+            let (first, next) = if self.stack.len() < BIG_STACK { (0, 1) } else { (1, 0) };
+            self.visit(unsafe { (*p.add(first)).load(Relaxed) });
+            self.visit(unsafe { (*p.add(next)).load(Relaxed) });
             return;
         }
         let h = unsafe { *(a as *const u64) };
