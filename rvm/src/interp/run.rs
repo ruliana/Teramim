@@ -689,7 +689,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         let loop_pc = pc - 1;
                         pc = tg as usize;
                         if bump(&fun.counter) == threshold && jit_on {
-                            crate::jit::compile(func);
+                            crate::jit::tier_up(func, unsafe { st.add(fp) }, loop_pc as u32);
                         }
                         if t.poll.load(Relaxed) != 0 {
                             t.fp = fp;
@@ -719,7 +719,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     I::Enter => {
                         if bump(&fun.counter) == threshold && jit_on {
-                            crate::jit::compile(func);
+                            crate::jit::tier_up(func, unsafe { st.add(fp) }, pc as u32 - 1);
                         }
                         #[cfg(feature = "check")]
                         if fp > t.max_sp {
@@ -782,6 +782,12 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     I::BrConst { neg, a, t: tg, c } => {
                         if (get!(a) == c) != neg {
+                            pc = tg as usize;
+                        }
+                    }
+                    I::BrCode { neg, a, t: tg, code } => {
+                        let v = get!(a);
+                        if (o::is_closure(v) && o::closure_code(v) == code) != neg {
                             pc = tg as usize;
                         }
                     }
@@ -1058,6 +1064,11 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         o::set_raw(x, 0, raw!(cs));
                     }
                     I::MakePairEnv { d } => set!(d, o::cons(FALSE, FALSE)),
+                    I::BailCount => {}
+                    I::PrimFast { d, id, a, b, two, t: tg } => match crate::jit::prim_fast(id, 1 + two as u16, raw!(a), raw!(b)) {
+                        Some(v) => setraw!(d, v),
+                        None => pc = tg as usize,
+                    },
                     I::PrimCall { d, id, f, nargs: n } => {
                         let pd = &reg.prims[id as usize];
                         #[cfg(feature = "check")]
@@ -1140,6 +1151,16 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
         let prim_frame = std::mem::take(&mut t.prim_frame);
         if func == u32::MAX {
             return Err(e);
+        }
+        if let Some(at) = crate::jit::bail_pc(err_pc) {
+            // Inlined code (tier 2) raised: the frame goes on at the call
+            // it inlined, which does what the plain code does.
+            drop(e);
+            fun = code::full(func);
+            code = &fun.code;
+            pc = at;
+            pending_dispatch = false;
+            continue;
         }
         if let Error::Interrupt = e {
             if !DEBUG && t.trace_level > 0 && err_pc != RA_PC_MASK {

@@ -740,8 +740,10 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   layout, same slots, same stack maps as the interpreter, as in Guile's
   JIT. Continuations, tail calls, GC scanning and safepoints have one
   implementation, and either tier can call or resume the other.
-- **Baseline, not speculative.** It compiles what the bytecode says: no
-  type feedback, no inline caches, no deoptimization.
+- **Baseline first.** It compiles what the bytecode says: no type
+  feedback, no deoptimization. One speculative step sits on top: tier 2
+  (below) inlines the calls the live frame shows, behind guards, and
+  compiles the result with the same stencils.
 - **Input is the bytecode**, with the slot assignment and stack maps the
   backend computed. One analysis, two executors.
 - **Tiering:** a counter at `Enter` and `Loop`, threshold 1000
@@ -816,6 +818,43 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   path again does the same (allocation is `ALLOC_THEN`).
 - **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
   `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
+
+**Tier 2: speculative inlining** (`rvm/src/jit/spec.rs`, P3 of the
+speculative-compilation plan, 2026-12-21)
+- **When.** At tier-up (`jit::tier_up`) the frame that got hot is live.
+  A call whose callee comes from a slot written at most once (an
+  argument, a free variable reached through `FreeRef` chains, a constant,
+  a top-level box, a call hint) takes the procedure in that slot now as
+  its prediction. Closures and primitive objects only; generic functions
+  (applicable structs) are not inlined.
+- **What.** Bytecode to bytecode: per call site a guard (`BrCode`: a
+  closure of that code; `BrConst`: that primitive), then the callee's
+  clause for the argument count with its slots renamed above the frame
+  (`frame_len` + at most 1024 slots, covered by the stack margin), its
+  returns turned into a move and a jump, its own calls inlined the same
+  way (depth 6). Primitives with a short form become `PrimFast`; other
+  pure primitives a `PrimCall`. The moves that set up the call's frame
+  are dropped when the inlined code can read the sources directly.
+- **Pure regions only.** Inlined code stores only into objects it
+  allocated, calls only what it inlines (a tail call excepted: made for
+  real from the call site) and has no polls or loops, so it can stop
+  anywhere and the original call run instead: a failed guard jumps to the
+  site's bail block (the original setup, `Call` and `Recv`); an error
+  (its pc carries `spec::BAIL`) makes the interpreter continue the frame
+  in the function's own bytecode at the call (`spec::bail_pc`), which
+  raises the error, or dispatches a GOOPS method, as the plain code
+  does. No frame rebuilding, no deoptimization metadata.
+- **Same function, same pcs.** Tier 2 is compiled under the function's
+  own id; each instruction names the function pc it stands for
+  (`stencil::Src`), so return addresses, stack maps, debug tables,
+  continuations and the interpreter only ever see the function's own
+  code. Tier-2 bytecode is never interpreted or cached.
+- **Phase changes.** Every bail block counts its misses (`BailCount`);
+  after 512 the function drops its native code, runs interpreted, counts
+  up again and is compiled from the frame live then. After 3 such rounds
+  it keeps its baseline code. Code already running finishes as it is.
+- **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
+  functions tier 2 rewrote, `=2` also prints their tier-2 code.
 
 **Costs and unknowns**
 - No optimization across instructions (scheduling, global register

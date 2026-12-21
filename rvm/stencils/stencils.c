@@ -98,7 +98,7 @@ HOLE(PC) HOLE(FID) HOLE(FLEN) HOLE(PID) HOLE(IS1)
 HOLE(T_POLL) HOLE(T_STACK) HOLE(T_FP) HOLE(T_FUNC) HOLE(T_PC) HOLE(T_NRET)
 HOLE(T_NARGS) HOLE(T_TAIL_FUNC) HOLE(T_NATIVE_LIMIT) HOLE(T_LIMIT_PTR) HOLE(T_ALLOC)
 HOLE(H_SLOW) HOLE(H_POLL) HOLE(H_CALL_SLOW) HOLE(H_ERROR) HOLE(H_ARITY_ERROR) HOLE(H_ARITY_FILL)
-HOLE(H_BIND_KW) HOLE(H_ALLOC) HOLE(H_RECV) HOLE(H_RET_LIST) HOLE(H_PRIM_CALL) HOLE(H_THROW)
+HOLE(H_BIND_KW) HOLE(H_ALLOC) HOLE(H_RECV) HOLE(H_RET_LIST) HOLE(H_PRIM_CALL) HOLE(H_THROW) HOLE(H_RESPEC)
 HOLE(H_PROMPT) HOLE(H_UNWIND) HOLE(H_WIND) HOLE(H_PUSH_FLUID) HOLE(H_PRIM) HOLE(H_PRIM_OBJECT) HOLE(H_DISPATCH) HOLE(KF) HOLE(SITE)
 
 // Hole forms, per machine:
@@ -188,6 +188,7 @@ typedef u32 (*h_recv_t)(char *, u64, u32, u32, u32, u32, u64);
 typedef void (*h_ret_list_t)(char *, u64, u32, u32);
 typedef u32 (*h_prim_call_t)(char *, u64, u32, u32, u32, u32);
 typedef u32 (*h_throw_t)(char *, u64, u32, u32, u32);
+typedef void (*h_respec_t)(u32, u64);
 
 static inline u64 fpi(char *t, u64 *fp) { return (u64)(fp - (u64 *)TW(T_STACK)); }
 
@@ -289,6 +290,19 @@ PN u32 S_poll(ARGS) {
     NEXT();
 }
 
+// A tier-2 guard failed (BailCount): count it in the word at K; at I1
+// misses the function is compiled again (`spec::respec`).
+PN u32 S_bail_count(ARGS) {
+    u32 *c = (u32 *)BIG(K);
+    u32 n = __atomic_load_n(c, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(c, n, __ATOMIC_RELAXED);
+    if (UNLIKELY(n == (u32)SM(I1))) {
+        ((h_respec_t)HFN(H_RESPEC))(SM(FID), (u64)c);
+        RELOAD();
+    }
+    NEXT();
+}
+
 // ---- arity -------------------------------------------------------------
 
 // req <= nargs <= req + opt (I1 = req, I2 = opt); else the arity error.
@@ -385,6 +399,9 @@ PN u32 S_br1_fix(ARGS) { BRANCH(IS_FIX(RD(A))); }
 PN u32 S_br1_heap(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) || IS_PAIR(v)); }
 PN u32 S_br1_null(ARGS) { BRANCH((RD(A) | (u64)SM(I1)) == (u64)SM(I2)); }
 // A heap object of type I2; a flonum (immediate, or boxed: type I2).
+#define T_CLOSURE_ 7
+// A closure whose code is function I1 (tier-2 inlining guard, BrCode).
+PN u32 S_brcode(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) && *(uint16_t *)v == T_CLOSURE_ && *(u32 *)(v + 8) == (u32)SM(I1)); }
 PN u32 S_br1_type(ARGS) { u64 v = RD(A); BRANCH(IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2)); }
 PN u32 S_br1_flonum(ARGS) { u64 v = RD(A); BRANCH((v & 6) == 6 || (IS_HEAP(v) && *(uint16_t *)v == (uint16_t)SM(I2))); }
 PN u32 S_br1_char(ARGS) { BRANCH((RD(A) & 7) == 4); }
@@ -648,6 +665,15 @@ PN u32 S_call_hpf(ARGS) {
     } else CALL_UNKNOWN(p);
     CALL_END(st);
 }
+// A primitive's short form (KF) on A (and B): its value to D, or to
+// TARGET when it has none for them (tier-2 code, PrimFast).
+PN u32 S_prim_fast(ARGS) {
+    u64 v = ((h_fast_t)HFN(KF))(RD(A), RD(B));
+    if (UNLIKELY(v == 0)) { RELOAD(); JUMP(); }
+    WR(D, v);
+    RELOAD();
+    NEXT();
+}
 // Hinted, a primitive (I1... FID-free): PID = its id.
 
 PN u32 S_call_hp(ARGS) {
@@ -906,7 +932,7 @@ SET(pair_set, *(u64 *)(a + SM(I2)) = b)
 // A closure's free variable: the closure stops being deep unless the
 // value is (a deep object that is no closure with free variables).
 #define F_DEEP (1ull << 19)
-#define T_CLOSURE_ 7
+
 SET(free_set,
     int clear = 0;
     if (IS_PAIR(b)) clear = 1;

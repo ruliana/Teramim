@@ -467,6 +467,8 @@ impl<'a> FnC<'a> {
                 | I::Br2 { t, .. }
                 | I::BrEq { t, .. }
                 | I::BrConst { t, .. }
+                | I::BrCode { t, .. }
+                | I::PrimFast { t, .. }
                 | I::BrImm { t, .. }
                 | I::BrCmpI { t, .. }
                 | I::BrLt { t, .. }

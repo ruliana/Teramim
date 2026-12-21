@@ -109,16 +109,7 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
 /// `nfp` (see `stencil::fast_table`), when it has one and it decides.
 #[inline(always)]
 fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
-    if nargs != 1 && nargs != 2 {
-        return None;
-    }
-    let f = super::stencil::fast_table()[2 * id as usize + nargs - 1];
-    if f == 0 {
-        return None;
-    }
-    let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(f) };
-    let r = f(t.word(nfp + 1), if nargs == 2 { t.word(nfp + 2) } else { 0 });
-    (r != 0).then_some(r)
+    super::prim_fast(id, nargs as u16, t.word(nfp + 1), if nargs == 2 { t.word(nfp + 2) } else { 0 })
 }
 
 /// Call the primitive object in the callee slot of the frame at `base`
