@@ -1,10 +1,13 @@
 //! The heap tree (docs/architecture.md section 10): the collector, one heap per task, after MPL.
 //!
 //! Memory. One reserved address range, cut into 4 MiB chunks of 32 KiB
-//! blocks of 256-byte lines (Immix's layout). The first three blocks of a
-//! chunk hold its metadata: a mark bit per word, a mark byte per line and
-//! a record per block (owner heap, kind). Objects larger than half a
-//! block get a run of whole blocks, or of whole chunks.
+//! blocks of 16-byte granules. The first blocks of a chunk hold its
+//! metadata: a mark bit per word (object starts), a live bit per granule
+//! (what marked objects cover), a record per block (owner heap, kind) and
+//! a pin bit per word. Small objects are bump-allocated into holes, runs
+//! of free granules (nofl's layout: Immix's 256-byte lines kept up to 13x
+//! the live bytes in use where survivors are scattered). Objects larger
+//! than half a block get a run of whole blocks, or of whole chunks.
 //!
 //! Heaps. A heap (`HeapRec`) is a list of blocks. Heaps form a tree that
 //! mirrors the task tree: a promoted fork gets a child heap, a finished
@@ -33,7 +36,7 @@ use super::Mutator as VmMutator;
 use super::handshake::Handshake;
 use crate::object::{self, Scan, Value, PAIR_TAG};
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
@@ -49,13 +52,18 @@ const BASE: usize = 0x10_0000_0000;
 const SIZE: usize = 1 << 38;
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;
-const LINE: usize = 256;
+const GRANULE: usize = 16;
+/// Objects above this size that fit no hole go to a fresh block (`ov`),
+/// so a hole is not given up for them.
+const MEDIUM: usize = 256;
 const BLOCKS: usize = CHUNK / BLOCK;
-const LINES: usize = BLOCK / LINE;
-const META_BLOCKS: usize = 5;
+const GRANULES: usize = BLOCK / GRANULE;
+/// 64-bit words of live bits per block.
+const LIVE_WORDS: usize = GRANULES / 64;
+const META_BLOCKS: usize = 6;
 const MARK_BYTES_PER_BLOCK: usize = BLOCK / 64;
-const LINE_OFF: usize = CHUNK / 64;
-const BMETA_OFF: usize = LINE_OFF + CHUNK / LINE;
+const LIVE_OFF: usize = CHUNK / 64;
+const BMETA_OFF: usize = LIVE_OFF + CHUNK / GRANULE / 8;
 /// Pin bits, one per 8 bytes like the mark bits (a pair has no header to
 /// hold one).
 const PIN_OFF: usize = BMETA_OFF + BLOCKS * 32;
@@ -75,9 +83,9 @@ const K_HUGE: u8 = 3;
 struct BlockMeta {
     owner: AtomicPtr<HeapRec>,
     kind: AtomicU8,
-    /// Lines below this index are in use whatever their mark says (the
-    /// block was allocated into since its last sweep).
-    line: AtomicU8,
+    /// Granules below this index are in use whatever their live bits say
+    /// (the block was allocated into since its last sweep).
+    next: AtomicU16,
     n: AtomicU32,
 }
 
@@ -146,16 +154,70 @@ fn try_mark(a: usize) -> bool {
 }
 
 #[inline(always)]
-fn line_marks(block: usize) -> &'static [AtomicU8; LINES] {
+fn live_bits(block: usize) -> &'static [AtomicU64; LIVE_WORDS] {
     let c = chunk_of(block);
-    unsafe { &*((c + LINE_OFF + (block - c) / LINE) as *const [AtomicU8; LINES]) }
+    unsafe { &*((c + LIVE_OFF + (block - c) / GRANULE / 8) as *const [AtomicU64; LIVE_WORDS]) }
+}
+
+/// Set the live bits of the granules that `[a, a + bytes)` covers (a
+/// small object: inside one block).
+#[inline(always)]
+fn set_live(a: usize, bytes: usize) {
+    let b = block_of(a);
+    let lb = live_bits(b);
+    let (first, last) = ((a - b) / GRANULE, (a - b + bytes - 1) / GRANULE);
+    for w in first / 64..=last / 64 {
+        let lo = if w == first / 64 { first % 64 } else { 0 };
+        let hi = if w == last / 64 { last % 64 } else { 63 };
+        let mask = (!0u64 >> (63 - hi)) & (!0u64 << lo);
+        if lb[w].load(Relaxed) & mask != mask {
+            lb[w].fetch_or(mask, Relaxed);
+        }
+    }
+}
+
+/// The first hole of `block` at or after granule `from` that holds
+/// `bytes`: its granule range. Smaller holes on the way are skipped.
+fn find_hole(block: usize, mut from: usize, bytes: usize) -> Option<(usize, usize)> {
+    let lb = live_bits(block);
+    let need = bytes.div_ceil(GRANULE);
+    // The first granule at or after `i` whose live bit is `bit`.
+    let seek = |i: usize, bit: bool| -> usize {
+        let mut w = i / 64;
+        if w >= LIVE_WORDS {
+            return GRANULES;
+        }
+        let flip = if bit { 0 } else { !0u64 };
+        let mut x = (lb[w].load(Relaxed) ^ flip) & (!0u64 << (i % 64));
+        loop {
+            if x != 0 {
+                return w * 64 + x.trailing_zeros() as usize;
+            }
+            w += 1;
+            if w == LIVE_WORDS {
+                return GRANULES;
+            }
+            x = lb[w].load(Relaxed) ^ flip;
+        }
+    };
+    loop {
+        let i = seek(from, false);
+        if i >= GRANULES {
+            return None;
+        }
+        let j = seek(i + 1, true);
+        if j - i >= need {
+            return Some((i, j));
+        }
+        from = j;
+    }
 }
 
 fn clear_block_marks(block: usize) {
     let c = chunk_of(block);
     unsafe {
         std::ptr::write_bytes((c + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
-        std::ptr::write_bytes((c + LINE_OFF + (block - c) / LINE) as *mut u8, 0, LINES);
+        std::ptr::write_bytes((c + LIVE_OFF + (block - c) / GRANULE / 8) as *mut u8, 0, GRANULES / 8);
     }
 }
 
@@ -382,20 +444,25 @@ struct Alloc {
     /// The active hole (saved from the mutator's bump pointer while the
     /// heap's task is not running).
     bp: [usize; 2],
-    /// Block being filled hole by hole, and the next line to look at.
+    /// Block being filled hole by hole, and the next granule to look at.
     cur: usize,
-    line: usize,
-    /// Fresh block for objects of more than a line that fit no hole.
+    next: usize,
+    /// Fresh block for objects above `MEDIUM` that fit no hole.
     ov: [usize; 2],
+    /// Bytes of holes taken and not yet accounted: holes can be one
+    /// granule, and accounting is three atomic adds.
+    owed: usize,
 }
 
-const NO_ALLOC: Alloc = Alloc { bp: [0, 0], cur: 0, line: 0, ov: [0, 0] };
+const NO_ALLOC: Alloc = Alloc { bp: [0, 0], cur: 0, next: 0, ov: [0, 0], owed: 0 };
+/// Hole bytes accounted at once.
+const OWED_MAX: usize = 4096;
 
 #[derive(Default)]
 struct Inner {
     /// Every block of the heap (first blocks of large objects included).
     blocks: Vec<usize>,
-    /// Blocks with free lines that no hole search is in.
+    /// Blocks with free granules that no hole search is in.
     avail: Vec<usize>,
     /// Pinned objects in this heap: roots of its local collections.
     pinned: Vec<u64>,
@@ -522,32 +589,36 @@ fn alloc_of(h: &HeapRec) -> &mut Alloc {
     unsafe { &mut *h.alloc.get() }
 }
 
-/// Lines `[0, line)` of `block` are in use: record it so a later hole
-/// search starts there.
-fn retire(inner: &mut Inner, block: usize, line: usize) {
-    if block != 0 && line < LINES {
-        meta(block).line.store(line as u8, Relaxed);
+/// Granules `[0, next)` of `block` are in use: record it so a later
+/// hole search starts there.
+fn retire(inner: &mut Inner, block: usize, next: usize) {
+    if block != 0 && next < GRANULES {
+        meta(block).next.store(next as u16, Relaxed);
         inner.avail.push(block);
     }
 }
 
 /// Give up the heap's allocation areas (their free parts go back to the
 /// heap's list). The mutator's bump pointer must be saved in `a.bp`.
-fn retire_all(h: &HeapRec) {
+fn retire_all(m: &mut VmMutator, h: &HeapRec) {
     let a = alloc_of(h);
     let mut g = h.inner.lock().unwrap();
     if a.cur != 0 {
-        // The active hole ends at a line boundary or the block's end.
-        let used = if a.bp[1] > a.bp[0] { (a.bp[0] - a.cur).div_ceil(LINE) } else { a.line };
-        // Free lines between the hole and `a.line` do not exist: the hole
-        // was the first one from the previous position.
-        retire(&mut g, a.cur, used.max(if a.bp[1] > a.bp[0] { 0 } else { a.line }));
+        // The rest of the active hole is free; holes before it were
+        // taken or too small, so the search goes on from there.
+        let used = if a.bp[1] > a.bp[0] { (a.bp[0] - a.cur).div_ceil(GRANULE) } else { a.next };
+        retire(&mut g, a.cur, used);
     }
     if a.ov[1] > a.ov[0] {
         let b = block_of(a.ov[0].min(a.ov[1] - 1));
-        retire(&mut g, b, (a.ov[0] - b).div_ceil(LINE));
+        retire(&mut g, b, (a.ov[0] - b).div_ceil(GRANULE));
     }
+    drop(g);
+    let owed = a.owed;
     *a = NO_ALLOC;
+    if owed > 0 {
+        account(m, h, owed);
+    }
 }
 
 // ---------------------------------------------------------------- allocation
@@ -632,7 +703,7 @@ fn fresh_block(h: &HeapRec) -> usize {
     let m = meta(b);
     m.owner.store(h as *const HeapRec as *mut HeapRec, Relaxed);
     m.kind.store(K_SMALL, Relaxed);
-    m.line.store(0, Relaxed);
+    m.next.store(0, Relaxed);
     clear_block_marks(b);
     h.inner.lock().unwrap().blocks.push(b);
     b
@@ -646,7 +717,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
     let a = alloc_of(h);
     // A medium object that does not fit the hole goes to a fresh block,
     // so the hole is not wasted.
-    if bytes > LINE {
+    if bytes > MEDIUM {
         let bp = &mut m.local;
         if bp[0] + bytes <= bp[1] {
             let p = bp[0];
@@ -656,7 +727,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
         if a.ov[0] + bytes > a.ov[1] {
             if a.ov[1] > a.ov[0] {
                 let b = block_of(a.ov[0]);
-                retire(&mut h.inner.lock().unwrap(), b, (a.ov[0] - b).div_ceil(LINE));
+                retire(&mut h.inner.lock().unwrap(), b, (a.ov[0] - b).div_ceil(GRANULE));
             }
             let b = fresh_block(h);
             a.ov = [b, b + BLOCK];
@@ -668,21 +739,15 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
     }
     loop {
         if a.cur != 0 {
-            // Next hole: a run of unmarked lines from `a.line`.
-            let lm = line_marks(a.cur);
-            let mut i = a.line;
-            while i < LINES && lm[i].load(Relaxed) != 0 {
-                i += 1;
-            }
-            if i < LINES {
-                let mut j = i + 1;
-                while j < LINES && lm[j].load(Relaxed) == 0 {
-                    j += 1;
+            if let Some((i, j)) = find_hole(a.cur, a.next, bytes) {
+                a.next = j;
+                let start = a.cur + i * GRANULE;
+                m.local = [start + bytes, a.cur + j * GRANULE];
+                a.owed += (j - i) * GRANULE;
+                if a.owed >= OWED_MAX {
+                    let owed = std::mem::take(&mut a.owed);
+                    account(m, h, owed);
                 }
-                a.line = j;
-                let start = a.cur + i * LINE;
-                m.local = [start + bytes, a.cur + j * LINE];
-                account(m, h, (j - i) * LINE);
                 return start as *mut u64;
             }
         }
@@ -690,11 +755,11 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
         match next {
             Some(b) => {
                 a.cur = b;
-                a.line = meta(b).line.load(Relaxed) as usize;
+                a.next = meta(b).next.load(Relaxed) as usize;
             }
             None => {
                 a.cur = fresh_block(h);
-                a.line = 0;
+                a.next = 0;
             }
         }
     }
@@ -771,7 +836,7 @@ fn save(m: &mut VmMutator) -> &'static HeapRec {
 /// child. (The task that runs in a heap is the only one that splits it.)
 fn split(m: &mut VmMutator) {
     let h = save(m);
-    retire_all(h);
+    retire_all(m, h);
     add_children(h as *const HeapRec as *mut HeapRec, 1);
     let c = new_heap(h as *const HeapRec as *mut HeapRec, h.owner);
     install(m, c);
@@ -837,7 +902,7 @@ fn collapse(m: &mut VmMutator) {
             return;
         }
         save(m);
-        retire_all(h);
+        retire_all(m, h);
         let p = merge(h, &mut || {});
         continue_in(m, p);
     }
@@ -915,7 +980,7 @@ fn finish_task(m: &mut VmMutator, done: &mut dyn FnMut()) {
             return;
         }
         save(m);
-        retire_all(h);
+        retire_all(m, h);
         // The base heap's parent belongs to the task that made the fork.
         let is_base = std::ptr::eq(h, h.owner);
         let mut nothing = || {};
@@ -1282,19 +1347,13 @@ impl Marker {
         }
     }
 
-    /// Mark the lines of marked object `a` (a value word) and visit what
+    /// Set the live bits of marked object `a` (a value word) and visit what
     /// it points to.
     #[inline(always)]
     fn scan(&mut self, a: usize) {
         if Value(a as u64).is_pair() {
             let p = a - PAIR_TAG as usize;
-            let b = block_of(p);
-            let lm = line_marks(b);
-            for l in [(p - b) / LINE, (p - b + 15) / LINE] {
-                if lm[l].load(Relaxed) == 0 {
-                    lm[l].store(1, Relaxed);
-                }
-            }
+            set_live(p, 16);
             // The spine next (pushed last), in allocation order, which is
             // fastest (earley 2.5 vs 3.1 s). That stacks every car of a
             // list, so past BIG_STACK the car goes next instead and a
@@ -1309,14 +1368,7 @@ impl Marker {
         let len = (h >> 32) as usize;
         let bytes = 8 * (1 + len);
         if bytes <= LOS_MIN {
-            let b = block_of(a);
-            let lm = line_marks(b);
-            let (first, last) = ((a - b) / LINE, (a - b + bytes - 1) / LINE);
-            for l in first..=last {
-                if lm[l].load(Relaxed) == 0 {
-                    lm[l].store(1, Relaxed);
-                }
-            }
+            set_live(a, bytes);
         } else {
             self.live_large += bytes;
         }
@@ -1335,7 +1387,7 @@ impl Marker {
 
     /// Scan until nothing is left to scan. A global collection that is
     /// still marking after `SOLO_WORK` objects finishes with every
-    /// processor (mark bits and line marks are atomic, so two markers
+    /// processor (mark bits and live bits are atomic, so two markers
     /// never scan one object).
     fn drain(&mut self) {
         let mut work = if self.only.is_null() && markers() > 1 { SOLO_WORK } else { usize::MAX };
@@ -1514,14 +1566,14 @@ fn sweep(h: &HeapRec) -> usize {
         m.owner.store(me, Relaxed);
         match m.kind.load(Relaxed) {
             K_SMALL => {
-                let n = line_marks(b).iter().filter(|l| l.load(Relaxed) != 0).count();
+                let n: usize = live_bits(b).iter().map(|w| w.load(Relaxed).count_ones() as usize).sum();
                 if n == 0 {
                     free.push((b, 1, K_SMALL));
                     continue;
                 }
-                live += n * LINE;
-                m.line.store(0, Relaxed);
-                if n < LINES {
+                live += n * GRANULE;
+                m.next.store(0, Relaxed);
+                if n < GRANULES {
                     g.avail.push(b);
                 }
             }
