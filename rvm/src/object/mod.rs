@@ -1436,10 +1436,41 @@ pub fn unroot(r: &'static Root) {
     }
 }
 
+/// Root words handed out in blocks (`root_words`): JIT call-site caches,
+/// one or two words per call site, never released.
+static ROOT_BLOCKS: Mutex<(Vec<&'static [AtomicU64]>, usize)> = Mutex::new((Vec::new(), 0));
+const ROOT_BLOCK: usize = 1024;
+
+/// `n` consecutive root words (n <= 1024) holding `init`, never released.
+/// Each word must always hold a valid Value.
+pub fn root_words(init: &[Value]) -> &'static [AtomicU64] {
+    let n = init.len();
+    assert!(n <= ROOT_BLOCK);
+    let mut g = ROOT_BLOCKS.lock().unwrap();
+    if g.0.is_empty() || g.1 + n > ROOT_BLOCK {
+        let b: &'static [AtomicU64] =
+            Box::leak((0..ROOT_BLOCK).map(|_| AtomicU64::new(FALSE.0)).collect::<Vec<_>>().into_boxed_slice());
+        g.0.push(b);
+        g.1 = 0;
+    }
+    let start = g.1;
+    g.1 += n;
+    let w = &g.0.last().unwrap()[start..start + n];
+    for (a, v) in w.iter().zip(init) {
+        a.store(v.0, Relaxed);
+    }
+    w
+}
+
 /// Visit every registered root (the world is stopped).
 pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
     for r in ROOTS.lock().unwrap().iter() {
         f(r.0.as_ptr());
+    }
+    for b in ROOT_BLOCKS.lock().unwrap().0.iter() {
+        for w in b.iter() {
+            f(w.as_ptr());
+        }
     }
     for &p in LITERAL_PAIRS.lock().unwrap().iter() {
         f(payload(p));

@@ -370,6 +370,11 @@ fn opi(op: OI, imm: i64) -> Option<(St, i64, i64)> {
     (fits(r.1) && fits(r.2)).then_some(r)
 }
 
+/// A new call-site cache, for the `SITE` hole of the unknown-callee path.
+fn site() -> i64 {
+    crate::runtime::goops::new_site().as_ptr() as i64
+}
+
 /// What a hinted call site calls.
 enum Callee {
     Func(u32),
@@ -923,6 +928,7 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                     (I3, OFF_NATIVE_BODY),
                     (C, OFF_FRAME_LEN),
                     (INS, insp),
+                    (SITE, site()),
                 ];
                 let st = match hint_target(f, pc, nargs) {
                     Some((c, Callee::Func(id))) if id == fid => {
@@ -1030,7 +1036,14 @@ pub fn compile(f: &'static Func) -> Result<(*const u8, *const u8), String> {
                         }
                         b.put(
                         St::tail,
-                        &[(N, nargs as i64), (I2, o::T_CLOSURE as i64), (K2, code::slots() as i64), (I3, OFF_NATIVE_BODY), (C, OFF_FRAME_LEN)],
+                        &[
+                            (N, nargs as i64),
+                            (I2, o::T_CLOSURE as i64),
+                            (K2, code::slots() as i64),
+                            (I3, OFF_NATIVE_BODY),
+                            (C, OFF_FRAME_LEN),
+                            (SITE, site()),
+                        ],
                         Lbl::None,
                         Lbl::None,
                     )
