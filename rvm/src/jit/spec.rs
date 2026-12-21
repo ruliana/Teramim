@@ -763,6 +763,16 @@ impl Out {
             self.bails.push(j);
         }
     }
+    /// Inlined code stops at pc `at` of the innermost inlined function
+    /// (a call it does not make, an error, several values): the real
+    /// frames go on there (a deoptimization point, even before a store),
+    /// so that the next compile knows the path is taken (`left`) instead
+    /// of the whole call running again each time.
+    fn trap(&mut self, at: u32) {
+        let dirty = std::mem::replace(&mut self.dirty, true);
+        self.fail(I::Jmp(0), at);
+        self.dirty = dirty;
+    }
     /// Guards that the call at `at` with frame `src` calls method `t`:
     /// with `full`, that the callee is its generic and the generic's
     /// dispatcher is the one it came from (failures returned: they skip
@@ -966,6 +976,10 @@ impl Out {
             if let Some((_, _, _, skip)) = group.take() {
                 fell.extend(skip);
             }
+            // Also when nothing was inlined: what was tried is not new
+            // to the next compile.
+            kept.dedup();
+            remember(f.id, pc, &kept);
             if inlined == 0 {
                 return None;
             }
@@ -978,11 +992,9 @@ impl Out {
                 }
                 o::root_words(&held);
             }
-            kept.dedup();
             if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
                 eprintln!("spec: {} (#{}) pc {}: {} variants, {} inlined: {:?}", crate::printer::to_string(f.name, false), f.id, pc, kept.len(), inlined, kept.iter().map(|&p| if o::is_closure(p) { o::closure_code(p) as i64 } else { -1 }).collect::<Vec<_>>());
             }
-            remember(f.id, pc, &kept);
             Some(conts)
         })();
         let ok = conts.is_some();
@@ -1166,7 +1178,7 @@ impl Out {
                         // inlined code left there before (the path is
                         // common). The code after it is reached only
                         // from elsewhere.
-                        None if !left(g.id, self.cur) => self.fail(I::Jmp(0), self.cur),
+                        None if !left(g.id, self.cur) => self.trap(self.cur),
                         None => {
                             why!(g, pc, "a call it cannot inline");
                             return None;
@@ -1185,7 +1197,7 @@ impl Out {
                 },
                 // Error paths and multiple values: the original call
                 // does them.
-                I::Throw { .. } | I::Unreachable | I::Ret { .. } => self.fail(I::Jmp(0), self.cur),
+                I::Throw { .. } | I::Unreachable | I::Ret { .. } => self.trap(self.cur),
                 I::Switch { a, table } => {
                     let tab = &g.tables[table as usize];
                     for (i, &t) in tab.iter().enumerate() {
