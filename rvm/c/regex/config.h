@@ -13,6 +13,9 @@
 #include "uchar.h"
 #include <sys/types.h>
 
+/* regexec locks the DFA cache it grows: one compiled pattern serves
+   regexp objects on several threads (src/runtime/regex.rs). */
+#define GNULIB_PTHREAD 1
 #define _REGEX_AVOID_UCHAR_H 1
 #define _REGEX_LARGE_OFFSETS 1
 #define _GL_USE_STDLIB_ALLOC 1

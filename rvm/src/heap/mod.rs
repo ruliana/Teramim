@@ -177,6 +177,11 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     backend::world_stopped(parked, f)
 }
 
+/// Bytes outside the heap owned by a heap object (`tree::external`).
+pub fn external(bytes: usize, grow: bool) {
+    backend::external(bytes, grow);
+}
+
 /// Force a full collection at the next safepoint (`(gc)`).
 pub fn request_collection() {
     backend::request_collection();

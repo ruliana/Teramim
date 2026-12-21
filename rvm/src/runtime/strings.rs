@@ -94,12 +94,14 @@ pub fn register(b: &mut Builder) {
         Ok(o::UNSPECIFIED)
     });
     prim!(b, "string-append", 0, VARIADIC, ALLOCATES, |_c, a| {
-        let mut parts = Vec::with_capacity(a.len());
         for (i, &s) in a.iter().enumerate() {
-            let s = str_arg(s, "string-append", i + 1)?;
-            parts.push((s, 0, o::string_len(s)));
+            str_arg(s, "string-append", i + 1)?;
         }
-        Ok(o::string_concat(&parts))
+        Ok(o::string_concat_by(|f| {
+            for &s in a {
+                f(s, 0, o::string_len(s));
+            }
+        }))
     });
     prim!(b, "substring", 1, 3, ALLOCATES, |_c, a| {
         let sv = str_arg(a[0], "substring", 1)?;
@@ -204,19 +206,21 @@ pub fn register(b: &mut Builder) {
         if grammar == "strict-infix" && items.is_empty() {
             return Err(Error::misc(Some("string-join"), "strict-infix grammar requires non-empty list", vec![]));
         }
-        let sep = (sep, 0, o::string_len(sep));
-        let mut parts = Vec::with_capacity(2 * items.len());
-        for (i, s) in items.into_iter().enumerate() {
-            let s = str_arg(s, "string-append", 1)?;
-            if grammar == "prefix" || i > 0 && grammar != "suffix" {
-                parts.push(sep);
-            }
-            parts.push((s, 0, o::string_len(s)));
-            if grammar == "suffix" {
-                parts.push(sep);
-            }
+        for &s in &items {
+            str_arg(s, "string-append", 1)?;
         }
-        Ok(o::string_concat(&parts))
+        let n = o::string_len(sep);
+        Ok(o::string_concat_by(|f| {
+            for (i, &s) in items.iter().enumerate() {
+                if grammar == "prefix" || i > 0 && grammar != "suffix" {
+                    f(sep, 0, n);
+                }
+                f(s, 0, o::string_len(s));
+                if grammar == "suffix" {
+                    f(sep, 0, n);
+                }
+            }
+        }))
     });
 
     // --- srfi-13 subset implemented in C by Guile ---

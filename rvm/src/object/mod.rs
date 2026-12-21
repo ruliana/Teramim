@@ -776,41 +776,42 @@ pub fn string(s: &str) -> Value {
     utf8_of(0, false, s)
 }
 /// A new string made of the pieces `(string, start, end)`, copied as
-/// blocks (string-append, substring, string-copy). Indices are trusted.
+/// blocks (substring, string-copy). Indices are trusted.
 pub fn string_concat(parts: &[(Value, usize, usize)]) -> Value {
-    // (view, first byte, end byte) of each piece; a wide piece is
-    // encoded, its byte count found first.
-    let mut clen = 0;
-    let mut blen = 0;
-    let views: Vec<(View, usize, usize)> = parts
-        .iter()
-        .map(|&(s, a, b)| {
-            let v = view(s);
-            clen += b - a;
-            let (x, y) = if v.wide {
-                let n: usize = (a..b).map(|i| v.wide_ref(i).len_utf8()).sum();
-                (a, n)
-            } else {
-                let x = v.locate(a);
-                let y = v.locate(b);
-                (x, y - x)
-            };
-            blen += y;
-            (v, x, y)
-        })
-        .collect();
+    string_concat_by(|f| {
+        for &(s, a, b) in parts {
+            f(s, a, b);
+        }
+    })
+}
+
+/// A new string made of the pieces `(string, start, end)` that `each`
+/// passes to its argument (string-append, string-join). `each` runs
+/// twice, to size the string and to fill it, so no list of the pieces
+/// is built (200,000 pieces took 42 MB). Indices are trusted.
+pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> Value {
+    let (mut clen, mut blen) = (0, 0);
+    each(&mut |s, a, b| {
+        let v = view(s);
+        clen += b - a;
+        // A wide piece is encoded: its byte count is found first.
+        blen += if v.wide { (a..b).map(|i| v.wide_ref(i).len_utf8()).sum() } else { v.locate(b) - v.locate(a) };
+    });
     new_utf8(0, false, blen, clen, |out| {
         let mut at = 0;
-        for (i, &(v, x, n)) in views.iter().enumerate() {
+        each(&mut |s, a, b| {
+            let v = view(s);
             if v.wide {
-                for j in parts[i].1..parts[i].2 {
+                for j in a..b {
                     at += v.wide_ref(j).encode_utf8(&mut out[at..]).len();
                 }
             } else {
+                let x = v.locate(a);
+                let n = v.locate(b) - x;
                 out[at..at + n].copy_from_slice(unsafe { std::slice::from_raw_parts(v.data.add(x), n) });
                 at += n;
             }
-        }
+        });
     })
 }
 pub fn string_from_chars(cs: &[char]) -> Value {

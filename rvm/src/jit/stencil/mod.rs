@@ -69,48 +69,55 @@ pub struct Hole {
     pub addend: i64,
 }
 
+#[derive(Clone, Copy)]
 pub struct Stencil {
     pub name: &'static str,
     pub code: &'static [u8],
-    pub holes: Vec<Hole>,
+    /// Its holes as the blob packs them, 8 bytes each (`Stencil::holes`).
+    holes: &'static [u8],
     /// Ends with a jump to CONT (1) or TARGET (2), `tables::TAIL_LEN`
     /// bytes, dropped when that label is the next piece; 0: neither.
     pub tail: u8,
 }
 
-/// Every stencil, decoded once from the generated blob (`tables::BLOB`,
-/// layout in gen.py): the base ones in `St` order, then the pinned
-/// variants.
-fn stencils() -> &'static [Stencil] {
-    static ALL: std::sync::OnceLock<Vec<Stencil>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| {
-        let b = tables::BLOB;
-        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-        let (n, nh) = (u32_at(0) as usize, u32_at(4) as usize);
-        let holes0 = 12 + 16 * n;
-        let code0 = holes0 + 8 * nh;
+fn u16_at(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i + 1]])
+}
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+
+impl Stencil {
+    /// Its holes, read from the blob in place: nothing is decoded ahead
+    /// of use, so the blob's pages stay unread until a stencil is used.
+    pub fn holes(&self) -> impl Iterator<Item = Hole> + 'static {
         use Kind::*;
-        let kinds = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
-        (0..n)
-            .map(|k| {
-                let r = 12 + 16 * k;
-                let (co, ho, cl, hn) = (u32_at(r) as usize, u32_at(r + 4) as usize, u16_at(r + 8) as usize, u16_at(r + 10) as usize);
-                let holes = (0..hn)
-                    .map(|j| {
-                        let h = holes0 + 8 * (ho + j);
-                        Hole {
-                            off: u16_at(h) as u32,
-                            kind: kinds[b[h + 2] as usize],
-                            sym: tables::SYMS[b[h + 3] as usize],
-                            addend: i32::from_le_bytes(b[h + 4..h + 8].try_into().unwrap()) as i64,
-                        }
-                    })
-                    .collect();
-                Stencil { name: tables::NAMES[u16_at(r + 12) as usize], code: &b[code0 + co..code0 + co + cl], holes, tail: b[r + 14] }
-            })
-            .collect()
-    })
+        const KINDS: [Kind; 16] = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
+        self.holes.chunks_exact(8).map(|h| Hole {
+            off: u16_at(h, 0) as u32,
+            kind: KINDS[h[2] as usize],
+            sym: tables::SYMS[h[3] as usize],
+            addend: i32::from_le_bytes(h[4..8].try_into().unwrap()) as i64,
+        })
+    }
+}
+
+/// Stencil `k` of the generated blob (`tables::BLOB`, layout in gen.py):
+/// the base ones in `St` order, then the pinned variants.
+fn stencil(k: usize) -> Stencil {
+    let b = tables::BLOB;
+    let (n, nh) = (u32_at(b, 0) as usize, u32_at(b, 4) as usize);
+    assert!(k < n, "no stencil {}", k);
+    let holes0 = 12 + 16 * n;
+    let code0 = holes0 + 8 * nh;
+    let r = 12 + 16 * k;
+    let (co, ho, cl, hn) = (u32_at(b, r) as usize, u32_at(b, r + 4) as usize, u16_at(b, r + 8) as usize, u16_at(b, r + 10) as usize);
+    Stencil {
+        name: tables::NAMES[u16_at(b, r + 12) as usize],
+        code: &b[code0 + co..code0 + co + cl],
+        holes: &b[holes0 + 8 * ho..holes0 + 8 * (ho + hn)],
+        tail: b[r + 14],
+    }
 }
 
 /// Where a continuation goes.
@@ -1176,9 +1183,9 @@ const IDENTITY: Sigma = [0, 1, 2, 3, 4, 5, 6, 7];
 /// The stencil for piece `p`: the pinned variant for where its operands
 /// live when the function has pinned slots, and how its pins map to the
 /// function's.
-fn pick(b: &Builder, p: &Piece) -> (&'static Stencil, Sigma) {
+fn pick(b: &Builder, p: &Piece) -> (Stencil, Sigma) {
     if b.pins.is_empty() {
-        return (&stencils()[p.st as usize], IDENTITY);
+        return (stencil(p.st as usize), IDENTITY);
     }
     let (first, mask) = INDEX[p.st as usize];
     let pin_of = |sym: Sym| p.vals.iter().find(|(s, _)| *s == sym).and_then(|&(_, v)| b.pins.iter().position(|&s| sl(s) == v));
@@ -1194,7 +1201,7 @@ fn pick(b: &Builder, p: &Piece) -> (&'static Stencil, Sigma) {
             k += pin_of(sym).map_or(0, |j| j + 1) * stride;
             stride *= NPINS + 1;
         }
-        return (&stencils()[NBASE + first as usize + k], IDENTITY);
+        return (stencil(NBASE + first as usize + k), IDENTITY);
     }
     // A variant per alias pattern: pinned operands in canonical pins 0..,
     // one per distinct pin, in order of first use (gen.py's PATTERNS);
@@ -1233,7 +1240,7 @@ fn pick(b: &Builder, p: &Piece) -> (&'static Stencil, Sigma) {
     for (j, slot) in sigma.iter_mut().enumerate().take(NPINS) {
         *slot = if j < classes.len() { classes[j] } else { rest.next().unwrap() };
     }
-    (&stencils()[NBASE + first as usize + k], sigma)
+    (stencil(NBASE + first as usize + k), sigma)
 }
 
 fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
@@ -1277,7 +1284,7 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
             s => return common(s),
         })
     };
-    let entry_st = &stencils()[St::host_entry as usize];
+    let entry_st = stencil(St::host_entry as usize);
     let entry_piece = Piece { st: St::host_entry, pc: 0, vals: Vec::new(), cont: Lbl::None, target: Lbl::None };
     // The literal pool: values no single instruction makes (AArch64).
     let mut pool: Vec<i64> = Vec::new();
@@ -1285,7 +1292,7 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     for ((s, sigma), p, len) in std::iter::once(((entry_st, IDENTITY), &entry_piece, entry_st.code.len()))
         .chain(b.pieces.iter().enumerate().map(|(i, p)| (pick(b, p), p, size[i])))
     {
-        for h in s.holes.iter().filter(|h| h.kind == Kind::Lit && (h.off as usize) < len) {
+        for h in s.holes().filter(|h| h.kind == Kind::Lit && (h.off as usize) < len) {
             let v = fixed(p, &sigma, h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?.wrapping_add(h.addend);
             if one_insn(v, 0).is_none() && !slot_of.contains_key(&v) {
                 slot_of.insert(v, pool.len());
@@ -1400,9 +1407,9 @@ struct Patch<'a> {
 
 impl Patch<'_> {
     /// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
-    unsafe fn patch(&mut self, s: &Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
+    unsafe fn patch(&mut self, s: Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
         unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
-        for h in &s.holes {
+        for h in s.holes() {
             let off = h.off as usize;
             if off + 4 > len {
                 continue; // in the dropped trailing jump

@@ -21,7 +21,6 @@ use crate::prim;
 use super::numbers::Num;
 use dashu_int::{IBig, UBig};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 static T_BV: OnceLock<u16> = OnceLock::new();
 
@@ -153,13 +152,7 @@ pub fn make(n: usize, et: usize) -> Value {
     o::set_raw(v, 1, et as u64);
     o::set_raw(v, W_PTR, p as u64);
     o::set_raw(v, W_RES, HOST);
-    crate::object::weak::add_finalizer(v, p as usize, free_buffer);
-    // The collector does not see off-heap bytes: ask for a collection
-    // after every OFFHEAP_BUDGET bytes so dead buffers get freed.
-    if OFFHEAP.fetch_add(n, Relaxed) + n > OFFHEAP_BUDGET {
-        OFFHEAP.store(0, Relaxed);
-        crate::heap::request_collection();
-    }
+    crate::object::weak::add_finalizer(v, p as usize, n, free_buffer);
     v
 }
 
@@ -172,9 +165,6 @@ pub fn alias(p: *mut u8, n: usize, et: usize) -> Value {
     o::set_raw(v, W_RES, HOST);
     v
 }
-
-static OFFHEAP: AtomicUsize = AtomicUsize::new(0);
-const OFFHEAP_BUDGET: usize = 64 << 20;
 
 pub fn from_bytes(b: &[u8], et: usize) -> Value {
     let v = make(b.len(), et);
