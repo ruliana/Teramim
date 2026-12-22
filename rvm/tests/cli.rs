@@ -120,3 +120,55 @@ fn guile_command_line() {
     assert!(out.contains("$1 = 42"), "{out}");
     assert_eq!(status, 0);
 }
+
+/// The top level of a file is one function, with variables in proportion
+/// to the file: the compiler's memory must not grow with their square
+/// (800 forms took 1.9 GB). The first run exports the file in a process
+/// of its own; the second one, measured, compiles what that left.
+#[test]
+fn memory_to_compile_a_long_file() {
+    let d = std::env::temp_dir().join(format!("tera-long-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let mut text = String::from(
+        "(define n 0)\n(define-syntax-rule (step e)\n  (let ((s (string-copy \"abc\")) (v (list->vector (iota 9))))\n    \
+         (let ((r (catch #t (lambda () e) (lambda (k . r) (list k s v)))))\n      \
+         (set! n (+ n r (vector-ref v 1) (string-length s))))))\n",
+    );
+    for i in 0..600 {
+        text.push_str(&format!("(step {i})\n"));
+    }
+    text.push_str("(write n)\n");
+    std::fs::write(d.join("long.scm"), text).unwrap();
+    let run = |no_code: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tera"));
+        c.arg(d.join("long.scm")).stdout(Stdio::piped());
+        if no_code {
+            c.env("RVM_NO_CODE_CACHE", "1");
+        }
+        let mut child = c.spawn().unwrap();
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let mut status = 0;
+        assert!(unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) } > 0);
+        assert_eq!((status, out.as_str()), (0, "182100"));
+        // Linux counts KiB, macOS bytes.
+        usage.ru_maxrss as u64 / if cfg!(target_os = "macos") { 1 << 20 } else { 1 << 10 }
+    };
+    run(false);
+    let mib = run(true);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(mib < 400, "{mib} MiB to compile 600 forms");
+}
+
+/// `RVM_DUMP` prints the code of what it compiles, constant procedures of
+/// the same program included.
+#[test]
+fn dump_of_the_code() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tera"));
+    let out = c.args(["-c", "(write 1)"]).env("RVM_DUMP", "1").env("RVM_NO_CODE_CACHE", "1").output().unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("call-map ret"), "no code in the dump");
+}

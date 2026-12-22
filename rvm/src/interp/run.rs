@@ -77,8 +77,13 @@ fn load_program_inner(
             w.ok = false;
         }
     }
+    let ids: Vec<u32> = funcs.iter().map(|f| f.id).collect();
     for f in funcs {
         code::table().install(f);
+    }
+    // (Printing a constant procedure reads its installed code.)
+    for id in ids.into_iter().filter(|_| opts.dump) {
+        backend::dump(code::get(id));
     }
     Ok(o::immortal_closure(entry))
 }

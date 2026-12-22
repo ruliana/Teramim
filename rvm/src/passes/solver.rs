@@ -1,51 +1,52 @@
 //! One fixpoint solver for the bit-vector dataflow problems over a
 //! function's CPS graph (liveness now; escape and type facts later).
 
+/// A set of small integers: the words of its bit vector that are not
+/// zero, by position. (A long function has many variables and labels, and
+/// few variables live at each label: whole vectors take the square of
+/// its length.)
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct BitSet {
-    w: Vec<u64>,
+    w: Vec<(u32, u64)>,
 }
 
 impl BitSet {
-    pub fn new(n: usize) -> BitSet {
-        BitSet {
-            w: vec![0; n.div_ceil(64)],
+    fn add(&mut self, at: u32, bits: u64) {
+        match self.w.binary_search_by_key(&at, |x| x.0) {
+            Ok(k) => self.w[k].1 |= bits,
+            Err(k) => self.w.insert(k, (at, bits)),
         }
     }
-    #[inline]
     pub fn insert(&mut self, i: usize) {
-        self.w[i / 64] |= 1 << (i % 64);
+        self.add((i / 64) as u32, 1 << (i % 64));
     }
-    #[inline]
     pub fn contains(&self, i: usize) -> bool {
-        self.w[i / 64] & (1 << (i % 64)) != 0
+        let at = (i / 64) as u32;
+        self.w.binary_search_by_key(&at, |x| x.0).is_ok_and(|k| self.w[k].1 & (1 << (i % 64)) != 0)
     }
-    /// self |= other; returns whether self changed.
-    pub fn union(&mut self, o: &BitSet) -> bool {
-        let mut changed = false;
-        for (a, b) in self.w.iter_mut().zip(&o.w) {
-            let n = *a | *b;
-            changed |= n != *a;
-            *a = n;
+    /// self |= other.
+    pub fn union(&mut self, o: &BitSet) {
+        for &(at, bits) in &o.w {
+            self.add(at, bits);
         }
-        changed
     }
     pub fn subtract(&mut self, o: &BitSet) {
-        for (a, b) in self.w.iter_mut().zip(&o.w) {
-            *a &= !*b;
+        for &(at, bits) in &o.w {
+            if let Ok(k) = self.w.binary_search_by_key(&at, |x| x.0) {
+                self.w[k].1 &= !bits;
+            }
         }
+        self.w.retain(|x| x.1 != 0);
     }
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.w.iter().enumerate().flat_map(|(i, &word)| {
+        self.w.iter().flat_map(|&(at, word)| {
             let mut x = word;
             std::iter::from_fn(move || {
-                if x == 0 {
-                    None
-                } else {
+                (x != 0).then(|| {
                     let b = x.trailing_zeros() as usize;
                     x &= x - 1;
-                    Some(i * 64 + b)
-                }
+                    at as usize * 64 + b
+                })
             })
         })
     }
@@ -57,11 +58,10 @@ pub fn solve_backward(
     succs: &[Vec<usize>],
     gen_: &[BitSet],
     kill: &[BitSet],
-    width: usize,
 ) -> (Vec<BitSet>, Vec<BitSet>) {
     let n = succs.len();
-    let mut ins = vec![BitSet::new(width); n];
-    let mut outs = vec![BitSet::new(width); n];
+    let mut ins = vec![BitSet::default(); n];
+    let mut outs = vec![BitSet::default(); n];
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, ss) in succs.iter().enumerate() {
         for &s in ss {
@@ -73,7 +73,7 @@ pub fn solve_backward(
     let mut queued = vec![true; n];
     while let Some(i) = work.pop() {
         queued[i] = false;
-        let mut out = BitSet::new(width);
+        let mut out = BitSet::default();
         for &s in &succs[i] {
             out.union(&ins[s]);
         }
