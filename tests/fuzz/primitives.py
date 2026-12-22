@@ -62,7 +62,8 @@ def one(seed):
                 break
             time.sleep(0.05)
     call = open(log, errors="replace").read() if os.path.exists(log) else "(start)"
-    if call == "finished":
+    # 3: an error in the program that makes the calls (primitives.scm).
+    if call == "finished" or p.returncode == 3:
         return None
     said = open(err, errors="replace").read()[-2000:]
     return call, stopped, f"exit {p.returncode}\n{said}"

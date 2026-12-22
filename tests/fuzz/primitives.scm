@@ -129,12 +129,17 @@
                   (lambda () (write (list (apply proc args))))))))))
       (lambda _ #f))))
 
-(do ((n 0 (+ n 1))) ((= n calls))
-  (let* ((entry (pick procedures))
-         (args (map (lambda (_) ((pick values-of))) (iota (random-count (cdr entry))))))
-    (note "~a ~a" (car entry) (map show args))
-    (setitimer ITIMER_REAL 0 0 2 0)
-    (catch 'slow (lambda () (call-quietly (cdr entry) args)) (lambda _ #f))
-    (setitimer ITIMER_REAL 0 0 0 0)))
+;; A call can change what the lines below use (a list they hold, an async
+;; for this thread): an error of theirs is no fault of the process.
+(catch #t
+  (lambda ()
+    (do ((n 0 (+ n 1))) ((= n calls))
+      (let* ((entry (pick procedures))
+             (args (map (lambda (_) ((pick values-of))) (iota (random-count (cdr entry))))))
+        (note "~a ~a" (car entry) (map show args))
+        (setitimer ITIMER_REAL 0 0 2 0)
+        (catch 'slow (lambda () (call-quietly (cdr entry) args)) (lambda _ #f))
+        (setitimer ITIMER_REAL 0 0 0 0))))
+  (lambda _ (primitive-_exit 3)))
 (note "finished")
 (primitive-_exit 0)
