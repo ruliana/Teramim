@@ -251,6 +251,13 @@ pub fn register(b: &mut Builder) {
         let (p, want) = (char_pred(a[1], who)?, a[4].is_true());
         Ok(o::string_find(s, st, en, right, |c| p(c) == want).map_or(FALSE, |i| Value::fix(i as i64)))
     }
+    // (%string-range-end s (start end)): the end of the part of S an
+    // argument list names, which lies in S (`range_arg`).
+    prim!(b, "%string-range-end", 2, 2, PURE, |_c, a| {
+        let s = str_arg(a[0], "string-length", 1)?;
+        let given = super::proper_list(a[1], "string-length", 2)?;
+        Ok(Value::fix(range_arg(&given, 0, o::string_len(s))?.1 as i64))
+    });
     prim!(b, "%string-index", 5, 5, PURE, |_c, a| find(a, "string-index", false));
     prim!(b, "%string-index-right", 5, 5, PURE, |_c, a| find(a, "string-index-right", true));
     prim!(b, "%string-filter", 5, 5, ALLOCATES, |_c, a| {
@@ -507,7 +514,8 @@ pub fn register(b: &mut Builder) {
         concat_parts(&[(s, st, en)])
     });
     prim!(b, "substring/read-only", 1, 3, ALLOCATES, |_c, a| Ok(o::read_only_string(&sub(a, 0, "substring/read-only")?)));
-    prim!(b, "string-copy!", 3, 5, 0, |_c, a| {
+    /// (string-copy! to at from [start [end]]), scm_string_copy_x.
+    fn copy_into(a: &[Value]) -> R<Value> {
         let t = mut_str_arg(a[0], "string-copy!", 1)?;
         let at = super::in_range(a[1], 0, o::string_len(t))?;
         let src = sub(a, 2, "string-copy!")?;
@@ -518,20 +526,9 @@ pub fn register(b: &mut Builder) {
             o::string_set(t, at + i, *c);
         }
         Ok(o::UNSPECIFIED)
-    });
-    prim!(b, "substring-move!", 5, 5, 0, |_c, a| {
-        let src = chars(a[0], "substring-move!", 1)?;
-        let (s, e) = range_arg(a, 1, src.len())?;
-        let t = mut_str_arg(a[3], "substring-move!", 4)?;
-        let at = super::in_range(a[4], 0, o::string_len(t))?;
-        if e - s > o::string_len(t) - at {
-            return Err(Error::out_of_range("substring-move!", 5, a[4]));
-        }
-        for i in 0..(e - s) {
-            o::string_set(t, at + i, src[s + i]);
-        }
-        Ok(o::UNSPECIFIED)
-    });
+    }
+    prim!(b, "string-copy!", 3, 5, 0, |_c, a| copy_into(a));
+    prim!(b, "substring-move!", 5, 5, 0, |_c, a| copy_into(&[a[3], a[4], a[0], a[1], a[2]]));
     prim!(b, "string-replace", 2, 6, ALLOCATES, |_c, a| {
         let ((st1, en1), (st2, en2)) = two(a, "string-replace")?;
         concat_parts(&[(a[0], 0, st1), (a[1], st2, en2), (a[0], en1, o::string_len(a[0]))])
@@ -544,7 +541,7 @@ pub fn register(b: &mut Builder) {
             for (i, c) in mapped.iter().enumerate() {
                 o::string_set(a[0], st + i, *c);
             }
-            return Ok(o::UNSPECIFIED);
+            return Ok(a[0]);
         }
         let mut out = s[..st].to_vec();
         out.extend(mapped);
@@ -586,7 +583,7 @@ pub fn register(b: &mut Builder) {
             Some(&v) => super::hashtab::bound_arg(v)?,
             None => crate::object::value::FIX_MAX as u64,
         };
-        let h = crate::object::hashtab::hash_equal(o::string_from_chars(&f(&s[st..en])));
+        let h = super::hashtab::guile_hash(crate::object::hashtab::Kind::Equal, o::string_from_chars(&f(&s[st..en])));
         Ok(super::numbers::from_u64(h % bound))
     }
     prim!(b, "string-hash", 1, 4, PURE, |_c, a| hash_sub(a, "string-hash", |s| s.to_vec()));

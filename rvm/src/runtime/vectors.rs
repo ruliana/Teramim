@@ -50,6 +50,51 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
+    /// Elements [start, end) of `from` into `to` at `at`, one after the
+    /// other from the first, or from the last: an overlap shows the order.
+    fn move_items(to: Value, at: usize, from: Value, (start, end): (usize, usize), forward: bool) {
+        let one = |i: usize| o::set(to, at + (i - start), o::get(from, i));
+        if forward { (start..end).for_each(one) } else { (start..end).rev().for_each(one) }
+    }
+    prim!(b, "vector-copy!", 3, 5, 0, |_c, a| {
+        const WHO: &str = "vector-copy!";
+        if !o::is_mut(a[0], o::T_VECTOR) {
+            return Err(Error::wrong_type(WHO, 1, "mutable vector", a[0]));
+        }
+        if !o::is_vector(a[2]) {
+            return Err(Error::wrong_type(WHO, 3, "vector", a[2]));
+        }
+        let (room, len) = (o::len_of(a[0]), o::len_of(a[2]));
+        let at = super::size_arg(a[1])?;
+        // As `range_arg`, with this procedure's own errors.
+        let bound = |i: usize, lo: usize, default: usize| -> R<usize> {
+            let Some(&v) = a.get(i) else { return Ok(default) };
+            let n = super::size_arg(v)?;
+            if n < lo || n > len { Err(Error::out_of_range(WHO, i + 1, v)) } else { Ok(n) }
+        };
+        let start = bound(3, 0, 0)?;
+        let end = bound(4, start, len)?;
+        if at > room || end - start > room - at {
+            return Err(Error::out_of_range(WHO, 2, a[1]));
+        }
+        move_items(a[0], at, a[2], (start, end), at <= start);
+        Ok(UNSPECIFIED)
+    });
+    fn vector_move(a: &[Value], who: &str, forward: bool) -> R<Value> {
+        let from = vec_arg(a[0], who)?;
+        if !o::is_mut(a[3], o::T_VECTOR) {
+            return Err(Error::wrong_type(who, 4, "mutable vector", a[3]));
+        }
+        let (start, end) = super::range_arg(a, 1, o::len_of(from))?;
+        let at = super::in_range(a[4], 0, o::len_of(a[3]))?;
+        if end - start > o::len_of(a[3]) - at {
+            return Err(Error::out_of_range(who, 5, a[4]));
+        }
+        move_items(a[3], at, from, (start, end), forward);
+        Ok(UNSPECIFIED)
+    }
+    prim!(b, "vector-move-left!", 5, 5, 0, |_c, a| vector_move(a, "vector-move-left!", true));
+    prim!(b, "vector-move-right!", 5, 5, 0, |_c, a| vector_move(a, "vector-move-right!", false));
     prim!(b, "vector-copy", 1, 3, ALLOCATES, |_c, a| {
         let items = if o::is_vector(a[0]) {
             o::vector_items(a[0])

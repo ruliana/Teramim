@@ -1111,6 +1111,9 @@ Nothing on a hot path takes a lock or writes shared memory.
 | P14 | `eq?` and `eq?`-keyed tables give the same answers with publish-by-copy forced on every store | M5.3 |
 | P15 | Same output with local-collection stress on (collect at every poll) | M5.3 |
 
+P16 (2026-12): positions and sizes passed to primitives, in range, out of
+it and at the limits of machine integers, give Guile's answers and errors.
+
 **Benchmarks and gates.**
 - Single-thread gate: the parallel build on one worker is at most 5%
   slower than the sequential build on the M4 benchmark set. A mechanism

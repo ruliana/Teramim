@@ -875,27 +875,16 @@
 ;; srfi-13 helpers boot-9 wraps (char-set predicates arrive with srfi-14).
 (define (%char-pred pred)
   (if (char? pred) (lambda (c) (char=? c pred)) pred))
-(define* (string-any-c-code pred s #:optional (start 0) (end (string-length s)))
-  (let ((p (%char-pred pred)))
-    (let lp ((i start))
+(define (string-any-c-code pred s . r)
+  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+    (let lp ((i (%opt-start r)))
       (and (< i end) (or (p (string-ref s i)) (lp (+ i 1)))))))
-(define* (string-every-c-code pred s #:optional (start 0) (end (string-length s)))
-  (let ((p (%char-pred pred)))
-    (let lp ((i start) (r #t))
+(define (string-every-c-code pred s . r)
+  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+    (let lp ((i (%opt-start r)) (last #t))
       (if (< i end)
           (let ((v (p (string-ref s i)))) (and v (lp (+ i 1) v)))
-          r))))
-
-(define (vector-move-left! v1 start1 end1 v2 start2)
-  (let lp ((i start1) (j start2))
-    (when (< i end1)
-      (vector-set! v2 j (vector-ref v1 i))
-      (lp (+ i 1) (+ j 1)))))
-(define (vector-move-right! v1 start1 end1 v2 start2)
-  (let lp ((i (- end1 1)) (j (+ start2 (- end1 start1 1))))
-    (when (>= i start1)
-      (vector-set! v2 j (vector-ref v1 i))
-      (lp (- i 1) (- j 1)))))
+          last))))
 
 ;;; ------------------------------------------------------------------
 ;;; The procedural half of arrays (arrays.c, array-map.c); the data
@@ -1299,7 +1288,9 @@
         ((procedure? pred) pred)
         (else (scm-error 'wrong-type-arg #f "Wrong type argument: ~S"
                          (list pred) (list pred)))))
-(define (%opt-end s rest) (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) (string-length s)))
+;; The part of a string that optional START and END name: the end, once
+;; the whole range is checked, and the start.
+(define (%opt-end s rest) (%string-range-end s rest))
 (define (%opt-start rest) (if (pair? rest) (car rest) 0))
 
 ;; The primitive splits at a char or a char-set (strings.c, scm_string_split).
@@ -1338,7 +1329,7 @@
 (define (string-skip-right s pred . r)
   (%index-right s pred (%opt-start r) (%opt-end s r) #f))
 (define (string-count s pred . r)
-  (let ((p (%char-pred pred)) (end (%opt-end s r)))
+  (let* ((end (%opt-end s r)) (p (%char-pred pred)))
     (let lp ((i (%opt-start r)) (n 0))
       (if (< i end) (lp (+ i 1) (if (p (string-ref s i)) (+ n 1) n)) n))))
 (define (%string-select s pred r keep?)
@@ -1734,18 +1725,6 @@
          (and a (zero? (car a))))))
 (define (inf) +inf.0)
 (define (nan) +nan.0)
-
-(define* (vector-copy! dst at src #:optional (start 0) (end (vector-length src)))
-  (if (or (< at 0) (> (+ at (- end start)) (vector-length dst)))
-      (scm-error 'out-of-range 'vector-copy! "Argument ~A out of range: ~S"
-                 (list 2 at) (list at)))
-  (if (<= at start)
-      (let lp ((i start) (j at))
-        (if (< i end)
-            (begin (vector-set! dst j (vector-ref src i)) (lp (+ i 1) (+ j 1)))))
-      (let lp ((i (- end 1)) (j (+ at (- end start 1))))
-        (if (>= i start)
-            (begin (vector-set! dst j (vector-ref src i)) (lp (- i 1) (- j 1)))))))
 
 (define (%flags->mode flags)
   (let ((acc (logand flags 3)))
