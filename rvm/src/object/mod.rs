@@ -1021,6 +1021,28 @@ pub fn substring_to_rust(v: Value, a: usize, b: usize) -> String {
     }
     String::from_utf8_lossy(&w.bytes()[w.locate(a)..w.locate(b)]).into_owned()
 }
+/// The first (`right`: last) character of `a..b` that `p` accepts.
+pub fn string_find(v: Value, a: usize, b: usize, right: bool, mut p: impl FnMut(char) -> bool) -> Option<usize> {
+    let w = view(v);
+    if !w.wide && w.blen == w.clen {
+        let s = &w.bytes()[w.base + a..w.base + b];
+        let i = if right { s.iter().rposition(|&c| p(c as char)) } else { s.iter().position(|&c| p(c as char)) };
+        return i.map(|i| a + i);
+    }
+    if right || w.wide {
+        let at = |i: &usize| p(w.get(*i));
+        return if right { (a..b).rev().find(at) } else { (a..b).find(at) };
+    }
+    let mut at = w.locate(a);
+    for i in a..b {
+        let (c, n) = utf8::decode(w.bytes(), at);
+        if p(c) {
+            return Some(i);
+        }
+        at += n;
+    }
+    None
+}
 /// The UTF-8 bytes of a string with both conversions between its
 /// character indices and offsets in those bytes: `f(bytes, byte_of,
 /// char_of)`. For code that hands the text to something that counts

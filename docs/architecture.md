@@ -783,9 +783,9 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   counts, times 8 per loop depth) live in registers as well as in the
   frame (written through, read again after a helper that may write the
   frame). x86-64: 4 pins; each stencil has a variant per location of its
-  operands (frame or register), 5,191 variants. AArch64: 6 pins in
+  operands (frame or register), 6,047 variants. AArch64: 6 pins in
   x22..x27, registers C helpers keep; a stencil has a variant per alias
-  pattern of its operands (at most 15, 803 in all) and the JIT renames
+  pattern of its operands (at most 15, 936 in all) and the JIT renames
   the pin registers in the instruction fields (gen.py checks, by
   compiling with the pins rotated, that only register fields change).
   Six, not seven: a seventh pin makes clang use x29 in slow paths and
@@ -794,6 +794,7 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 - **Fast paths inline, the rest through helpers.** Fixnum and flonum
   arithmetic and compares, raw (unboxed) operations, type tests, pairs,
   vectors and structs (inline store when the barrier flag is off),
+  characters of ASCII strings, bytevectors (not slices),
   variables, closures, allocation; calls to compiled closures and
   applicable structs. An operation, store or test whose inline path fails
   calls `h::slow(thread, frame, &instruction)`, which runs the instruction

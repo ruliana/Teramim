@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Benchmark harness: sets A (r7rs-benchmarks) and B (bench/apps).
+"""Benchmark harness: sets A (r7rs-benchmarks), B (bench/apps)
+and C (bench/typical: scripts, batch jobs and web requests).
 
-  harness.py run [--set A|B|AB] [--only N1,N2] [--runs 5] [--impl guile,rvm]
+  harness.py run [--set A|B|C|AB|ABC] [--only N1,N2] [--runs 5] [--impl guile,rvm]
                  [-o results.json]
       Each program: one warm-up run per implementation (fills Guile's .go
       and rvm's code cache), then RUNS alternating runs.  Records wall
@@ -22,6 +23,8 @@
       VM can shift by 2x on allocation-heavy programs; docs/architecture.md
       "M7 status").
 
+Set C's log-power-regex needs POWER_REGEX (the src directory of the
+power-regex library) and is left out without it.
 Set A needs R7RS (a checkout of ecraven/r7rs-benchmarks; bench/fetch-r7rs.sh).
 Timing method (docs/final-push.md): Guile 3.0.9 `compile-file -O3` with
 its JIT, rvm at its default level from a warm code cache, wall time
@@ -57,6 +60,12 @@ def set_b():
     return names + ['repl']
 
 
+def set_c():
+    names = sorted(f[:-4] for f in os.listdir(os.path.join(HERE, 'typical')) if f.endswith('.scm'))
+    # Needs the library: POWER_REGEX=its source directory.
+    return [n for n in names if n != 'log-power-regex' or 'POWER_REGEX' in os.environ]
+
+
 def guile_go(src, go):
     if not os.path.exists(go) or os.path.getmtime(go) < os.path.getmtime(src):
         subprocess.run(['guile', '--no-auto-compile', '-c',
@@ -89,9 +98,9 @@ class Program:
             self.cwd = WORK
             self.check = lambda out: b'3' in out
         else:
-            self.src = os.path.join(HERE, 'apps', name + '.scm')
+            self.src = os.path.join(HERE, 'typical' if bset == 'C' else 'apps', name + '.scm')
             self.cwd = WORK
-            # Every set B program has its expected output (Guile's).
+            # Every program of sets B and C has its expected output (Guile's).
             with open(self.src[:-4] + '.expected', 'rb') as f:
                 self.expected = f.read()
             self.check = lambda out: out == self.expected
@@ -157,6 +166,13 @@ def cmd_run(args):
         progs += [('A', n) for n in SET_A]
     if 'B' in sets:
         progs += [('B', n) for n in set_b()]
+    if 'C' in sets:
+        progs += [('C', n) for n in set_c()]
+        data = os.path.join(WORK, 'typical')
+        if not os.path.isdir(data):
+            subprocess.run([sys.executable, os.path.join(HERE, 'typical/gen.py'), data], check=True)
+        if 'POWER_REGEX' in os.environ:
+            os.environ['GUILE_LOAD_PATH'] = ':'.join(filter(None, [os.environ['POWER_REGEX'], os.environ.get('GUILE_LOAD_PATH')]))
     if only:
         progs = [p for p in progs if p[1] in only]
     results = {'meta': {'machine': platform.node(), 'cpus': os.cpu_count(),
@@ -224,7 +240,7 @@ def geomean(xs):
 def cmd_report(path, base_path=None):
     r = json.load(open(path))['programs']
     base = json.load(open(base_path))['programs'] if base_path else {}
-    for bset in 'AB':
+    for bset in 'ABC':
         names = [n for n in r if r[n]['set'] == bset]
         if not names:
             continue

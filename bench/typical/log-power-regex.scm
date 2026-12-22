@@ -1,0 +1,20 @@
+;; Script: the regex access-log report on power-regex
+(use-modules (ice-9 rdelim) (power-regex) (ice-9 format) (srfi srfi-1))
+(define (data name) (string-append (getenv "BENCH_TMP") "/typical/" name))
+(define line-rx (rx bos ($ (+ (or (/ "09") "."))) " " (* (~ ("\""))) "\"" ($ (+ (/ "AZ"))) " " ($ (+ (~ (" ")))) " " (* (~ ("\""))) "\" " ($ (+ (/ "09"))) " " ($ (+ (/ "09")))))
+(define by-status (make-hash-table))
+(define by-path (make-hash-table))
+(define (bump! t k n) (hash-set! t k (+ n (hash-ref t k 0))))
+(define (scan port)
+  (let loop ((line (read-line port)) (n 0))
+    (if (eof-object? line) n
+        (let ((m (rx-search line-rx line)))
+          (when m
+            (bump! by-status (rx-group m 4) 1)
+            (bump! by-path (rx-group m 3) (string->number (rx-group m 5))))
+          (loop (read-line port) (+ n 1))))))
+(define (top t k) (let ((l (sort (hash-map->list cons t) (lambda (a b) (or (> (cdr a) (cdr b)) (and (= (cdr a) (cdr b)) (string<? (car a) (car b)))))))) (take l (min k (length l)))))
+(define n (call-with-input-file (data "access.log") scan))
+(format #t "~a lines~%" n)
+(for-each (lambda (p) (format #t "~10a ~10d~%" (car p) (cdr p))) (top by-status 10))
+(for-each (lambda (p) (format #t "~20a ~12d~%" (car p) (cdr p))) (top by-path 10))

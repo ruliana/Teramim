@@ -59,10 +59,12 @@ const K_BVOUT: i64 = 3 << 8;
 const K_VOID: i64 = 4 << 8;
 const K_SCHEME: i64 = 5 << 8;
 const K_MASK: i64 = 7 << 8;
-/// How the encoding is decoded: here (UTF-8, ISO-8859-1) or by iconv.
+/// How the encoding is decoded: here (UTF-8, ISO-8859-1, and the ASCII
+/// of the C locale) or by iconv.
 const E_UTF8: i64 = 0;
 const E_LATIN1: i64 = 1 << 12;
 const E_ICONV: i64 = 2 << 12;
+const E_ASCII: i64 = 3 << 12;
 const E_MASK: i64 = 3 << 12;
 /// Conversion strategy.
 const C_SUBSTITUTE: i64 = 0;
@@ -270,6 +272,7 @@ fn set_encoding(p: Value, name: Option<&str>) -> R<()> {
     let class = match n {
         "UTF-8" => E_UTF8,
         "ISO-8859-1" => E_LATIN1,
+        "ANSI_X3.4-1968" | "US-ASCII" | "ASCII" => E_ASCII,
         _ => E_ICONV,
     };
     set_flags(p, (flags(p) & !E_MASK) | class);
@@ -962,6 +965,11 @@ fn peek_codepoint(c: &mut Ctx, p: Value) -> R<(Option<char>, usize)> {
             Some(&x) => Peek::Char(x as char, 1),
             None => Peek::Eof,
         },
+        E_ASCII => match bbytes(fill_input(c, p, 1)?).first() {
+            Some(&x) if x < 0x80 => Peek::Char(x as char, 1),
+            Some(_) => Peek::Bad(1),
+            None => Peek::Eof,
+        },
         _ => peek_iconv(c, p)?,
     };
     match r {
@@ -973,10 +981,10 @@ fn peek_codepoint(c: &mut Ctx, p: Value) -> R<(Option<char>, usize)> {
 }
 
 /// The next character of `p` when `p` is an open input port and the
-/// character is an ASCII one of a UTF-8 or ISO-8859-1 stream, already
+/// character is an ASCII one of a stream decoded here, already
 /// read: no fill, no decoding, no error. Native code calls this directly.
 pub fn buffered_char(p: Value, peek: bool) -> Option<Value> {
-    if !is_port(p) || flags(p) & (F_IN | F_CLOSED | F_BOM_READ | E_ICONV) != F_IN {
+    if !is_port(p) || flags(p) & (F_IN | F_CLOSED | F_BOM_READ) != F_IN || flags(p) & E_MASK == E_ICONV {
         return None;
     }
     let b = rbuf(p);
@@ -997,7 +1005,7 @@ pub fn buffered_char(p: Value, peek: bool) -> Option<Value> {
 
 /// `write-char` of `ch` to `p` when that is one byte stored in the
 /// buffer: an ASCII character, an open output port of a native kind in
-/// UTF-8 or ISO-8859-1, room for it with a byte to spare (a full buffer
+/// an encoding done here, room for it with a byte to spare (a full buffer
 /// is flushed), no pending input, byte order mark or line flush. Native
 /// code calls this directly; false means `put_str` has to run.
 pub fn buffered_put(p: Value, ch: Value) -> bool {
@@ -1006,7 +1014,8 @@ pub fn buffered_put(p: Value, ch: Value) -> bool {
     }
     let f = flags(p);
     let x = (ch.0 >> 3) as u8;
-    if f & (F_OUT | F_CLOSED | F_BOM_WRITE | E_ICONV) != F_OUT
+    if f & (F_OUT | F_CLOSED | F_BOM_WRITE) != F_OUT
+        || f & E_MASK == E_ICONV
         || f & K_MASK == K_SCHEME
         || (f & F_LINEBUF != 0 && x == b'\n')
     {
@@ -1058,7 +1067,7 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
 /// Move the buffered ASCII characters before the next newline to `line`
 /// in one step: what `read_char` would do one character at a time.
 fn take_ascii_run(p: Value, line: &mut Vec<char>) {
-    if flags(p) & (F_BOM_READ | E_ICONV) != 0 {
+    if flags(p) & F_BOM_READ != 0 || flags(p) & E_MASK == E_ICONV {
         return;
     }
     let b = rbuf(p);
@@ -1377,6 +1386,12 @@ fn encode_char(p: Value, ch: char, out: &mut Vec<u8>) -> R<bool> {
             }
             (ch as u32) < 256
         }
+        E_ASCII => {
+            if ch.is_ascii() {
+                out.push(ch as u8);
+            }
+            ch.is_ascii()
+        }
         _ => enc::encode(precise(p)?, ch, out),
     })
 }
@@ -1387,6 +1402,7 @@ pub fn can_put_char(p: Value, ch: char) -> bool {
     match flags(p) & E_MASK {
         E_UTF8 => true,
         E_LATIN1 => (ch as u32) < 256,
+        E_ASCII => ch.is_ascii(),
         _ => {
             if encoding_name(p).starts_with("UTF-") {
                 return true;
@@ -1444,6 +1460,11 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
             }
             put_bytes(c, p, &rest.as_bytes()[..cut])?;
             rest = &rest[cut..];
+        }
+        track(p, s.chars());
+    } else if s.is_ascii() && f & E_MASK != E_ICONV {
+        for part in s.as_bytes().chunks(AUX_BUF_SIZE) {
+            put_bytes(c, p, part)?;
         }
         track(p, s.chars());
     } else {
