@@ -24,8 +24,8 @@ tera -c '(display 42)'  # evaluate an expression
   compiler and the standard library are Guile's. Teramim replaces
   libguile and Guile's bytecode VM, plus a few modules tied to them
   ([runtime/](runtime)).
-- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64 and AArch64). 45 of
-  56 r7rs-benchmarks programs are faster than Guile with its JIT, 1.97x
+- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64 and AArch64). 48 of
+  56 r7rs-benchmarks programs are faster than Guile with its JIT, 2.25x
   by geometric mean ([numbers](#performance)).
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
   scheduler with per-task heaps and a garbage collector that marks in
@@ -41,30 +41,47 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.0
+## What's new in 1.1.1
+
+- **Crash and memory-corruption fixes.** Ordinary Scheme code could
+  write outside an object (a negative offset in `string-copy!`,
+  `substring-move!` or `bytevector-copy!`, a huge `make-array`) or end
+  the process (two threads on one port, `equal?` on circular data, huge
+  allocations, a wrong argument type). Bad arguments now raise errors a
+  program can catch, and threads that share a port no longer crash. A
+  table of edge cases and random calls to every primitive run in CI.
+- **Corrected memory numbers.** The ratios published for 1.0.0 and 1.1.0
+  were too low: the benchmark script counted its own memory, about
+  15 MB, in Guile's small programs. The real ratios of 1.1.0 are 2.6x
+  (r7rs set) and 2.4x (set B), not 1.9x and 1.7x.
+- **Less memory:** 2.1x Guile's (r7rs set) and 1.7x (set B). Regular
+  expressions and other memory outside the heap now count towards a
+  collection, compiled regexes are reused, and the collector reuses
+  holes of 16 bytes instead of 256. `graphs` peaks at 107 MB instead of
+  280, and pays for it with 1.25x the time.
+- **Faster.** GOOPS calls remember the method at each call site. Hot code
+  has closures, methods and primitives inlined into it. String and
+  bytevector access, output, multiple values, and optional and keyword
+  arguments cost less per call.
+- **Start-up.** `hello world` takes about 12 ms, against 20 ms
+  for 1.1.0 and 8 ms for Guile on the same machine.
+- **Fixes:** `equal?` reaches GOOPS methods inside lists, vectors and
+  hash tables; a signal that arrives just before `sigaction` runs the
+  handler it arrived under (G41); on AArch64 a thread could see an
+  object before its contents; on macOS a stopped timer could still end
+  the program; a read from a custom port could go on with another
+  port when a signal handler or a port clean-up ran in between.
+
+## What changed in 1.1.0
 
 - **Guile 3.0.12.** Teramim now tracks Guile 3.0.12 (1.0.0 tracked
-  3.0.9). 99.56% of its test suite matches on Linux.
+  3.0.9).
 - **New JIT.** Cranelift is gone. The JIT copies and patches
   precompiled machine-code templates (stencils), on x86-64 and AArch64,
   Linux and macOS. Compiling the compiler takes 25 ms of JIT time
-  instead of 3 s. Peak memory against Guile dropped from 2.9x to 1.9x
-  (r7rs set) and from 2.0x to 1.7x (set B). The price is speed on
-  x86-64: 45 of 56 r7rs programs beat Guile (1.0.0: 50), 1.97x by
-  geometric mean (1.0.0: 2.33x).
+  instead of 3 s.
 - **Error reports.** An uncaught error prints a report that shows the
-  source as written and names the likely mistake: a missing or extra
-  `)` found by comparing the indentation with the parens, a call
-  without its `(`, a misshapen `let` or `cond`, a typo in a name or the
-  module that exports it, `()` from running past a list's end. A stack
-  overflow shows the depth and marks the call that recurses.
-- **Faster code that uses primitives as values** (`(filter even? xs)`,
-  transducers) and pattern matching on freshly built vectors and pairs,
-  which the optimizer now folds away as Guile's does.
-- **Fixes:** `tera -L DIR script.scm` finds modules in `DIR`; Fibers'
-  `#:drain?` waits for fibers that other schedulers stole (G37);
-  `(system base types)` raises instead of crashing; racy upstream tests patched
-  (G36).
+  source as written and names the likely mistake.
 
 ## Install
 
@@ -75,17 +92,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.0-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.0-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.1/tera-1.1.1-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.1-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.1-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.0/tera-1.1.0-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.0-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.0-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.1/tera-1.1.1-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.1-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.1-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -95,8 +112,8 @@ export PATH="$PWD/tera-1.1.0-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.0-aarch64-apple-darwin`.
-- **First run:** takes a few seconds (about 7 s on a 4-core VM): the
+  `xattr -dr com.apple.quarantine tera-1.1.1-aarch64-apple-darwin`.
+- **First run:** takes longer (about 12 s on a 4-core VM): the
   compiler is unpacked from the bundled image into `~/.cache/rvm`. The
   first use of a large module that is not in the image (Fibers, for
   example) compiles it once, which can take tens of seconds. Later runs
@@ -165,24 +182,23 @@ works the same way, except what is listed under
 
 ## Performance
 
-Measured on a 4-vCPU cloud VM against Guile 3.0.9 with its JIT
-(`compile-file -O3`), on 2026-12-20. Wall time including start-up, warm
-caches, one run per program. Raw data:
-[bench/baselines/2026-12-20-cloud-vm-4.json](bench/baselines/2026-12-20-cloud-vm-4.json).
+Measured on a 4-vCPU cloud VM against Guile 3.0.12 with its JIT
+(`compile-file -O3`), on 2026-12-22. Wall time including start-up, warm
+caches, median of 3 runs per program. Raw data:
+[bench/baselines/2026-12-22-cloud-vm-4.json](bench/baselines/2026-12-22-cloud-vm-4.json).
 
 | | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
 |---|---|---|---|---|
-| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 45 | 1.97x | 1.9x |
-| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 18 | 1.51x | 1.7x |
+| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 48 | 2.25x | 2.1x |
+| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 19 | 1.79x | 1.7x |
 
-- Largest gains: `sumfp` 11.2x, `fibfp` 9.1x, `ray` 7.5x, `nucleic` 6.9x.
-- Slower than Guile: `array1` 0.51x, `chudnovsky` 0.70x, `pi` 0.73x,
-  `parsing` 0.73x, `gcbench` 0.78x, `ack` 0.79x, `bv2string` 0.93x,
-  `sum` 0.93x, `triangl` 0.96x, `ntakl` 0.98x, `takl` 0.99x (set A);
-  `bytevectors` 0.38x, `repl` 0.46x, `hello` 0.63x, `alists` 0.89x,
-  `rationals` 0.99x (set B).
-- Memory, set A: from 1.03x Guile's (`gcbench`) to 4.7x (`graphs`);
-  set B: from 0.45x to 4.7x.
+- Largest gains: `sumfp` 14.3x, `fibfp` 10.8x, `ray` 9.3x, `ctak` 8.0x.
+- Slower than Guile: `ack` 0.63x, `pi` 0.78x, `chudnovsky` 0.83x, `sboyer`
+  0.86x, `sum` 0.86x, `parsing` 0.96x, `takl` 0.98x, `ntakl` 0.98x (set
+  A); `repl` 0.62x, `bytevectors` 0.67x, `hello` 0.74x, `fixnum-loop`
+  0.87x (set B).
+- Memory, set A: from 0.87x Guile's (`gcbench`) to 3.7x (`slatex`); set B:
+  from 0.36x (`flonum-kernel`) to 5.1x (`vectors`).
 - Parallel `par-map` ([bench/par](bench/par)), 1 to 4 cores: about
   0.65 s to 0.25 s (Guile: 1.0 s to 0.28 s).
 
@@ -192,12 +208,12 @@ on a shared VM single programs move by 10% or more between runs.
 
 ## Why not use Teramim
 
-- **Memory.** Peak resident memory is 1.9x Guile's on the r7rs set and
+- **Memory.** Peak resident memory is 2.1x Guile's on the r7rs set and
   1.7x on set B. Symbols and code compiled at run time are never freed.
   Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
   [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
-- **Start-up.** `hello world` takes about 28 ms against Guile's 10 ms
-  (median of 30 runs on the same VM).
+- **Start-up.** `hello world` takes about 12 ms against Guile's 8 ms
+  (median of 40 runs on the same VM).
   For many short-lived processes, Guile is faster.
 - **No C extensions.** There is no libguile, so extensions written in C
   against `libguile.h` do not load. Bindings through `(system foreign)`
@@ -232,7 +248,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G39): [docs/guile-bugs.md](docs/guile-bugs.md).
+G44): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
@@ -264,7 +280,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 113 programs whose output must equal what
+- **Differential tests:** 134 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
@@ -276,7 +292,7 @@ without a person. Teramim had four kinds of checks:
 What happened:
 
 - **About a week of work.** The first plan was merged on 2026-12-06 and
-  1.1.0 on 2026-12-16, with a five-day pause in between. That covered 89
+  1.0.0 on 2026-12-16, with a five-day pause in between. That covered 89
   merged pull requests, about 42,000 lines of Rust and 5,000 of
   Scheme of its own.
 - **Rewrites inside the rewrite were cheap too.** I approved moving every
