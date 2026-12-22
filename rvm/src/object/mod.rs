@@ -24,7 +24,7 @@ pub use value::*;
 
 use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- header
@@ -158,10 +158,14 @@ pub fn get(v: Value, i: usize) -> Value {
 }
 
 /// Store a value into payload word `i`, through the write barrier.
+/// Release order: a thread that reads `x` from here sees what `x` was
+/// filled with. (AArch64 may show it the pointer first; on x86-64 this is
+/// a plain store. The reader needs no more than the load: what it reads
+/// through a pointer comes after the pointer on both.)
 #[inline(always)]
 pub fn set(v: Value, i: usize, x: Value) {
     heap::write_barrier(v, i, x);
-    slot(v, i).store(x.0, Relaxed);
+    slot(v, i).store(x.0, Release);
 }
 
 /// Initializing store into a just-allocated object (no barrier needed).
@@ -1595,7 +1599,7 @@ impl Root {
         Value(self.0.load(Relaxed))
     }
     pub fn set(&self, v: Value) {
-        self.0.store(v.0, Relaxed);
+        self.0.store(v.0, Release);
     }
 }
 
@@ -1643,7 +1647,7 @@ pub fn root_words(init: &[Value]) -> &'static [AtomicU64] {
     g.1 += n;
     let w = &g.0.last().unwrap()[start..start + n];
     for (a, v) in w.iter().zip(init) {
-        a.store(v.0, Relaxed);
+        a.store(v.0, Release);
     }
     w
 }

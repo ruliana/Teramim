@@ -974,15 +974,18 @@ OP1(rshi, GUARD(IS_FIX(a)); r = (((u64)((i64)a >> SM(I1))) & ~3ull) | 1)
 // Stores: done inline only when no barrier is needed (K: the flag's
 // address); otherwise the generic path, which runs it.
 #define NOBARRIER() (*(volatile unsigned char *)BIG(K) == 0)
+// Release order, as `object::set`: another thread that reads the pointer
+// sees the object behind it filled in.
+#define PUBLISH(at, x) __atomic_store_n((u64 *)(at), x, __ATOMIC_RELEASE)
 #define SET(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); GUARD(NOBARRIER()); __VA_ARGS__; NEXT(); SLOWPATH; }
-SET(set_car, GUARD(IS_PAIR(a)); *(u64 *)(a - 3) = b)
-SET(set_cdr, GUARD(IS_PAIR(a)); *(u64 *)(a + 5) = b)
-SET(var_set, GUARD(HAS_TYPE(a, T_VARIABLE)); *(u64 *)(a + 8) = b)
-SET(vector_set, u64 c = SLOT(C); GUARD(HAS_TYPE_MUT(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); *(u64 *)(a + 8 + 8 * i) = c)
-SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); *(u64 *)(a + 16 + 8 * i) = c)
-SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
-SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
-SET(pair_set, *(u64 *)(a + SM(I2)) = b)
+SET(set_car, GUARD(IS_PAIR(a)); PUBLISH(a - 3, b))
+SET(set_cdr, GUARD(IS_PAIR(a)); PUBLISH(a + 5, b))
+SET(var_set, GUARD(HAS_TYPE(a, T_VARIABLE)); PUBLISH(a + 8, b))
+SET(vector_set, u64 c = SLOT(C); GUARD(HAS_TYPE_MUT(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); PUBLISH(a + 8 + 8 * i, c))
+SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); PUBLISH(a + 16 + 8 * i, c))
+SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); PUBLISH(a + SM(I2), b))
+SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); PUBLISH(a + SM(I2), b))
+SET(pair_set, PUBLISH(a + SM(I2), b))
 // Stores of plain bytes need no barrier.
 #define SETRAW(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); __VA_ARGS__; NEXT(); SLOWPATH; }
 #define BVSET(name, T) typedef T name##_t __attribute__((aligned(1), may_alias)); \
@@ -1006,7 +1009,7 @@ SET(free_set,
         clear = !((hy & F_DEEP) && ((hy & 0xffff) != T_CLOSURE_ || (hy >> 32) == 1));
     }
     if (clear) *(u64 *)a &= ~F_DEEP;
-    *(u64 *)(a + SM(I2)) = b)
+    PUBLISH(a + SM(I2), b))
 
 // A variable box (K2: its header) holding A.
 PN u32 S_box_new(ARGS) {

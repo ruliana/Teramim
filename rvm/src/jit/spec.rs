@@ -453,7 +453,7 @@ fn remember(id: u32, pc: usize, ps: &[Value]) {
         let p = ps.get(i).copied().unwrap_or(FALSE);
         // Any thread may compile this function next.
         crate::heap::publish(p);
-        w[i].store(p.0, Relaxed);
+        w[i].store(p.0, Release);
     }
 }
 

@@ -104,8 +104,7 @@ pub fn register(v: Value) {
 #[inline]
 pub fn put(v: Value, i: usize, x: Value) {
     // The heap tree still has to see a store that publishes `x`.
-    heap::write_barrier(v, i, x);
-    init(v, i, x);
+    set(v, i, x);
 }
 
 // ---------------------------------------------------------------- guardians

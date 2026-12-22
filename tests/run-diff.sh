@@ -52,13 +52,18 @@ for f in "$@"; do
   fi
   # Cold runs may export Guile's compiler (compile.scm): allow time.
   timeout 600 "$RVM" "$f" >"$tmp/actual" 2>"$tmp/err"; e2=$?
-  timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?
+  # WARM=N: that many warm runs, up to the first bad one, for programs
+  # whose failures depend on timing.
+  for run in $(seq "${WARM:-1}"); do
+    timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?
+    [ $e3 -eq $e1 ] && cmp -s "$tmp/expected" "$tmp/warm" || break
+  done
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ] \
      && cmp -s "$tmp/expected" "$tmp/warm" && [ $e1 -eq $e3 ]; then
     pass=$((pass+1))
   else
     fail=$((fail+1))
-    echo "FAIL $f (guile exit $e1, rvm exit $e2, warm $e3)"
+    echo "FAIL $f (guile exit $e1, rvm exit $e2, warm $e3 in run $run)"
     diff "$tmp/expected" "$tmp/actual" | head -10
     diff "$tmp/expected" "$tmp/warm" | head -10
     head -3 "$tmp/err"
