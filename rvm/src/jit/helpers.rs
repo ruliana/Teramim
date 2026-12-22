@@ -236,6 +236,15 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                     if nargs < pd.min || nargs > pd.max {
                         raise!(Error::wrong_num_args(p));
                     }
+                    if id == control::ids().apply {
+                        match control::spread(t, nfp, nargs) {
+                            Ok(n) => {
+                                nargs = n;
+                                continue;
+                            }
+                            Err(e) => raise!(e),
+                        }
+                    }
                     if pd.flags & CONTROL != 0 {
                         if !tail {
                             let delta = t.word(nfp - 2) as usize;
@@ -305,7 +314,10 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                 _ => raise!(Error::not_a_procedure(p)),
             }
         };
-        let f = code::full(id);
+        let mut f = code::get(id);
+        if f.native.load(Acquire).is_null() {
+            f = code::full(id);
+        }
         if nfp + f.frame_len as usize > t.cx.limit {
             t.fp = nfp;
             t.func = id;
