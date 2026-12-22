@@ -172,8 +172,12 @@ fn cps_cached(file: &Path, env: &str) -> bool {
 /// The boot manifest and the exporter's program manifest: the files
 /// rvm's compiler is made of.
 pub fn compiler_manifests() -> (Vec<(PathBuf, String)>, Vec<(PathBuf, String)>) {
-    let exp = exporter();
-    (read_manifest(&manifest_path()), read_manifest(&program_manifest_path(&exp.to_string_lossy())))
+    (read_manifest(&manifest_path()), program_files(&exporter()))
+}
+
+/// The files `program` loaded after boot last time, with their envs.
+pub fn program_files(program: &Path) -> Vec<(PathBuf, String)> {
+    read_manifest(&program_manifest_path(&program.to_string_lossy()))
 }
 
 /// Write both manifests (bootstrap image install).
@@ -226,24 +230,28 @@ fn compiler_ready() -> bool {
         let boot = read_manifest(&manifest_path());
         !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
     };
-    // An installed tera carries the compiler as a bootstrap image: a
-    // cache without it (first run, new version, trimmed) takes it from
-    // there, once per process.
-    static IMAGE: std::sync::Once = std::sync::Once::new();
-    let mut ready = check();
-    if !ready {
-        IMAGE.call_once(|| {
-            let image = PathBuf::from(format!("{}/tera.rvi", home()));
-            if image.is_file() {
-                match super::image::install(&image) {
-                    Ok(()) => ready = check(),
-                    Err(e) => eprintln!("tera: {}: {}", image.display(), e),
-                }
-            }
-        });
-    }
+    let ready = check() || (image_taken() && check());
     READY.store(ready, Relaxed);
     ready
+}
+
+/// An installed tera carries the compiler and the library compiled, as a
+/// bootstrap image. A cache that lacks one of their files (first run,
+/// new version, trimmed) takes them all from there, once per process.
+/// Whether there is an image and the cache has its files now.
+fn image_taken() -> bool {
+    static TAKEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TAKEN.get_or_init(|| {
+        let image = PathBuf::from(format!("{}/tera.rvi", home()));
+        image.is_file()
+            && match super::image::install(&image) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("tera: {}: {}", image.display(), e);
+                    false
+                }
+            }
+    })
 }
 
 /// Which exporter runs: rvm itself (self-hosted, the default since M7)
@@ -443,11 +451,16 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     let dir = cache_dir();
     let cached = dir.join(format!("{}-{:016x}.cps", st.name, st.key));
     if std::env::var("RVM_NO_CACHE").is_err() {
-        if let Some(text) = read_entry(&cached) {
-            if text.starts_with(&st.stamp) && deps_valid(&text[st.stamp.len()..]) {
+        let look = || {
+            let text = read_entry(&cached)?;
+            (text.starts_with(&st.stamp) && deps_valid(&text[st.stamp.len()..])).then(|| {
                 touch(&cached);
-                return Ok(text);
-            }
+                text
+            })
+        };
+        let ours = || super::image::tag(&file).is_some();
+        if let Some(text) = look().or_else(|| if ours() && image_taken() { look() } else { None }) {
+            return Ok(text);
         }
     }
     let body = export(&file, env)?;

@@ -1,7 +1,8 @@
 //! Bootstrap images (M7, docs/final-push.md): rvm without stock Guile.
 //!
 //! An image holds the exported CPS of every file rvm's compiler is made
-//! of (the boot files and the modules `export/export.scm` loads), and
+//! of (the boot files and the modules `export/export.scm` loads) and of
+//! the library's modules (what `tools/libraries.scm` loads), and
 //! the Scheme sources of Guile's modules (`module/` of the pinned
 //! release), gzip-compressed. Installing it fills the code cache, so the
 //! compiler loads without exporting anything. An installed tera
@@ -20,7 +21,8 @@
 //! directory), `home` (a source of this repository; PATH relative to it),
 //! `cps` (exported CPS of PATH, `guile:` or `home:` prefixed, started in
 //! module ENV; boot files first, in manifest order), `prog` (likewise,
-//! a file of the exporter's manifest) or `exp` (`export/export.scm`, the
+//! a file of the exporter's manifest), `mod` (likewise, another module of
+//! the library) or `exp` (`export/export.scm`, the
 //! exporter's program).
 
 use super::load::{self, home};
@@ -78,7 +80,7 @@ fn write_image(path: &Path, entries: &[Entry]) -> Result<(), String> {
 }
 
 /// `guile:REL` or `home:REL` for a source file, if it is in one of them.
-fn tag(file: &Path) -> Option<String> {
+pub fn tag(file: &Path) -> Option<String> {
     let data = PathBuf::from(load::guile_data());
     let data = std::fs::canonicalize(&data).unwrap_or(data);
     let home = std::fs::canonicalize(home()).unwrap_or_else(|_| PathBuf::from(home()));
@@ -115,8 +117,8 @@ fn files_under(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// The compiler's files: (manifest kind, env, file), boot first.
-fn compiler_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
+/// The compiler's files and the library's: (kind, env, file), boot first.
+fn compiled_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
     let (boot, prog) = load::compiler_manifests();
     if boot.is_empty() || prog.is_empty() {
         return Err("the cache has no compiler manifests: run export/export.scm on rvm once \
@@ -125,7 +127,14 @@ fn compiler_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
     }
     let mut seen = std::collections::HashSet::new();
     let mut v = Vec::new();
-    for (kind, list) in [("cps", boot), ("prog", prog)] {
+    let libraries = PathBuf::from(format!("{}/tools/libraries.scm", home()));
+    let mut mods = load::program_files(&libraries);
+    if mods.is_empty() {
+        return Err("run tools/libraries.scm once (tools/bootstrap.sh does)".into());
+    }
+    let libraries = std::fs::canonicalize(libraries).map_err(|e| e.to_string())?;
+    mods.retain(|(f, _)| *f != libraries);
+    for (kind, list) in [("cps", boot), ("prog", prog), ("mod", mods)] {
         for (f, env) in list {
             if seen.insert((f.clone(), env.clone())) {
                 v.push((kind, env, f));
@@ -164,7 +173,7 @@ fn source_entries(cps: &[Entry]) -> Result<Vec<Entry>, String> {
 /// `rvm --image build OUT`: an image from the current code cache.
 fn build(out: &Path) -> Result<(), String> {
     let mut cps = Vec::new();
-    for (kind, env, f) in compiler_files()? {
+    for (kind, env, f) in compiled_files()? {
         let body = load::cached_cps_body(&f, &env)
             .ok_or_else(|| format!("{} is not in the code cache (env {})", f.display(), env))?;
         let path = tag(&f).ok_or_else(|| format!("{}: neither a Guile nor an rvm file", f.display()))?;
@@ -216,8 +225,8 @@ pub fn install(image: &Path) -> Result<(), String> {
         entries.iter().filter(|e| e.kind == "src").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
     let homes: BTreeMap<&str, &[u8]> =
         entries.iter().filter(|e| e.kind == "home").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
-    let (mut boot, mut prog, mut skipped) = (Vec::new(), Vec::new(), 0);
-    for e in entries.iter().filter(|e| matches!(e.kind.as_str(), "cps" | "prog" | "exp")) {
+    let (mut boot, mut prog, mut installed, mut skipped) = (Vec::new(), Vec::new(), 0, 0);
+    for e in entries.iter().filter(|e| matches!(e.kind.as_str(), "cps" | "prog" | "mod" | "exp")) {
         let file = untag(&e.path);
         // The image's CPS is valid only for the source it was made from.
         let want = if let Some(r) = e.path.strip_prefix("guile:") { srcs.get(r) } else { homes.get(&e.path[5..]) };
@@ -228,6 +237,7 @@ pub fn install(image: &Path) -> Result<(), String> {
         }
         let body = std::str::from_utf8(&e.data).map_err(|e| e.to_string())?;
         load::install_cps(&file, &e.env, body)?;
+        installed += 1;
         let canon = std::fs::canonicalize(&file).unwrap_or(file);
         match e.kind.as_str() {
             "cps" => boot.push((canon, e.env.clone())),
@@ -238,7 +248,7 @@ pub fn install(image: &Path) -> Result<(), String> {
     load::write_compiler_manifests(&boot, &prog)?;
     eprintln!(
         "installed {} compiled files into {}{}",
-        boot.len() + prog.len(),
+        installed,
         load::cache_dir().display(),
         if skipped > 0 { format!(" ({} skipped: sources differ)", skipped) } else { String::new() },
     );
@@ -289,7 +299,7 @@ fn restage(input: &Path, out: &Path) -> Result<(), String> {
 }
 
 fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
-    if !matches!(e.kind.as_str(), "cps" | "prog" | "exp") {
+    if !matches!(e.kind.as_str(), "cps" | "prog" | "mod" | "exp") {
         return Ok(e);
     }
     let file = untag(&e.path);

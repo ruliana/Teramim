@@ -13,8 +13,8 @@ what differs, what is left out, and the settings.
 - Libraries installed for Guile under the same prefix
   (`PREFIX/share/guile/site/3.0`) are found. `GUILE_LOAD_PATH` and `-L`
   work as in Guile.
-- The first run of a user takes a few seconds: the compiler comes out
-  of the bootstrap image into the code cache. After that `tera hello.scm`
+- The first run of a user takes a few seconds: the compiler and the
+  library's modules come out of the bootstrap image into the code cache. After that `tera hello.scm`
   starts in about 15 ms (Guile: about 7 ms).
 - A source file is compiled the first time it runs and its code is
   cached, as with Guile's auto-compilation. `GUILE_AUTO_COMPILE=0` and

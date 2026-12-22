@@ -2104,7 +2104,9 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 
 - **Install (step 1, PR 81).** `make install` and the release archive
   put the binary, the runtime and a bootstrap image under a prefix; the
-  first run fills the code cache from the image. `interp::load::Layout`
+  first run fills the code cache from the image: the compiler and every
+  module of the library (`tools/libraries.scm`), so that a first use of
+  one compiles nothing. `interp::load::Layout`
   decides once, from where the executable is, whether the tree is an
   installed one or the source tree. CI job `fresh-machine` runs the
   archive in a container with neither Guile nor Rust.
