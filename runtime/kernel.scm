@@ -753,6 +753,13 @@
   (make-struct/no-tail %pws-vtable proc setter))
 (define (procedure-with-setter? x)
   (and (struct? x) (%applicable-with-setter? x)))
+;; The procedure in one with a setter (procs.c).
+(define (procedure proc)
+  (if (procedure-with-setter? proc)
+      (struct-ref proc 0)
+      (scm-error 'wrong-type-arg "procedure"
+                 "Wrong type argument in position ~A: ~S"
+                 (list 1 proc) (list proc))))
 (define (setter proc)
   (if (and (struct? proc)
            (%applicable-with-setter? proc))
@@ -2447,6 +2454,8 @@
     (lambda args (lambda () (apply throw args)))))
 (define (dynamic-object? obj)
   (or (procedure? obj) ((%foreign-library-ref 'foreign-library?) obj)))
+;; Libraries stay loaded, as in Guile 3.
+(define (dynamic-unlink obj) (if #f #f))
 (define (dynamic-pointer name obj)
   ((%foreign-library-ref 'foreign-library-pointer) (if (procedure? obj) (obj) obj) name))
 (define (dynamic-func name obj) (dynamic-pointer name obj))
@@ -2840,3 +2849,46 @@
              (let ((r (apply ->inexact str rest)))
                (values (car r) (cdr r))))))
     ext)))
+
+;;; ------------------------------------------------------------------
+;;; scm_init_foreign_object (foreign-object.c): the finalizers of
+;;; (system foreign-object).  A guardian for each finalizer keeps its
+;;; dead objects until the hook after a collection calls it on them.
+
+(define %finalizers (make-hash-table))
+(define (%run-finalizers)
+  (hash-for-each
+   (lambda (finalize guardian)
+     (let lp ((obj (guardian)))
+       (when obj
+         (catch #t (lambda () (finalize obj)) (lambda _ #f))
+         (lp (guardian)))))
+   %finalizers))
+(define (%add-finalizer! obj finalize)
+  (when (= 0 (hash-count (lambda _ #t) %finalizers))
+    (add-hook! after-gc-hook %run-finalizers))
+  ((or (hashq-ref %finalizers finalize)
+       (hashq-set! %finalizers finalize (make-guardian)))
+   obj))
+(%register-extension! "scm_init_foreign_object"
+                      (list (cons '%add-finalizer! %add-finalizer!)))
+
+;;; ------------------------------------------------------------------
+;;; eval-string of the root module (strports.c), and primitive-read.
+
+(define* (eval-string string #:optional (module (current-module)))
+  (unless (module? module)
+    (scm-error 'wrong-type-arg "eval-string"
+               "Wrong type argument in position ~A (expecting ~A): ~S"
+               (list 2 "module" module) (list module)))
+  (let ((port (open-input-string string)))
+    (save-module-excursion
+     (lambda ()
+       (set-current-module module)
+       (let lp ((value (if #f #f)))
+         (let ((form (read port)))
+           (if (eof-object? form)
+               value
+               (lp (primitive-eval form)))))))))
+(define* (primitive-read #:optional (port (%rvm-current-input-port)))
+  (read port))

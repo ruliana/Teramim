@@ -46,6 +46,8 @@ jobs:
         run: cargo test --release --features check --manifest-path rvm/Cargo.toml --test props p13
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: Every module exports what Guile's does
+        run: tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
         run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Abandoned forks under 200 scheduler seeds
@@ -270,6 +272,8 @@ jobs:
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
+      - name: Every module exports what Guile's does
+        run: tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
@@ -326,6 +330,8 @@ jobs:
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
+      - name: Every module exports what Guile's does
+        run: tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet

@@ -1,0 +1,32 @@
+;; Print every module under a directory of Guile's library and the names
+;; it exports, one line for each: tera exports.scm DIR
+(use-modules (ice-9 ftw) (srfi srfi-1))
+(define (modules-under dir name)
+  (append-map
+   (lambda (entry)
+     (let ((path (string-append dir "/" entry)))
+       (cond ((eq? 'directory (stat:type (stat path)))
+              (modules-under path (append name (list entry))))
+             ((string-suffix? ".scm" entry)
+              (list (append name (list (string-drop-right entry 4)))))
+             (else '()))))
+   (scandir dir (lambda (entry) (not (string-prefix? "." entry))))))
+(define (names interface)
+  (define (own m) (module-map (lambda (name var) name) m))
+  (sort (delete-duplicates (append (own interface) (append-map own (module-uses interface))))
+        (lambda (a b) (string<? (symbol->string a) (symbol->string b)))))
+(define (show module names)
+  (format #t "~s ~a\n" module (string-join (map symbol->string names) " ")))
+(for-each
+ (lambda (module)
+   (catch #t
+     (lambda () (show module (names (resolve-interface module))))
+     (lambda (key . args) (format #t "~s DOES NOT LOAD: ~s\n" module key))))
+ (map (lambda (m) (map string->symbol m))
+      (sort (remove (lambda (m) (equal? (car m) "scripts"))
+                    (modules-under (cadr (command-line)) '()))
+            (lambda (a b) (string<? (string-join a "/") (string-join b "/"))))))
+(show '(guile) (sort (module-map (lambda (name var) name) (resolve-module '(guile)))
+                     (lambda (a b) (string<? (symbol->string a) (symbol->string b)))))
+(force-output)
+(primitive-_exit 0)

@@ -385,12 +385,26 @@ pub fn register(b: &mut Builder) {
         Ok(o::vector(&g[..n as usize].iter().map(|&x| fix(x as i64)).collect::<Vec<_>>()))
     });
     prim!(b, "getlogin", 0, 0, ALLOCATES, |c, a| Ok(from_c(unsafe { libc::getlogin() })));
+    // Start over (with a true argument) or end a walk of getpwent, getgrent.
+    prim!(b, "setpw", 0, 1, 0, |c, a| {
+        // SAFETY: both take nothing and change only libc's own state.
+        unsafe { if a.first().is_some_and(|v| v.is_true()) { libc::setpwent() } else { libc::endpwent() } };
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "setgr", 0, 1, 0, |c, a| {
+        // SAFETY: as above.
+        unsafe { if a.first().is_some_and(|v| v.is_true()) { libc::setgrent() } else { libc::endgrent() } };
+        Ok(UNSPECIFIED)
+    });
     prim!(b, "getpw", 0, 1, ALLOCATES, |c, a| {
         let p = match a.first() {
-            None => return Ok(FALSE), // endpwent
+            None => unsafe { libc::getpwent() },
             Some(v) if v.is_fix() => unsafe { libc::getpwuid(v.fix_val() as u32) },
             Some(v) => unsafe { libc::getpwnam(cstr(*v, "getpw", 1)?.as_ptr()) },
         };
+        if p.is_null() && a.is_empty() {
+            return Ok(FALSE);
+        }
         if p.is_null() {
             return Err(Error::misc(Some("getpw"), "entry not found", vec![]));
         }
@@ -407,10 +421,13 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "getgr", 0, 1, ALLOCATES, |c, a| {
         let g = match a.first() {
-            None => return Ok(FALSE),
+            None => unsafe { libc::getgrent() },
             Some(v) if v.is_fix() => unsafe { libc::getgrgid(v.fix_val() as u32) },
             Some(v) => unsafe { libc::getgrnam(cstr(*v, "getgr", 1)?.as_ptr()) },
         };
+        if g.is_null() && a.is_empty() {
+            return Ok(FALSE);
+        }
         if g.is_null() {
             return Err(Error::misc(Some("getgr"), "entry not found", vec![]));
         }

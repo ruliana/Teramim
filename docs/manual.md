@@ -33,6 +33,11 @@ groups (`tests/guile-suite/known-differences.txt` lists every line):
 | Guile bugs fixed here | 2 | Tests that expect the bug. |
 | VM stack accounting | 1 | A test of Guile's own stack limit arithmetic. |
 
+Names that are missing from Guile's modules, all about the first two
+groups or about how `(oop goops)` dispatches, are in
+`tests/exports/left-out.txt`; `tests/exports/check.sh` compares the
+exports of every module with Guile's.
+
 Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-arm64.md).
 
 ## What behaves differently
