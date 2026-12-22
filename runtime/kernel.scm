@@ -2048,8 +2048,13 @@
                               flags thread)))
          (old-handler (vector-ref %signal-handlers signum)))
     (if (not (eq? handler #nil))
-        (vector-set! %signal-handlers signum
-                     (and (procedure? handler) (cons handler flags))))
+        (begin
+          (vector-set! %signal-handlers signum
+                       (and (procedure? handler) (cons handler flags)))
+          ;; A signal that arrived under the old handler is the old
+          ;; handler's, not the new one's (docs/guile-bugs.md, G41).
+          (if (and (%take-signal! signum) old-handler)
+              (system-async-mark (lambda () ((car old-handler) signum))))))
     (cons (if (eq? (car old) #t) (car old-handler) (car old))
           (cdr old))))
 (define (restore-signals)

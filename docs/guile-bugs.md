@@ -373,6 +373,25 @@ Status values:
 - **Cause (suspected):** the XNU kernel returns EPROTOTYPE from a write to a socket the peer is tearing down; a retry returns EPIPE. libuv retries writes on EPROTOTYPE on Apple platforms for this reason.
 - **rvm:** `stream_write` (`rvm/src/runtime/ports.rs`) retries a write that fails with EPROTOTYPE on macOS.
 
+## G41. A signal that arrives just before `sigaction` runs the new handler (confirmed)
+
+- **Guile version:** 3.0.9.
+- **Repro:** a time limit that expires as its computation ends, then another limited computation:
+  ```scheme
+  (use-modules (ice-9 sandbox))
+  (define (spin us)
+    (let ((end (+ (get-internal-real-time) (* us 1000))))
+      (let lp () (if (< (get-internal-real-time) end) (lp)))))
+  (define bad 0)
+  (do ((i 0 (+ i 1))) ((= i 20000))
+    (call-with-time-limit 0.0005 (lambda () (spin (+ 480 (modulo i 40)))) (const #t))
+    (call-with-time-limit 5 (lambda () (spin 5)) (lambda () (set! bad (+ bad 1)))))
+  ```
+- **Result:** 4,079 of the 20,000 computations limited to 5 seconds are stopped after some microseconds.
+- **Expected:** none: the first computation's SIGALRM is its own handler's.
+- **Cause:** the handler is looked up when the delivery thread gets to the signal, not when the signal arrives.
+- **rvm:** `sigaction` hands a pending signal to the handler it replaces. Seen as `sandbox.test` "has not continuation barrier" failing once in CI (PR 125).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
