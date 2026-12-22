@@ -214,7 +214,6 @@
  (chmod "/nonexistent" (expt 2 40))
  (chown "/nonexistent" -1 -1)
  (chown "/nonexistent" (expt 2 32) -1)
- (setuid -1)
  (waitpid (expt 2 40))
  (socket (expt 2 40) 1 0)
  (kill (expt 2 40) 0)

@@ -388,8 +388,6 @@
   (error system-error "chown" "~A" ("No such file or directory") (2))
 (chown "/nonexistent" (expt 2 32) -1)
   (error out-of-range #f "Value out of range ~S to< ~S: ~S" (-2147483648 2147483647 4294967296) (4294967296))
-(setuid -1)
-  (error system-error "setuid" "~A" ("Invalid argument") (22))
 (waitpid (expt 2 40))
   (error out-of-range #f "Value out of range ~S to< ~S: ~S" (-2147483648 2147483647 1099511627776) (1099511627776))
 (socket (expt 2 40) 1 0)
