@@ -319,6 +319,11 @@ pub fn try_get(id: u32) -> Option<&'static Func> {
     if p.is_null() { None } else { Some(unsafe { &*p }) }
 }
 
+/// `full`, for an id that may name no function.
+pub fn try_full(id: u32) -> Option<&'static Func> {
+    try_get(id).map(|_| full(id))
+}
+
 /// An empty function, for initializing references before any call.
 pub fn placeholder() -> &'static Func {
     static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
