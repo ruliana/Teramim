@@ -60,7 +60,7 @@ pub const GENERIC_CAPABLE: &[&str] = &[
 ];
 
 /// Primitive object -> (generic, trampoline). The trampoline takes the
-/// primitive first (Error::Redirect's convention) and calls the generic.
+/// primitive and #f first (Error::Redirect's convention) and calls the generic.
 static GENERICS: Mutex<Vec<(Value, &'static o::Root, &'static o::Root)>> = Mutex::new(Vec::new());
 
 fn prim_name(p: Value) -> Option<&'static str> {
@@ -93,20 +93,20 @@ pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &
     let inst0 = !args.is_empty() && is_instance(args[0]);
     if inst0 && matches!(pd.name, "write" | "display") {
         if let Some((_, t)) = generic_of(p) {
-            return Err(Error::Redirect(t));
+            return Err(Error::Redirect(t, FALSE));
         }
     }
     let r = (pd.f)(ctx, args);
     if let Err(Error::Throw { key: "wrong-type-arg", .. }) = &r {
         if let Some((_, t)) = generic_of(p) {
-            return Err(Error::Redirect(t));
+            return Err(Error::Redirect(t, FALSE));
         }
     }
     r
 }
 
 /// The Scheme versions of the primitives that compare with `equal?`
-/// (kernel.scm, `%equal-by-generic`), called with the primitive first.
+/// (kernel.scm, `%equal-by-generic`), called with the primitive and #f first.
 static EQUAL_BY_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
 
 /// The generic of `equal?`, also in `GENERICS` (here without a search).
@@ -115,7 +115,7 @@ static EQUAL_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
 impl From<o::NoAnswer> for Error {
     fn from(why: o::NoAnswer) -> Error {
         match why {
-            o::NoAnswer::Generic => Error::Redirect(EQUAL_BY_GENERIC.get().expect("the kernel is loaded").get()),
+            o::NoAnswer::Generic => Error::Redirect(EQUAL_BY_GENERIC.get().expect("the kernel is loaded").get(), FALSE),
             o::NoAnswer::TooDeep => Error::stack_overflow(),
         }
     }
@@ -302,14 +302,14 @@ pub fn register(b: &mut Builder) {
     b.begin_extension("scm_init_goops_builtins");
     register_dispatch(b);
     prim!(b, "%class-of", 1, 1, PURE, |c, a| Ok(class_of(a[0])));
-    // class-of: the slow cases redirect to Scheme (called as (prim x)).
+    // class-of: the slow cases redirect to Scheme (called as (prim #f x)).
     prim!(b, "class-of", 1, 1, 0, |c, a| {
         let r = class_of(a[0]);
         if r != FALSE {
             return Ok(r);
         }
         match *SLOW.lock().unwrap() {
-            Some(f) => Err(Error::Redirect(f.get())),
+            Some(f) => Err(Error::Redirect(f.get(), FALSE)),
             None => Ok(FALSE),
         }
     });

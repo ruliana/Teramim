@@ -68,17 +68,18 @@ fn prim_result(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runti
             t.nret = 1;
             Ok(true)
         }
-        Err(Error::Redirect(f)) => {
+        Err(Error::Redirect(f, about)) => {
             if nfp + *nargs + 66 > t.cx.stack_words {
                 return Err(Error::stack_overflow());
             }
             for i in (1..=*nargs).rev() {
                 let w = t.word(nfp + i);
-                t.set_word(nfp + i + 1, w);
+                t.set_word(nfp + i + 2, w);
             }
+            t.set_word(nfp + 2, about.0);
             t.set_word(nfp + 1, p.0);
             t.set_word(nfp, f.0);
-            *nargs += 1;
+            *nargs += 2;
             Ok(false)
         }
         Err(e) => Err(e),

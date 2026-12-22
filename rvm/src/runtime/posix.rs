@@ -40,7 +40,7 @@ pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
     if !FDES_FINALIZERS.lock().unwrap().contains_key(&fd) {
         return None;
     }
-    crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(Error::Redirect)
+    crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(|f| Error::Redirect(f, FALSE))
 }
 
 /// A blocking system call, started again after a signal interrupts it

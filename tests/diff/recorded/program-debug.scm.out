@@ -1,0 +1,8 @@
+0
+(((required lst) (optional =) (keyword) (allow-other-keys? . #f) (rest . #f)) #t)
+(delete-duplicates delete-duplicates)
+(((required f ridentity lst) (optional) (keyword) (allow-other-keys? . #f) (rest . #f)) #t)
+(reduce reduce)
+(((required init) (optional conv) (keyword) (allow-other-keys? . #f) (rest . #f)) #t)
+(make-parameter make-parameter)
+()
