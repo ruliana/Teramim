@@ -875,6 +875,39 @@ OP1(fabs, r = a & ~(1ull << 63))
 
 OP2(vector_ref, GUARD(HAS_TYPE(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); r = *(u64 *)(a + 8 + 8 * i))
 OP2(struct_ref, GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); r = *(u64 *)(a + 16 + 8 * i))
+// A character of an ASCII string that is no shared substring (object/mod.rs:
+// the buffer's word 0 is byte length | character count << 32, equal only for
+// ASCII); everything else takes the slow path. Buffers are read once, so a
+// concurrent `widen` is harmless.
+#define T_STRING 12
+#define F_SHARED (1u << 24)
+#define ASCII_AT(p, i) \
+    GUARD(IS_FIX(b)); \
+    u64 i = (u64)((i64)b >> 2), p = *(u64 *)(a + 8), w_ = *(u64 *)(p + 8); \
+    GUARD((u32)w_ == (w_ >> 32) && i < (w_ >> 32)); \
+    p += 16 + i
+OP2(string_ref, GUARD(IS_HEAP(a) && (*(u32 *)a & (0xffff | F_SHARED)) == T_STRING); ASCII_AT(p, i);
+    r = ((u64)*(uint8_t *)p << 3) | 4)
+OP1(string_length, GUARD(HAS_TYPE(a, T_STRING));
+    r = FIX((*(u32 *)a & F_SHARED) ? *(u64 *)(a + 8) : *(u64 *)(*(u64 *)(a + 8) + 8) >> 32))
+OP1(int_to_char, GUARD(IS_FIX(a) && a < (0xd800u << 2)); r = (a << 1) + 2)
+// Bytevectors (runtime/bytevectors.rs): length, element type, data address
+// (0: inline from word 4), residency (1: host copy only; a slice has 0). I1:
+// the type, made at start-up. B is a raw byte index.
+#define BV_AT(p, T) \
+    GUARD(*(u64 *)(a + 32) == 1); \
+    u64 n_ = *(u64 *)(a + 8); \
+    GUARD(b < n_ && n_ - b >= sizeof(T)); \
+    char *p = *(char **)(a + 24); \
+    if (!p) p = (char *)a + 40; \
+    p += b
+#define BVREF(name, T) typedef T name##_t __attribute__((aligned(1), may_alias)); \
+    OP2(name, GUARD(HAS_TYPE(a, SM(I1))); BV_AT(p, T); r = *(name##_t *)p)
+BVREF(bv_ref8, uint8_t)
+BVREF(bv_ref16, uint16_t)
+BVREF(bv_ref32, uint32_t)
+BVREF(bv_ref64, uint64_t)
+OP1(bv_length, GUARD(HAS_TYPE(a, SM(I1))); r = *(u64 *)(a + 8))
 OP2(uadd, r = a + b)
 OP2(usub, r = a - b)
 OP2(umul, r = a * b)
@@ -929,6 +962,17 @@ SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 
 SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
 SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
 SET(pair_set, *(u64 *)(a + SM(I2)) = b)
+// Stores of plain bytes need no barrier.
+#define SETRAW(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); __VA_ARGS__; NEXT(); SLOWPATH; }
+#define BVSET(name, T) typedef T name##_t __attribute__((aligned(1), may_alias)); \
+    SETRAW(name, GUARD(HAS_TYPE_MUT(a, SM(I1))); BV_AT(p, T); *(name##_t *)p = (T)SLOT(C))
+BVSET(bv_set8, uint8_t)
+BVSET(bv_set16, uint16_t)
+BVSET(bv_set32, uint32_t)
+BVSET(bv_set64, uint64_t)
+// An ASCII character into an ASCII string: the width stays.
+SETRAW(string_set, GUARD(IS_HEAP(a) && (*(u32 *)a & (0x1ffff | F_SHARED)) == T_STRING); ASCII_AT(p, i);
+    u64 c = SLOT(C); GUARD((c & 7) == 4 && c < (0x80 << 3)); *(uint8_t *)p = (uint8_t)(c >> 3))
 // A closure's free variable: the closure stops being deep unless the
 // value is (a deep object that is no closure with free variables).
 #define F_DEEP (1ull << 19)

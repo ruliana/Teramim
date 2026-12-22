@@ -298,6 +298,11 @@ fn fits(v: i64) -> bool {
 
 const _: () = assert!(o::F_APPLICABLE == 1 << 17);
 const _: () = assert!(o::T_PRIM == 8 && o::T_CLOSURE == 7 && o::F_DEEP == 1 << 19);
+const _: () = assert!(o::T_STRING == 12 && o::F_SHARED == 1 << 24 && o::F_RO == 1 << 16);
+const _: () = {
+    use crate::runtime::bytevectors as bv;
+    assert!(bv::W_PTR == 2 && bv::W_RES == 3 && bv::HEADER_WORDS == 4 && bv::HOST == 1);
+};
 const _: () = assert!(o::T_VECTOR == 5 && o::T_VARIABLE == 6 && o::T_STRUCT == 9);
 const _: () = assert!(o::UNDEFINED.0 == 0x32 && FALSE.0 == 2);
 
@@ -306,6 +311,9 @@ fn op1(op: O1) -> Option<St> {
         O1::VarRef => St::varref,
         O1::VarRefChecked => St::varref_checked,
         O1::VectorLength => St::vector_length,
+        O1::StringLength => St::string_length,
+        O1::BvLength => St::bv_length,
+        O1::IntegerToChar => St::int_to_char,
         O1::StructVtable => St::struct_vtable,
         O1::UntagFixnum => St::untag_fix,
         O1::TagFixnum => St::tag_fix,
@@ -330,6 +338,7 @@ fn op1(op: O1) -> Option<St> {
 fn op2(op: O2) -> Option<St> {
     Some(match op {
         O2::VectorRef => St::vector_ref,
+        O2::StringRef => St::string_ref,
         O2::StructRef => St::struct_ref,
         O2::UAdd | O2::SAdd => St::uadd,
         O2::USub | O2::SSub => St::usub,
@@ -355,6 +364,20 @@ fn op2(op: O2) -> Option<St> {
         O2::URsh => St::ursh,
         O2::ULsh => St::ulsh,
         O2::SRsh => St::srsh,
+        _ => return None,
+    })
+}
+
+/// The stencil that reads an element, and the bits to sign-extend from.
+fn bv_ref(op: O2) -> Option<(St, i64)> {
+    Some(match op {
+        O2::BvU8Ref => (St::bv_ref8, 64),
+        O2::BvS8Ref => (St::bv_ref8, 8),
+        O2::BvU16Ref => (St::bv_ref16, 64),
+        O2::BvS16Ref => (St::bv_ref16, 16),
+        O2::BvU32Ref => (St::bv_ref32, 64),
+        O2::BvS32Ref => (St::bv_ref32, 32),
+        O2::BvU64Ref | O2::BvS64Ref | O2::BvF64Ref => (St::bv_ref64, 64),
         _ => return None,
     })
 }
@@ -749,6 +772,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         b.start[pc] = b.pieces.len();
         let ins = code[pc];
         let insp = b.ins_ptr();
+        let bv_type = crate::runtime::bytevectors::ty() as i64;
         // Return address and call hints by the function's own pc.
         let ret = ra(fid, (src.base(pc) + 1) as u32) as i64;
         let hint = |nargs| if src.own_pc(pc) { hint_target(f, src.base(pc), nargs) } else { None };
@@ -909,9 +933,18 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 )
             }
             I::Op1 { op, d, a } => match op1(op) {
-                Some(st) => b.next(st, &[(D, sl(d)), (A, sl(a)), (K2, o::make_header(o::T_VARIABLE, 0, 2) as i64), (INS, insp)]),
+                Some(st) => b.next(st, &[(D, sl(d)), (A, sl(a)), (I1, bv_type), (K2, o::make_header(o::T_VARIABLE, 0, 2) as i64), (INS, insp)]),
                 None => b.next(St::op_slow, &[(INS, insp)]),
             },
+            I::Op2 { op, d, a, b: y } if bv_ref(op).is_some() => {
+                let (st, bits) = bv_ref(op).unwrap();
+                b.next(st, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (I1, bv_type), (INS, insp)]);
+                if bits < 64 {
+                    // Again on the slow path's word, already extended: no change.
+                    b.next(St::ulshi, &[(D, sl(d)), (A, sl(d)), (I1, 64 - bits)]);
+                    b.next(St::srshi, &[(D, sl(d)), (A, sl(d)), (I1, 64 - bits)]);
+                }
+            }
             I::Op2 { op, d, a, b: y } => match op2(op) {
                 Some(st) => b.next(st, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (INS, insp)]),
                 None => b.next(St::op_slow, &[(INS, insp)]),
@@ -936,10 +969,15 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 let st = match op {
                     O3Set::VectorSet => Some(St::vector_set),
                     O3Set::StructSet => Some(St::struct_set),
-                    _ => None,
+                    O3Set::StringSet => Some(St::string_set),
+                    O3Set::BvU8Set | O3Set::BvS8Set => Some(St::bv_set8),
+                    O3Set::BvU16Set | O3Set::BvS16Set => Some(St::bv_set16),
+                    O3Set::BvU32Set | O3Set::BvS32Set => Some(St::bv_set32),
+                    O3Set::BvU64Set | O3Set::BvS64Set | O3Set::BvF64Set => Some(St::bv_set64),
+                    O3Set::BvF32Set => None,
                 };
                 match st {
-                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (C, sl(c)), (K, crate::heap::barrier_flag() as i64), (INS, insp)]),
+                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (C, sl(c)), (I1, bv_type), (K, crate::heap::barrier_flag() as i64), (INS, insp)]),
                     None => b.next(St::op_slow, &[(INS, insp)]),
                 }
             }

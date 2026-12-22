@@ -1,10 +1,11 @@
 //! Character sets (SRFI-14, libguile/srfi-14.c). Procedures that take
 //! Scheme procedures are in runtime/kernel.scm.
 //!
-//! A char-set is a plugin object: payload [ranges, kind]. `ranges` is a
+//! A char-set is a plugin object: payload [ascii, ascii, ranges, kind].
+//! `ascii` is a raw bitmap of the members below 128. `ranges` is a
 //! vector of fixnums, flattened inclusive (lo, hi) code-point pairs,
 //! sorted and disjoint. The standard sets (char-set:letter, ...) start
-//! with `ranges` #f and a nonzero `kind`; they are computed from the
+//! with `ranges` #f and a nonzero `kind`; the vector is made from the
 //! character properties on first use.
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
@@ -165,26 +166,69 @@ fn to_vector(r: &Ranges) -> Value {
     o::vector(&items)
 }
 
+/// Payload words after the two of the bitmap.
+const W_RANGES: usize = 2;
+const W_KIND: usize = 3;
+
+fn alloc(r: &[(u32, u32)], kind: usize) -> Value {
+    let v = o::alloc_object(ty(), 4, FALSE);
+    set_ascii(v, r);
+    o::init(v, W_KIND, Value::fix(kind as i64));
+    v
+}
+
 pub fn make(r: Ranges) -> Value {
-    let v = o::alloc_object(ty(), 2, FALSE);
-    o::init(v, 0, to_vector(&r));
-    o::init(v, 1, Value::fix(0));
+    let v = alloc(&r, 0);
+    o::init(v, W_RANGES, to_vector(&r));
     v
 }
 
 fn set_ranges(v: Value, r: &Ranges) {
-    o::set(v, 0, to_vector(r));
+    o::set(v, W_RANGES, to_vector(r));
+    set_ascii(v, r);
+}
+
+fn set_ascii(v: Value, r: &[(u32, u32)]) {
+    let mut m = 0u128;
+    for &(lo, hi) in r.iter().take_while(|&&(lo, _)| lo < 128) {
+        m |= (lo..=hi.min(127)).fold(0, |m, c| m | 1 << c);
+    }
+    o::set_raw(v, 0, m as u64);
+    o::set_raw(v, 1, (m >> 64) as u64);
+}
+
+/// `c` is in the char-set `v`.
+#[inline(always)]
+pub fn has(v: Value, c: char) -> bool {
+    let c = c as u32;
+    if c < 128 { o::get_raw(v, (c >> 6) as usize) >> (c & 63) & 1 != 0 } else { has_wide(v, c) }
+}
+
+fn has_wide(v: Value, c: u32) -> bool {
+    let rv = o::get(v, W_RANGES);
+    if rv == FALSE {
+        return contains(standard(o::get(v, W_KIND).fix_val() as usize), c);
+    }
+    let end = |i: usize| o::get(rv, 2 * i + 1).fix_val() as u32;
+    let n = o::len_of(rv) / 2;
+    // The first range that ends at or after `c`.
+    let (mut a, mut b) = (0, n);
+    while a < b {
+        let m = (a + b) / 2;
+        if end(m) < c { a = m + 1 } else { b = m }
+    }
+    a < n && o::get(rv, 2 * a).fix_val() as u32 <= c
 }
 
 pub fn ranges(v: Value) -> Ranges {
-    let rv = o::get(v, 0);
+    let rv = o::get(v, W_RANGES);
     if rv != FALSE {
         let n = o::len_of(rv) / 2;
         return (0..n)
             .map(|i| (o::get(rv, 2 * i).fix_val() as u32, o::get(rv, 2 * i + 1).fix_val() as u32))
             .collect();
     }
-    let kind = o::get(v, 1).fix_val() as usize;
+    let kind = o::get(v, W_KIND).fix_val() as usize;
     let r = standard(kind).to_vec();
     set_ranges(v, &r);
     r
@@ -304,15 +348,13 @@ pub fn register(b: &mut Builder) {
     T_CHARSET.get_or_init(|| {
         o::register_type(o::TypeDesc {
             name: "char-set",
-            scan: o::Scan::From(0),
+            scan: o::Scan::From(W_RANGES),
             print: Some(print_charset),
             equal: Some(equal_charset),
         })
     });
     for (kind, name) in STD_NAMES.iter().enumerate().skip(1) {
-        let v = o::alloc_object(ty(), 2, FALSE);
-        o::init(v, 1, Value::fix(kind as i64));
-        super::define_value(name, v);
+        super::define_value(name, alloc(standard(kind), kind));
     }
     super::define_value("char-set:designated", make(super::charset_data::DESIGNATED.to_vec()));
 
@@ -390,8 +432,11 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&cs))
     });
     prim!(b, "char-set-contains?", 2, 2, PURE, |c, a| {
-        let r = cs_arg(a[0], "char-set-contains?", 1)?;
-        Ok(Value::bool(contains(&r, char_arg(a[1], "char-set-contains?", 2)?)))
+        if !is_charset(a[0]) {
+            return Err(Error::wrong_type("char-set-contains?", 1, "char-set", a[0]));
+        }
+        char_arg(a[1], "char-set-contains?", 2)?;
+        Ok(Value::bool(has(a[0], a[1].char_val())))
     });
     prim!(b, "char-set-size", 1, 1, PURE, |c, a| Ok(Value::fix(size(&cs_arg(a[0], "char-set-size", 1)?) as i64)));
     prim!(b, "char-set-copy", 1, 1, ALLOCATES, |c, a| Ok(make(cs_arg(a[0], "char-set-copy", 1)?)));

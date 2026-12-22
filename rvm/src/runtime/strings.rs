@@ -41,6 +41,16 @@ pub fn str_index(v: Value, len: usize, who: &str, pos: usize) -> R<usize> {
     Ok(i as usize)
 }
 
+/// Offset of the first `n` in `s`.
+fn find_bytes(s: &[u8], n: &[u8]) -> Option<usize> {
+    if n.is_empty() {
+        return Some(0);
+    }
+    // SAFETY: the pointers and lengths are those of the two slices.
+    let p = unsafe { libc::memmem(s.as_ptr().cast(), s.len(), n.as_ptr().cast(), n.len()) };
+    (!p.is_null()).then(|| p as usize - s.as_ptr() as usize)
+}
+
 pub fn chars(v: Value, who: &str, pos: usize) -> R<Vec<char>> {
     Ok(o::string_chars(str_arg(v, who, pos)?))
 }
@@ -238,21 +248,66 @@ pub fn register(b: &mut Builder) {
         }
         Ok((s, e))
     }
+    /// `f` gets the UTF-8 bytes of the two ranges (s1 s2 [start1 end1
+    /// start2 end2]).
+    fn two_texts(a: &[Value], who: &str, f: impl FnOnce(&[u8], &[u8]) -> bool) -> R<Value> {
+        let (x, y) = (str_arg(a[0], who, 1)?, str_arg(a[1], who, 2)?);
+        let (s1, e1) = range(a, 2, o::string_len(x), who)?;
+        let (s2, e2) = range(a, 4, o::string_len(y), who)?;
+        Ok(Value::bool(o::with_text(x, |xs, at, _| {
+            let xs = &xs[at(s1)..at(e1)];
+            o::with_text(y, |ys, at, _| f(xs, &ys[at(s2)..at(e2)]))
+        })))
+    }
     prim!(b, "string-prefix?", 2, 6, PURE, |_c, a| {
-        let x = chars(a[0], "string-prefix?", 1)?;
-        let y = chars(a[1], "string-prefix?", 2)?;
-        let (s1, e1) = range(a, 2, x.len(), "string-prefix?")?;
-        let (s2, e2) = range(a, 4, y.len(), "string-prefix?")?;
-        let p = &x[s1..e1];
-        let t = &y[s2..e2];
-        Ok(Value::bool(t.starts_with(p)))
+        two_texts(a, "string-prefix?", |p, t| t.starts_with(p))
     });
     prim!(b, "string-suffix?", 2, 6, PURE, |_c, a| {
-        let x = chars(a[0], "string-suffix?", 1)?;
-        let y = chars(a[1], "string-suffix?", 2)?;
-        let (s1, e1) = range(a, 2, x.len(), "string-suffix?")?;
-        let (s2, e2) = range(a, 4, y.len(), "string-suffix?")?;
-        Ok(Value::bool(y[s2..e2].ends_with(&x[s1..e1])))
+        two_texts(a, "string-suffix?", |p, t| t.ends_with(p))
+    });
+    // The searches and filters of kernel.scm for a char or a char-set:
+    // (s pred start end member?) looks for a character that is in `pred`
+    // (or is not, when `member?` is #f).
+    fn char_pred(v: Value, who: &str) -> R<impl Fn(char) -> bool> {
+        let set = super::charsets::is_charset(v);
+        if !set && !v.is_char() {
+            return Err(Error::wrong_type_pos(who, 2, v));
+        }
+        Ok(move |c| if set { super::charsets::has(v, c) } else { v == Value::chr(c) })
+    }
+    fn find(a: &[Value], who: &str, right: bool) -> R<Value> {
+        let s = str_arg(a[0], who, 1)?;
+        let (st, en) = range(a, 2, o::string_len(s), who)?;
+        let (p, want) = (char_pred(a[1], who)?, a[4].is_true());
+        Ok(o::string_find(s, st, en, right, |c| p(c) == want).map_or(FALSE, |i| Value::fix(i as i64)))
+    }
+    prim!(b, "%string-index", 5, 5, PURE, |_c, a| find(a, "string-index", false));
+    prim!(b, "%string-index-right", 5, 5, PURE, |_c, a| find(a, "string-index-right", true));
+    prim!(b, "%string-filter", 5, 5, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "string-filter", 1)?;
+        let (st, en) = range(a, 2, o::string_len(s), "string-filter")?;
+        let (p, want) = (char_pred(a[1], "string-filter")?, a[4].is_true());
+        let mut out = Vec::new();
+        o::string_find(s, st, en, false, |c| {
+            if p(c) == want {
+                out.push(c);
+            }
+            false
+        });
+        Ok(o::string_from_chars(&out))
+    });
+    prim!(b, "%string-tokenize", 4, 4, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "string-tokenize", 1)?;
+        let (st, en) = range(a, 2, o::string_len(s), "string-tokenize")?;
+        let p = char_pred(a[1], "string-tokenize")?;
+        let (mut out, mut end) = (Vec::new(), en);
+        while let Some(last) = o::string_find(s, st, end, true, &p) {
+            let first = o::string_find(s, st, last, true, |c| !p(c)).map_or(st, |i| i + 1);
+            out.push(o::string_concat(&[(s, first, last + 1)]));
+            end = first;
+        }
+        out.reverse();
+        Ok(o::list(&out))
     });
     prim!(b, "string-split", 2, 2, ALLOCATES, |_c, a| {
         let s = chars(a[0], "string-split", 1)?;
@@ -261,8 +316,7 @@ pub fn register(b: &mut Builder) {
             let c = a[1].char_val();
             s.split(|&x| x == c).map(o::string_from_chars).collect()
         } else if super::charsets::is_charset(a[1]) {
-            let set = super::charsets::ranges(a[1]);
-            s.split(|&x| super::charsets::contains(&set, x as u32)).map(o::string_from_chars).collect()
+            s.split(|&x| super::charsets::has(a[1], x)).map(o::string_from_chars).collect()
         } else {
             return Err(Error::wrong_type_pos("string-split", 2, a[1]));
         };
@@ -277,18 +331,18 @@ pub fn register(b: &mut Builder) {
         Ok(o::string_from_chars(&cs))
     });
     prim!(b, "string-contains", 2, 6, PURE, |_c, a| {
-        let x = chars(a[0], "string-contains", 1)?;
-        let y = chars(a[1], "string-contains", 2)?;
-        let (s1, e1) = range(a, 2, x.len(), "string-contains")?;
-        let (s2, e2) = range(a, 4, y.len(), "string-contains")?;
-        let (h, n) = (&x[s1..e1], &y[s2..e2]);
-        if n.is_empty() {
-            return Ok(Value::fix(s1 as i64));
-        }
-        Ok(match h.windows(n.len()).position(|w| w == n) {
-            Some(i) => Value::fix((s1 + i) as i64),
-            None => FALSE,
-        })
+        let (s, n) = (str_arg(a[0], "string-contains", 1)?, str_arg(a[1], "string-contains", 2)?);
+        let (s1, e1) = range(a, 2, o::string_len(s), "string-contains")?;
+        let (s2, e2) = range(a, 4, o::string_len(n), "string-contains")?;
+        // In UTF-8 the bytes of a character match only that character.
+        let at = o::with_text(n, |n, at, _| {
+            let n = &n[at(s2)..at(e2)];
+            o::with_text(s, |s, at, char_of| {
+                let (from, to) = (at(s1), at(e1));
+                find_bytes(&s[from..to], n).map(|i| char_of(from + i))
+            })
+        });
+        Ok(at.map_or(FALSE, |i| Value::fix(i as i64)))
     });
 
     // --- more of srfi-13 (the parts that take no procedure) ---

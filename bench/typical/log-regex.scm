@@ -1,0 +1,20 @@
+;; Script: access-log report with a regular expression per line
+(use-modules (ice-9 rdelim) (ice-9 regex) (ice-9 format) (srfi srfi-1))
+(define (data name) (string-append (getenv "BENCH_TMP") "/typical/" name))
+(define rx (make-regexp "^([0-9.]+) [^\"]*\"([A-Z]+) ([^ ]+) [^\"]*\" ([0-9]+) ([0-9]+)"))
+(define by-status (make-hash-table))
+(define by-path (make-hash-table))
+(define (bump! t k n) (hash-set! t k (+ n (hash-ref t k 0))))
+(define (scan port)
+  (let loop ((line (read-line port)) (n 0))
+    (if (eof-object? line) n
+        (let ((m (regexp-exec rx line)))
+          (when m
+            (bump! by-status (match:substring m 4) 1)
+            (bump! by-path (match:substring m 3) (string->number (match:substring m 5))))
+          (loop (read-line port) (+ n 1))))))
+(define (top t k) (let ((l (sort (hash-map->list cons t) (lambda (a b) (or (> (cdr a) (cdr b)) (and (= (cdr a) (cdr b)) (string<? (car a) (car b)))))))) (take l (min k (length l)))))
+(define n (call-with-input-file (data "access.log") scan))
+(format #t "~a lines~%" n)
+(for-each (lambda (p) (format #t "~10a ~10d~%" (car p) (cdr p))) (top by-status 10))
+(for-each (lambda (p) (format #t "~20a ~12d~%" (car p) (cdr p))) (top by-path 10))

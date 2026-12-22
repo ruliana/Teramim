@@ -1,0 +1,56 @@
+0
+"ASCII"
+(#\a #\b #\newline #\� #\c)
+"ab�c"
+#\a
+decoding-error
+decoding-error
+decoding-error
+"ab"
+(619 (97 98 99 100 120 120))
+(627 (97 98 99 100 120 120))
+encoding-error
+"ANSI_X3.4-1968"
+(#\a #\b #\newline #\� #\c)
+"ab�c"
+#\a
+decoding-error
+decoding-error
+decoding-error
+"ab"
+(619 (97 98 99 100 120 120))
+(627 (97 98 99 100 120 120))
+encoding-error
+"US-ASCII"
+(#\a #\b #\newline #\� #\c)
+"ab�c"
+#\a
+decoding-error
+decoding-error
+decoding-error
+"ab"
+(619 (97 98 99 100 120 120))
+(627 (97 98 99 100 120 120))
+encoding-error
+"ISO-8859-1"
+(#\a #\b #\newline #\È #\c)
+"abÈc"
+#\a
+#\È
+#\È
+"aÈ"
+"ab"
+(616 (97 98 99 100 120 120))
+(621 (97 98 99 100 120 120))
+encoding-error
+"UTF-8"
+(#\a #\b #\newline #\� #\c)
+"ab�c"
+#\a
+decoding-error
+decoding-error
+decoding-error
+"ab"
+(617 (97 98 99 100 120 120))
+(617 (97 98 99 100 120 120))
+(617 (97 98 99 100 120 120))
