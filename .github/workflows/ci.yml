@@ -120,7 +120,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tests/guile-suite/src
-          key: guile-3.0.12-src
+          key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
       - name: Restore rvm's code cache
@@ -206,7 +206,7 @@ jobs:
       - name: Locales of the recorded outputs, tools of the test scripts
         run: |
           tests/guile-suite/setup-locales.sh
-          apt-get install -y -qq curl xz-utils >/dev/null
+          apt-get install -y -qq curl patch xz-utils >/dev/null
       - name: Unpack
         run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
       - name: Script, REPL, moved tree, differential tests
@@ -253,7 +253,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tests/guile-suite/src
-          key: guile-3.0.12-src
+          key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
       - name: Release archive
         run: |
           make dist IMAGE=/tmp/image/stage2.rvi
@@ -315,7 +315,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tests/guile-suite/src
-          key: guile-3.0.12-src
+          key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
       - name: Differential tests with every function compiled on first call
