@@ -36,6 +36,11 @@ mkdir -p "$prefix/share/guile/site/3.0/sitelib"
 echo '(define-module (sitelib hello) #:export (hello)) (define (hello) "from site")' >"$prefix/share/guile/site/3.0/sitelib/hello.scm"
 check "module from the site directory" "$("$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null)" "from site"
 rm -rf "$prefix/share/guile/site/3.0/sitelib"
+# On a first run the kernel comes from the image, which was built
+# elsewhere: a warning about a call of a kernel procedure must not need
+# the kernel's source file.
+echo '(define (unused) (exact-integer-sqrt 1 2)) (display "ran")' >"$RVM_CACHE/arity.scm"
+check "a wrong argument count is only a warning" "$(RVM_CACHE=$RVM_CACHE/arity "$tera" "$RVM_CACHE/arity.scm" 2>/dev/null)" ran
 # The tree can be moved: a copy elsewhere runs with a cache of its own.
 moved=$(cd "$(mktemp -d /tmp/tera-moved-XXXXXX)" && pwd -P)
 cp -R "$prefix/." "$moved/"

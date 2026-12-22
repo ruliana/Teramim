@@ -189,7 +189,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%function-count", 0, 0, 0, |c, a| Ok(fix(code::table().len())));
     prim!(b, "%function-name", 1, 1, 0, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
-        Ok(u32::try_from(id).ok().and_then(code::try_get).map_or(FALSE, |f| f.name))
+        Ok(u32::try_from(id).ok().and_then(code::try_full).map_or(FALSE, |f| f.name))
     });
     prim!(b, "%continuation?", 1, 1, 0, |c, a| Ok(Value::bool(o::is(a[0], o::T_CONT))));
     // A primitive's index in the registry, and back.
@@ -209,12 +209,17 @@ pub fn register(b: &mut Builder) {
     //   bindings: (#(pc slot name) ...)
     prim!(b, "%function-debug", 1, 1, ALLOCATES, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
-        let Some(f) = u32::try_from(id).ok().and_then(code::try_get) else { return Ok(FALSE) };
+        let Some(f) = u32::try_from(id).ok().and_then(code::try_full) else { return Ok(FALSE) };
         let d = Dbg::decode(&f.dbg);
         let mut files: Vec<Value> = Vec::new();
+        // The kernel's procedures are C in Guile, with no source: the
+        // compiler's arity warning reads a procedure's source file, and an
+        // installed kernel names one of the machine that built it.
+        let kernel = id < code::KERNEL_END.load(std::sync::atomic::Ordering::Relaxed) as i64;
         let srcs: Vec<Value> = d
             .srcs
             .iter()
+            .filter(|_| !kernel)
             .map(|&(pc, file, line, col)| {
                 let file = file as usize;
                 if files.len() <= file {
