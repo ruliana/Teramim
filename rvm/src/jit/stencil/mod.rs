@@ -928,7 +928,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                     _ => None,
                 };
                 match st {
-                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (K, crate::heap::barrier_flag() as i64), (INS, insp)]),
+                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (K, crate::heap::barrier_flag() as i64), (K2, crate::heap::region_base() as i64), (INS, insp)]),
                     None => b.next(St::op_slow, &[(INS, insp)]),
                 }
             }
@@ -939,7 +939,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                     _ => None,
                 };
                 match st {
-                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (C, sl(c)), (K, crate::heap::barrier_flag() as i64), (INS, insp)]),
+                    Some(st) => b.next(st, &[(A, sl(a)), (B, sl(y)), (C, sl(c)), (K, crate::heap::barrier_flag() as i64), (K2, crate::heap::region_base() as i64), (INS, insp)]),
                     None => b.next(St::op_slow, &[(INS, insp)]),
                 }
             }
@@ -953,7 +953,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 match st.filter(|&(_, i1, i2)| fits(i1) && fits(i2)) {
                     Some((st, i1, i2)) => b.next(
                         st,
-                        &[(A, sl(a)), (B, sl(y)), (I1, i1), (I2, i2), (K, crate::heap::barrier_flag() as i64), (INS, insp)],
+                        &[(A, sl(a)), (B, sl(y)), (I1, i1), (I2, i2), (K, crate::heap::barrier_flag() as i64), (K2, crate::heap::region_base() as i64), (INS, insp)],
                     ),
                     None => b.next(St::op_slow, &[(INS, insp)]),
                 }

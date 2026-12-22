@@ -917,23 +917,31 @@ OP1(ulshi, r = a << SM(I1))
 OP1(srshi, r = (u64)((i64)a >> SM(I1)))
 OP1(rshi, GUARD(IS_FIX(a)); r = (((u64)((i64)a >> SM(I1))) & ~3ull) | 1)
 
-// Stores: done inline only when no barrier is needed (K: the flag's
-// address); otherwise the generic path, which runs it.
-#define NOBARRIER() (*(volatile unsigned char *)BIG(K) == 0)
-#define SET(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); GUARD(NOBARRIER()); __VA_ARGS__; NEXT(); SLOWPATH; }
-SET(set_car, GUARD(IS_PAIR(a)); *(u64 *)(a - 3) = b)
-SET(set_cdr, GUARD(IS_PAIR(a)); *(u64 *)(a + 5) = b)
-SET(var_set, GUARD(HAS_TYPE(a, T_VARIABLE)); *(u64 *)(a + 8) = b)
-SET(vector_set, u64 c = SLOT(C); GUARD(HAS_TYPE_MUT(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); *(u64 *)(a + 8 + 8 * i) = c)
-SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); *(u64 *)(a + 16 + 8 * i) = c)
-SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
-SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); *(u64 *)(a + SM(I2)) = b)
-SET(pair_set, *(u64 *)(a + SM(I2)) = b)
+// Stores: done inline only when no barrier is needed; otherwise the
+// generic path, which runs it. K: the address of the parallel-mode flag.
+// K2: the heap region's base. `BARRIER(o)` comes after the type guard:
+// only a heap object's address may be looked up. It also leaves the
+// inline path for an old object not yet remembered (its log bit, at
+// LOG_OFF in the metadata of its 4 MiB chunk; see heap/tree.rs).
+#define LOG_OFF 0x29000ull
+#define LOGGABLE(o) ((u64)((o) - BIG(K2)) >> 38 == 0)
+#define LOGBIT(o) (*(u64 *)(((o) & ~0x3fffffull) + LOG_OFF + ((((o) & 0x3fffff) >> 9) << 3)) >> (((o) >> 3) & 63) & 1)
+#define BARRIER(o) GUARD(*(volatile unsigned char *)BIG(K) == 0 && !(LOGGABLE(o) && LOGBIT(o)))
+#define SET(name, ...) PN u32 S_##name(ARGS) { u64 a = RD(A), b = RD(B); __VA_ARGS__; NEXT(); SLOWPATH; }
+SET(set_car, GUARD(IS_PAIR(a)); BARRIER(a); *(u64 *)(a - 3) = b)
+SET(set_cdr, GUARD(IS_PAIR(a)); BARRIER(a); *(u64 *)(a + 5) = b)
+SET(var_set, GUARD(HAS_TYPE(a, T_VARIABLE)); BARRIER(a); *(u64 *)(a + 8) = b)
+SET(vector_set, u64 c = SLOT(C); GUARD(HAS_TYPE_MUT(a, T_VECTOR) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < LEN(a)); BARRIER(a); *(u64 *)(a + 8 + 8 * i) = c)
+SET(struct_set, u64 c = SLOT(C); GUARD(HAS_TYPE(a, T_STRUCT) && IS_FIX(b)); u64 i = (u64)((i64)b >> 2); GUARD(i < (u64)LEN(a) - 1); BARRIER(a); *(u64 *)(a + 16 + 8 * i) = c)
+SET(vector_set_imm, GUARD(HAS_TYPE_MUT(a, T_VECTOR) && LEN(a) > (u64)SM(I1)); BARRIER(a); *(u64 *)(a + SM(I2)) = b)
+SET(struct_set_imm, GUARD(HAS_TYPE(a, T_STRUCT) && LEN(a) > (u64)SM(I1)); BARRIER(a); *(u64 *)(a + SM(I2)) = b)
+SET(pair_set, BARRIER(a); *(u64 *)(a + SM(I2)) = b)
 // A closure's free variable: the closure stops being deep unless the
 // value is (a deep object that is no closure with free variables).
 #define F_DEEP (1ull << 19)
 
 SET(free_set,
+    BARRIER(a);
     int clear = 0;
     if (IS_PAIR(b)) clear = 1;
     else if (IS_HEAP(b)) {

@@ -312,6 +312,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         Ok(Exit::Unwind) if t.unwind_kind == UNWIND_SUSPEND => {
             t.unwind_kind = 0;
             let v = Value(std::mem::replace(&mut t.fiber_val, 0));
+            // Its stack is the fiber object's again, and has changed.
+            heap::remember(f);
             s.store(IDLE.0, SeqCst);
             Ctl::Value(v)
         }

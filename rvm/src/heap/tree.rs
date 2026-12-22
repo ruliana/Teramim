@@ -17,7 +17,11 @@
 //!
 //! Collection is mark-region and never moves an object.
 //! - Sequential mode (one task in the process): every collection is a
-//!   global one, there is no write barrier (`PAR` is off).
+//!   global one, and `PAR` is off. Collections are generational with
+//!   sticky mark bits: mark bits stay between full collections, so a
+//!   young collection traces from the roots and the remembered old
+//!   objects only. The write barrier remembers an old object at its
+//!   first store since the last collection (log bits).
 //! - Parallel mode: a task collects its own leaf heap at a poll without
 //!   stopping anyone (`local_collect`); roots are its stack and the
 //!   heap's pinned objects. A global collection (all mutators stopped)
@@ -60,13 +64,18 @@ const BLOCKS: usize = CHUNK / BLOCK;
 const GRANULES: usize = BLOCK / GRANULE;
 /// 64-bit words of live bits per block.
 const LIVE_WORDS: usize = GRANULES / 64;
-const META_BLOCKS: usize = 6;
+const META_BLOCKS: usize = 8;
 const MARK_BYTES_PER_BLOCK: usize = BLOCK / 64;
 const LIVE_OFF: usize = CHUNK / 64;
 const BMETA_OFF: usize = LIVE_OFF + CHUNK / GRANULE / 8;
 /// Pin bits, one per 8 bytes like the mark bits (a pair has no header to
 /// hold one).
 const PIN_OFF: usize = BMETA_OFF + BLOCKS * 32;
+/// Log bits, one per 8 bytes like the mark bits: set on an object that
+/// survived a collection, cleared by the first store into it after that,
+/// which remembers the object (`remember`).
+const LOG_OFF: usize = PIN_OFF + CHUNK / 64;
+pub(super) const REGION_BASE: usize = BASE;
 /// Objects above this size get their own blocks.
 const LOS_MIN: usize = BLOCK / 2;
 /// Payload capacity of the first chunk of a run.
@@ -90,7 +99,9 @@ struct BlockMeta {
 }
 
 const _: () = assert!(std::mem::size_of::<BlockMeta>() <= 32);
-const _: () = assert!(PIN_OFF + CHUNK / 64 <= META_BLOCKS * BLOCK);
+const _: () = assert!(LOG_OFF + CHUNK / 64 <= META_BLOCKS * BLOCK);
+// The JIT's inline stores assume these (stencils.c).
+const _: () = assert!(LOG_OFF == 0x29000 && CHUNK == 1 << 22 && SIZE == 1 << 38);
 
 #[inline(always)]
 fn in_region(a: usize) -> bool {
@@ -217,7 +228,63 @@ fn clear_block_marks(block: usize) {
     let c = chunk_of(block);
     unsafe {
         std::ptr::write_bytes((c + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
+        std::ptr::write_bytes((c + LOG_OFF + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
         std::ptr::write_bytes((c + LIVE_OFF + (block - c) / GRANULE / 8) as *mut u8, 0, GRANULES / 8);
+    }
+}
+
+/// Every object marked in `block` is remembered at its next store.
+fn arm_block(block: usize) {
+    let c = chunk_of(block);
+    let at = (block - c) / 64;
+    for w in 0..MARK_BYTES_PER_BLOCK / 8 {
+        let mark = unsafe { &*((c + at + w * 8) as *const AtomicU64) }.load(Relaxed);
+        unsafe { &*((c + LOG_OFF + at + w * 8) as *const AtomicU64) }.store(mark, Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- generations
+
+// Sticky mark bits: between full collections the mark bits stay, so an
+// object that has survived one is old and a young collection neither
+// traces nor frees it. It traces what the roots and the remembered old
+// objects (those stored into since the last collection) reach. In
+// parallel mode every global collection is full.
+
+/// Old objects stored into since the last collection.
+static REMEMBERED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// The next global collection must be full: the first one, one asked for
+/// by `(gc)`, after parallel mode (local collections clear marks), or
+/// when the old generation has grown.
+static FULL_NEXT: AtomicBool = AtomicBool::new(true);
+/// The last full collection's allocation budget, and its live bytes
+/// plus that budget: the heap size young collections keep to.
+static FULL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
+static TARGET: AtomicUsize = AtomicUsize::new(0);
+/// Bytes allocated since the last full collection, and the number that
+/// asks for the next one: old objects that died are only found by it.
+static SINCE_FULL: AtomicUsize = AtomicUsize::new(0);
+static FULL_EVERY: AtomicUsize = AtomicUsize::new(0);
+
+/// `obj` is about to be stored into (or has a stack that changed): if it
+/// is old, a young collection must trace it again.
+#[inline(always)]
+pub fn remember(obj: Value) {
+    let a = obj.0 as usize;
+    if in_region(a) {
+        let c = chunk_of(a);
+        let i = (a - c) / 8;
+        let cell = unsafe { &*((c + LOG_OFF + (i / 64) * 8) as *const AtomicU64) };
+        if cell.load(Relaxed) & (1 << (i % 64)) != 0 {
+            remember_slow(obj, cell, 1 << (i % 64));
+        }
+    }
+}
+
+#[inline(never)]
+fn remember_slow(obj: Value, cell: &AtomicU64, bit: u64) {
+    if cell.fetch_and(!bit, Relaxed) & bit != 0 {
+        REMEMBERED.lock().unwrap().push(obj.0);
     }
 }
 
@@ -654,6 +721,8 @@ const MIN_HEAP: usize = 8 << 20;
 static EXTERNAL: AtomicUsize = AtomicUsize::new(0);
 static EXTERNAL_SINCE: AtomicUsize = AtomicUsize::new(0);
 static EXTERNAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
+/// External bytes above which the next collection is full.
+static EXTERNAL_TARGET: AtomicUsize = AtomicUsize::new(MIN_HEAP);
 
 /// `bytes` outside the GC heap now owned by a heap object (`grow`), or
 /// given back by its finalizer. A collection is asked for when external
@@ -835,6 +904,7 @@ fn save(m: &mut VmMutator) -> &'static HeapRec {
 /// The current heap of `m` gets children: its task continues in a fresh
 /// child. (The task that runs in a heap is the only one that splits it.)
 fn split(m: &mut VmMutator) {
+    FULL_NEXT.store(true, SeqCst);
     let h = save(m);
     retire_all(m, h);
     add_children(h as *const HeapRec as *mut HeapRec, 1);
@@ -1095,6 +1165,7 @@ static PINS: AtomicU64 = AtomicU64::new(0);
 
 #[inline(always)]
 pub fn write_barrier(obj: Value, _i: usize, x: Value) {
+    remember(obj);
     if PAR.load(Relaxed) && x.is_heap() {
         barrier_slow(obj, x);
     }
@@ -1586,6 +1657,9 @@ fn sweep(h: &HeapRec) -> usize {
                 live += size_of(b);
             }
         }
+        if !PAR.load(Relaxed) {
+            arm_block(b);
+        }
         g.blocks.push(b);
     }
     drop(g);
@@ -1656,6 +1730,7 @@ pub fn enable() {
 }
 
 pub fn request_full_collection() {
+    FULL_NEXT.store(true, SeqCst);
     request_collection();
 }
 
@@ -1751,10 +1826,19 @@ fn global_collect() {
     let recs: Vec<usize> = HEAPS.lock().unwrap().clone();
     let heaps: Vec<&HeapRec> =
         recs.iter().map(|&h| unsafe { &*(h as *const HeapRec) }).filter(|h| h.uf.load(Relaxed).is_null()).collect();
-    for h in &heaps {
-        clear_marks(h);
+    let full = FULL_NEXT.swap(par, SeqCst) || par;
+    if full {
+        for h in &heaps {
+            clear_marks(h);
+        }
     }
     let mut mk = Marker::new(std::ptr::null_mut());
+    // A young collection traces the remembered old objects again; in a
+    // full one they are only objects like any other.
+    let remembered = std::mem::take(&mut *REMEMBERED.lock().unwrap());
+    if !full {
+        mk.stack.extend(remembered.iter().map(|&w| w as usize).filter(|&a| is_marked(a)));
+    }
     for &tp in &threads {
         (super::hooks().scan_thread)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));
     }
@@ -1763,6 +1847,9 @@ fn global_collect() {
     let mark_start = now_ns();
     close(&mut mk);
     let mark_ns = now_ns() - mark_start;
+    if !full && check_enabled() {
+        check_young(&threads);
+    }
     let mut live = 0;
     for h in &heaps {
         h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize) || {
@@ -1798,14 +1885,42 @@ fn global_collect() {
     let end = now_ns();
     let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
-    let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
+    // A full collection sets the heap's target size. A young one leaves
+    // what survivors have not taken of it to allocate in (so promotion
+    // does not grow the heap), and never more than its own live bytes
+    // would get.
+    let rule = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
+    let budget = if full {
+        FULL_BUDGET.store(rule, Relaxed);
+        TARGET.store(live + rule, Relaxed);
+        FULL_EVERY.store(live.max(MIN_HEAP) * full_period(), Relaxed);
+        SINCE_FULL.store(0, Relaxed);
+        rule
+    } else {
+        let left = TARGET.load(Relaxed).saturating_sub(live);
+        let since = SINCE_FULL.fetch_add(SINCE_GLOBAL.load(Relaxed), Relaxed) + SINCE_GLOBAL.load(Relaxed);
+        if (left as f64) < FULL_BUDGET.load(Relaxed) as f64 * (1.0 - old_share()) || since > FULL_EVERY.load(Relaxed) {
+            FULL_NEXT.store(true, SeqCst);
+        }
+        left.clamp(MIN_HEAP, rule)
+    };
     GLOBAL_BUDGET.store(budget, Relaxed);
     POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK), end);
     SINCE_GLOBAL.store(0, Relaxed);
     // The same rule for memory outside the heap, apart: external bytes
     // do not widen the heap's budget, nor heap bytes the external one.
+    // Only after a full one: a young collection leaves the buffers of
+    // dead old objects, which would widen the budget each time.
     let ext = EXTERNAL.load(Relaxed);
-    EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP), Relaxed);
+    if full {
+        let budget = ((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP);
+        EXTERNAL_BUDGET.store(budget, Relaxed);
+        EXTERNAL_TARGET.store(ext + budget, Relaxed);
+    } else if ext > EXTERNAL_TARGET.load(Relaxed) {
+        // Buffers of objects that died old (guarded ports among them:
+        // a guardian resurrects them) are freed by a full one only.
+        FULL_NEXT.store(true, SeqCst);
+    }
     EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, Relaxed);
@@ -1814,8 +1929,9 @@ fn global_collect() {
     crate::runtime::asyncs::after_gc();
     if std::env::var_os("RVM_GC_TRACE").is_some() {
         eprintln!(
-            "[gc] #{} {} ms (mark {} ms), {} MiB live, {} MiB in use, next after {} MiB{}",
+            "[gc] #{} {} {} ms (mark {} ms), {} MiB live, {} MiB in use, next after {} MiB{}",
             COLLECTIONS.load(Relaxed),
+            if full { "full" } else { "young" },
             (end - start) / 1_000_000,
             mark_ns / 1_000_000,
             live >> 20,
@@ -1885,6 +2001,47 @@ pub fn stats() -> String {
         LOCAL_NS.load(Relaxed) / 1_000_000,
         PINS.load(Relaxed)
     )
+}
+
+/// The share of the last full collection's budget that promoted objects
+/// may take before the next full one.
+fn full_period() -> usize {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| env_f64("RVM_GC_PERIOD", 8.0, 1.0)) as usize
+}
+
+fn old_share() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| env_f64("RVM_GC_OLD", 0.5, 0.0))
+}
+
+/// `RVM_HEAP_CHECK`, after the marking of a young collection: walk
+/// everything reachable and report unmarked objects (a store that
+/// missed the barrier).
+fn check_young(threads: &[usize]) {
+    let mut roots = Vec::new();
+    for &tp in threads {
+        (super::hooks().scan_thread)(tp as *mut u8, &mut |p| roots.push(unsafe { *p }));
+    }
+    (super::hooks().scan_globals)(&mut |p| roots.push(unsafe { *p }));
+    (super::hooks().scan_tasks)(&mut |p| roots.push(unsafe { *p }));
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<(u64, u64)> = roots.into_iter().map(|w| (w, 0)).collect();
+    let mut bad = 0;
+    while let Some((w, from)) = stack.pop() {
+        let a = w as usize;
+        if !Value(w).is_heap() || !in_region(a) || !seen.insert(a) {
+            continue;
+        }
+        if !is_marked(a) {
+            let ty = |x: u64| if x == 0 { 0 } else { object::header(Value(x)) as u16 };
+            eprintln!("[check] young: unmarked {:#x} (type {}) in {:#x} (type {})", w, ty(w), from, ty(from));
+            bad += 1;
+            continue;
+        }
+        object::scan_object(Value(w), &mut |p| stack.push((unsafe { *p }, w)));
+    }
+    assert!(bad == 0, "{bad} objects lost by a young collection");
 }
 
 fn check_enabled() -> bool {

@@ -167,6 +167,8 @@ pub fn set(v: Value, i: usize, x: Value) {
 /// Initializing store into a just-allocated object (no barrier needed).
 #[inline(always)]
 pub fn init(v: Value, i: usize, x: Value) {
+    // The object may have survived a collection since it was allocated.
+    heap::remember(v);
     slot(v, i).store(x.0, Relaxed);
 }
 
@@ -177,6 +179,7 @@ pub fn get_raw(v: Value, i: usize) -> u64 {
 
 #[inline(always)]
 pub fn set_raw(v: Value, i: usize, x: u64) {
+    heap::remember(v);
     slot(v, i).store(x, Relaxed);
 }
 

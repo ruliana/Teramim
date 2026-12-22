@@ -135,10 +135,22 @@ pub fn write_barrier(obj: Value, i: usize, x: Value) {
     backend::write_barrier(obj, i, x)
 }
 
+/// Tell the collector that `obj`, which may be old, changed without a
+/// barrier call on the store itself.
+#[inline(always)]
+pub fn remember(obj: Value) {
+    backend::remember(obj)
+}
+
 /// Address of a byte that is nonzero when stores need the write barrier
 /// (native code tests it inline).
 pub fn barrier_flag() -> usize {
     backend::barrier_flag()
+}
+
+/// Where the collected heap's address range starts.
+pub fn region_base() -> usize {
+    tree::REGION_BASE
 }
 
 /// Process-wide heap set-up. Must run before any allocation.

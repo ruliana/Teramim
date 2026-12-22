@@ -948,6 +948,18 @@ One heap per task, arranged as a tree that mirrors the fork-join tree.
   free 16-byte granules (nofl's layout; Immix's 256-byte lines were
   replaced in 2026-12: they kept up to 13x the live bytes in use, and the
   heap budget is now computed from live bytes).
+- **Generations** (2026-12, sequential mode only): sticky mark bits.
+  A collection is young unless it is the first, asked for by `(gc)`,
+  follows parallel mode, the promoted objects have taken half of the
+  last full collection's budget, or 8 times the live bytes have been
+  allocated since. A young collection keeps the marks and traces from
+  the roots and from the old objects stored into since the last one.
+  Those are found by a log bit per 8 bytes: set on every survivor,
+  cleared by the first store, which puts the object on the remembered
+  list. `object::set`, `init` and `set_raw` test it, and so do the
+  JIT's inline stores. Fibers are remembered when they suspend.
+  `RVM_HEAP_CHECK` walks the heap after each young collection and
+  panics on a reachable object that was not marked.
 - **Fork:** each child gets an empty heap whose parent is the forking
   task's heap. A fork that is never promoted to a real task (10.5) creates
   no heap.
