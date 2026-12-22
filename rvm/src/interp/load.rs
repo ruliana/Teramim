@@ -838,7 +838,7 @@ impl Drop for Mapped {
     }
 }
 
-fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::cache::Unit>> {
+fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Units> {
     if !code_cache_on() {
         return None;
     }
@@ -856,17 +856,14 @@ fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Vec<crate::code::ca
         body = &rest[end + 1..];
     }
     match crate::code::cache::decode(body) {
-        Ok(mut u) => {
+        Ok(u) => {
             touch(&path);
-            // Function bodies are decoded from the file when first run:
+            // Functions are read from the file when first needed:
             // it stays mapped (cache files are replaced by rename, so its
             // bytes never change), and its pages read so far are dropped.
             let body: &'static [u8] = unsafe { std::slice::from_raw_parts(body.as_ptr(), body.len()) };
             bytes.keep();
-            for x in u.iter_mut() {
-                x.set_source(body);
-            }
-            Some(u)
+            Some((u, body))
         }
         Err(e) => {
             if std::env::var_os("RVM_TIME").is_some() {
@@ -928,8 +925,11 @@ fn export_and_parse(file: &Path, env: &str) -> Result<Vec<crate::ir::cps::Progra
 /// A file ready to compile (CPS) or to install (compiled-code cache).
 pub enum Ready {
     Cps(Vec<crate::ir::cps::Program>),
-    Code(Vec<crate::code::cache::Unit>),
+    Code(Units),
 }
+
+/// The units of a compiled file and its bytes, mapped for good.
+type Units = (Vec<crate::code::cache::Unit>, &'static [u8]);
 
 type Parsed = Result<Ready, String>;
 
@@ -1127,6 +1127,7 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
 
 /// Boot is over: save the manifest if this run's boot list differs.
 pub fn finish_boot() {
+    crate::code::cache::finish_boot();
     RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
     let keys = std::mem::take(&mut *LOADED.lock().unwrap());
     if std::env::var_os("RVM_NO_BOOT").is_some() {
@@ -1145,9 +1146,9 @@ fn compile_ready(ready: Ready, file: Option<(&Path, &str, bool)>) -> Result<Valu
     let t0 = std::time::Instant::now();
     let mut thunk = FALSE;
     match ready {
-        Ready::Code(units) => {
+        Ready::Code((units, src)) => {
             for u in units {
-                match crate::code::cache::instantiate(u) {
+                match crate::code::cache::instantiate(u, src) {
                     Ok(t) => thunk = t,
                     // Only before the first unit ran: fall back to the CPS.
                     Err(e) => match file {
@@ -1203,7 +1204,7 @@ pub fn compile_file(file: &Path, env: &str) -> Result<Value, String> {
 /// `i` is compiled only after unit `i - 1` ran, as before the cache.
 pub fn program_units(file: &Path, env: &str) -> Result<Vec<Ready>, String> {
     Ok(match fetch(file, env, false)? {
-        Ready::Code(units) => units.into_iter().map(|u| Ready::Code(vec![u])).collect(),
+        Ready::Code((units, src)) => units.into_iter().map(|u| Ready::Code((vec![u], src))).collect(),
         Ready::Cps(progs) => progs.into_iter().map(|p| Ready::Cps(vec![p])).collect(),
     })
 }
@@ -1212,7 +1213,7 @@ pub fn program_units(file: &Path, env: &str) -> Result<Vec<Ready>, String> {
 /// collected in `w` and stored once the last one is compiled.
 pub fn program_unit(r: Ready, w: &mut Option<crate::code::cache::Writer>, opts: crate::passes::Options) -> Result<Value, String> {
     match r {
-        Ready::Code(mut u) => crate::code::cache::instantiate(u.pop().ok_or("empty unit")?),
+        Ready::Code((mut u, src)) => crate::code::cache::instantiate(u.pop().ok_or("empty unit")?, src),
         Ready::Cps(mut p) => {
             let p = p.pop().ok_or("empty unit")?;
             super::run::load_program_into(p, opts, w.as_mut())

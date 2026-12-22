@@ -34,14 +34,14 @@ static REGISTRY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Objects that own memory outside the heap (buffers, compiled
 /// regexes, mutexes, fibers): (object, data, bytes, free). When the
-/// object dies, `free(data)` runs and its `bytes` leave the collector's
+/// object dies, `free(data, bytes)` runs and its `bytes` leave the collector's
 /// count of external memory (`heap::external`).
-type Finalizer = (u64, usize, usize, fn(usize));
+type Finalizer = (u64, usize, usize, fn(usize, usize));
 static FINALIZERS: Mutex<Vec<Finalizer>> = Mutex::new(Vec::new());
 
-/// Run `free(data)` once `obj` is unreachable; `obj` owns `bytes` until
+/// Run `free(data, bytes)` once `obj` is unreachable; `obj` owns `bytes` until
 /// then.
-pub fn add_finalizer(obj: Value, data: usize, bytes: usize, free: fn(usize)) {
+pub fn add_finalizer(obj: Value, data: usize, bytes: usize, free: fn(usize, usize)) {
     FINALIZERS.lock().unwrap().push((obj.0, data, bytes, free));
     crate::heap::external(bytes, true);
 }
@@ -338,7 +338,7 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     });
     drop(fins);
     for (data, bytes, free) in dead {
-        free(data);
+        free(data, bytes);
         crate::heap::external(bytes, false);
     }
     false

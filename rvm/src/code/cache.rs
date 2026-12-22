@@ -19,6 +19,11 @@
 //! A heap value without a recipe makes the unit uncacheable; it is then
 //! compiled every run, as before.
 //!
+//! Loading a unit is lazy: `instantiate` reserves its function ids and
+//! nothing else. A function, and the constants it is the first to use,
+//! are read from the mapped file when something first needs it
+//! (`decode_body`): `hello` needs 208 functions out of 2,361.
+//!
 //! The file is valid for one build of rvm (instruction layout and
 //! primitive indices are build-specific): the key includes the
 //! executable's size and modification time.
@@ -28,8 +33,7 @@ use super::{EffInfo, Func, KwSpec, StackMaps};
 use crate::ir::sexp::Sexp;
 use crate::object::{self, Value};
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32};
 
@@ -44,8 +48,6 @@ pub enum Recipe {
     /// Immortal closure of a function of the unit (absolute id while
     /// recording; relative in the file).
     Closure(u32),
-    /// A literal by its index in the unit's literal table (decoded units).
-    Node(u32),
 }
 
 /// One entry of a unit's literal table. Literals are stored as a DAG:
@@ -60,14 +62,6 @@ enum Node {
     Pair(u32, u32),
     Vector(Vec<u32>),
     /// `(%%rvm:NAME%% args...)`: a plugin literal constructor.
-    Ctor(String, Vec<u32>),
-}
-
-/// Decoded literal-table entry.
-enum DNode {
-    Atom(Sexp),
-    Pair(u32, u32),
-    Vector(Vec<u32>),
     Ctor(String, Vec<u32>),
 }
 
@@ -342,7 +336,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode4";
+const MAGIC: &[u8; 8] = b"rvmcode5";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -424,9 +418,13 @@ impl Writer {
             base,
             nfuns: funcs.len() as u32,
         };
-        let mut body = W { b: Vec::with_capacity(1 << 14) };
+        // The unit's blob, and where each of its functions, literals and
+        // recipes starts in it.
+        let mut blob = W { b: Vec::with_capacity(1 << 14) };
+        let mut at: Vec<u32> = Vec::new();
         for (k, f) in funcs.iter().enumerate() {
-            if f.id != base + k as u32 || put_func(&mut u, &mut body, f).is_none() {
+            at.push(blob.b.len() as u32);
+            if f.id != base + k as u32 || put_func(&mut u, &mut blob, f).is_none() {
                 return false;
             }
         }
@@ -440,11 +438,10 @@ impl Writer {
                 _ => 0,
             })
             .collect();
-        let w = &mut self.w;
-        w.uv(funcs.len() as u64);
-        w.uv(entry as u64);
-        w.uv(lits.nodes.len() as u64);
+        let w = &mut blob;
+        let mut ctors: Vec<&str> = Vec::new();
         for n in &lits.nodes {
+            at.push(w.b.len() as u32);
             match n {
                 Node::Atom(b) => {
                     w.u8(0);
@@ -463,6 +460,9 @@ impl Writer {
                     }
                 }
                 Node::Ctor(name, v) => {
+                    if !ctors.contains(&name.as_str()) {
+                        ctors.push(name);
+                    }
                     w.u8(3);
                     w.str(name);
                     w.uv(v.len() as u64);
@@ -472,14 +472,13 @@ impl Writer {
                 }
             }
         }
-        w.uv(u.order.len() as u64);
         for (r, &li) in u.order.iter().zip(&lit_ids) {
+            at.push(w.b.len() as u32);
             match r {
                 Recipe::Lit(_) => {
                     w.u8(0);
                     w.uv(li as u64)
                 }
-                Recipe::Node(_) => unreachable!(),
                 Recipe::Builtin(n) => {
                     w.u8(1);
                     w.str(n)
@@ -499,8 +498,18 @@ impl Writer {
                 }
             }
         }
-        w.uv(body.b.len() as u64);
-        w.b.extend_from_slice(&body.b);
+        let w = &mut self.w;
+        for n in [funcs.len(), entry as usize, lits.nodes.len(), u.order.len(), blob.b.len()] {
+            w.b.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        w.uv(ctors.len() as u64);
+        for c in ctors {
+            w.str(c);
+        }
+        for x in at {
+            w.b.extend_from_slice(&x.to_le_bytes());
+        }
+        w.b.extend_from_slice(&blob.b);
         self.units += 1;
         true
     }
@@ -614,25 +623,18 @@ fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
 
 // ----------------------------------------------------------------- reading
 
-/// A decoded unit, before its constants exist (no heap access: decoding
-/// can run on any thread).
+/// A unit as `decode` finds it in a file (no heap access: any thread).
 pub struct Unit {
     nfuns: u32,
     entry: u32,
-    nodes: Vec<DNode>,
-    recipes: Vec<Recipe>,
-    funcs: Vec<FuncD>,
-    /// The bytes `decode` read, which stay mapped: function bodies are
-    /// decoded again from them when first needed (`decode_body`).
-    src: &'static [u8],
-}
-
-impl Unit {
-    /// Give the unit the bytes it was decoded from, which must outlive the
-    /// process (a cache file mapped for good).
-    pub fn set_source(&mut self, src: &'static [u8]) {
-        self.src = src;
-    }
+    /// Literals and recipes.
+    nn: usize,
+    nr: usize,
+    /// The literal constructors it needs.
+    ctors: Vec<String>,
+    /// Its offset table and its blob, in the bytes `decode` read.
+    at: std::ops::Range<usize>,
+    blob: std::ops::Range<usize>,
 }
 
 /// Placeholder ids in a decoded function: heap constants and function ids
@@ -657,27 +659,6 @@ struct FuncD {
     local: u8,
     callees: Box<[u32]>,
     tops: Vec<(String, String)>,
-    /// Where the function is in the decoded bytes.
-    span: (usize, usize),
-}
-
-impl FuncD {
-    /// Keep what a function is known by before it runs (name, frame size,
-    /// constants, effects); `decode_body` reads the rest again. Decoding
-    /// all of it kept the code of every boot function resident, 6.6 MB of
-    /// which `hello` runs 208 functions out of 2,361.
-    fn strip(&mut self) {
-        self.code = Vec::new();
-        self.fix = Vec::new();
-        self.lists = Box::new([]);
-        self.tables = Box::new([]);
-        self.kwargs = Vec::new();
-        self.throws = Vec::new();
-        self.hints = Vec::new();
-        self.dbg = Box::new([]);
-        self.maps = StackMaps::default();
-        self.entries = Box::new([]);
-    }
 }
 
 /// A decoded value reference: heap recipe index + 1 in the high bits with
@@ -695,7 +676,7 @@ fn get_val(r: &mut Rd) -> R<u64> {
     }
 }
 
-/// Decode every unit of a cache file.
+/// Find every unit of a cache file.
 pub fn decode(bytes: &[u8]) -> R<Vec<Unit>> {
     if bytes.len() < 12 || &bytes[..8] != MAGIC {
         return Err("bad magic");
@@ -704,75 +685,20 @@ pub fn decode(bytes: &[u8]) -> R<Vec<Unit>> {
     let mut r = Rd { b: &bytes[..bytes.len() - 4], p: 8 };
     let mut units = Vec::new();
     for _ in 0..n {
-        let nfuns = r.u32()?;
-        let entry = r.u32()?;
+        let mut word = || -> R<u32> { Ok(u32::from_le_bytes(r.bytes(4)?.try_into().unwrap())) };
+        let (nfuns, entry, nn, nr, len) = (word()?, word()?, word()? as usize, word()? as usize, word()? as usize);
         if entry >= nfuns {
             return Err("bad entry");
         }
-        let nn = r.len()?;
-        let mut nodes = Vec::with_capacity(nn);
-        for i in 0..nn as u32 {
-            let idx = |r: &mut Rd| -> R<u32> {
-                let x = r.u32()?;
-                if x >= i {
-                    return Err("bad literal ref");
-                }
-                Ok(x)
-            };
-            nodes.push(match r.u8()? {
-                0 => DNode::Atom(get_sexp(&mut r)?),
-                1 => DNode::Pair(idx(&mut r)?, idx(&mut r)?),
-                t @ (2 | 3) => {
-                    let name = if t == 3 { r.str()? } else { String::new() };
-                    let n = r.len()?;
-                    let mut v = Vec::with_capacity(n);
-                    for _ in 0..n {
-                        v.push(idx(&mut r)?);
-                    }
-                    if t == 3 {
-                        DNode::Ctor(name, v)
-                    } else {
-                        DNode::Vector(v)
-                    }
-                }
-                _ => return Err("bad literal tag"),
-            });
+        let mut ctors = Vec::new();
+        for _ in 0..r.len()? {
+            ctors.push(r.str()?);
         }
-        let nr = r.len()?;
-        let mut recipes = Vec::with_capacity(nr);
-        for _ in 0..nr {
-            recipes.push(match r.u8()? {
-                0 => {
-                    let i = r.u32()?;
-                    if i as usize >= nn {
-                        return Err("bad literal index");
-                    }
-                    Recipe::Node(i)
-                }
-                1 => Recipe::Builtin(r.str()?),
-                2 => Recipe::TopVar(r.str()?),
-                3 => Recipe::Cell(r.str()?),
-                4 => Recipe::TheModule,
-                5 => {
-                    let id = r.u32()?;
-                    if id >= nfuns {
-                        return Err("bad closure id");
-                    }
-                    Recipe::Closure(id)
-                }
-                _ => return Err("bad recipe"),
-            });
-        }
-        let _body_len = r.uv()?;
-        let mut funcs = Vec::with_capacity(nfuns as usize);
-        for _ in 0..nfuns {
-            let start = r.p;
-            let mut f = get_func(&mut r, nfuns, nr)?;
-            f.span = (start, r.p);
-            f.strip();
-            funcs.push(f);
-        }
-        units.push(Unit { nfuns, entry, nodes, recipes, funcs, src: &[] });
+        let start = r.p;
+        r.bytes((nfuns as usize + nn + nr) * 4)?;
+        let mid = r.p;
+        r.bytes(len)?;
+        units.push(Unit { nfuns, entry, nn, nr, ctors, at: start..mid, blob: mid..r.p });
     }
     if r.p != r.b.len() {
         return Err("trailing bytes");
@@ -934,174 +860,226 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         local,
         callees: callees.into(),
         tops,
-        span: (0, 0),
     })
 }
 
-/// Make a decoded unit's constants, install its functions and return its
-/// entry thunk. Runs on a mutator thread. Fails (before any effect) if the
-/// unit needs a literal constructor no plugin registered.
-pub fn instantiate(u: Unit) -> Result<Value, String> {
-    use crate::backend::Env;
-    for n in &u.nodes {
-        if let DNode::Ctor(name, _) = n {
-            if object::literal_ctor(name).is_none() {
-                return Err(format!("no literal constructor for {}", name));
+/// Reserve the functions of a unit of the file `src` and return its entry
+/// thunk. `src` must outlive the process (a cache file mapped for good),
+/// its checksum checked: reading from it cannot fail later. Fails (before
+/// any effect) if the unit needs a literal constructor no plugin
+/// registered.
+pub fn instantiate(u: Unit, src: &'static [u8]) -> Result<Value, String> {
+    if let Some(name) = u.ctors.iter().find(|n| object::literal_ctor(n).is_none()) {
+        return Err(format!("no literal constructor for {}", name));
+    }
+    let mut lazy = LAZY.lock().unwrap();
+    let base = super::table().reserve(u.nfuns as usize);
+    super::table().install_lazy(base, u.nfuns);
+    lazy.push(LazyUnit {
+        base,
+        nfuns: u.nfuns,
+        nn: u.nn,
+        at: &src[u.at],
+        blob: &src[u.blob],
+        lits: vec![None; u.nn].into(),
+        vals: vec![None; u.nr].into(),
+        env: Default::default(),
+    });
+    Ok(object::immortal_closure(base + u.entry))
+}
+
+/// An instantiated unit: its bytes in the mapped file, and the constants
+/// made so far.
+struct LazyUnit {
+    base: u32,
+    nfuns: u32,
+    nn: usize,
+    /// Offsets in `blob` of the functions, then the literals, then the
+    /// recipes.
+    at: &'static [u8],
+    blob: &'static [u8],
+    /// Immortal, so they need no root.
+    lits: Box<[Option<Value>]>,
+    vals: Box<[Option<Value>]>,
+    env: crate::interp::globals::CompileEnv,
+}
+
+/// The instantiated units, by first function id.
+static LAZY: Mutex<Vec<LazyUnit>> = Mutex::new(Vec::new());
+
+const CHECKED: &str = "code cache file with a valid checksum";
+
+impl LazyUnit {
+    fn entry(&self, i: usize) -> Rd<'static> {
+        let p = u32::from_le_bytes(self.at[i * 4..i * 4 + 4].try_into().unwrap());
+        Rd { b: self.blob, p: p as usize }
+    }
+
+    /// Literal `i`, made on first use.
+    fn lit(&mut self, mut i: usize) -> R<Value> {
+        // Down the cdrs of a list without recursion, then back.
+        let mut spine: Vec<(usize, usize)> = Vec::new();
+        let mut v = loop {
+            if let Some(v) = self.lits[i] {
+                break v;
+            }
+            let mut r = self.entry(self.nfuns as usize + i);
+            let v = match r.u8()? {
+                0 => get_sexp(&mut r)?.to_literal_inner(),
+                1 => {
+                    spine.push((i, r.u32()? as usize));
+                    i = r.u32()? as usize;
+                    continue;
+                }
+                t @ (2 | 3) => {
+                    let name = if t == 3 { r.str()? } else { String::new() };
+                    let n = r.len()?;
+                    let mut xs = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let x = r.u32()? as usize;
+                        xs.push(self.lit(x)?);
+                    }
+                    if t == 3 { (object::literal_ctor(&name).ok_or("literal constructor")?)(&xs) } else { object::literal_vector(&xs) }
+                }
+                _ => return Err("bad literal tag"),
+            };
+            self.lits[i] = Some(v);
+            break v;
+        };
+        while let Some((i, car)) = spine.pop() {
+            let a = self.lit(car)?;
+            v = object::literal_pair(a, v);
+            self.lits[i] = Some(v);
+        }
+        Ok(v)
+    }
+
+    /// A value reference of the function being read (`get_val`).
+    fn val(&mut self, x: u64) -> R<Value> {
+        use crate::backend::Env;
+        if x & 7 != 1 {
+            return Ok(Value(x));
+        }
+        let i = (x >> 3) as usize - 1;
+        if let Some(v) = self.vals[i] {
+            return Ok(v);
+        }
+        let mut r = self.entry(self.nfuns as usize + self.nn + i);
+        let v = match r.u8()? {
+            0 => {
+                let n = r.u32()? as usize;
+                self.lit(n)?
+            }
+            1 => self.env.builtin(&r.str()?).unwrap_or(object::FALSE),
+            2 => self.env.toplevel_var(object::intern(&r.str()?)),
+            3 => self.env.cache_cell(&r.str()?),
+            4 => self.env.the_module(),
+            5 => object::immortal_closure(self.base + r.u32()?),
+            _ => return Err("bad recipe"),
+        };
+        self.vals[i] = Some(v);
+        Ok(v)
+    }
+
+    fn func(&mut self, id: u32) -> R<Func> {
+        use crate::backend::Env;
+        let (base, nr) = (self.base, self.vals.len());
+        let mut r = self.entry((id - base) as usize);
+        let f = get_func(&mut r, self.nfuns, nr)?;
+        let mut code = f.code;
+        for &(pc, kind) in &f.fix {
+            match (&mut code[pc as usize], kind) {
+                (I::Const(_, v), 1) | (I::BrConst { c: v, .. }, 1) => *v = self.val(v.0)?,
+                (I::CallK { func, .. }, 2) | (I::TailCallK { func, .. }, 2) | (I::Code(_, func), 2) => *func += base,
+                _ => unreachable!(),
             }
         }
-    }
-    let base = super::table().reserve(u.nfuns as usize);
-    let mut env = crate::interp::globals::CompileEnv::default();
-    let mut lits: Vec<Value> = Vec::with_capacity(u.nodes.len());
-    for n in &u.nodes {
-        let v = match n {
-            DNode::Atom(s) => s.to_literal_inner(),
-            DNode::Pair(a, b) => object::literal_pair(lits[*a as usize], lits[*b as usize]),
-            DNode::Vector(v) => {
-                let xs: Vec<Value> = v.iter().map(|&i| lits[i as usize]).collect();
-                object::literal_vector(&xs)
-            }
-            DNode::Ctor(name, v) => {
-                let xs: Vec<Value> = v.iter().map(|&i| lits[i as usize]).collect();
-                (object::literal_ctor(name).unwrap())(&xs)
-            }
-        };
-        lits.push(v);
-    }
-    let vals: Vec<Value> = u
-        .recipes
-        .iter()
-        .map(|r| match r {
-            Recipe::Lit(s) => s.to_literal(),
-            Recipe::Node(i) => lits[*i as usize],
-            Recipe::Builtin(n) => env.builtin(n).unwrap_or(object::FALSE),
-            Recipe::TopVar(n) => env.toplevel_var(object::intern(n)),
-            Recipe::Cell(k) => env.cache_cell(k),
-            Recipe::TheModule => env.the_module(),
-            Recipe::Closure(id) => object::immortal_closure(base + id),
-        })
-        .collect();
-    let ctx = Arc::new(UnitCtx { vals, base, nfuns: u.nfuns, nr: u.recipes.len(), src: u.src });
-    let mut lazy = LAZY.lock().unwrap();
-    for (k, f) in u.funcs.into_iter().enumerate() {
-        let id = base + k as u32;
-        let tops = f.tops.into_iter().map(|(k, n)| (env.cache_cell(&k), n)).collect();
-        lazy.insert(id, (&u.src[f.span.0..f.span.1], ctx.clone()));
-        let func = Func {
+        let mut kwargs = Vec::with_capacity(f.kwargs.len());
+        for (keys, allow_other, rest_slot) in f.kwargs {
+            let keys = keys.into_iter().map(|(v, s)| Ok((self.val(v)?, s))).collect::<R<_>>()?;
+            kwargs.push(KwSpec { keys, allow_other, rest_slot });
+        }
+        Ok(Func {
             id,
-            name: ctx.val(f.name),
-            props: ctx.val(f.props),
-            code: Box::new([I::Decode]),
+            name: self.val(f.name)?,
+            props: self.val(f.props)?,
+            code: code.into(),
             nslots: f.nslots,
             frame_len: f.frame_len,
-            lists: Box::new([]),
-            tables: Box::new([]),
-            kwargs: Box::new([]),
-            throws: Box::new([]),
-            consts: f.consts.into_iter().map(|c| ctx.val(c)).collect(),
-            call_hints: Box::new([]),
-            dbg: Box::new([]),
-            maps: StackMaps::default(),
+            lists: f.lists,
+            tables: f.tables,
+            kwargs: kwargs.into(),
+            throws: f.throws.into_iter().map(|(a, b)| Ok((self.val(a)?, self.val(b)?))).collect::<R<_>>()?,
+            consts: f.consts.into_iter().map(|c| self.val(c)).collect::<R<_>>()?,
+            call_hints: f.hints.into_iter().map(|(pc, c)| Ok((pc, self.val(c)?))).collect::<R<_>>()?,
+            dbg: f.dbg,
+            maps: f.maps,
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),
             counter: AtomicU32::new(0),
-            entries: Box::new([]),
+            entries: f.entries,
             cps: None,
             eff: EffInfo {
                 local: f.local,
                 callees: f.callees.iter().map(|c| c + base).collect(),
-                tops,
+                tops: f.tops.into_iter().map(|(k, n)| (self.env.cache_cell(&k), n)).collect(),
             },
             eff_memo: AtomicU8::new(super::NO_EFFECTS_YET),
             observed: AtomicU8::new(0),
-        };
-        super::table().install(func);
-    }
-    Ok(object::immortal_closure(base + u.entry))
-}
-
-/// What the functions of an instantiated unit need to decode their body.
-struct UnitCtx {
-    vals: Vec<Value>,
-    base: u32,
-    nfuns: u32,
-    nr: usize,
-    /// The unit's bytes in the mapped cache file.
-    src: &'static [u8],
-}
-
-impl UnitCtx {
-    fn val(&self, x: u64) -> Value {
-        if x & 7 == 1 { self.vals[(x >> 3) as usize - 1] } else { Value(x) }
+        })
     }
 }
 
-type Body = (&'static [u8], Arc<UnitCtx>);
-
-/// Functions installed with an `I::Decode` body: their bytes and unit.
-static LAZY: Mutex<rustc_hash::FxHashMap<u32, Body>> = Mutex::new(rustc_hash::FxHashMap::with_hasher(rustc_hash::FxBuildHasher));
-
-/// Decode the body of function `id` (installed by `instantiate`) and
-/// install the whole function in its place. The header stays what it
-/// was (callers may hold it: it is never freed).
+/// Read function `id`, reserved by `instantiate`, and install it. Runs on
+/// a mutator thread.
 pub fn decode_body(id: u32) -> &'static Func {
     let mut lazy = LAZY.lock().unwrap();
-    let Some((bytes, ctx)) = lazy.remove(&id) else {
+    // Another thread may have been faster.
+    if !super::is_lazy(super::get(id)) {
         return super::get(id);
-    };
-    let h = super::get(id);
-    let mut r = Rd { b: bytes, p: 0 };
-    // The bytes were checked when the cache file was loaded, and the file
-    // stays mapped: it cannot fail now.
-    let f = get_func(&mut r, ctx.nfuns, ctx.nr).expect("code cache body");
-    let mut code = f.code;
-    for &(pc, kind) in &f.fix {
-        match (&mut code[pc as usize], kind) {
-            (I::Const(_, v), 1) | (I::BrConst { c: v, .. }, 1) => *v = ctx.val(v.0),
-            (I::CallK { func, .. }, 2) | (I::TailCallK { func, .. }, 2) | (I::Code(_, func), 2) => *func += ctx.base,
-            _ => unreachable!(),
-        }
     }
-    let func = Func {
-        id,
-        name: h.name,
-        props: h.props,
-        code: code.into(),
-        nslots: h.nslots,
-        frame_len: h.frame_len,
-        lists: f.lists,
-        tables: f.tables,
-        kwargs: f
-            .kwargs
-            .into_iter()
-            .map(|(keys, allow_other, rest_slot)| KwSpec {
-                keys: keys.into_iter().map(|(v, s)| (ctx.val(v), s)).collect(),
-                allow_other,
-                rest_slot,
-            })
-            .collect(),
-        throws: f.throws.into_iter().map(|(a, b)| (ctx.val(a), ctx.val(b))).collect(),
-        consts: h.consts.clone(),
-        call_hints: f.hints.into_iter().map(|(pc, c)| (pc, ctx.val(c))).collect(),
-        dbg: f.dbg,
-        maps: f.maps,
-        native: AtomicPtr::new(std::ptr::null_mut()),
-        native_body: AtomicPtr::new(std::ptr::null_mut()),
-        counter: AtomicU32::new(h.counter.load(Relaxed)),
-        entries: f.entries,
-        cps: None,
-        eff: EffInfo { local: h.eff.local, callees: h.eff.callees.clone(), tops: h.eff.tops.clone() },
-        eff_memo: AtomicU8::new(h.eff_memo.load(Relaxed)),
-        observed: AtomicU8::new(h.observed.load(Relaxed)),
-    };
-    super::table().install(func);
-    // The pages read stay resident as file pages until dropped: all of
-    // the unit's, since a fault maps the cached pages around it too.
+    let i = lazy.partition_point(|u| u.base <= id) - 1;
+    let f = lazy[i].func(id).expect(CHECKED);
+    super::table().install(f);
+    let blob = lazy[i].blob;
+    drop(lazy);
+    note_read(blob);
+    super::get(id)
+}
+
+/// Units read since their pages were last dropped, and how many
+/// functions were read.
+static READ: Mutex<(Vec<&'static [u8]>, u32)> = Mutex::new((Vec::new(), 0));
+/// Dropping pages interrupts every other thread of the process and makes
+/// the next function fault again, so it is done once for many functions.
+const DROP_EVERY: u32 = 24;
+
+fn note_read(blob: &'static [u8]) {
+    let mut read = READ.lock().unwrap();
+    read.1 += 1;
+    if !read.0.iter().any(|s| std::ptr::eq(*s, blob)) {
+        read.0.push(blob);
+    }
+    if read.1 == DROP_EVERY {
+        drop_pages(&mut read);
+    }
+}
+
+/// The pages of a file that were read stay resident until dropped: all
+/// of a unit's, since a fault maps the cached pages around it too.
+fn drop_pages((units, n): &mut (Vec<&'static [u8]>, u32)) {
+    // SAFETY: the pages are a private mapping of a file, never written.
     unsafe {
         let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
-        let a = ctx.src.as_ptr() as usize & !(page - 1);
-        libc::madvise(a as *mut libc::c_void, ctx.src.as_ptr() as usize + ctx.src.len() - a, libc::MADV_DONTNEED);
+        for src in units.drain(..) {
+            let a = src.as_ptr() as usize & !(page - 1);
+            libc::madvise(a as *mut libc::c_void, src.as_ptr() as usize + src.len() - a, libc::MADV_DONTNEED);
+        }
     }
-    drop(lazy);
-    super::get(id)
+    *n = 0;
+}
+
+/// Drop the pages the boot read.
+pub fn finish_boot() {
+    drop_pages(&mut READ.lock().unwrap());
 }

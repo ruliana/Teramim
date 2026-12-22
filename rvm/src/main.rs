@@ -124,6 +124,7 @@ unsafe extern "C" {
     fn tera_mi_fork_prepare();
     fn tera_mi_fork_release();
     fn tera_mi_fork_child();
+    fn tera_mi_at_exit();
 }
 
 /// Return the calling thread's free allocator pages to the system now
@@ -150,6 +151,13 @@ fn main() {
         std::process::abort();
     }));
     init_heap();
+    #[cfg(not(feature = "tsan"))]
+    unsafe {
+        extern "C" fn at_exit() {
+            unsafe { tera_mi_at_exit() }
+        }
+        libc::atexit(at_exit);
+    }
     // Like guile's main: install the environment's locale unless
     // GUILE_INSTALL_LOCALE is 0.
     if std::env::var("GUILE_INSTALL_LOCALE").map_or(true, |v| v != "0") {
@@ -335,7 +343,7 @@ fn check_purity() -> bool {
     let mut ok = true;
     let (mut pure, mut ran) = (0, 0);
     for id in 0..code::table().len() as u32 {
-        let f = code::get(id);
+        let f = code::full(id);
         let seen = f.observed.load(std::sync::atomic::Ordering::Relaxed);
         let e = code::effects(id);
         if e & IMPURE == 0 {

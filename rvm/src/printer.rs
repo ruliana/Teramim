@@ -400,6 +400,9 @@ pub fn to_string(v: Value, write: bool) -> String {
 }
 
 fn initial_ok(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_graphic() && !c.is_ascii_digit() && !"()[]{}".contains(c);
+    }
     matches!(
         crate::runtime::unicode::general_category(c),
         "Lu" | "Ll" | "Lt" | "Lm" | "Lo" | "Mn" | "Nl" | "No" | "Pd" | "Pc" | "Po" | "Sc" | "Sm" | "Sk" | "So" | "Co"
@@ -407,7 +410,7 @@ fn initial_ok(c: char) -> bool {
 }
 
 fn subsequent_ok(c: char) -> bool {
-    initial_ok(c) || matches!(crate::runtime::unicode::general_category(c), "Nd" | "Mc" | "Me")
+    initial_ok(c) || c.is_ascii_digit() || matches!(crate::runtime::unicode::general_category(c), "Nd" | "Mc" | "Me")
 }
 
 /// Guile's `symbol_has_extended_read_syntax` (print.c), with the default

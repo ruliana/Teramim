@@ -297,7 +297,7 @@ pub enum I {
     /// and tier-up counter.
     Enter,
     /// The whole code of a function loaded from the code cache and not
-    /// yet run: decode the body (`code::full`) and start again.
+    /// yet needed: read it (`code::full`) and start again.
     Decode,
     // Conditional branches jump to `t` when the test differs from `neg`
     // (so the compiler can lay out either successor as the fall-through).

@@ -131,8 +131,15 @@ pub fn bytes<'a>(v: Value) -> &'a mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(data(v), len(v)) }
 }
 
-fn free_buffer(p: usize) {
-    unsafe { libc::free(p as *mut libc::c_void) };
+/// The memory of a buffer outside the heap. It comes from the program's
+/// allocator, which keeps it for the next port or body: libc's gave the
+/// top of its heap back to the kernel on every request of a web server.
+fn layout(n: usize) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(n, ALIGN).unwrap()
+}
+fn free_buffer(p: usize, n: usize) {
+    // SAFETY: `make` allocated it with this layout.
+    unsafe { std::alloc::dealloc(p as *mut u8, layout(n)) };
 }
 
 pub fn make(n: usize, et: usize) -> Value {
@@ -143,10 +150,9 @@ pub fn make(n: usize, et: usize) -> Value {
         o::set_raw(v, W_RES, HOST);
         return v;
     }
-    let mut p: *mut libc::c_void = std::ptr::null_mut();
-    let rc = unsafe { libc::posix_memalign(&mut p, ALIGN, n.max(1)) };
-    assert!(rc == 0, "out of memory allocating a {}-byte buffer", n);
-    unsafe { std::ptr::write_bytes(p as *mut u8, 0, n) };
+    // SAFETY: `n` is over INLINE_MAX, so not zero.
+    let p = unsafe { std::alloc::alloc_zeroed(layout(n)) };
+    assert!(!p.is_null(), "out of memory allocating a {}-byte buffer", n);
     let v = o::alloc_object(ty(), HEADER_WORDS, Value(0));
     o::set_raw(v, 0, n as u64);
     o::set_raw(v, 1, et as u64);

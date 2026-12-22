@@ -14,4 +14,9 @@
 
 void tera_mi_fork_prepare(void) { mi_lock_acquire(&mi_heap_main()->theaps_lock); }
 void tera_mi_fork_release(void) { mi_lock_release(&mi_heap_main()->theaps_lock); }
+
+// The process is about to exit: do not return its free memory page by
+// page first (some 300 madvise calls, 1 ms, after `hello`).
+void tera_mi_at_exit(void) { mi_option_set(mi_option_purge_delay, -1); }
+
 void tera_mi_fork_child(void) { mi_lock_init(&mi_heap_main()->theaps_lock); }

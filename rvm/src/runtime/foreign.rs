@@ -1221,7 +1221,7 @@ fn set_finalizer(p: Value, f: u64) {
     crate::object::weak::add_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
 }
 
-fn run_finalizer(data: usize) {
+fn run_finalizer(data: usize, _: usize) {
     let (f, addr) = *unsafe { Box::from_raw(data as *mut (u64, u64)) };
     let f: unsafe extern "C" fn(*mut libc::c_void) = unsafe { std::mem::transmute(f as usize) };
     unsafe { f(addr as *mut libc::c_void) };

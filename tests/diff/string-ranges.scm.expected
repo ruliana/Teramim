@@ -1,0 +1,10 @@
+bad 0 
+"get /hello" "AÇÃO ÑANDÚ É" "ação ñandú é" 
+#t #t 
+2 3 3 2 #t #t #t #f 
+"Açã" "o ñandú É" "ú É" "Ação ñand" "ão " 
+1 404 
+426 "#{a b}##{é\\x5b;}#...€𝄞" 
+("ab\tcé d\r" . #\newline) 1 0 
+("" . #\newline) 2 0 
+("x€yz" . #<eof>) 2 4 

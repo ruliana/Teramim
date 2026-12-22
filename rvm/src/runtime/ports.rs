@@ -562,6 +562,19 @@ fn advance(line: &mut i64, col: &mut i64, c: char) {
     }
 }
 
+/// `track` of the characters of some UTF-8 text.
+fn track_text(p: Value, s: &[u8]) {
+    // No early exit: this form compiles to vector instructions.
+    if s.iter().fold(false, |any, &b| any | (b < 0x20)) {
+        return track(p, String::from_utf8_lossy(s).chars());
+    }
+    let pos = o::get(p, POSITION);
+    if let (true, c) = (o::get(pos, 0).is_fix(), o::get(pos, 1)) && c.is_fix() {
+        let n = s.iter().filter(|&&b| b & 0xc0 != 0x80).count();
+        o::set_raw(pos, 1, Value::fix(c.fix_val() + n as i64).0);
+    }
+}
+
 fn track(p: Value, cs: impl Iterator<Item = char>) {
     let pos = o::get(p, POSITION);
     let (l, c) = (o::get(pos, 0), o::get(pos, 1));
@@ -1066,7 +1079,7 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
 
 /// Move the buffered ASCII characters before the next newline to `line`
 /// in one step: what `read_char` would do one character at a time.
-fn take_ascii_run(p: Value, line: &mut Vec<char>) {
+fn take_ascii_run(p: Value, line: &mut String) {
     if flags(p) & F_BOM_READ != 0 || flags(p) & E_MASK == E_ICONV {
         return;
     }
@@ -1074,8 +1087,8 @@ fn take_ascii_run(p: Value, line: &mut Vec<char>) {
     let (cur, end) = (bcur(b), bend(b));
     let bytes = &bv::bytes(bbv(b))[cur..end];
     let n = bytes.iter().position(|&x| x == b'\n' || x >= 0x80).unwrap_or(bytes.len());
-    line.extend(bytes[..n].iter().map(|&x| x as char));
-    track(p, bytes[..n].iter().map(|&x| x as char));
+    line.push_str(&String::from_utf8_lossy(&bytes[..n]));
+    track_text(p, &bytes[..n]);
     set_fx(b, B_CUR, cur + n);
 }
 
@@ -1441,9 +1454,6 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
         return Ok(());
     }
     let f = flags(p);
-    if f & F_RANDOM != 0 {
-        end_input(c, p)?;
-    }
     if f & F_BOM_WRITE != 0 {
         bom_write(c, p)?;
     }
@@ -1461,12 +1471,12 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
             put_bytes(c, p, &rest.as_bytes()[..cut])?;
             rest = &rest[cut..];
         }
-        track(p, s.chars());
+        track_text(p, s.as_bytes());
     } else if s.is_ascii() && f & E_MASK != E_ICONV {
         for part in s.as_bytes().chunks(AUX_BUF_SIZE) {
             put_bytes(c, p, part)?;
         }
-        track(p, s.chars());
+        track_text(p, s.as_bytes());
     } else {
         let mut out = Vec::with_capacity(s.len().min(AUX_BUF_SIZE));
         let mut one = Vec::new();
@@ -1500,7 +1510,7 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
             track(p, s.chars().take(i));
             return Err(encoding_error(p, "put-char", ch));
         }
-        track(p, s.chars());
+        track_text(p, s.as_bytes());
     }
     if f & F_LINEBUF != 0 && s.contains('\n') {
         if kind(p) == K_SCHEME {
@@ -1754,7 +1764,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%put-string", 2, 2, BLOCKS, |c, a| {
         let p = out_port(a, 1, "put-string")?;
-        put_str(c, p, &o::string_to_rust(a[0]))?;
+        o::with_str(a[0], |s| put_str(c, p, s))?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "%write-error", 1, 1, BLOCKS, |c, a| {
@@ -1765,11 +1775,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%object->string", 1, 1, ALLOCATES, |_c, a| Ok(o::string(&printer::to_string(a[0], true))));
     // (%print-simple x port write?): print unless x needs a Scheme printer.
     prim!(b, "%print-simple", 3, 3, BLOCKS, |c, a| {
+        let p = if a[1] == TRUE { current_output() } else { out_arg(a[1], "display", 1)? };
         if needs_scheme(a[0], 0) {
             return Ok(FALSE);
         }
-        let p = out_port(a, 1, "write")?;
-        put_str(c, p, &print_for(p, a[0], a[2] != FALSE))?;
+        if a[2] == FALSE && o::is_string(a[0]) {
+            o::with_str(a[0], |s| put_str(c, p, s))?;
+        } else {
+            put_str(c, p, &print_for(p, a[0], a[2] != FALSE))?;
+        }
         Ok(TRUE)
     });
     prim!(b, "%print-simple-force", 3, 3, BLOCKS, |c, a| {
@@ -1821,15 +1835,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |c, a| {
         let p = in_port(a, 0, "%read-line")?;
         restartable(c, p, |c| {
-            let mut line: Vec<char> = Vec::new();
+            let mut line = String::new();
             loop {
                 take_ascii_run(p, &mut line);
                 let ch = read_char(c, p, false)?;
                 if ch == EOF {
-                    return Ok(if line.is_empty() { o::cons(EOF, EOF) } else { o::cons(o::string_from_chars(&line), EOF) });
+                    return Ok(if line.is_empty() { o::cons(EOF, EOF) } else { o::cons(o::string(&line), EOF) });
                 }
                 if ch.char_val() == '\n' {
-                    return Ok(o::cons(o::string_from_chars(&line), ch));
+                    return Ok(o::cons(o::string(&line), ch));
                 }
                 line.push(ch.char_val());
             }

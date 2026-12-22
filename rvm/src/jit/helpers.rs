@@ -305,7 +305,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
                 _ => raise!(Error::not_a_procedure(p)),
             }
         };
-        let f = code::get(id);
+        let f = code::full(id);
         if nfp + f.frame_len as usize > t.cx.limit {
             t.fp = nfp;
             t.func = id;

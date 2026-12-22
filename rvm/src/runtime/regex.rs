@@ -229,6 +229,6 @@ pub fn register(b: &mut Builder) {
 }
 
 /// Finalizer of a regexp object: its reference to the compiled pattern.
-fn free_regex(p: usize) {
+fn free_regex(p: usize, _: usize) {
     drop(unsafe { Arc::from_raw(p as *const Compiled) });
 }

@@ -150,7 +150,7 @@ pub const NO_EFFECTS_YET: u8 = 0xff;
 #[allow(dead_code)] // P13 (feature `check`) now, the M5 scheduler later.
 pub fn effects(id: u32) -> u8 {
     use crate::passes::effects::*;
-    let f = get(id);
+    let f = full(id);
     let m = f.eff_memo.load(Ordering::Relaxed);
     if m != NO_EFFECTS_YET {
         return m;
@@ -163,7 +163,7 @@ pub fn effects(id: u32) -> u8 {
         if !seen.insert(x) {
             continue;
         }
-        let g = get(x);
+        let g = full(x);
         let gm = g.eff_memo.load(Ordering::Relaxed);
         if gm != NO_EFFECTS_YET {
             acc |= gm;
@@ -262,6 +262,13 @@ impl CodeTable {
         let p = Box::into_raw(Box::new(f));
         self.slots[id].store(p, Ordering::Release);
     }
+    /// Functions that `cache::decode_body` installs when first needed.
+    pub fn install_lazy(&self, base: u32, n: u32) {
+        let p = lazy() as *const Func as *mut Func;
+        for s in &self.slots[base as usize..(base + n) as usize] {
+            s.store(p, Ordering::Release);
+        }
+    }
     pub fn len(&self) -> usize {
         self.len.load(Ordering::Acquire)
     }
@@ -289,12 +296,22 @@ pub fn get(id: u32) -> &'static Func {
     unsafe { &*p }
 }
 
-/// Function `id` with its body: a function from the code cache is
-/// decoded the first time something needs more than its header (see
-/// `cache::instantiate`).
+/// Function `id`, read from the code cache if nothing needed it before
+/// (see `cache::instantiate`). `get` is for functions that have run.
 pub fn full(id: u32) -> &'static Func {
     let f = get(id);
-    if matches!(f.code.first(), Some(bytecode::I::Decode)) { cache::decode_body(id) } else { f }
+    if is_lazy(f) { cache::decode_body(id) } else { f }
+}
+
+/// What the table holds for every function not read yet. Its code makes
+/// whoever calls it read the function, by its id, and start again.
+fn lazy() -> &'static Func {
+    static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
+    P.get_or_init(|| empty(Box::new([bytecode::I::Decode])))
+}
+
+pub fn is_lazy(f: &'static Func) -> bool {
+    std::ptr::eq(f, lazy())
 }
 
 pub fn try_get(id: u32) -> Option<&'static Func> {
@@ -305,30 +322,32 @@ pub fn try_get(id: u32) -> Option<&'static Func> {
 /// An empty function, for initializing references before any call.
 pub fn placeholder() -> &'static Func {
     static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
-    P.get_or_init(|| {
-        Box::leak(Box::new(Func {
-            id: u32::MAX,
-            name: crate::object::FALSE,
-            props: crate::object::NIL,
-            code: Box::new([]),
-            nslots: 0,
-            frame_len: 0,
-            lists: Box::new([]),
-            tables: Box::new([]),
-            throws: Box::new([]),
-            kwargs: Box::new([]),
-            consts: Box::new([]),
-            call_hints: Box::new([]),
-            dbg: Box::default(),
-            maps: StackMaps::default(),
-            native: AtomicPtr::new(std::ptr::null_mut()),
-            native_body: AtomicPtr::new(std::ptr::null_mut()),
-            counter: AtomicU32::new(0),
-            entries: Box::new([]),
-            cps: None,
-            eff: EffInfo::default(),
-            eff_memo: AtomicU8::new(0),
-            observed: AtomicU8::new(0),
-        }))
-    })
+    P.get_or_init(|| empty(Box::new([])))
+}
+
+fn empty(code: Box<[I]>) -> &'static Func {
+    Box::leak(Box::new(Func {
+        id: u32::MAX,
+        name: crate::object::FALSE,
+        props: crate::object::NIL,
+        code,
+        nslots: 0,
+        frame_len: 0,
+        lists: Box::new([]),
+        tables: Box::new([]),
+        throws: Box::new([]),
+        kwargs: Box::new([]),
+        consts: Box::new([]),
+        call_hints: Box::new([]),
+        dbg: Box::default(),
+        maps: StackMaps::default(),
+        native: AtomicPtr::new(std::ptr::null_mut()),
+        native_body: AtomicPtr::new(std::ptr::null_mut()),
+        counter: AtomicU32::new(0),
+        entries: Box::new([]),
+        cps: None,
+        eff: EffInfo::default(),
+        eff_memo: AtomicU8::new(0),
+        observed: AtomicU8::new(0),
+    }))
 }

@@ -809,11 +809,12 @@
     (%put-string ")" port))
    (else (%print-simple-force x port write?))))
 
+;; Most objects print in the one primitive call.
 (define* (write x #:optional (port (%rvm-current-output-port)))
-  (%print x (%port-or-current port) #t)
+  (if (not (%print-simple x port #t)) (%print x (%port-or-current port) #t))
   (if #f #f))
 (define* (display x #:optional (port (%rvm-current-output-port)))
-  (%print x (%port-or-current port) #f)
+  (if (not (%print-simple x port #f)) (%print x (%port-or-current port) #f))
   (if #f #f))
 
 (%add-generic-capable! write)

@@ -715,6 +715,10 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fun = code::full(func);
                         code = &fun.code;
                         pc -= 1;
+                        if fp + fun.frame_len as usize > limit {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::stack_overflow();
+                        }
                         continue;
                     }
                     I::Enter => {

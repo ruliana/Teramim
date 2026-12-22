@@ -91,7 +91,7 @@ const MAX_BASE: usize = 20_000;
 /// Tier-2 code for `f`, found hot at the poll at `poll` of a frame whose
 /// slots `frame` reads; None when no call can be inlined.
 pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<Src> {
-    if f.code.len() > MAX_BASE || f.code.first().is_some_and(|i| matches!(i, I::Decode)) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS || e.compiles >= COMPILES) {
+    if f.code.len() > MAX_BASE || code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS || e.compiles >= COMPILES) {
         return None;
     }
     let live: FxHashSet<S> = match f.maps.at_poll(poll) {

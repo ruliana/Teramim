@@ -238,7 +238,7 @@ fn print_mutex(_v: Value, _w: bool, out: &mut String) {
     out.push_str("#<mutex>");
 }
 
-fn free_box<T>(p: usize) {
+fn free_box<T>(p: usize, _: usize) {
     unsafe { drop(Box::from_raw(p as *mut T)) };
 }
 

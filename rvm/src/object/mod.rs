@@ -996,6 +996,80 @@ impl View {
 pub fn string_for_each(v: Value, f: impl FnMut(char)) {
     view(v).for_each(f)
 }
+/// Characters `a..b` of a string, from either end, without a copy.
+/// Indices are trusted.
+pub fn string_iter(v: Value, a: usize, b: usize) -> impl DoubleEndedIterator<Item = char> {
+    let w = view(v);
+    // Code units: UTF-32 ones, or the bytes of `a..b`.
+    let (mut at, mut end) = if w.wide { (a, b) } else { (w.locate(a), w.locate(b)) };
+    StringIter {
+        next: move |back: bool| {
+            if at >= end {
+                return None;
+            }
+            if w.wide {
+                if back {
+                    end -= 1;
+                    return Some(w.wide_ref(end));
+                }
+                at += 1;
+                return Some(w.wide_ref(at - 1));
+            }
+            let s = &w.bytes()[..end];
+            if back {
+                end -= 1;
+                while end > at && s[end] & 0xc0 == 0x80 {
+                    end -= 1;
+                }
+                return Some(utf8::decode(s, end).0);
+            }
+            let (c, n) = utf8::decode(s, at);
+            at += n;
+            Some(c)
+        },
+    }
+}
+struct StringIter<F> {
+    next: F,
+}
+impl<F: FnMut(bool) -> Option<char>> Iterator for StringIter<F> {
+    type Item = char;
+    #[inline]
+    fn next(&mut self) -> Option<char> {
+        (self.next)(false)
+    }
+}
+impl<F: FnMut(bool) -> Option<char>> DoubleEndedIterator for StringIter<F> {
+    #[inline]
+    fn next_back(&mut self) -> Option<char> {
+        (self.next)(true)
+    }
+}
+/// A new string of `f` of each character; `ascii` is `f` on ASCII bytes.
+pub fn string_map(v: Value, ascii: fn(&mut [u8]), f: fn(char) -> char) -> Value {
+    let w = view(v);
+    if !w.wide && w.blen == w.clen {
+        let mut b = w.bytes()[w.base..w.base + w.len].to_vec();
+        ascii(&mut b);
+        return string(&String::from_utf8_lossy(&b));
+    }
+    let mut out = String::with_capacity(w.len);
+    w.for_each(|c| out.push(f(c)));
+    string(&out)
+}
+/// `f` on the text of a string. The text is a copy, so `f` may allocate
+/// or block; a short one is copied to the stack.
+pub fn with_str<R>(v: Value, f: impl FnOnce(&str) -> R) -> R {
+    let w = view(v);
+    if let Some(b) = w.utf8().filter(|b| b.len() <= 256) {
+        let mut copy = [0u8; 256];
+        copy[..b.len()].copy_from_slice(b);
+        if let Ok(s) = std::str::from_utf8(&copy[..b.len()]) {
+            return f(s);
+        }
+    }
+    f(&string_to_rust(v))
+}
 pub fn string_chars(v: Value) -> Vec<char> {
     let w = view(v);
     let mut out = Vec::with_capacity(w.len);
