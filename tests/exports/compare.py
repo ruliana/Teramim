@@ -1,5 +1,5 @@
-"""compare.py REFERENCE OUTPUT LEFT-OUT: names of REFERENCE that OUTPUT
-lacks, but for those in LEFT-OUT, which must really be missing."""
+"""compare.py REFERENCE OUTPUT LEFT-OUT...: names of REFERENCE that OUTPUT
+lacks, but for those in the LEFT-OUT files, which must really be missing."""
 import re
 import sys
 
@@ -13,7 +13,11 @@ def read(path):
     return modules
 
 
-reference, output, left_out = map(read, sys.argv[1:])
+reference, output, *lists = map(read, sys.argv[1:])
+left_out = {}
+for names in lists:
+    for module in names:
+        left_out[module] = left_out.get(module, set()) | names[module]
 bad = 0
 for module, names in reference.items():
     if names is None:
