@@ -1,0 +1,32 @@
+string read-char ok
+bytevector read-char ok
+file read-char ok
+string peek-char ok
+bytevector peek-char ok
+file peek-char ok
+string read-line ok
+bytevector read-line ok
+file read-line ok
+string get-u8 ok
+bytevector get-u8 ok
+file get-u8 ok
+string get-bytevector-n ok
+bytevector get-bytevector-n ok
+file get-bytevector-n ok
+string get-string-n ok
+bytevector get-string-n ok
+file get-string-n ok
+string unread-char ok
+bytevector unread-char ok
+file unread-char ok
+string setvbuf ok
+bytevector setvbuf ok
+file setvbuf ok
+string output ok
+bytevector output ok
+file output ok
+file output, setvbuf ok
+custom output ok
+read, write and seek ok
+close while reading ok
+cursors out of bounds ok

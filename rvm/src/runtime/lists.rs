@@ -1,6 +1,6 @@
 //! Pairs and lists plugin.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list};
+use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, proper_list};
 use crate::object::{self as o, FALSE, NIL, TRUE, Value, car, cons, equal, get, is_pair, list, list_with_tail};
 use crate::prim;
 
@@ -239,9 +239,10 @@ pub fn register(b: &mut Builder) {
     prim!(b, "delv1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eqv, true));
     prim!(b, "delete1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], equal, true));
     prim!(b, "make-list", 1, 2, ALLOCATES, |_c, a| {
-        let n = int_arg(a[0], "make-list", 1)?;
+        // list.c: at most an unsigned int.
+        let n = crate::runtime::room(crate::runtime::in_range(a[0], 0, u32::MAX as usize)?, 32)?;
         let fill = a.get(1).copied().unwrap_or(NIL);
-        Ok(list(&vec![fill; n.max(0) as usize]))
+        Ok(list(&vec![fill; n]))
     });
     // --- association lists (alist.c) ---
     fn assf(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq) -> R<Option<Value>> {

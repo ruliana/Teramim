@@ -5,7 +5,7 @@
 use crate::code::bytecode::*;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value, flonum};
 use crate::runtime::numbers::{self as num, IntDiv, Op};
-use crate::runtime::{Error, R, index_arg, int_arg};
+use crate::runtime::{Error, R, vector_index};
 
 #[inline(always)]
 fn fix(v: Value, who: &str) -> R<i64> {
@@ -160,9 +160,9 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::Inexact => flonum(num::to_f64(x, "exact->inexact")?).0,
         O1::ScmToF64 => num::to_f64(x, "scm->f64")?.to_bits(),
         O1::F64ToScm => flonum(f64::from_bits(rx)).0,
-        O1::ScmToU64 => if x.is_fix() && x.fix_val() >= 0 { x.fix_val() as u64 } else { num::scm_to_u64(x, "scm->u64")? },
+        O1::ScmToU64 => if x.is_fix() && x.fix_val() >= 0 { x.fix_val() as u64 } else { crate::runtime::to_ulong(x)? },
         O1::ScmToU64Truncate => if x.is_fix() { x.fix_val() as u64 } else { num::scm_to_u64_truncate(x, "scm->u64/truncate")? },
-        O1::ScmToS64 => if x.is_fix() { x.fix_val() as u64 } else { num::scm_to_s64(x, "scm->s64")? as u64 },
+        O1::ScmToS64 => if x.is_fix() { x.fix_val() as u64 } else { crate::runtime::in_range(x, i64::MIN, i64::MAX)? as u64 },
         O1::U64ToScm => num::from_i128(rx as i128)?.0,
         O1::S64ToScm => num::from_i128(rx as i64 as i128)?.0,
         O1::UntagFixnum => x.fix_val() as u64,
@@ -202,7 +202,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::U64ToF64 => (rx as f64).to_bits(),
         O1::Lognot => Value::fix(!fix(x, "lognot")?).0,
         O1::Identity => rx,
-        O1::AllocVector => o::make_vector(rx as usize, FALSE).0,
+        O1::AllocVector => o::make_vector(crate::runtime::room(rx as usize, 8)?, FALSE).0,
         O1::FluidRef => {
             if !o::is_fluid(x) {
                 return Err(Error::wrong_type("fluid-ref", 1, "fluid", x));
@@ -250,7 +250,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             if !o::is_vector(x) {
                 return Err(Error::wrong_type("vector-ref", 1, "vector", x));
             }
-            o::get(x, index_arg(y, o::len_of(x), "vector-ref", 2)?).0
+            o::get(x, vector_index(y, o::len_of(x), "vector-ref")?).0
         }
         O2::StringRef => {
             if !o::is_string(x) {
@@ -259,11 +259,7 @@ pub fn op2(op: O2, x: Value, y: Value) -> R<u64> {
             Value::chr(o::string_ref(x, crate::runtime::strings::str_index(y, o::string_len(x), "string-ref", 2)?)).0
         }
         O2::MakeVector => {
-            let n = int_arg(x, "make-vector", 1)?;
-            if n < 0 {
-                return Err(Error::out_of_range("make-vector", 1, x));
-            }
-            o::make_vector(n as usize, y).0
+            o::make_vector(crate::runtime::vector_size(x)?, y).0
         }
         O2::FAdd => (fx() + fy()).to_bits(),
         O2::FSub => (fx() - fy()).to_bits(),
@@ -325,7 +321,7 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::SRshImm => ((rx as i64) >> imm) as u64,
         OI::LshImm => num::ash(x, imm, "ash")?.0,
         OI::RshImm => num::ash(x, -imm, "ash")?.0,
-        OI::MakeVectorImm => o::make_vector(imm as usize, x).0,
+        OI::MakeVectorImm => o::make_vector(crate::runtime::room(imm as usize, 8)?, x).0,
         OI::FreeRef => o::get(x, 1 + imm as usize).0,
         OI::PairRef => o::get(x, imm as usize).0,
         OI::StructRefImm => {
@@ -428,7 +424,7 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             if !o::is_mut(x, o::T_VECTOR) {
                 return Err(Error::wrong_type("vector-set!", 1, "mutable vector", x));
             }
-            let i = index_arg(y, o::len_of(x), "vector-set!", 2)?;
+            let i = vector_index(y, o::len_of(x), "vector-set!")?;
             o::set(x, i, z);
         }
         O3Set::StringSet => {

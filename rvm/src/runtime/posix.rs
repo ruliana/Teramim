@@ -26,7 +26,7 @@ fn locale_cstr(v: Value, who: &str, pos: usize) -> R<CString> {
 }
 
 /// A string with a NUL cannot become a C string (scm_to_stringn).
-fn nul_error(v: Value) -> Error {
+pub fn nul_error(v: Value) -> Error {
     Error::misc(None, "string contains #\\nul character: ~S", vec![v])
 }
 
@@ -67,7 +67,7 @@ fn fix(x: i64) -> Value {
 
 fn opt_int(a: &[Value], i: usize, who: &str, default: i64) -> R<i64> {
     match a.get(i) {
-        Some(v) if *v != FALSE && *v != o::UNDEFINED => int_arg(*v, who, i + 1),
+        Some(v) if v.is_true() && *v != o::UNDEFINED => int_arg(*v, who, i + 1),
         _ => Ok(default),
     }
 }
@@ -136,7 +136,7 @@ fn vector_tm(v: Value, who: &str) -> R<libc::tm> {
     if !o::is_vector(v) || o::len_of(v) < 11 {
         return Err(Error::wrong_type(who, 1, "vector", v));
     }
-    let g = |i: usize| -> R<i32> { Ok(int_arg(o::get(v, i), who, 1)? as i32) };
+    let g = |i: usize| -> R<i32> { Ok(super::c_int(o::get(v, i))?) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_sec = g(0)?;
     tm.tm_min = g(1)?;
@@ -354,28 +354,28 @@ pub fn register(b: &mut Builder) {
     prim!(b, "getegid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getegid() } as i64)));
     prim!(b, "getpgrp", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getpgrp() } as i64)));
     prim!(b, "getsid", 1, 1, 0, |c, a| {
-        let r = unsafe { libc::getsid(int_arg(a[0], "getsid", 1)? as i32) };
+        let r = unsafe { libc::getsid(super::c_int(a[0])?) };
         Ok(fix(check(r, "getsid", a)? as i64))
     });
     prim!(b, "setsid", 0, 0, 0, |c, a| Ok(fix(check(unsafe { libc::setsid() }, "setsid", a)? as i64)));
     prim!(b, "setpgid", 2, 2, 0, |c, a| {
-        check(unsafe { libc::setpgid(int_arg(a[0], "setpgid", 1)? as i32, int_arg(a[1], "setpgid", 2)? as i32) }, "setpgid", a)?;
+        check(unsafe { libc::setpgid(super::c_int(a[0])?, super::c_int(a[1])?) }, "setpgid", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "setuid", 1, 1, 0, |c, a| {
-        check(unsafe { libc::setuid(int_arg(a[0], "setuid", 1)? as u32) }, "setuid", a)?;
+        check(unsafe { libc::setuid(super::c_int(a[0])? as u32) }, "setuid", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "setgid", 1, 1, 0, |c, a| {
-        check(unsafe { libc::setgid(int_arg(a[0], "setgid", 1)? as u32) }, "setgid", a)?;
+        check(unsafe { libc::setgid(super::c_int(a[0])? as u32) }, "setgid", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "seteuid", 1, 1, 0, |c, a| {
-        check(unsafe { libc::seteuid(int_arg(a[0], "seteuid", 1)? as u32) }, "seteuid", a)?;
+        check(unsafe { libc::seteuid(super::c_int(a[0])? as u32) }, "seteuid", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "setegid", 1, 1, 0, |c, a| {
-        check(unsafe { libc::setegid(int_arg(a[0], "setegid", 1)? as u32) }, "setegid", a)?;
+        check(unsafe { libc::setegid(super::c_int(a[0])? as u32) }, "setegid", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "getgroups", 0, 0, ALLOCATES, |c, a| {
@@ -424,28 +424,28 @@ pub fn register(b: &mut Builder) {
         Ok(o::vector(&[from_c(g.gr_name), from_c(g.gr_passwd), fix(g.gr_gid as i64), o::list(&mem)]))
     });
     prim!(b, "kill", 2, 2, 0, |c, a| {
-        check(unsafe { libc::kill(int_arg(a[0], "kill", 1)? as i32, int_arg(a[1], "kill", 2)? as i32) }, "kill", a)?;
+        check(unsafe { libc::kill(super::c_int(a[0])?, super::c_int(a[1])?) }, "kill", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "raise", 1, 1, 0, |c, a| {
-        check(unsafe { libc::raise(int_arg(a[0], "raise", 1)? as i32) }, "raise", a)?;
+        check(unsafe { libc::raise(super::c_int(a[0])?) }, "raise", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "nice", 1, 1, 0, |c, a| {
-        unsafe { libc::nice(int_arg(a[0], "nice", 1)? as i32) };
+        unsafe { libc::nice(super::c_int(a[0])?) };
         Ok(UNSPECIFIED)
     });
     prim!(b, "getpriority", 2, 2, 0, |c, a| {
-        let r = unsafe { libc::getpriority(int_arg(a[0], "getpriority", 1)? as _, int_arg(a[1], "getpriority", 2)? as _) };
+        let r = unsafe { libc::getpriority(super::c_int(a[0])? as _, super::c_int(a[1])? as _) };
         Ok(fix(r as i64))
     });
     prim!(b, "setpriority", 3, 3, 0, |c, a| {
         check(
             unsafe {
                 libc::setpriority(
-                    int_arg(a[0], "setpriority", 1)? as _,
-                    int_arg(a[1], "setpriority", 2)? as _,
-                    int_arg(a[2], "setpriority", 3)? as i32,
+                    super::c_int(a[0])? as _,
+                    super::c_int(a[1])? as _,
+                    super::c_int(a[2])?,
                 )
             },
             "setpriority",
@@ -467,22 +467,22 @@ pub fn register(b: &mut Builder) {
         fork_with(who, vec![], || unsafe { libc::fork() })
     });
     prim!(b, "waitpid", 1, 2, BLOCKS, |c, a| {
-        let pid = int_arg(a[0], "waitpid", 1)? as i32;
+        let pid = super::c_int(a[0])?;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
         let r = check(restarting(|| unsafe { libc::waitpid(pid, &mut st, opts) })?, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
-        let s = int_arg(a[0], "status:exit-val", 1)? as i32;
+        let s = super::c_int(a[0])?;
         Ok(if libc::WIFEXITED(s) { fix(libc::WEXITSTATUS(s) as i64) } else { FALSE })
     });
     prim!(b, "status:term-sig", 1, 1, PURE, |c, a| {
-        let s = int_arg(a[0], "status:term-sig", 1)? as i32;
+        let s = super::c_int(a[0])?;
         Ok(if libc::WIFSIGNALED(s) { fix(libc::WTERMSIG(s) as i64) } else { FALSE })
     });
     prim!(b, "status:stop-sig", 1, 1, PURE, |c, a| {
-        let s = int_arg(a[0], "status:stop-sig", 1)? as i32;
+        let s = super::c_int(a[0])?;
         Ok(if libc::WIFSTOPPED(s) { fix(libc::WSTOPSIG(s) as i64) } else { FALSE })
     });
     prim!(b, "system", 0, 1, BLOCKS, |c, a| {
@@ -591,7 +591,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "setrlimit", 3, 3, 0, |c, a| {
         let res = rlimit_resource(a[0])?;
         let f = |v: Value| -> R<libc::rlim_t> {
-            if v == FALSE { Ok(libc::RLIM_INFINITY) } else { Ok(int_arg(v, "setrlimit", 2)? as libc::rlim_t) }
+            if !v.is_true() { Ok(libc::RLIM_INFINITY) } else { Ok(int_arg(v, "setrlimit", 2)? as libc::rlim_t) }
         };
         let r = libc::rlimit { rlim_cur: f(a[1])?, rlim_max: f(a[2])? };
         check(unsafe { libc::setrlimit(res, &r) }, "setrlimit", a)?;
@@ -670,7 +670,7 @@ pub fn register(b: &mut Builder) {
     // Files and directories.
     prim!(b, "umask", 0, 1, 0, |c, a| {
         let old = match a.first() {
-            Some(v) if *v != o::UNDEFINED => unsafe { libc::umask(int_arg(*v, "umask", 1)? as libc::mode_t) },
+            Some(v) if *v != o::UNDEFINED => unsafe { libc::umask(super::c_uint(*v)? as libc::mode_t) },
             _ => {
                 let m = unsafe { libc::umask(0) };
                 unsafe { libc::umask(m) };
@@ -722,7 +722,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "chmod", 2, 2, 0, |c, a| {
-        let mode = int_arg(a[1], "chmod", 2)? as libc::mode_t;
+        let mode = super::c_int(a[1])? as libc::mode_t;
         let r = match target(a[0], "chmod", 1)? {
             Target::Path(p) => unsafe { libc::chmod(p.as_ptr(), mode) },
             Target::Fd(fd) => unsafe { libc::fchmod(fd, mode) },
@@ -731,7 +731,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "chown", 3, 3, 0, |c, a| {
-        let (u, g) = (int_arg(a[1], "chown", 2)? as u32, int_arg(a[2], "chown", 3)? as u32);
+        let (u, g) = (super::c_int(a[1])? as u32, super::c_int(a[2])? as u32);
         let r = match target(a[0], "chown", 1)? {
             Target::Path(p) => unsafe { libc::chown(p.as_ptr(), u, g) },
             Target::Fd(fd) => unsafe { libc::fchown(fd, u, g) },
@@ -763,11 +763,11 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "fsync", 1, 1, 0, |c, a| {
-        check(unsafe { libc::fsync(int_arg(a[0], "fsync", 1)? as i32) }, "fsync", a)?;
+        check(unsafe { libc::fsync(super::c_int(a[0])?) }, "fsync", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "close-fdes", 1, 1, 0, |c, a| {
-        let fd = int_arg(a[0], "close-fdes", 1)? as i32;
+        let fd = super::c_int(a[0])?;
         if let Some(e) = fdes_finalizers_first(fd) {
             return Err(e);
         }
@@ -778,13 +778,13 @@ pub fn register(b: &mut Builder) {
     // the descriptor right before it is closed.
     b.begin_extension("scm_init_fdes_finalizers");
     prim!(b, "add-fdes-finalizer!", 2, 2, 0, |c, a| {
-        let fd = int_arg(a[0], "add-fdes-finalizer!", 1)? as i32;
+        let fd = super::c_int(a[0])?;
         crate::heap::publish(a[1]);
         FDES_FINALIZERS.lock().unwrap().entry(fd).or_default().push(o::root(a[1]));
         Ok(UNSPECIFIED)
     });
     prim!(b, "remove-fdes-finalizer!", 2, 2, 0, |c, a| {
-        let fd = int_arg(a[0], "remove-fdes-finalizer!", 1)? as i32;
+        let fd = super::c_int(a[0])?;
         let mut g = FDES_FINALIZERS.lock().unwrap();
         if let Some(l) = g.get_mut(&fd) {
             if let Some(i) = l.iter().position(|r| r.get() == a[1]) {
@@ -801,7 +801,7 @@ pub fn register(b: &mut Builder) {
     // finalizers, newest first as libguile conses them; it has none
     // afterwards.
     prim!(b, "%fdes-finalizers-take!", 1, 1, ALLOCATES, |c, a| {
-        let fd = if super::ports::is_port(a[0]) { super::ports::fd_of(a[0]) } else { int_arg(a[0], "close-fdes", 1)? as i32 };
+        let fd = if super::ports::is_port(a[0]) { super::ports::fd_of(a[0]) } else { super::c_int(a[0])? };
         let l = FDES_FINALIZERS.lock().unwrap().remove(&fd).unwrap_or_default();
         let vals: Vec<Value> = l.iter().rev().map(|r| r.get()).collect();
         let out = o::cons(fix(fd as i64), o::list(&vals));
@@ -810,7 +810,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "open-fdes", 2, 3, 0, |c, a| {
         let p = cstr(a[0], "open-fdes", 1)?;
-        let flags = int_arg(a[1], "open-fdes", 2)? as i32;
+        let flags = super::c_int(a[1])?;
         let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
         Ok(fix(check(unsafe { libc::open(p.as_ptr(), flags, mode) }, "open-fdes", a)? as i64))
     });
@@ -820,7 +820,7 @@ pub fn register(b: &mut Builder) {
         let who = "open-fdes-at";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
         let mode = opt_int(a, 3, who, 0o666)? as libc::c_uint;
-        Ok(fix(check(unsafe { libc::openat(d, p.as_ptr(), int_arg(a[2], who, 3)? as i32, mode) }, who, a)? as i64))
+        Ok(fix(check(unsafe { libc::openat(d, p.as_ptr(), super::c_int(a[2])?, mode) }, who, a)? as i64))
     });
     prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
         let who = "statat";
@@ -846,7 +846,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "rename-file-at", 4, 4, 0, |c, a| {
         let who = "rename-file-at";
         // #f for a directory means the current one.
-        let dir = |v: Value, pos| if v == FALSE { Ok(libc::AT_FDCWD) } else { fd_of(v, who, pos) };
+        let dir = |v: Value, pos| if !v.is_true() { Ok(libc::AT_FDCWD) } else { fd_of(v, who, pos) };
         let (d1, p1, d2, p2) = (dir(a[0], 1)?, cstr(a[1], who, 2)?, dir(a[2], 3)?, cstr(a[3], who, 4)?);
         check(unsafe { libc::renameat(d1, p1.as_ptr(), d2, p2.as_ptr()) }, who, a)?;
         Ok(UNSPECIFIED)
@@ -860,13 +860,13 @@ pub fn register(b: &mut Builder) {
     prim!(b, "chmodat", 3, 4, 0, |c, a| {
         let who = "chmodat";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
-        check(unsafe { libc::fchmodat(d, p.as_ptr(), int_arg(a[2], who, 3)? as libc::mode_t, opt_int(a, 3, who, 0)? as i32) }, who, a)?;
+        check(unsafe { libc::fchmodat(d, p.as_ptr(), super::c_int(a[2])? as libc::mode_t, opt_int(a, 3, who, 0)? as i32) }, who, a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "chown-at", 4, 5, 0, |c, a| {
         let who = "chown-at";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
-        let (u, g) = (int_arg(a[2], who, 3)? as u32, int_arg(a[3], who, 4)? as u32);
+        let (u, g) = (super::c_int(a[2])? as u32, super::c_int(a[3])? as u32);
         check(unsafe { libc::fchownat(d, p.as_ptr(), u, g, opt_int(a, 4, who, 0)? as i32) }, who, a)?;
         Ok(UNSPECIFIED)
     });
@@ -886,7 +886,7 @@ pub fn register(b: &mut Builder) {
             Some("socket") => libc::S_IFSOCK,
             _ => return Err(Error::out_of_range(who, 2, a[1])),
         };
-        let mode = ty | int_arg(a[2], who, 3)? as libc::mode_t;
+        let mode = ty | super::c_int(a[2])? as libc::mode_t;
         check(unsafe { libc::mknod(cstr(a[0], who, 1)?.as_ptr(), mode, int_arg(a[3], who, 4)? as libc::dev_t) }, who, a)?;
         Ok(UNSPECIFIED)
     });
@@ -917,12 +917,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "fcntl", 2, 3, 0, |c, a| {
         let who = "fcntl";
         let fd = fd_of(a[0], who, 1)?;
-        let r = unsafe { libc::fcntl(fd, int_arg(a[1], who, 2)? as i32, opt_int(a, 2, who, 0)? as libc::c_int) };
+        let r = unsafe { libc::fcntl(fd, super::c_int(a[1])?, opt_int(a, 2, who, 0)? as libc::c_int) };
         Ok(fix(check(r, who, a)? as i64))
     });
     prim!(b, "flock", 2, 2, BLOCKS, |c, a| {
         let fd = fd_of(a[0], "flock", 1)?;
-        let op = int_arg(a[1], "flock", 2)? as i32;
+        let op = super::c_int(a[1])?;
         check(restarting(|| unsafe { libc::flock(fd, op) })?, "flock", a)?;
         Ok(UNSPECIFIED)
     });
@@ -974,7 +974,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "tcsetpgrp", 2, 2, 0, |c, a| {
         let fd = fd_of(a[0], "tcsetpgrp", 1)?;
-        check(unsafe { libc::tcsetpgrp(fd, int_arg(a[1], "tcsetpgrp", 2)? as i32) }, "tcsetpgrp", a)?;
+        check(unsafe { libc::tcsetpgrp(fd, super::c_int(a[1])?) }, "tcsetpgrp", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "setgroups", 1, 1, 0, |c, a| {
@@ -991,7 +991,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "getaffinity", 1, 1, ALLOCATES, |c, a| {
         // SAFETY: the set is plain bits, filled by the call.
         let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-        check(unsafe { libc::sched_getaffinity(int_arg(a[0], "getaffinity", 1)? as i32, std::mem::size_of::<libc::cpu_set_t>(), &mut set) }, "getaffinity", a)?;
+        check(unsafe { libc::sched_getaffinity(super::c_int(a[0])?, std::mem::size_of::<libc::cpu_set_t>(), &mut set) }, "getaffinity", a)?;
         let n = libc::CPU_SETSIZE as usize;
         let bv = super::bitvectors::make(n);
         for i in 0..n {
@@ -1009,7 +1009,7 @@ pub fn register(b: &mut Builder) {
                 unsafe { libc::CPU_SET(i, &mut set) };
             }
         }
-        check(unsafe { libc::sched_setaffinity(int_arg(a[0], "setaffinity", 1)? as i32, std::mem::size_of::<libc::cpu_set_t>(), &set) }, "setaffinity", a)?;
+        check(unsafe { libc::sched_setaffinity(super::c_int(a[0])?, std::mem::size_of::<libc::cpu_set_t>(), &set) }, "setaffinity", a)?;
         Ok(UNSPECIFIED)
     });
     }
@@ -1049,14 +1049,14 @@ pub fn register(b: &mut Builder) {
         let argv = strings(a[3], &who)?;
         let mut av: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
         av.push(std::ptr::null());
-        let env = if a[2] == TRUE || a[2] == FALSE { vec![] } else { strings(a[2], &who)? };
+        let env = if a[2] == TRUE || !a[2].is_true() { vec![] } else { strings(a[2], &who)? };
         let mut ev: Vec<*const libc::c_char> = env.iter().map(|s| s.as_ptr()).collect();
         ev.push(std::ptr::null());
         // SAFETY: NUL-terminated arrays of NUL-terminated strings that outlive the call.
         unsafe {
             if a[2] == TRUE {
                 libc::execvp(file.as_ptr(), av.as_ptr());
-            } else if a[2] == FALSE {
+            } else if !a[2].is_true() {
                 libc::execv(file.as_ptr(), av.as_ptr());
             } else {
                 libc::execve(file.as_ptr(), av.as_ptr(), ev.as_ptr());
@@ -1073,7 +1073,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%pipe", 1, 1, ALLOCATES, |c, a| {
         let mut fds = [0i32; 2];
-        check(unsafe { super::sys::pipe2(fds.as_mut_ptr(), int_arg(a[0], "pipe", 1)? as i32) }, "pipe", a)?;
+        check(unsafe { super::sys::pipe2(fds.as_mut_ptr(), super::c_int(a[0])?) }, "pipe", a)?;
         Ok(o::cons(fix(fds[0] as i64), fix(fds[1] as i64)))
     });
     prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
@@ -1149,7 +1149,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "strerror", 1, 1, ALLOCATES, |c, a| {
-        Ok(o::string(&super::system::strerror(int_arg(a[0], "strerror", 1)? as i32)))
+        Ok(o::string(&super::system::strerror(super::c_int(a[0])?)))
     });
     prim!(b, "ttyname", 1, 1, ALLOCATES, |c, a| {
         let fd = fd_of(a[0], "ttyname", 1)?;
@@ -1163,7 +1163,7 @@ pub fn register(b: &mut Builder) {
 
     // Locale and gettext (no message catalogs: messages are returned as is).
     prim!(b, "setlocale", 1, 2, ALLOCATES, |c, a| {
-        let cat = int_arg(a[0], "setlocale", 1)? as i32;
+        let cat = super::c_int(a[0])?;
         let r = match a.get(1) {
             Some(v) if *v != o::UNDEFINED => {
                 let name = cstr(*v, "setlocale", 2)?;
@@ -1261,7 +1261,7 @@ pub fn register(b: &mut Builder) {
             })
         });
         prim!(b, "unshare", 1, 1, BLOCKS, |c, a| {
-            let flags = int_arg(a[0], "unshare", 1)? as libc::c_int;
+            let flags = super::c_int(a[0])?;
             let r = crate::interp::thread::blocking(|| unsafe { libc::unshare(flags) });
             check(r, "unshare", a)?;
             Ok(UNSPECIFIED)

@@ -388,15 +388,28 @@ pub fn register(b: &mut Builder) {
         Ok(a[1])
     });
     fn ucs(a: &[Value], who: &str) -> R<Ranges> {
-        let lo = super::int_arg(a[0], who, 1)?;
-        let hi = super::int_arg(a[1], who, 2)?;
-        if lo < 0 || lo as u32 > MAX + 1 {
-            return Err(Error::out_of_range(who, 1, a[0]));
-        }
-        if hi < lo || hi as u32 > MAX + 1 {
+        let (lo, hi) = (super::size_arg(a[0])?, super::size_arg(a[1])?);
+        let last = MAX as usize;
+        let surrogate = |c: usize| (0xd800..=0xdfff).contains(&c);
+        if hi <= lo {
             return Err(Error::out_of_range(who, 2, a[1]));
         }
-        if hi == lo {
+        // With `error?` every code point must be a character; without it
+        // the ones that are not are left out.
+        if a.get(2).is_some_and(|e| e.is_true() && *e != o::UNDEFINED) {
+            if lo > last || surrogate(lo) {
+                return Err(Error::out_of_range(who, 1, a[0]));
+            }
+            if hi > last + 1 || surrogate(hi) {
+                return Err(Error::out_of_range(who, 2, a[1]));
+            }
+            if lo < 0xd800 && hi > 0xdfff {
+                let args = vec![a[0], a[1]];
+                return Err(Error::throw("out-of-range", Some(who), "invalid range - contains surrogate characters: ~S to ~S", args, Some(vec![a[1]])));
+            }
+        }
+        let hi = hi.min(last + 1);
+        if lo >= hi {
             return Ok(vec![]);
         }
         Ok(difference(&vec![(lo as u32, hi as u32 - 1)], &vec![(0xd800, 0xdfff)]))

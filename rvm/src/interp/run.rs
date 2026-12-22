@@ -468,7 +468,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             if pending_dispatch {
                 loop {
                     // A failed tail call has overwritten its frame's slots.
-                    let dpc = if tail { RA_PC_MASK } else { pc as u64 - 1 };
+                    let dpc = if tail { RA_PC_MASK } else { (pc as u64).wrapping_sub(1) };
                     let known = std::mem::replace(&mut pending_known, u32::MAX);
                     let p = Value(w!(nfp));
                     if known == u32::MAX && !p.is_heap() {

@@ -190,18 +190,15 @@ pub fn register(b: &mut Builder) {
             _ => 0,
         };
         let flags = match a.get(3) {
-            Some(v) if *v != o::UNDEFINED => super::int_arg(*v, "regexp-exec", 4)? as i32,
+            Some(v) if *v != o::UNDEFINED => super::c_int(*v)?,
             _ => 0,
         };
         // regexec gets the bytes from `offset` on as a C string and
         // answers in bytes; the string's index turns them back into
         // character positions.
         let found = o::with_text(a[1], |text, byte_of, char_of| {
-            if text.contains(&0) {
-                return Err(None);
-            }
             let start = byte_of(offset);
-            let cs = CString::new(&text[start..]).unwrap();
+            let cs = CString::new(&text[start..]).map_err(|_| None)?;
             let n = re_nsub(rx) + 1;
             let mut m = vec![Match { so: -1, eo: -1 }; n];
             let st = unsafe { tera_regexec(rx, cs.as_ptr(), n, m.as_mut_ptr(), flags) };
@@ -214,8 +211,9 @@ pub fn register(b: &mut Builder) {
             Ok(Some(m.iter().map(|r| if r.so < 0 { (-1, -1) } else { (char_of(start + r.so as usize) as i64, char_of(start + r.eo as usize) as i64) }).collect::<Vec<_>>()))
         });
         let m = match found {
-            // The string goes to regexec as a C string (strings.c).
-            Err(None) => return Err(Error::misc(Some("regexp-exec"), "string contains #\\nul character: ~S", vec![a[1]])),
+            // Guile says so in locales that are not UTF-8; in those it
+            // searches the text up to the NUL.
+            Err(None) => return Err(super::posix::nul_error(o::string(&o::substring_to_rust(a[1], offset, len)))),
             Err(Some(st)) => return Err(regexp_error("regexp-exec", error_message(st, rx), FALSE)),
             Ok(None) => return Ok(FALSE),
             Ok(Some(m)) => m,

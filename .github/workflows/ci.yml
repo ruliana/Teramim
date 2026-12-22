@@ -60,6 +60,8 @@ jobs:
         run: tests/cache.sh
       - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
         run: tests/fuzz/reader.sh 60
+      - name: Random calls to every primitive (60 s)
+        run: tests/fuzz/primitives.py 60
       - name: Code cache fuzz (60 s)
         run: tests/fuzz/cache.sh 60
       - name: Soak (120 s)
@@ -265,6 +267,9 @@ jobs:
           retention-days: 1
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      # AArch64 may show a thread's stores to the others in another order.
+      - name: Threads that share objects and ports, 40 times
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
@@ -318,6 +323,9 @@ jobs:
           key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      # AArch64 may show a thread's stores to the others in another order.
+      - name: Threads that share objects and ports, 40 times
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet

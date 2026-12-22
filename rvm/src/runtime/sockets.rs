@@ -299,7 +299,7 @@ fn cstr(v: Value, who: &str, pos: usize) -> R<CString> {
 fn set_or_end(a: &[Value], set: unsafe extern "C" fn(libc::c_int), end: unsafe extern "C" fn()) -> R<Value> {
     // SAFETY: the C library's database iterators.
     match opt(a, 0) {
-        Some(stay) => unsafe { set((stay != FALSE) as libc::c_int) },
+        Some(stay) => unsafe { set(stay.is_true() as libc::c_int) },
         None => unsafe { end() },
     }
     Ok(UNSPECIFIED)
@@ -321,26 +321,26 @@ fn is_flag_option(level: i32, name: i32) -> bool {
 
 pub fn register(b: &mut Builder) {
     prim!(b, "socket", 3, 3, ALLOCATES, |_c, a| {
-        let (fam, style, proto) = (int_arg(a[0], "socket", 1)?, int_arg(a[1], "socket", 2)?, int_arg(a[2], "socket", 3)?);
+        let (fam, style, proto) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         // SAFETY: socket(2).
-        let fd = unsafe { libc::socket(fam as i32, style as i32, proto as i32) };
+        let fd = unsafe { libc::socket(fam, style, proto) };
         if fd < 0 {
             return Err(errno_err("socket"));
         }
         Ok(ports::socket_port(fd))
     });
     prim!(b, "socketpair", 3, 3, ALLOCATES, |_c, a| {
-        let (fam, style, proto) = (int_arg(a[0], "socketpair", 1)?, int_arg(a[1], "socketpair", 2)?, int_arg(a[2], "socketpair", 3)?);
+        let (fam, style, proto) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         let mut fds = [0i32; 2];
         // SAFETY: socketpair(2) fills the two descriptors.
-        if unsafe { libc::socketpair(fam as i32, style as i32, proto as i32, fds.as_mut_ptr()) } < 0 {
+        if unsafe { libc::socketpair(fam, style, proto, fds.as_mut_ptr()) } < 0 {
             return Err(errno_err("socketpair"));
         }
         Ok(o::cons(ports::socket_port(fds[0]), ports::socket_port(fds[1])))
     });
     prim!(b, "getsockopt", 3, 3, ALLOCATES, |_c, a| {
         let fd = sock_fd(a[0], "getsockopt")?;
-        let (level, name) = (int_arg(a[1], "getsockopt", 2)? as i32, int_arg(a[2], "getsockopt", 3)? as i32);
+        let (level, name) = (super::c_int(a[1])?, super::c_int(a[2])?);
         // The largest option value: a timeval.
         let mut val = [0i64; 2];
         let mut len = std::mem::size_of_val(&val) as libc::socklen_t;
@@ -363,13 +363,13 @@ pub fn register(b: &mut Builder) {
     prim!(b, "setsockopt", 4, 4, 0, |_c, a| {
         let who = "setsockopt";
         let fd = sock_fd(a[0], who)?;
-        let (level, name) = (int_arg(a[1], who, 2)? as i32, int_arg(a[2], who, 3)? as i32);
+        let (level, name) = (super::c_int(a[1])?, super::c_int(a[2])?);
         let pair = |v: Value| if o::is_pair(v) { Ok((o::get(v, 0), o::get(v, 1))) } else { Err(Error::wrong_type_pos(who, 4, v)) };
         let mut bytes = Vec::new();
         if level == libc::SOL_SOCKET && name == libc::SO_LINGER {
             let (on, secs) = pair(a[3])?;
-            bytes.extend_from_slice(&(int_arg(on, who, 4)? as i32).to_ne_bytes());
-            bytes.extend_from_slice(&(int_arg(secs, who, 4)? as i32).to_ne_bytes());
+            bytes.extend_from_slice(&(super::c_int(on)?).to_ne_bytes());
+            bytes.extend_from_slice(&(super::c_int(secs)?).to_ne_bytes());
         } else if level == libc::IPPROTO_IP && (name == libc::IP_ADD_MEMBERSHIP || name == libc::IP_DROP_MEMBERSHIP) {
             let (multi, interface) = pair(a[3])?;
             bytes.extend_from_slice(&(ulong(multi, who, 4)? as u32).to_be_bytes());
@@ -379,7 +379,7 @@ pub fn register(b: &mut Builder) {
             bytes.extend_from_slice(&(ulong(secs, who, 4)? as i64).to_ne_bytes());
             bytes.extend_from_slice(&(ulong(usecs, who, 4)? as i64).to_ne_bytes());
         } else {
-            bytes.extend_from_slice(&(int_arg(a[3], who, 4)? as i32).to_ne_bytes());
+            bytes.extend_from_slice(&(super::c_int(a[3])?).to_ne_bytes());
         }
         // SAFETY: setsockopt(2) reads `bytes`.
         if unsafe { libc::setsockopt(fd, level, name, bytes.as_ptr() as *const libc::c_void, bytes.len() as libc::socklen_t) } < 0 {
@@ -390,7 +390,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "shutdown", 2, 2, 0, |_c, a| {
         let fd = sock_fd(a[0], "shutdown")?;
         // SAFETY: shutdown(2).
-        if unsafe { libc::shutdown(fd, int_arg(a[1], "shutdown", 2)? as i32) } < 0 {
+        if unsafe { libc::shutdown(fd, super::c_int(a[1])?) } < 0 {
             return Err(errno_err("shutdown"));
         }
         Ok(UNSPECIFIED)
@@ -420,7 +420,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "listen", 2, 2, 0, |_c, a| {
         let fd = sock_fd(a[0], "listen")?;
         // SAFETY: listen(2).
-        if unsafe { libc::listen(fd, int_arg(a[1], "listen", 2)? as i32) } < 0 {
+        if unsafe { libc::listen(fd, super::c_int(a[1])?) } < 0 {
             return Err(errno_err("listen"));
         }
         Ok(UNSPECIFIED)
@@ -529,7 +529,7 @@ pub fn register(b: &mut Builder) {
 
     prim!(b, "inet-pton", 2, 2, ALLOCATES, |_c, a| {
         let who = "inet-pton";
-        let fam = int_arg(a[0], who, 1)? as i32;
+        let fam = super::c_int(a[0])?;
         if fam != libc::AF_INET && fam != libc::AF_INET6 {
             return Err(Error::out_of_range(who, 1, a[0]));
         }
@@ -545,7 +545,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "inet-ntop", 2, 2, ALLOCATES, |_c, a| {
         let who = "inet-ntop";
-        let fam = int_arg(a[0], who, 1)? as i32;
+        let fam = super::c_int(a[0])?;
         let src = match fam {
             libc::AF_INET => {
                 let mut b = [0u8; 16];
@@ -591,9 +591,9 @@ pub fn register(b: &mut Builder) {
     // --- net_db.c
     prim!(b, "getaddrinfo", 1, 6, BLOCKS | ALLOCATES, |_c, a| {
         let who = "getaddrinfo";
-        let name = if a[0] == FALSE { None } else { Some(cstr(a[0], who, 1)?) };
+        let name = if !a[0].is_true() { None } else { Some(cstr(a[0], who, 1)?) };
         let service = match opt(a, 1) {
-            Some(v) if v != FALSE => Some(cstr(v, who, 2)?),
+            Some(v) if v.is_true() => Some(cstr(v, who, 2)?),
             _ => None,
         };
         // SAFETY: an all-zero addrinfo is the empty hint.
@@ -642,7 +642,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "gai-strerror", 1, 1, ALLOCATES, |_c, a| {
         // SAFETY: gai_strerror(3) returns a static string.
-        Ok(c_string(unsafe { libc::gai_strerror(int_arg(a[0], "gai-strerror", 1)? as i32) }))
+        Ok(c_string(unsafe { libc::gai_strerror(super::c_int(a[0])?) }))
     });
     prim!(b, "gethost", 0, 1, BLOCKS | ALLOCATES, |_c, a| {
         let who = "gethost";
@@ -801,7 +801,7 @@ pub fn register(b: &mut Builder) {
         let timeout = match opt(a, 3) {
             _ if ready_now => 0,
             None => -1,
-            Some(v) if v == FALSE => -1,
+            Some(v) if !v.is_true() => -1,
             Some(v) => {
                 let secs = super::numbers::to_f64(v, who)?;
                 let usecs = opt_int(a, 4, who)? as f64;
@@ -838,7 +838,7 @@ pub fn register(b: &mut Builder) {
         const SIZE: usize = std::mem::size_of::<libc::pollfd>();
         let fds = bytes_arg(a[0], who)?;
         let n = int_arg(a[1], who, 2)? as usize;
-        let mut timeout = int_arg(a[3], who, 4)? as i32;
+        let mut timeout = super::c_int(a[3])?;
         if fds.len() < n * SIZE {
             return Err(Error::out_of_range(who, 2, a[1]));
         }

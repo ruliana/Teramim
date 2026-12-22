@@ -242,7 +242,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     // Native code checks the machine stack against this (1 GiB VM thread,
     // minus a margin for the error path and helpers).
     let here = &t as *const _ as usize;
-    t.native_limit = here.saturating_sub((1 << 30) - (8 << 20));
+    t.set_native_limit(here.saturating_sub((1 << 30) - (8 << 20)));
     // Boot: the kernel's Scheme half, then Guile's boot-9.scm.
     let boot = || -> Result<Vec<(object::Value, String)>, String> {
         let kernel = format!("{}/runtime/kernel.scm", interp::load::home());

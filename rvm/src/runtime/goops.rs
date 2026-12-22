@@ -88,7 +88,7 @@ fn generic_of(p: Value) -> Option<(Value, Value)> {
 /// Call a primitive generic through the general call path: `write` and
 /// `display` of a GOOPS instance (print.c) and arguments the primitive
 /// rejects go to its generic. (`equal?` finds the instances to ask its
-/// generic about wherever they are: `object::NeedsGeneric`.)
+/// generic about wherever they are: `object::NoAnswer::Generic`.)
 pub fn call_generic(ctx: &mut super::Ctx, pd: &super::PrimDef, p: Value, args: &[Value]) -> R<Value> {
     let inst0 = !args.is_empty() && is_instance(args[0]);
     if inst0 && matches!(pd.name, "write" | "display") {
@@ -112,9 +112,12 @@ static EQUAL_BY_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
 /// The generic of `equal?`, also in `GENERICS` (here without a search).
 static EQUAL_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
 
-impl From<o::NeedsGeneric> for Error {
-    fn from(_: o::NeedsGeneric) -> Error {
-        Error::Redirect(EQUAL_BY_GENERIC.get().expect("the kernel is loaded").get())
+impl From<o::NoAnswer> for Error {
+    fn from(why: o::NoAnswer) -> Error {
+        match why {
+            o::NoAnswer::Generic => Error::Redirect(EQUAL_BY_GENERIC.get().expect("the kernel is loaded").get()),
+            o::NoAnswer::TooDeep => Error::stack_overflow(),
+        }
     }
 }
 
@@ -272,7 +275,8 @@ pub fn register(b: &mut Builder) {
             Ok(true)
         });
         Ok(match r {
-            Err(o::NeedsGeneric) => EQUAL_GENERIC.get().map_or(FALSE, |g| g.get()),
+            Err(o::NoAnswer::TooDeep) => return Err(Error::stack_overflow()),
+            Err(o::NoAnswer::Generic) => EQUAL_GENERIC.get().map_or(FALSE, |g| g.get()),
             Ok(true) if !parts.is_empty() => o::list(&parts),
             Ok(same) => Value::bool(same),
         })

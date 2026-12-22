@@ -1722,6 +1722,15 @@ impl<'a> FnC<'a> {
             "lognot" => op1!(Lognot),
             "lsh" => op2!(Lsh),
             "rsh" => op2!(Rsh),
+            // A count past an i64 is one the program computes: the general
+            // shift answers it.
+            "lsh/immediate" | "rsh/immediate" if param.int().is_none() => {
+                let t = self.scratch;
+                self.konst(t, param.to_literal());
+                self.emit(I::Op1 { op: O1::ScmToU64, d: t, a: t });
+                let op = if name == "lsh/immediate" { O2::Lsh } else { O2::Rsh };
+                self.emit(I::Op2 { op, d, a: arg(0)?, b: t });
+            }
             "lsh/immediate" => opi!(LshImm),
             "rsh/immediate" => opi!(RshImm),
 

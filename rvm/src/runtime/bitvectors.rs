@@ -32,6 +32,12 @@ pub fn make(n: usize) -> Value {
     v
 }
 
+/// `make` for a length the program chose.
+pub fn make_checked(n: usize) -> R<Value> {
+    super::room(n.div_ceil(64), 8)?;
+    Ok(make(n))
+}
+
 #[inline]
 pub fn get(v: Value, i: usize) -> bool {
     words(v)[i / 64] >> (i % 64) & 1 != 0
@@ -136,12 +142,8 @@ pub fn register(b: &mut Builder) {
 
     prim!(b, "bitvector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bitvector(a[0]))));
     prim!(b, "make-bitvector", 1, 2, ALLOCATES, |c, a| {
-        let n = super::int_arg(a[0], "make-bitvector", 1)?;
-        if n < 0 {
-            return Err(Error::out_of_range("make-bitvector", 1, a[0]));
-        }
-        let v = make(n as usize);
-        if a.len() > 1 && a[1] != FALSE && a[1] != o::UNDEFINED {
+        let v = make_checked(super::size_arg(a[0])?)?;
+        if a.len() > 1 && a[1].is_true() && a[1] != o::UNDEFINED {
             fill(v, true);
         }
         Ok(v)
@@ -149,7 +151,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bitvector", 0, VARIADIC, ALLOCATES, |c, a| {
         let v = make(a.len());
         for (i, x) in a.iter().enumerate() {
-            put(v, i, *x != FALSE);
+            put(v, i, x.is_true());
         }
         Ok(v)
     });
@@ -157,7 +159,7 @@ pub fn register(b: &mut Builder) {
         let l = super::proper_list(a[0], "list->bitvector", 1)?;
         let v = make(l.len());
         for (i, x) in l.iter().enumerate() {
-            put(v, i, *x != FALSE);
+            put(v, i, x.is_true());
         }
         Ok(v)
     });
@@ -204,7 +206,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bitvector-count", 1, 1, PURE, |c, a| Ok(Value::fix(count(bv_arg(a[0], "bitvector-count", 1)?) as i64)));
     prim!(b, "bitvector-position", 2, 3, PURE, |c, a| {
         let v = bv_arg(a[0], "bitvector-position", 1)?;
-        let bit = a[1] != FALSE;
+        let bit = a[1].is_true();
         let start = match a.get(2) {
             Some(&s) if s != o::UNDEFINED => super::index_arg(s, len(v) + 1, "bitvector-position", 3)?,
             _ => 0,
@@ -244,18 +246,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "bitvector-copy", 1, 3, ALLOCATES, |c, a| {
         let v = bv_arg(a[0], "bitvector-copy", 1)?;
-        let n = len(v);
-        let start = match a.get(1) {
-            Some(&s) if s != o::UNDEFINED => super::index_arg(s, n + 1, "bitvector-copy", 2)?,
-            _ => 0,
-        };
-        let end = match a.get(2) {
-            Some(&e) if e != o::UNDEFINED => super::index_arg(e, n + 1, "bitvector-copy", 3)?,
-            _ => n,
-        };
-        if end < start {
-            return Err(Error::out_of_range("bitvector-copy", 3, a[2]));
-        }
+        let (start, end) = super::range_arg(a, 1, len(v))?;
         let r = make(end - start);
         for i in start..end {
             put(r, i - start, get(v, i));
@@ -270,21 +261,21 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "bitvector-set!", 3, 3, 0, |c, a| {
         let v = bv_arg(a[0], "bitvector-set!", 1)?;
-        put(v, idx(v, a[1], "bitvector-set!")?, a[2] != FALSE);
+        put(v, idx(v, a[1], "bitvector-set!")?, a[2].is_true());
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-fill!", 2, 2, 0, |c, a| {
-        fill(bv_arg(a[0], "bitvector-fill!", 1)?, a[1] != FALSE);
+        fill(bv_arg(a[0], "bitvector-fill!", 1)?, a[1].is_true());
         Ok(UNSPECIFIED)
     });
     prim!(b, "bit-count", 2, 2, PURE, |c, a| {
         let v = bv_arg(a[1], "bit-count", 2)?;
         let n = count(v);
-        Ok(Value::fix(if a[0] != FALSE { n } else { len(v) - n } as i64))
+        Ok(Value::fix(if a[0].is_true() { n } else { len(v) - n } as i64))
     });
     prim!(b, "bit-position", 3, 3, PURE, |c, a| {
         let v = bv_arg(a[1], "bit-position", 2)?;
-        let bit = a[0] != FALSE;
+        let bit = a[0].is_true();
         let start = super::index_arg(a[2], len(v) + 1, "bit-position", 3)?;
         Ok((start..len(v)).find(|&i| get(v, i) == bit).map(|i| Value::fix(i as i64)).unwrap_or(FALSE))
     });
@@ -298,7 +289,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "bit-set*!", 3, 3, 0, |c, a| {
         let v = bv_arg(a[0], "bit-set*!", 1)?;
-        let bit = a[2] != FALSE;
+        let bit = a[2].is_true();
         for i in selected(v, a[1], "bit-set*!")? {
             put(v, i, bit);
         }
@@ -306,7 +297,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "bit-count*", 3, 3, PURE, |c, a| {
         let v = bv_arg(a[0], "bit-count*", 1)?;
-        let bit = a[2] != FALSE;
+        let bit = a[2].is_true();
         let n = selected(v, a[1], "bit-count*")?.into_iter().filter(|&i| get(v, i) == bit).count();
         Ok(Value::fix(n as i64))
     });

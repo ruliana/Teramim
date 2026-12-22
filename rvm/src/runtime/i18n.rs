@@ -56,7 +56,11 @@ fn category_mask(v: Value, who: &str) -> R<libc::c_int> {
         if !c.is_fix() {
             return Err(Error::wrong_type(who, 1, "locale category", c));
         }
-        let n = c.fix_val() as libc::c_int;
+        let n = i32::try_from(c.fix_val()).unwrap_or(-1);
+        // i18n.c knows the categories; a shift by anything else is no mask.
+        if n != libc::LC_ALL && !(0..31).contains(&n) {
+            return Err(Error::wrong_type(who, 1, "locale category", c));
+        }
         Ok(if n == libc::LC_ALL { libc::LC_ALL_MASK } else { 1 << n })
     };
     if o::is_pair(v) || v == NIL {
@@ -322,11 +326,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%locale-string->integer", 1, 3, ALLOCATES, |c, a| {
         let s = cstring(a[0], "locale-string->integer", 1)?;
         let base = match a.get(1) {
-            Some(&v) if v != o::UNDEFINED => super::int_arg(v, "locale-string->integer", 2)? as i32,
+            Some(&v) if v != o::UNDEFINED => super::c_int(v)?,
             _ => 10,
         };
         let l = handle(a, 2, "locale-string->integer")?;
-        let mut end: *mut libc::c_char = std::ptr::null_mut();
+        // For a base strtol does not know it leaves `end` alone.
+        let mut end = s.as_ptr() as *mut libc::c_char;
         let n = unsafe {
             match l {
                 Some(l) => strtol_l(s.as_ptr(), &mut end, base, l),
@@ -350,7 +355,7 @@ pub fn register(b: &mut Builder) {
         Ok(if used == 0 { o::cons(FALSE, Value::fix(0)) } else { o::cons(o::flonum(x), Value::fix(chars(&s, used))) })
     });
     prim!(b, "nl-langinfo", 1, 2, ALLOCATES, |c, a| {
-        let item = super::int_arg(a[0], "nl-langinfo", 1)? as i32;
+        let item = super::c_int(a[0])?;
         let l = handle(a, 1, "nl-langinfo")?;
         Ok(langinfo(item, l))
     });

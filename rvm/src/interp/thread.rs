@@ -492,6 +492,12 @@ impl Thread {
         t
     }
 
+    /// For the thread that calls it, which will run `self`.
+    pub fn set_native_limit(&mut self, low: usize) {
+        self.native_limit = low;
+        crate::object::set_native_limit(low);
+    }
+
     /// Make this the calling OS thread's VM thread: fluids resolve in its
     /// dynamic state. Call on the thread that runs it, before running.
     pub fn activate(&mut self) {

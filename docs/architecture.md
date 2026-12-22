@@ -320,7 +320,10 @@ took it from 13.6 to 9.4 ms and from 16.6 to 13.4 MB (2026-12-22).
 Guile semantics: native threads sharing one mutable heap, mutexes, atomic
 boxes, per-thread fluids and parameters, futures and `par-map`. Data races
 are the programmer's problem, as in Guile. The VM's rule is that a race must
-never corrupt VM memory.
+never corrupt VM memory. So every store of a pointer into the heap has
+release order (`object::set`, `PUBLISH` in `stencils.c`): a thread that
+finds a new object finds it filled in, also on AArch64, which reorders
+plain stores. `object::init` is for objects no other thread can reach yet.
 
 Built into the core (R6):
 1. **No global lock.** Per-thread VM state: stack, frames, registers,
