@@ -53,12 +53,6 @@ pub struct Ctx {
     /// primitive's result is returned: the general call path then calls
     /// `%rvm-port-drain` with the port and the result.
     pub drain: Value,
-    /// The port an `Error::Redirect` is about (see `ports`), how many
-    /// unread bytes the primitive needs in its read buffer, and whether
-    /// the primitive accumulates (the buffer then grows geometrically).
-    pub slow_port: Value,
-    pub slow_need: usize,
-    pub slow_grow: bool,
     /// The port buffer a `read` or `write` works on, a root: another
     /// thread can take it from the port while this one waits.
     pub busy_buffer: Value,
@@ -66,7 +60,7 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { exit: None, drain: FALSE, slow_port: FALSE, slow_need: 0, slow_grow: false, busy_buffer: FALSE }
+        Ctx { exit: None, drain: FALSE, busy_buffer: FALSE }
     }
     /// Flush every open port (at exit).
     pub fn flush_all(&mut self) {
@@ -282,11 +276,15 @@ pub enum Error {
     /// `(raise-exception obj)`, non-continuable (a CPS `throw` term with
     /// key `raise-exception`, Guile 3.0.10 on).
     Raise(Value),
-    /// Not an error: call this procedure instead, with the primitive
-    /// itself prepended to the arguments (a slow path written in Scheme,
-    /// such as filling a custom port's buffer). Only the general call
-    /// path honours it; a direct `PrimCall` reports it as unsupported.
-    Redirect(Value),
+    /// Not an error: call the first procedure instead, with the primitive
+    /// itself and the second value prepended to the arguments (a slow path
+    /// written in Scheme, such as filling a custom port's buffer; the
+    /// second value is what it must know besides the arguments, or #f).
+    /// What the slow path needs goes with the call, never through the
+    /// thread's state: an async or another fiber can run before it does.
+    /// Only the general call path honours it; a direct `PrimCall` reports
+    /// it as unsupported.
+    Redirect(Value, Value),
     /// Not an error: the thread has asyncs to run at this safepoint poll
     /// (`asyncs`); the frame resumes afterwards.
     Interrupt,
@@ -405,7 +403,7 @@ impl Error {
             // As boot-9's exception-kind and exception-args see a raised
             // object that is not an exception.
             Error::Raise(v) => (object::intern("%exception"), object::list(&[*v])),
-            Error::Redirect(_) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
+            Error::Redirect(..) => Error::unsupported("a port slow path from a direct primitive call").to_key_args(),
             Error::Interrupt => Error::unsupported("an async outside a safepoint poll").to_key_args(),
         }
     }
@@ -431,7 +429,7 @@ impl Error {
                 let (k, a) = self.to_key_args();
                 Error::KeyArgs(k, a).message()
             }
-            Error::Redirect(_) => "a port slow path from a direct primitive call is not supported yet".into(),
+            Error::Redirect(..) => "a port slow path from a direct primitive call is not supported yet".into(),
             Error::Interrupt => "an async outside a safepoint poll".into(),
         }
     }

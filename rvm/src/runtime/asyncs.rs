@@ -117,7 +117,7 @@ pub fn interrupted() -> bool {
 /// kernel runs the asyncs and calls the primitive again.
 pub fn retry() -> Error {
     match crate::interp::globals::globals().lookup("%rvm-interrupted") {
-        Some(f) if o::is_procedure(f) => Error::Redirect(f),
+        Some(f) if o::is_procedure(f) => Error::Redirect(f, FALSE),
         _ => Error::misc(None, "interrupted before the kernel was loaded", vec![]),
     }
 }

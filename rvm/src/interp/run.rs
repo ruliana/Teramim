@@ -568,18 +568,19 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                         setw!(nfp, v.0);
                                         nret = 1;
                                     }
-                                    Err(Error::Redirect(f)) => {
+                                    Err(Error::Redirect(f, about)) => {
                                         if nfp + nargs + 66 > t.cx.stack_words {
                                             err_pc = dpc;
                                             break 'run Error::stack_overflow();
                                         }
                                         for i in (1..=nargs).rev() {
                                             let w = unsafe { *st.add(nfp + i) };
-                                            setw!(nfp + i + 1, w);
+                                            setw!(nfp + i + 2, w);
                                         }
+                                        setw!(nfp + 2, about.0);
                                         setw!(nfp + 1, p.0);
                                         setw!(nfp, f.0);
-                                        nargs += 1;
+                                        nargs += 2;
                                         continue;
                                     }
                                     Err(e) => {

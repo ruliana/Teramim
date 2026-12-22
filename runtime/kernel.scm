@@ -672,11 +672,11 @@
              (hashx-create-handle! hash %sloppy-assoc table key init))))))
 (%set-equal-by-generic!
  (case-lambda
-   ((prim x y)
+   ((prim about x y)
     (if (eq? prim equal?)
         (%equal? x y)
         ((cdr (assq prim %equal-by-generic)) x y)))
-   ((prim . args)
+   ((prim about . args)
     (apply (cdr (assq prim %equal-by-generic)) args))))
 
 
@@ -1611,7 +1611,7 @@
              (if (eq? thread (current-thread)) (%rvm-run-asyncs)))))
 ;; An interruptible primitive that stopped waiting for an async: run it,
 ;; then call the primitive again.
-(define (%rvm-interrupted prim . args)
+(define (%rvm-interrupted prim about . args)
   (%rvm-run-asyncs)
   (apply prim args))
 (define (call-with-blocked-asyncs thunk)
@@ -1757,7 +1757,7 @@
     (%rvm-fdopen (car r) mode (cdr r))))
 ;; fdes-finalizers.c: a descriptor with finalizers is closed after they
 ;; ran, each with errors ignored. PRIM is `close-port' or `close-fdes'.
-(define (%rvm-close-finalizing prim x)
+(define (%rvm-close-finalizing prim about x)
   (let ((fd+procs (%fdes-finalizers-take! x)))
     (for-each (lambda (f) (catch #t (lambda () (f (car fd+procs))) (lambda args #f)))
               (cdr fd+procs))
@@ -2354,7 +2354,7 @@
                  c)))))))
    (define (%goops-early-init)
      (set! goops-module (current-module))
-     (%set-class-of-slow! (lambda (prim x) (class-of-slow x)))
+     (%set-class-of-slow! (lambda (prim about x) (class-of-slow x)))
      (%goops-set-classes! (map lookup (%goops-class-names)))
      ;; goops.c creates these eagerly; goops.scm finds them by name.
      (for-each
@@ -2391,8 +2391,8 @@
      (set! %vtable-named! class-for-vtable))
    (define (trampoline subr g)
      (if (memq (procedure-name subr) '(write display))
-         (lambda* (prim obj #:optional (port (%rvm-current-output-port))) (g obj port))
-         (lambda (prim . args) (apply g args))))
+         (lambda* (prim about obj #:optional (port (%rvm-current-output-port))) (g obj port))
+         (lambda (prim about . args) (apply g args))))
    (define (set-primitive-generic! subr generic)
      (unless (struct? generic)
        (scm-error 'wrong-type-arg "set-primitive-generic!"
@@ -2609,25 +2609,26 @@
     (if (> unread 0)
         ((vector-ref (%rvm-port-procs port) 3) port (- unread) 1))))
 
-(define (%rvm-port-fill-retry prim . args)
-  (let ((s (%rvm-slow-port)))
-    (%rvm-port-fill! (car s) (cadr s) (cddr s))
-    (apply prim args)))
-(define (%rvm-port-flush-retry prim . args)
-  (%rvm-port-flush! (car (%rvm-slow-port)))
+;; The slow paths of the port primitives: called with the primitive, its
+;; REQUEST (port need . grow?) and its arguments (ports.rs, `redirect').
+(define (%rvm-port-fill-retry prim request . args)
+  (%rvm-port-fill! (car request) (cadr request) (cddr request))
   (apply prim args))
-(define (%rvm-port-end-input-retry prim . args)
-  (%rvm-port-end-input! (car (%rvm-slow-port)))
+(define (%rvm-port-flush-retry prim request . args)
+  (%rvm-port-flush! (car request))
+  (apply prim args))
+(define (%rvm-port-end-input-retry prim request . args)
+  (%rvm-port-end-input! (car request))
   (apply prim args))
 (define (%rvm-port-drain port result)
   (%rvm-port-write-out! port #f)
   result)
-(define (%rvm-flush-scheme-ports prim)
+(define (%rvm-flush-scheme-ports prim request)
   (for-each %rvm-port-flush! (%rvm-scheme-ports-pending)))
-(define (%rvm-port-for-each prim proc)
+(define (%rvm-port-for-each prim request proc)
   (for-each proc (%rvm-open-ports)))
 ;; ports.c, close_port.
-(define (%rvm-port-close-slow prim port)
+(define (%rvm-port-close-slow prim request port)
   (let ((procs (%rvm-port-procs port)))
     (if (vector-ref procs 2) (%rvm-port-flush! port))
     (%rvm-port-mark-closed! port)
@@ -2635,7 +2636,7 @@
       (if close (close port)))
     #t))
 ;; ports.c, scm_seek; `ftell' asks with the port alone.
-(define* (%rvm-port-seek-slow prim port #:optional (offset 0) (whence 1))
+(define* (%rvm-port-seek-slow prim request port #:optional (offset 0) (whence 1))
   (let* ((procs (%rvm-port-procs port))
          (seek (vector-ref procs 3)))
     (cond
@@ -2651,17 +2652,17 @@
      (else
       (scm-error 'misc-error "seek" "port is not seekable" (list port) #f)))))
 ;; filesys.c, scm_truncate_file.
-(define* (%rvm-port-truncate-slow prim port #:optional length)
+(define* (%rvm-port-truncate-slow prim request port #:optional length)
   (let ((truncate (vector-ref (%rvm-port-procs port) 5))
-        (length (or length (%rvm-port-seek-slow prim port))))
+        (length (or length (%rvm-port-seek-slow prim request port))))
     (if (not truncate)
         (scm-error 'misc-error "truncate-file" "port is not truncatable" '() #f))
     (%rvm-port-end-input! port)
     (%rvm-port-flush! port)
     (truncate port length)
     (if #f #f)))
-(define (%rvm-port-input-waiting prim . args)
-  (let* ((port (car (%rvm-slow-port)))
+(define (%rvm-port-input-waiting prim request . args)
+  (let* ((port (car request))
          (waiting? (vector-ref (%rvm-port-procs port) 6)))
     (or (not waiting?) (waiting? port))))
 
@@ -2762,7 +2763,7 @@
   ;; As `guile FILE' runs it: through `load', with relative port names.
   ;; Ports with Scheme procedures are flushed here; the rest when the
   ;; process exits (ports.rs, flush_all).
-  (define (flush) (catch #t (lambda () (%rvm-flush-scheme-ports #f)) (lambda _ #f)))
+  (define (flush) (catch #t (lambda () (%rvm-flush-scheme-ports #f #f)) (lambda _ #f)))
   (catch #t
     (lambda ()
       (with-fluids ((%file-port-name-canonicalization 'relative)) (thunk))
