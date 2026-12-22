@@ -224,11 +224,21 @@ fn find_hole(block: usize, mut from: usize, bytes: usize) -> Option<(usize, usiz
     }
 }
 
+/// The metadata of a block nothing refers to yet.
+fn clear_fresh_block(block: usize) {
+    let c = chunk_of(block);
+    unsafe { std::ptr::write_bytes((c + LOG_OFF + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK) };
+    clear_block_marks(block);
+}
+
+/// Not the log bits: during a local collection other tasks may read
+/// those of this heap's pinned objects (the sweep of the next full
+/// sequential collection rewrites them; a stale one only remembers an
+/// object for nothing).
 fn clear_block_marks(block: usize) {
     let c = chunk_of(block);
     unsafe {
         std::ptr::write_bytes((c + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
-        std::ptr::write_bytes((c + LOG_OFF + (block - c) / 64) as *mut u8, 0, MARK_BYTES_PER_BLOCK);
         std::ptr::write_bytes((c + LIVE_OFF + (block - c) / GRANULE / 8) as *mut u8, 0, GRANULES / 8);
     }
 }
@@ -773,7 +783,7 @@ fn fresh_block(h: &HeapRec) -> usize {
     m.owner.store(h as *const HeapRec as *mut HeapRec, Relaxed);
     m.kind.store(K_SMALL, Relaxed);
     m.next.store(0, Relaxed);
-    clear_block_marks(b);
+    clear_fresh_block(b);
     h.inner.lock().unwrap().blocks.push(b);
     b
 }
@@ -846,7 +856,7 @@ fn alloc_large(m: &mut VmMutator, h: &HeapRec, bytes: usize) -> *mut u64 {
     bm.owner.store(h as *const HeapRec as *mut HeapRec, Relaxed);
     bm.kind.store(kind, Relaxed);
     bm.n.store(n as u32, Relaxed);
-    clear_block_marks(a);
+    clear_fresh_block(a);
     h.inner.lock().unwrap().blocks.push(a);
     account(m, h, charged);
     a as *mut u64
