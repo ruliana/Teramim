@@ -214,23 +214,41 @@ static HANDLING: [AtomicBool; NSIG] = [const { AtomicBool::new(false) }; NSIG];
 static ALARM_DUE: AtomicBool = AtomicBool::new(false);
 
 /// Set or stop that timer with `call`, which answers whether the timer
-/// before had time left. When a stopped one had run out and its signal is
-/// still on the way (the kernel sends it on a thread of its own), wait
-/// for it: a handler installed next, or the default action, which ends
-/// the process, must not get it.
+/// before had time left. A handler installed next, or the default action,
+/// which ends the process, must not get the signal of a timer that ran
+/// out before it was stopped. macOS sends that signal from a callout that
+/// runs some time after the deadline, and stopping the timer cancels the
+/// callout or comes too late, without saying which: so a timer that ran
+/// out is left alone until its signal is here.
 fn set_alarm(armed: bool, call: impl FnOnce() -> bool) {
     if armed {
         ALARM_DUE.store(true, SeqCst);
-    }
-    let left = call();
-    if armed {
+        call();
         return;
     }
-    let limit = Instant::now() + Duration::from_millis(100);
-    while !left && ALARM_DUE.load(SeqCst) && HANDLING[libc::SIGALRM as usize].load(SeqCst) && Instant::now() < limit {
-        std::thread::yield_now();
+    let mut now: libc::itimerval = unsafe { std::mem::zeroed() };
+    unsafe { libc::getitimer(libc::ITIMER_REAL, &mut now) };
+    if !runs(&now) {
+        await_alarm();
+    }
+    // (It may run out between the two calls.)
+    if !call() {
+        await_alarm();
     }
     ALARM_DUE.store(false, SeqCst);
+}
+
+fn runs(t: &libc::itimerval) -> bool {
+    t.it_value.tv_sec != 0 || t.it_value.tv_usec != 0
+}
+
+/// Wait for the signal of a timer that ran out; not for long, as another
+/// process or a signal mask can keep it away.
+fn await_alarm() {
+    let limit = Instant::now() + Duration::from_millis(100);
+    while ALARM_DUE.load(SeqCst) && HANDLING[libc::SIGALRM as usize].load(SeqCst) && Instant::now() < limit {
+        std::thread::yield_now();
+    }
 }
 
 extern "C" fn take_signal(sig: libc::c_int) {
@@ -587,7 +605,6 @@ pub fn register(b: &mut Builder) {
         let which = super::c_int(a[0])?;
         let new = libc::itimerval { it_interval: tv(a[1], a[2], 2)?, it_value: tv(a[3], a[4], 4)? };
         let mut old: libc::itimerval = unsafe { std::mem::zeroed() };
-        let runs = |t: &libc::itimerval| t.it_value.tv_sec != 0 || t.it_value.tv_usec != 0;
         let mut failed = false;
         let mut call = || {
             failed = unsafe { libc::setitimer(which as _, &new, &mut old) } != 0;
