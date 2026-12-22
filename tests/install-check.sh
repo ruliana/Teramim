@@ -25,7 +25,17 @@ if [ "$(uname)" = Darwin ]; then
   rm -rf "$lib"
   check "JIT entitlement" "$(codesign -d --entitlements - "$tera" 2>&1 | grep -c 'allow-unsigned-executable-memory')" 1
 fi
-# The first run takes the compiler from the image in the prefix.
+# The first run takes the compiler and the library from the image in the
+# prefix: it compiles nothing itself.
+fresh=$RVM_CACHE/fresh
+RVM_CACHE=$fresh "$tera" --image install "$prefix/share/tera/tera.rvi" 2>/dev/null
+image=$(ls "$fresh" | grep -c 'cps$'); rm -rf "$fresh"
+for use in "" "(web server)" "(web client)" "(fibers) (fibers channels)" "(srfi srfi-1) (srfi srfi-64) (ice-9 match) (sxml simple) (texinfo)"; do
+  start=$(date +%s)
+  RVM_CACHE=$fresh "$tera" -c "(use-modules $use)" 2>/dev/null
+  check "first use of ${use:-tera} compiles nothing ($(($(date +%s) - start)) s)" "$(ls "$fresh" | grep -c 'cps$')" "$image"
+  rm -rf "$fresh"
+done
 check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/diff/recorded/fib.scm.out)"
 check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1
 check "-c with a Guile module" "$("$tera" -c '(use-modules (srfi srfi-1)) (display (fold + 0 (iota 10)))')" 45

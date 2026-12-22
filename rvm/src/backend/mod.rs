@@ -76,9 +76,6 @@ pub fn compile_program(
         if *TIME_FN.get_or_init(|| std::env::var_os("RVM_TIME_FN").is_some()) && b0.elapsed().as_millis() >= 2 {
             eprintln!("[time] fn {:?} labels {} slots {} code {}: {:?}", f.name, info.labels.len(), f.nslots, f.code.len(), b0.elapsed());
         }
-        if opts.dump {
-            dump(&f);
-        }
         funcs.push(f);
     }
     if std::env::var_os("RVM_TIME").is_some() {
@@ -522,7 +519,7 @@ impl<'a> FnC<'a> {
 
     /// Tagged variables live at a label, as a slot set.
     fn slots_of(&self, vars: &BitSet) -> BitSet {
-        let mut b = BitSet::new(self.nslots as usize);
+        let mut b = BitSet::default();
         for j in vars.iter() {
             if !self.info.raw[j] {
                 b.insert(self.slot[j] as usize);

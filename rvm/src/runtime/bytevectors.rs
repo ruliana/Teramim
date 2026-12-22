@@ -284,11 +284,11 @@ fn size_arg(v: Value, who: &str) -> R<usize> {
 }
 
 fn index(v: Value, i: Value, width: usize, who: &str) -> R<usize> {
-    let k = super::int_arg(i, who, 2)?;
-    if k < 0 || k as usize + width > len(v) {
-        return Err(Error::out_of_range(who, 2, i));
+    let k = super::size_arg(i)?;
+    if k.checked_add(width).is_none_or(|end| end > len(v)) {
+        return Err(Error::value_out_of_range(who, i));
     }
-    Ok(k as usize)
+    Ok(k)
 }
 
 #[derive(Clone, Copy)]
@@ -368,6 +368,10 @@ fn set_int(v: Value, i: usize, size: usize, signed: bool, end: End, who: &str, v
         }
         write_uint(&mut bytes(v)[i..i + size], x as u128, end);
         return Ok(());
+    }
+    // Guile takes these sizes from fixnums only.
+    if size < 8 && size != 3 {
+        return Err(Error::wrong_type_pos(who, 3, val));
     }
     let x = match super::numbers::get(val) {
         Some(Num::I(x)) => IBig::from(x),
@@ -453,13 +457,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector-copy!", 5, 5, 0, |c, a| {
         let src = bv_arg(a[0], "bytevector-copy!", 1)?;
         let dst = mut_bv_arg(a[2], "bytevector-copy!", 3)?;
-        let (ss, ds, n) = (super::size_arg(a[1])?, super::size_arg(a[3])?, super::size_arg(a[4])?);
+        // Guile converts the count first.
+        let n = super::size_arg(a[4])?;
+        let (ss, ds) = (super::size_arg(a[1])?, super::size_arg(a[3])?);
         let inside = |at: usize, v: Value| at.checked_add(n).is_some_and(|end| end <= len(v));
         if !inside(ss, src) {
-            return Err(Error::out_of_range("bytevector-copy!", 2, a[1]));
+            return Err(Error::value_out_of_range("bytevector-copy!", a[1]));
         }
         if !inside(ds, dst) {
-            return Err(Error::out_of_range("bytevector-copy!", 4, a[3]));
+            return Err(Error::value_out_of_range("bytevector-copy!", a[3]));
         }
         unsafe { std::ptr::copy(data(src).add(ss), data(dst).add(ds), n) };
         Ok(UNSPECIFIED)
@@ -507,21 +513,13 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector-u8-set!", 3, 3, 0, |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-u8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-u8-set!")?;
-        let x = super::int_arg(a[2], "bytevector-u8-set!", 3)?;
-        if !(0..=255).contains(&x) {
-            return Err(Error::out_of_range("bytevector-u8-set!", 3, a[2]));
-        }
-        bytes(v)[i] = x as u8;
+        set_int(v, i, 1, false, End::Little, "bytevector-u8-set!", a[2])?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "bytevector-s8-set!", 3, 3, 0, |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-s8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-s8-set!")?;
-        let x = super::int_arg(a[2], "bytevector-s8-set!", 3)?;
-        if !(-128..=127).contains(&x) {
-            return Err(Error::out_of_range("bytevector-s8-set!", 3, a[2]));
-        }
-        bytes(v)[i] = x as i8 as u8;
+        set_int(v, i, 1, true, End::Little, "bytevector-s8-set!", a[2])?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "bytevector->u8-list", 1, 1, ALLOCATES, |c, a| {

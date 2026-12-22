@@ -1,6 +1,6 @@
 //! Characters plugin.
 
-use super::{Builder, Error, PURE, R, VARIADIC, int_arg, unicode};
+use super::{Builder, Error, PURE, R, VARIADIC, unicode};
 use crate::object::Value;
 use crate::prim;
 
@@ -36,8 +36,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "char?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0].is_char())));
     prim!(b, "char->integer", 1, 1, PURE, |_c, a| Ok(Value::fix(ch(a[0], "char->integer", 1)? as i64)));
     prim!(b, "integer->char", 1, 1, PURE, |_c, a| {
-        let i = int_arg(a[0], "integer->char", 1)?;
-        char::from_u32(i as u32)
+        let i = super::in_range(a[0], -1i64, 0x10ffff)?;
+        u32::try_from(i).ok().and_then(char::from_u32)
             .map(Value::chr)
             .ok_or_else(|| Error::value_out_of_range("integer->char", a[0]))
     });

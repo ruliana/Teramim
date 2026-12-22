@@ -37,7 +37,10 @@ run asyncs-signals RVM_JIT=0 tests/diff/asyncs-signals.scm
 run abandoned-forks X=1 tests/stress/abandoned-forks.scm
 run futures-local-stress RVM_LOCAL_GC_STRESS=50 tests/diff/futures.scm
 run futures-gc-stress RVM_GC_STRESS=200 tests/diff/futures.scm
-run abandoned-seeded RVM_SCHED_SEED=7 RVM_HEARTBEAT_US=0 tests/stress/abandoned-forks.scm
-run mark-seeded RVM_SCHED_SEED=7 tests/diff/gc-parallel-mark.scm
+# TSAN_SEEDS: the scheduler seeds to try (nightly.yml tries many).
+for seed in ${TSAN_SEEDS:-7}; do
+  run "abandoned-seed-$seed" RVM_SCHED_SEED=$seed RVM_HEARTBEAT_US=0 tests/stress/abandoned-forks.scm
+  run "mark-seed-$seed" RVM_SCHED_SEED=$seed tests/diff/gc-parallel-mark.scm
+done
 echo "tsan: $bad failing runs"
 [ "$bad" -eq 0 ]

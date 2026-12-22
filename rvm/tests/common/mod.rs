@@ -585,6 +585,71 @@ pub fn number_program(c: &mut Choices) -> String {
     s
 }
 
+/// Property P16: calls of primitives that take positions, with numbers in
+/// and around the range, at the limits of machine integers, and values
+/// that are no index. Prints each answer, or the error's key, and the
+/// object changed. Sizes to allocate stay small or are refused.
+pub fn range_program(c: &mut Choices) -> String {
+    // S: string of 9, T: string of 5, B, C: bytevectors of 9 and 5,
+    // V, W: vectors of 9 and 5, L: list of 9; `#`: a number from below.
+    const CALLS: &[&str] = &[
+        "(substring S # #)", "(substring S #)", "(substring/shared S # #)", "(string-copy S # #)",
+        "(string->list S # #)", "(string-fill! S #\\z # #)", "(string-copy! S # T # #)", "(string-copy! S # S # #)",
+        "(substring-move! T # # S #)", "(substring-fill! S # # #\\y)", "(string-ref S #)", "(string-set! S # #\\q)",
+        "(string-index S #\\d # #)", "(string-rindex S #\\d # #)", "(string-count S char-alphabetic? # #)",
+        "(string-upcase! S # #)", "(string-reverse S # #)", "(string-reverse! S # #)", "(string-pad T (min 20 #))",
+        "(string-pad-right T 7 #\\- # #)", "(string-take S #)", "(string-drop-right S #)", "(string-prefix? T S # #)",
+        "(string-hash S 97 # #)", "(string= S T # # # #)", "(string-contains S \"de\" # #)", "(string-replace S T # # # #)",
+        "(bytevector-copy! C # B # #)", "(bytevector-copy! B # B # #)", "(bytevector-u8-ref B #)", "(bytevector-u8-set! B # 5)",
+        "(bytevector-u8-set! B 1 #)", "(bytevector-u16-native-ref B #)", "(bytevector-s32-ref B # 'big)",
+        "(bytevector-s64-set! B # 77 'little)", "(bytevector-ieee-double-ref B # 'big)", "(bytevector-uint-ref B # 'big 3)",
+        "(vector-ref V #)", "(vector-set! V # 'x)", "(vector-copy V # #)", "(vector-copy! V # W # #)", "(vector-copy! V # V # #)",
+        "(vector-fill! V 'z # #)", "(vector->list V # #)", "(vector-move-left! W # # V #)", "(vector-move-right! V # # V #)",
+        "(list-ref L #)", "(list-head L #)", "(list-tail L #)", "(integer->char #)",
+        "(array-ref V #)", "(array-set! V 'w #)", "(make-list (min 20 #) 1)", "(number->string 255 #)",
+    ];
+    fn number(c: &mut Choices) -> String {
+        match c.pick(12) {
+            0..=6 => c.int(-1, 10).to_string(),
+            7 | 8 => {
+                // 2^k and its neighbours: a number that wraps to a small one.
+                let k = [8, 16, 31, 32, 61, 62, 63, 64, 65][c.pick(9)];
+                format!("({} (+ (expt 2 {}) {}))", if c.flip() { "-" } else { "+" }, k, c.int(-2, 5))
+            }
+            9 => format!("{}.0", c.int(0, 9)),
+            10 => "'x".into(),
+            _ => "#f".into(),
+        }
+    }
+    let mut s = String::from(
+        "(use-modules (rnrs bytevectors) (srfi srfi-1) (srfi srfi-13))\n\
+         (define S #f) (define T #f) (define B #f) (define C #f) (define V #f) (define W #f) (define L (iota 9))\n\
+         (define (run thunk)\n\
+         \x20 (set! S (string-copy \"abcdλfghi\")) (set! T (string-copy \"12€45\"))\n\
+         \x20 (set! B (u8-list->bytevector (iota 9 100))) (set! C (u8-list->bytevector (iota 5 7)))\n\
+         \x20 (set! V (list->vector (iota 9 100))) (set! W (list->vector (iota 5 7)))\n\
+         \x20 (let ((r (catch #t thunk (lambda (key . rest) (list 'error key)))))\n\
+         \x20   (write (list (if (unspecified? r) 'none r) S B V)) (newline)))\n\
+         (define-syntax-rule (try e) (run (lambda () e)))\n",
+    );
+    for _ in 0..40 {
+        let call = CALLS[c.pick(CALLS.len())];
+        s.push_str("(try ");
+        let mut parts = call.split('#').peekable();
+        while let Some(part) = parts.next() {
+            s.push_str(part);
+            match parts.peek() {
+                // `#\\x` is a character.
+                Some(next) if next.starts_with('\\') => s.push('#'),
+                Some(_) => s.push_str(&number(c)),
+                None => {}
+            }
+        }
+        s.push_str(")\n");
+    }
+    s
+}
+
 /// Property P8: a multi-threaded program whose output does not depend on
 /// the schedule. Threads update shared state only through a mutex, an
 /// atomic box, a condition-variable handoff or their own results; the

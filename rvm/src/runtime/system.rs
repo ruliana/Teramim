@@ -91,6 +91,7 @@ fn srcprops_alist(p: Value) -> Value {
 /// see the weak-table note in object/hashtab.rs).
 struct Tables {
     symprops: &'static o::Root,
+    symfuncs: &'static o::Root,
     srcprops: &'static o::Root,
     procprops: &'static o::Root,
     args: &'static o::Root,
@@ -380,6 +381,7 @@ pub fn register(b: &mut Builder) {
     o::register_literal_ctor("shared", |a| if a.len() == 3 { o::literal_pair(a[1], a[2]) } else { a[1] });
     let _ = TABLES.set(Tables {
         symprops: o::root(ht::make(ht::Kind::Eq, 0, 64)),
+        symfuncs: o::root(ht::make(ht::Kind::Eq, 0, 64)),
         // Weak keys, as in Guile (scm_source_whash, procedure overrides):
         // the reader records positions for every pair it reads.
         srcprops: o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 64)),
@@ -492,6 +494,14 @@ pub fn register(b: &mut Builder) {
     prim!(b, "symbol-pset!", 2, 2, 0, |c, a| {
         table_set(tables().symprops, a[0], a[1]);
         Ok(UNSPECIFIED)
+    });
+    fn symbol_arg(v: Value, who: &str) -> R<Value> {
+        if o::is_symbol(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "symbol", v)) }
+    }
+    prim!(b, "symbol-fref", 1, 1, 0, |c, a| Ok(table_ref(tables().symfuncs, symbol_arg(a[0], "symbol-fref")?)));
+    prim!(b, "symbol-fset!", 2, 2, 0, |c, a| {
+        table_set(tables().symfuncs, symbol_arg(a[0], "symbol-fset!")?, a[1]);
+        Ok(a[1])
     });
 
     // --- source properties (srcprop.c)
@@ -639,6 +649,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "include-deprecated-features", 0, 0, PURE, |c, a| Ok(TRUE));
     prim!(b, "issue-deprecation-warning", 0, VARIADIC, 0, |c, a| Ok(UNSPECIFIED));
     prim!(b, "%warn-auto-compilation-enabled", 0, 0, 0, |c, a| Ok(UNSPECIFIED));
+    // Guile prints its collector's state (GC_dump); this is ours.
+    prim!(b, "gc-dump", 0, 0, 0, |c, a| {
+        eprintln!("{}", crate::heap::gc_stats());
+        Ok(UNSPECIFIED)
+    });
     prim!(b, "gc-stats", 0, 0, ALLOCATES, |c, a| {
         // gc.c: times in internal time units (nanoseconds here), sizes in
         // bytes. The heap has no free list to report.

@@ -172,8 +172,8 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
     let nv = vars.len();
     let n = labels.len();
     let mut succs = vec![Vec::new(); n];
-    let mut gen_ = vec![BitSet::new(nv); n];
-    let mut kill = vec![BitSet::new(nv); n];
+    let mut gen_ = vec![BitSet::default(); n];
+    let mut kill = vec![BitSet::default(); n];
     let mut tmp = Vec::new();
     for (i, &l) in labels.iter().enumerate() {
         tmp.clear();
@@ -204,10 +204,10 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
             g
         })
         .collect();
-    let (live_in, live_out) = solve_backward(&succs, &solver_gen, &kill, nv);
+    let (live_in, live_out) = solve_backward(&succs, &solver_gen, &kill);
 
     // Prompt bodies keep the handler's live variables alive.
-    let mut extra = vec![BitSet::new(nv); n];
+    let mut extra = vec![BitSet::default(); n];
     for &l in &labels {
         if let Cont::Kargs {
             term: Term::Prompt { k, kh, .. },

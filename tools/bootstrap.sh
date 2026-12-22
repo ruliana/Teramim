@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build the bootstrap images (docs/final-push.md, M7 step 5).
-#   stage 0: the compiler's files exported by stock Guile (needs Guile).
+#   stage 0: the compiler's files exported by stock Guile (needs Guile),
+#            and the library's modules exported by that compiler.
 #   stage 1: stage 0 re-exported by rvm running the stage-0 compiler.
 #   stage 2: stage 1 re-exported by rvm running the stage-1 compiler.
 #   stage 3: stage 2 re-exported by rvm running the stage-2 compiler.
@@ -24,6 +25,8 @@ else
   # Boot and run the exporter once with Guile as the exporter: the
   # cache then holds every file of the compiler, exported by Guile.
   RVM_CACHE=$c0 RVM_EXPORTER=guile "$RVM" export/export.scm --env guile-user tools/seed.scm >/dev/null
+  # And the library's modules, by the compiler that is there now.
+  RVM_CACHE=$c0 "$RVM" tools/libraries.scm >/dev/null
   RVM_CACHE=$c0 "$RVM" --image build "$out/stage0.rvi"
   rm -rf "$c0"
 fi

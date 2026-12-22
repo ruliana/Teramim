@@ -58,6 +58,23 @@ proptest! {
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
+    /// P16: positions and sizes a program passes to primitives, in range,
+    /// out of it and at the limits of machine integers: Guile's answers
+    /// and errors, compiled and evaluated (Guile's compiler and its
+    /// primitives give some errors another key).
+    #[test]
+    fn p16_ranges_match_guile(bytes in prop::collection::vec(any::<u8>(), 200..600), compiled in any::<bool>()) {
+        let mut c = Choices::new(&bytes);
+        let src = range_program(&mut c);
+        let (g, r) = if compiled {
+            (guile_compiled(&src), rvm(&src, &[("RVM_JIT_THRESHOLD", "1")]))
+        } else {
+            (guile(&src), rvm(&src, &[("GUILE_AUTO_COMPILE", "0")]))
+        };
+        prop_assert!(g.status == 0, "the program failed on Guile:\n{}\n{}", src, g.stderr);
+        if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
+    }
+
     /// P4: same output with GC stress on and off (collect at every
     /// safepoint poll).
     #[test]
