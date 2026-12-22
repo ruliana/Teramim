@@ -26,13 +26,17 @@ and C (bench/typical: scripts, batch jobs and web requests).
 Set C's log-power-regex needs POWER_REGEX (the src directory of the
 power-regex library) and is left out without it.
 Set A needs R7RS (a checkout of ecraven/r7rs-benchmarks; bench/fetch-r7rs.sh).
-Timing method (docs/final-push.md): Guile 3.0.9 `compile-file -O3` with
+Peak RSS comes from GNU time (package `time`), because a child of Python
+starts with Python's own peak: Linux keeps ru_maxrss across exec, and
+that hid everything below about 15 MB.
+Timing method (docs/final-push.md): Guile 3.0.12 `compile-file -O3` with
 its JIT, rvm at its default level from a warm code cache, wall time
 including start-up, median of alternating runs.
 """
 import json
 import os
 import platform
+import signal
 import statistics
 import subprocess
 import sys
@@ -46,7 +50,7 @@ R7RS = os.environ.get('R7RS', os.path.join(HERE, 'src/r7rs-benchmarks'))
 WORK = os.environ.get('BENCH_WORK', os.path.join(tempfile.gettempdir(), 'rvm-bench'))
 TIMEOUT = int(os.environ.get('BENCH_TIMEOUT', '600'))
 
-# Set A: the 56 r7rs-benchmarks that run on Guile 3.0.9 (`equal` times
+# Set A: the 56 r7rs-benchmarks that run on Guile (`equal` times
 # out on Guile too and is left out, as since M4).
 SET_A = """browse deriv destruc diviter divrec puzzle triangl tak takl ntakl cpstak ctak
 fib fibc fibfp sum sumfp fft mbrot mbrotZ nucleic pi pnpoly ray simplex ack
@@ -121,17 +125,20 @@ def run_once(cmd, stdin_path, cwd):
     """Wall seconds, peak RSS in KiB, exit status and stdout of one run."""
     env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=WORK)
     fin = open(stdin_path, 'rb') if stdin_path else subprocess.DEVNULL
-    with tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile() as out, tempfile.NamedTemporaryFile('r') as peak:
+        cmd = ['/usr/bin/time', '-q', '-f', '%M', '-o', peak.name] + cmd
         t0 = time.perf_counter()
-        p = subprocess.Popen(cmd, stdin=fin, stdout=out, stderr=subprocess.DEVNULL, cwd=cwd, env=env)
+        # A process group of its own: a timeout kills the program, not only `time`.
+        p = subprocess.Popen(cmd, stdin=fin, stdout=out, stderr=subprocess.DEVNULL, cwd=cwd, env=env,
+                             start_new_session=True)
         deadline = t0 + TIMEOUT
         while True:
-            pid, status, ru = os.wait4(p.pid, os.WNOHANG)
+            pid, status = os.waitpid(p.pid, os.WNOHANG)
             if pid:
                 break
             if time.perf_counter() > deadline:
-                p.kill()
-                pid, status, ru = os.wait4(p.pid, 0)
+                os.killpg(p.pid, signal.SIGKILL)
+                os.waitpid(p.pid, 0)
                 status = -1
                 break
             time.sleep(0.002)
@@ -140,8 +147,9 @@ def run_once(cmd, stdin_path, cwd):
             fin.close()
         out.seek(0)
         data = out.read()
+        rss = int(peak.read() or 0)
     code = os.waitstatus_to_exitcode(status) if status != -1 else 124
-    return t, ru.ru_maxrss, code, data
+    return t, rss, code, data
 
 
 def cmd_run(args):
@@ -177,7 +185,9 @@ def cmd_run(args):
         progs = [p for p in progs if p[1] in only]
     results = {'meta': {'machine': platform.node(), 'cpus': os.cpu_count(),
                         'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-                        'runs': runs, 'rvm': RVM},
+                        'runs': runs, 'rvm': RVM,
+                        'guile': subprocess.run(['guile', '--version'], stdout=subprocess.PIPE, text=True)
+                        .stdout.split('\n')[0] if 'guile' in impls else None},
                'programs': {}}
     # -o FILE that exists: resume, keeping the programs it already has
     # (a full run of both sets takes hours).

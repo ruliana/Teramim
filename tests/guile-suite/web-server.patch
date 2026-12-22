@@ -1,0 +1,23 @@
+--- a/test-suite/tests/web-server.test
++++ b/test-suite/tests/web-server.test
+@@ -82,8 +82,10 @@
+ (pass-if "server is listening"
+   ;; First, wait until the server is listening, up to a few seconds.
+   (if (provided? 'threads)
+-      (let ((socket (socket AF_INET SOCK_STREAM 0)))
+-        (let loop ((n 1))
++      ;; Teramim: a new socket per attempt; on macOS a socket whose
++      ;; connect was refused cannot connect again (EISCONN).
++      (let loop ((n 1))
++        (let ((socket (socket AF_INET SOCK_STREAM 0)))
+           (define success?
+             (catch 'system-error
+               (lambda ()
+@@ -100,6 +102,7 @@
+ 
+           (or success?
+               (begin
++                (close-port socket)
+                 (sleep 1)
+                 (loop (+ n 1))))))
+       (throw 'unresolved)))

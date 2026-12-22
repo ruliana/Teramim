@@ -21,3 +21,5 @@ done
 tar -C "$dest" -xJf "$dest/guile.tar.xz" guile-3.0.12/test-suite guile-3.0.12/README \
   guile-3.0.12/COPYING guile-3.0.12/Makefile.am guile-3.0.12/libguile/Makefile.am
 rm "$dest/guile.tar.xz"
+# Fixes to the tests themselves, not to what they check.
+patch -s -p1 -d "$dest/guile-3.0.12" < "$here/web-server.patch"
