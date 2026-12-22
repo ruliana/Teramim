@@ -210,6 +210,29 @@ static STARTING: Mutex<()> = Mutex::new(());
 static ORIGINAL: Mutex<Vec<Option<libc::sigaction>>> = Mutex::new(Vec::new());
 static HANDLING: [AtomicBool; NSIG] = [const { AtomicBool::new(false) }; NSIG];
 
+/// The timer behind SIGALRM is set and its signal was not seen yet.
+static ALARM_DUE: AtomicBool = AtomicBool::new(false);
+
+/// Set or stop that timer with `call`, which answers whether the timer
+/// before had time left. When a stopped one had run out and its signal is
+/// still on the way (the kernel sends it on a thread of its own), wait
+/// for it: a handler installed next, or the default action, which ends
+/// the process, must not get it.
+fn set_alarm(armed: bool, call: impl FnOnce() -> bool) {
+    if armed {
+        ALARM_DUE.store(true, SeqCst);
+    }
+    let left = call();
+    if armed {
+        return;
+    }
+    let limit = Instant::now() + Duration::from_millis(100);
+    while !left && ALARM_DUE.load(SeqCst) && HANDLING[libc::SIGALRM as usize].load(SeqCst) && Instant::now() < limit {
+        std::thread::yield_now();
+    }
+    ALARM_DUE.store(false, SeqCst);
+}
+
 extern "C" fn take_signal(sig: libc::c_int) {
     // Async-signal-safe: atomics and one write, errno preserved. The
     // signal is pending from here on, so whoever changes its handler
@@ -218,6 +241,9 @@ extern "C" fn take_signal(sig: libc::c_int) {
         let p = TARGETS[sig as usize].load(SeqCst);
         if !p.is_null() {
             (*p).signals.fetch_or(1 << (sig - 1), SeqCst);
+        }
+        if sig == libc::SIGALRM {
+            ALARM_DUE.store(false, SeqCst);
         }
         let e = *super::sys::errno_ptr();
         let b = sig as u8;
@@ -558,9 +584,21 @@ pub fn register(b: &mut Builder) {
             let (s, u) = (int_arg(s, who, p)?, int_arg(u, who, p + 1)?);
             Ok(libc::timeval { tv_sec: (s + u / 1_000_000) as _, tv_usec: (u % 1_000_000) as _ })
         };
+        let which = super::c_int(a[0])?;
         let new = libc::itimerval { it_interval: tv(a[1], a[2], 2)?, it_value: tv(a[3], a[4], 4)? };
         let mut old: libc::itimerval = unsafe { std::mem::zeroed() };
-        if unsafe { libc::setitimer(super::c_int(a[0])? as _, &new, &mut old) } != 0 {
+        let runs = |t: &libc::itimerval| t.it_value.tv_sec != 0 || t.it_value.tv_usec != 0;
+        let mut failed = false;
+        let mut call = || {
+            failed = unsafe { libc::setitimer(which as _, &new, &mut old) } != 0;
+            failed || runs(&old)
+        };
+        if which == libc::ITIMER_REAL as i32 {
+            set_alarm(runs(&new), call);
+        } else {
+            call();
+        }
+        if failed {
             return Err(super::system::sys_error(who, std::io::Error::last_os_error(), vec![]));
         }
         Ok(itimer_pair(&old))
@@ -568,7 +606,14 @@ pub fn register(b: &mut Builder) {
     super::define_value("ITIMER_REAL", Value::fix(libc::ITIMER_REAL as i64));
     super::define_value("ITIMER_VIRTUAL", Value::fix(libc::ITIMER_VIRTUAL as i64));
     super::define_value("ITIMER_PROF", Value::fix(libc::ITIMER_PROF as i64));
-    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(Value::fix(unsafe { libc::alarm(super::c_uint(a[0])?) } as i64)));
+    prim!(b, "alarm", 1, 1, 0, |c, a| {
+        let (n, mut left) = (super::c_uint(a[0])?, 0);
+        set_alarm(n != 0, || {
+            left = unsafe { libc::alarm(n) };
+            left != 0
+        });
+        Ok(Value::fix(left as i64))
+    });
 
     // Interruptible sleeps: the time left (kernel.scm runs the asyncs).
     prim!(b, "%sleep", 1, 1, BLOCKS, |c, a| {
