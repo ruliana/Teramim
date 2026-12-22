@@ -69,7 +69,8 @@ tera -c '(display 42)'  # evaluate an expression
   hash tables; a signal that arrives just before `sigaction` runs the
   handler it arrived under (G41); on AArch64 a thread could see an
   object before its contents; on macOS a stopped timer could still end
-  the program.
+  the program; a read from a custom port could go on with another
+  port when a signal handler or a port clean-up ran in between.
 
 ## What changed in 1.1.0
 
@@ -279,7 +280,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 133 programs whose output must equal what
+- **Differential tests:** 134 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
