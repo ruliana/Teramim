@@ -456,39 +456,44 @@ static INTERN_LOCK: Mutex<usize> = Mutex::new(0); // guards inserts; holds the c
 /// it (`word-ref/immediate (symbol . 2)`) and switches on its top bits, so
 /// it must equal Guile's value bit for bit.
 pub fn guile_string_hash(s: &str) -> u64 {
-    // Code points: ASCII (the common case) straight from the bytes,
-    // without allocating.
-    let mut buf = [0u32; 48];
-    if s.len() <= buf.len() && s.is_ascii() {
-        for (d, &b) in buf.iter_mut().zip(s.as_bytes()) {
-            *d = b as u32;
-        }
-        return hashword2(&buf[..s.len()]);
+    if s.is_ascii() {
+        return hash_ascii(s.as_bytes());
     }
-    hashword2(&s.chars().map(|c| c as u32).collect::<Vec<u32>>())
+    let cs: Vec<u32> = s.chars().map(|c| c as u32).collect();
+    hashword2(cs.len(), |i| cs[i])
+}
+
+fn hash_ascii(b: &[u8]) -> u64 {
+    hashword2(b.len(), |i| b[i] as u32)
 }
 
 /// `guile_string_hash` of a Scheme string, without copying it to a Rust
 /// string first.
 pub fn guile_string_value_hash(v: Value) -> u64 {
-    if let Some(s) = view(v).utf8().and_then(|b| std::str::from_utf8(b).ok()) {
+    let w = view(v);
+    if !w.wide && w.blen == w.clen {
+        return hash_ascii(&w.bytes()[w.base..w.base + w.len]);
+    }
+    if let Some(s) = w.utf8().and_then(|b| std::str::from_utf8(b).ok()) {
         return guile_string_hash(s);
     }
     let mut k = Vec::with_capacity(string_len(v));
     string_for_each(v, |c| k.push(c as u32));
-    hashword2(&k)
+    hashword2(k.len(), |i| k[i])
 }
 
-fn hashword2(k: &[u32]) -> u64 {
-    let mut length = k.len();
+/// libguile's hash of `len` code points.
+#[inline(always)]
+fn hashword2(len: usize, k: impl Fn(usize) -> u32) -> u64 {
+    let mut length = len;
     let init = 0xdeadbeefu32.wrapping_add((length as u32) << 2).wrapping_add(47);
     let (mut a, mut b, mut c) = (init, init, init);
     let rot = |x: u32, n: u32| x.rotate_left(n);
     let mut i = 0;
     while length > 3 {
-        a = a.wrapping_add(k[i]);
-        b = b.wrapping_add(k[i + 1]);
-        c = c.wrapping_add(k[i + 2]);
+        a = a.wrapping_add(k(i));
+        b = b.wrapping_add(k(i + 1));
+        c = c.wrapping_add(k(i + 2));
         // mix
         a = a.wrapping_sub(c); a ^= rot(c, 4); c = c.wrapping_add(b);
         b = b.wrapping_sub(a); b ^= rot(a, 6); a = a.wrapping_add(c);
@@ -501,12 +506,12 @@ fn hashword2(k: &[u32]) -> u64 {
     }
     if length > 0 {
         if length == 3 {
-            c = c.wrapping_add(k[i + 2]);
+            c = c.wrapping_add(k(i + 2));
         }
         if length >= 2 {
-            b = b.wrapping_add(k[i + 1]);
+            b = b.wrapping_add(k(i + 1));
         }
-        a = a.wrapping_add(k[i]);
+        a = a.wrapping_add(k(i));
         // final
         c ^= b; c = c.wrapping_sub(rot(b, 14));
         a ^= c; a = a.wrapping_sub(rot(c, 11));
@@ -914,9 +919,13 @@ impl View {
         utf8::decode(self.bytes(), self.locate(i)).0
     }
     /// The bytes of the string when it is UTF-8.
+    #[inline]
     fn utf8(&self) -> Option<&[u8]> {
         if self.wide {
             return None;
+        }
+        if self.blen == self.clen {
+            return Some(&self.bytes()[self.base..self.base + self.len]);
         }
         let (a, b) = (self.locate(0), self.locate(self.len));
         Some(&self.bytes()[a..b])
@@ -995,6 +1004,80 @@ impl View {
 /// Call `f` with each character in order (no index lookups).
 pub fn string_for_each(v: Value, f: impl FnMut(char)) {
     view(v).for_each(f)
+}
+/// Characters `a..b` of a string, from either end, without a copy.
+/// Indices are trusted.
+pub fn string_iter(v: Value, a: usize, b: usize) -> impl DoubleEndedIterator<Item = char> {
+    let w = view(v);
+    // Code units: UTF-32 ones, or the bytes of `a..b`.
+    let (mut at, mut end) = if w.wide { (a, b) } else { (w.locate(a), w.locate(b)) };
+    StringIter {
+        next: move |back: bool| {
+            if at >= end {
+                return None;
+            }
+            if w.wide {
+                if back {
+                    end -= 1;
+                    return Some(w.wide_ref(end));
+                }
+                at += 1;
+                return Some(w.wide_ref(at - 1));
+            }
+            let s = &w.bytes()[..end];
+            if back {
+                end -= 1;
+                while end > at && s[end] & 0xc0 == 0x80 {
+                    end -= 1;
+                }
+                return Some(utf8::decode(s, end).0);
+            }
+            let (c, n) = utf8::decode(s, at);
+            at += n;
+            Some(c)
+        },
+    }
+}
+struct StringIter<F> {
+    next: F,
+}
+impl<F: FnMut(bool) -> Option<char>> Iterator for StringIter<F> {
+    type Item = char;
+    #[inline]
+    fn next(&mut self) -> Option<char> {
+        (self.next)(false)
+    }
+}
+impl<F: FnMut(bool) -> Option<char>> DoubleEndedIterator for StringIter<F> {
+    #[inline]
+    fn next_back(&mut self) -> Option<char> {
+        (self.next)(true)
+    }
+}
+/// A new string of `f` of each character; `ascii` is `f` on ASCII bytes.
+pub fn string_map(v: Value, ascii: fn(&mut [u8]), f: fn(char) -> char) -> Value {
+    let w = view(v);
+    if !w.wide && w.blen == w.clen {
+        let mut b = w.bytes()[w.base..w.base + w.len].to_vec();
+        ascii(&mut b);
+        return string(&String::from_utf8_lossy(&b));
+    }
+    let mut out = String::with_capacity(w.len);
+    w.for_each(|c| out.push(f(c)));
+    string(&out)
+}
+/// `f` on the text of a string. The text is a copy, so `f` may allocate
+/// or block; a short one is copied to the stack.
+pub fn with_str<R>(v: Value, f: impl FnOnce(&str) -> R) -> R {
+    let w = view(v);
+    if let Some(b) = w.utf8().filter(|b| b.len() <= 256) {
+        let mut copy = [0u8; 256];
+        copy[..b.len()].copy_from_slice(b);
+        if let Ok(s) = std::str::from_utf8(&copy[..b.len()]) {
+            return f(s);
+        }
+    }
+    f(&string_to_rust(v))
 }
 pub fn string_chars(v: Value) -> Vec<char> {
     let w = view(v);
@@ -1367,6 +1450,18 @@ pub fn equal(a: Value, b: Value) -> Eq {
 /// `%equal-parts`.
 #[inline(always)]
 pub fn equal_with<F: FnMut(Value, Value) -> Eq>(a: Value, b: Value, rec: &mut F) -> Eq {
+    if a == b {
+        return Ok(true);
+    }
+    // Strings are what most keys of tables and association lists are.
+    if is_string(a) && is_string(b) {
+        let (x, y) = (view(a), view(b));
+        return Ok(x.len == y.len
+            && match (x.utf8(), y.utf8()) {
+                (Some(x), Some(y)) => x == y,
+                _ => with_utf8(a, |x| with_utf8(b, |y| x == y)),
+            });
+    }
     if eqv(a, b) {
         return Ok(true);
     }
@@ -1380,7 +1475,6 @@ pub fn equal_with<F: FnMut(Value, Value) -> Eq>(a: Value, b: Value, rec: &mut F)
     }
     match ta {
         T_PAIR => Ok(rec(get(a, 0), get(b, 0))? && rec(get(a, 1), get(b, 1))?),
-        T_STRING => Ok(string_len(a) == string_len(b) && with_utf8(a, |x| with_utf8(b, |y| x == y))),
         T_VECTOR => Ok(len_of(a) == len_of(b) && all_equal((0..len_of(a)).rev(), |i| rec(get(a, i), get(b, i)))?),
         T_STRUCT if get(a, 0) != get(b, 0) => Ok(false),
         // Classes point at each other in cycles: what makes two instances

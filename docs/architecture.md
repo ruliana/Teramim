@@ -305,12 +305,15 @@ deriv lost 30%); the budget keeps a growing heap from doing so. MemBalancer's sq
 the rule above and lost (docs/memory-plan.md, section 5).
 
 Code from the compiled-code cache is decoded lazily (B1 of
-docs/memory-plan.md): loading checks the whole file and decodes every
-function, but installs only its header (name, frame size, constants,
-effects) with the one-instruction body `I::Decode`. The first run of the
-function decodes its body from the still-mapped file and installs the
-whole function; code that reads a body without running it (the JIT, arity
-and printing) asks for `code::full(id)`.
+docs/memory-plan.md): loading checks the file's checksum and reserves the
+function ids of its units, no more. Every id not read yet shares one
+function, whose only instruction is `I::Decode`. Its first run reads the
+function from the still-mapped file, makes the literals and cells the
+function is the first to use, and installs it; whatever looks at a
+function that may not have run (the JIT, names, arity, effects) asks for
+`code::full(id)`. `hello` needs 208 of the 2,361 functions that boot
+loads: reading only those, instead of a header and all constants for each,
+took it from 13.6 to 9.4 ms and from 16.6 to 13.4 MB (2026-12-22).
 
 ## 5. Multithreading groundwork
 

@@ -515,13 +515,24 @@ pub fn bind_kwargs(
         return Ok(false);
     }
     let npos = npos.min(req + opt);
-    let extra: Vec<Value> = (npos..nargs).map(arg).collect();
+    // The slots the keywords go to overlap the arguments: read from a copy.
+    let (mut few, many): ([Value; 16], Vec<Value>);
+    let extra: &[Value] = if nargs - npos <= 16 {
+        few = [NIL; 16];
+        for (i, v) in few[..nargs - npos].iter_mut().enumerate() {
+            *v = arg(npos + i);
+        }
+        &few[..nargs - npos]
+    } else {
+        many = (npos..nargs).map(arg).collect();
+        &many
+    };
     let set = |s: S, v: Value| unsafe { *st.add(fp + s as usize) = v.0 };
     for i in npos..req + opt {
         set((1 + i) as S, UNDEFINED);
     }
     if rest {
-        set(spec.rest_slot, o::list(&extra));
+        set(spec.rest_slot, o::list(extra));
     }
     for &(_, s) in spec.keys.iter() {
         set(s, UNDEFINED);

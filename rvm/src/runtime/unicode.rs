@@ -50,10 +50,10 @@ fn mapped(c: char, to: u32) -> char {
 
 // SAFETY (all of the calls below): pure table lookups on any code point.
 pub fn upcase(c: char) -> char {
-    mapped(c, unsafe { uc_toupper(c as u32) })
+    if c.is_ascii() { c.to_ascii_uppercase() } else { mapped(c, unsafe { uc_toupper(c as u32) }) }
 }
 pub fn downcase(c: char) -> char {
-    mapped(c, unsafe { uc_tolower(c as u32) })
+    if c.is_ascii() { c.to_ascii_lowercase() } else { mapped(c, unsafe { uc_tolower(c as u32) }) }
 }
 pub fn titlecase(c: char) -> char {
     mapped(c, unsafe { uc_totitle(c as u32) })

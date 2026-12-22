@@ -319,9 +319,28 @@ PN u32 S_arity_rest(ARGS) {
 // With an alternate clause: TARGET is the alternate.
 PN u32 S_arity_alt(ARGS) { BRANCH(nargs - (u64)SM(I1) > (u64)SM(I2)); }
 PN u32 S_arity_rest_alt(ARGS) { BRANCH(nargs < (u64)SM(I1)); }
-// Optional and rest arguments (I3 = rest).
-PN u32 S_arity_fill(ARGS) {
-    ((h_arity_fill_t)HFN(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SM(I2), SM(I3));
+// Optional arguments: the slots after the arguments given, up to the last
+// one at N, are undefined.
+#define FILL_OPT() do { \
+    u64 *end = (u64 *)((char *)fp + SM(N)); \
+    _Pragma("clang loop vectorize(disable) unroll(disable)") \
+    for (u64 *p = fp + 1 + nargs; p <= end; p++) *p = BIG(K); \
+} while (0)
+PN u32 S_arity_opt(ARGS) {
+    FILL_OPT();
+    RELOAD_CALL();
+    NEXT();
+}
+// The same with a rest argument: () (K2, at D) unless there are more than
+// I2 arguments (I1 required, I3 optional).
+PN u32 S_arity_opt_rest(ARGS) {
+    if (LIKELY(nargs <= (u64)SM(I2))) {
+        FILL_OPT();
+        SLOT_SET(D, BIG(K2));
+        RELOAD_CALL();
+        NEXT();
+    }
+    ((h_arity_fill_t)HFN(H_ARITY_FILL))(t, fpi(t, fp), nargs, SM(I1), SMV(I3), 1);
     RELOAD();
     NEXT();
 }
@@ -788,6 +807,8 @@ PN u32 S_tail_hp(ARGS) {
 
 // Returns.
 PN u32 S_ret1(ARGS) { fp[0] = RD(A); TWS(T_NRET, 1); return RETURN; }
+// N values, already at the start of the frame.
+PN u32 S_ret_n(ARGS) { TWS(T_NRET, SM(N)); return RETURN; }
 PN u32 S_ret_list(ARGS) {
     ((h_ret_list_t)HFN(H_RET_LIST))(t, fpi(t, fp), SM(FID), SM(I1));
     return RETURN;

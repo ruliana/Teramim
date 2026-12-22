@@ -26,7 +26,7 @@ mod tables;
 use super::helpers as h;
 use crate::code::{self, Func, bytecode::*};
 use crate::interp::thread::Thread;
-use crate::object::{self as o, FALSE, NIL, Value};
+use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use tables::{INDEX, NBASE, NPINS, St, Sym};
 use std::collections::HashMap;
 use std::mem::offset_of;
@@ -798,8 +798,13 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                     (true, true) => b.next(St::arity_rest, &v),
                     (false, r) => b.put(if r { St::arity_rest_alt } else { St::arity_alt }, &v, Lbl::Next, Lbl::Pc(alt as usize)),
                 }
-                if opt > 0 || rest {
-                    b.next(St::arity_fill, &[(I1, req as i64), (I2, opt as i64), (I3, rest as i64)]);
+                let n = req + opt;
+                let fill = [(N, sl(n as S)), (K, UNDEFINED.0 as i64)];
+                if rest {
+                    let more = [(I1, req as i64), (I2, n as i64), (I3, opt as i64), (D, sl(n as S + 1)), (K2, NIL.0 as i64)];
+                    b.next(St::arity_opt_rest, &[&fill[..], &more[..]].concat());
+                } else if opt > 0 {
+                    b.next(St::arity_opt, &fill);
                 }
             }
             I::BrCmpI { op, neg, a, t, imm } => {
@@ -1136,7 +1141,15 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 }
             }
             I::Ret1(s) => b.put(St::ret1, &[(A, sl(s))], Lbl::None, Lbl::None),
-            I::Ret { list } => b.put(St::ret_list, &[(I1, list as i64)], Lbl::None, Lbl::None),
+            I::Ret { list } => match in_order(&f.lists[list as usize]) {
+                Some(moves) => {
+                    for (d, s) in moves {
+                        b.next(St::mov, &[(D, sl(d)), (A, sl(s))]);
+                    }
+                    b.put(St::ret_n, &[(N, f.lists[list as usize].len() as i64)], Lbl::None, Lbl::None)
+                }
+                None => b.put(St::ret_list, &[(I1, list as i64)], Lbl::None, Lbl::None),
+            },
             I::BailCount => b.next(St::bail_count, &[(K, src.misses as i64), (I1, super::spec::MISSES as i64)]),
             I::PrimFast { d, id, a, b: y, two, t } => match fast_prim(id, 1 + two as u16) {
                 Some(kf) => b.branch(St::prim_fast, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (KF, kf as i64)], false, t),
@@ -1211,6 +1224,19 @@ fn pin_slots(code: &[I], npin: usize) -> Vec<S> {
     let mut v: Vec<(S, u64)> = score.into_iter().filter(|&(_, c)| c >= 2).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     v.into_iter().take(npin).map(|(s, _)| s).collect()
+}
+
+/// The moves of `from[i]` to slot `i`, for all i at once, as an order of
+/// single moves; None if some of them form a cycle.
+fn in_order(from: &[S]) -> Option<Vec<(S, S)>> {
+    let mut left: Vec<(S, S)> = from.iter().enumerate().map(|(d, &s)| (d as S, s)).filter(|(d, s)| d != s).collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        // One whose target no other move still reads.
+        let i = left.iter().position(|&(d, _)| left.iter().all(|&(_, s)| s != d))?;
+        out.push(left.remove(i));
+    }
+    Some(out)
 }
 
 /// Where the pins live in a piece's stencil: canonical pin `j` of the

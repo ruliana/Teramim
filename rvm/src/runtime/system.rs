@@ -143,7 +143,7 @@ fn properties(v: Value) -> Value {
         return p;
     }
     if o::is(v, o::T_CLOSURE) {
-        return crate::code::get(o::closure_code(v)).props;
+        return crate::code::full(o::closure_code(v)).props;
     }
     NIL
 }
@@ -154,7 +154,7 @@ pub fn procedure_name(v: Value) -> Value {
         return o::get(h, 1);
     }
     if o::is(v, o::T_CLOSURE) {
-        return crate::code::get(o::closure_code(v)).name;
+        return crate::code::full(o::closure_code(v)).name;
     }
     if o::is(v, o::T_PRIM) {
         return sym(super::registry().prims[o::prim_id(v) as usize].name);

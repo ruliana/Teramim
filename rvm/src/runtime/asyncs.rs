@@ -211,8 +211,14 @@ static ORIGINAL: Mutex<Vec<Option<libc::sigaction>>> = Mutex::new(Vec::new());
 static HANDLING: [AtomicBool; NSIG] = [const { AtomicBool::new(false) }; NSIG];
 
 extern "C" fn take_signal(sig: libc::c_int) {
-    // Async-signal-safe: one write, errno preserved.
+    // Async-signal-safe: atomics and one write, errno preserved. The
+    // signal is pending from here on, so whoever changes its handler
+    // next sees it (`%take-signal!`); the pipe is only for the wake-up.
     unsafe {
+        let p = TARGETS[sig as usize].load(SeqCst);
+        if !p.is_null() {
+            (*p).signals.fetch_or(1 << (sig - 1), SeqCst);
+        }
         let e = *super::sys::errno_ptr();
         let b = sig as u8;
         libc::write(PIPE_W.load(SeqCst), &b as *const u8 as *const _, 1);
@@ -291,9 +297,7 @@ fn start_delivery() -> R<()> {
                     let p = TARGETS[sig].load(SeqCst);
                     if !p.is_null() {
                         // SAFETY: interrupts are never freed.
-                        let intr = unsafe { &*p };
-                        intr.signals.fetch_or(1 << (sig - 1), SeqCst);
-                        intr.notify();
+                        unsafe { &*p }.notify();
                     }
                 }
             }
@@ -530,6 +534,12 @@ pub fn register(b: &mut Builder) {
         }
         HANDLING[sig].store(a[1] == TRUE, SeqCst);
         Ok(result)
+    });
+    // (%take-signal! signum): whether the signal was pending in the
+    // calling thread; it no longer is.
+    prim!(b, "%take-signal!", 1, 1, 0, |c, a| {
+        let bit = 1 << (sig_arg(a[0], "%take-signal!")? - 1);
+        Ok(Value::bool(me().is_some_and(|t| t.intr.signals.fetch_and(!bit, SeqCst) & bit != 0)))
     });
     prim!(b, "getitimer", 1, 1, ALLOCATES, |c, a| {
         let mut v: libc::itimerval = unsafe { std::mem::zeroed() };

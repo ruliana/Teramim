@@ -451,7 +451,9 @@ Not recommended: J3, J4, H5, H6, H7, B2.
   (the boot code: 2,361 functions, 208 run); with the JIT, `hello`'s
   peak is the compiler's (about 22 MB both). 12 set A programs: RSS
   0.956x geomean, time 1.004x (noise): tak 28 to 24 MB, triangl 37 to 32,
-  diviter 50 to 44.
+  diviter 50 to 44. Since 2026-12-22 nothing of a function is decoded
+  before its first use, and the pages are dropped every 24 functions
+  (section 4 of architecture.md).
 
 - **Reload on use** (after B1): after a call, native code reloads only the
   live slots that may be read before the next call (`read_sets`), not

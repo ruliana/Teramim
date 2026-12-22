@@ -123,7 +123,7 @@ fn stack_free(p: *mut u64) {
     }
 }
 
-fn free_data(p: usize) {
+fn free_data(p: usize, _: usize) {
     let d = unsafe { Box::from_raw(p as *mut Data) };
     stack_free(d.cx.stack);
 }
