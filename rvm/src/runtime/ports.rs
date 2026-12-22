@@ -208,14 +208,51 @@ fn wbuf(p: Value) -> Value {
 fn bbv(b: Value) -> Value {
     o::get(b, B_BV)
 }
-fn bcur(b: Value) -> usize {
-    fx(b, B_CUR)
+
+/// A port buffer at one moment: `cur <= end <= bytes.len()`, whatever
+/// other threads that use the port, or Scheme code that has the buffer's
+/// vector, store there meanwhile. Each step on a buffer looks at it once,
+/// through one of these. Threads that share a port can mix up its text,
+/// as in Guile, and no more. (There is no lock: a thread that waits for
+/// a socket's input would hold up the one that writes to it.)
+struct Span {
+    b: Value,
+    bytes: &'static mut [u8],
+    cur: usize,
+    end: usize,
 }
-fn bend(b: Value) -> usize {
-    fx(b, B_END)
+
+#[inline(always)]
+fn span(b: Value) -> Span {
+    let bytes = bv::bytes(bbv(b));
+    let end = fx(b, B_END).min(bytes.len());
+    Span { b, cur: fx(b, B_CUR).min(end), end, bytes }
 }
-fn bsize(b: Value) -> usize {
-    bv::len(bbv(b))
+
+impl Span {
+    /// The bytes between `cur` and `end`.
+    #[inline(always)]
+    fn held(&self) -> &[u8] {
+        &self.bytes[self.cur..self.end]
+    }
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.end - self.cur
+    }
+    /// The first `n` held bytes were used.
+    #[inline(always)]
+    fn take(&self, n: usize) {
+        set_fx(self.b, B_CUR, (self.cur + n).min(self.end));
+    }
+    /// Append `src`; false when it does not fit.
+    #[inline(always)]
+    fn put(&mut self, src: &[u8]) -> bool {
+        let Some(to) = self.bytes[self.end..].get_mut(..src.len()) else { return false };
+        to.copy_from_slice(src);
+        self.end += src.len();
+        set_fx(self.b, B_END, self.end);
+        true
+    }
 }
 fn beof(b: Value) -> bool {
     o::get(b, B_EOF) != FALSE
@@ -229,20 +266,21 @@ fn breset(b: Value) {
     o::set(b, B_MARKS, NIL);
 }
 /// Where the bytes after the newest flush mark start.
-fn segment_start(b: Value) -> usize {
-    let m = o::get(b, B_MARKS);
-    o::car(m).map_or(bcur(b), |m| m.fix_val() as usize)
+fn segment_start(s: &Span) -> usize {
+    o::car(o::get(s.b, B_MARKS)).map_or(s.cur, |m| (m.fix_val() as usize).min(s.end))
 }
 /// A Scheme port's buffered bytes up to here are to be written now.
-fn mark_flush(c: &mut Ctx, p: Value, b: Value) {
-    if bend(b) > segment_start(b) {
-        o::set(b, B_MARKS, o::cons(Value::fix(bend(b) as i64), o::get(b, B_MARKS)));
+fn mark_flush(c: &mut Ctx, p: Value, s: &Span) {
+    if s.end > segment_start(s) {
+        o::set(s.b, B_MARKS, o::cons(Value::fix(s.end as i64), o::get(s.b, B_MARKS)));
         c.drain = p;
     }
 }
-/// The bytes between `cur` and `end`.
-fn bbytes<'a>(b: Value) -> &'a [u8] {
-    &bv::bytes(bbv(b))[bcur(b)..bend(b)]
+/// What a string or bytevector port holds.
+fn contents<'a>(p: Value) -> &'a [u8] {
+    let s = o::get(p, STREAM);
+    let bytes: &[u8] = if bv::is_bv(s) { bv::bytes(s) } else { &[] };
+    &bytes[..fx(p, SLEN).min(bytes.len())]
 }
 
 // ---------------------------------------------------------------- encodings
@@ -501,9 +539,9 @@ pub fn socket_port(fd: i32) -> Value {
 /// What a port can do without its stream (poll.c): whether it is
 /// closed, the bytes it has read ahead, the room in its write buffer.
 pub fn poll_state(p: Value) -> (bool, usize, usize) {
-    let (r, w) = (rbuf(p), wbuf(p));
-    let room = if flags(p) & F_OUT != 0 { bsize(w) - bend(w) } else { 0 };
-    (flags(p) & F_CLOSED != 0, bend(r) - bcur(r), room)
+    let w = span(wbuf(p));
+    let room = if flags(p) & F_OUT != 0 { w.bytes.len() - w.end } else { 0 };
+    (flags(p) & F_CLOSED != 0, span(rbuf(p)).len(), room)
 }
 
 // ---------------------------------------------------------------- arguments
@@ -637,9 +675,10 @@ fn stream_read(p: Value, dst: &mut [u8]) -> R<Option<usize>> {
             }
         }
         K_STRING | K_BVIN => {
-            let (pos, len) = (fx(p, SPOS), fx(p, SLEN));
-            let n = dst.len().min(len.saturating_sub(pos));
-            dst[..n].copy_from_slice(&bv::bytes(o::get(p, STREAM))[pos..pos + n]);
+            let pos = fx(p, SPOS);
+            let left = contents(p).get(pos..).unwrap_or(&[]);
+            let n = dst.len().min(left.len());
+            dst[..n].copy_from_slice(&left[..n]);
             set_fx(p, SPOS, pos + n);
             Ok(Some(n))
         }
@@ -765,14 +804,14 @@ fn redirect(c: &mut Ctx, p: Value, need: usize, name: &str) -> Error {
 /// libguile's scm_expand_port_read_buffer_x: a read buffer of `size`
 /// bytes with the unread bytes at its start, or at its end for putback.
 fn expand_read_buffer(p: Value, size: usize, putback: bool) -> Value {
-    let old = rbuf(p);
-    let bytes = bbytes(old);
+    let old = span(rbuf(p));
+    let size = size.max(old.len());
     let nb = make_buffer(size, o::get(p, POSITION));
-    set_beof(nb, beof(old));
-    let at = if putback { size - bytes.len() } else { 0 };
-    bv::bytes(bbv(nb))[at..at + bytes.len()].copy_from_slice(bytes);
+    set_beof(nb, beof(old.b));
+    let at = if putback { size - old.len() } else { 0 };
+    bv::bytes(bbv(nb))[at..at + old.len()].copy_from_slice(old.held());
     set_fx(nb, B_CUR, at);
-    set_fx(nb, B_END, at + bytes.len());
+    set_fx(nb, B_END, at + old.len());
     o::set(p, READ_BUF, nb);
     nb
 }
@@ -780,44 +819,43 @@ fn expand_read_buffer(p: Value, size: usize, putback: bool) -> Value {
 /// The read buffer with its unread bytes at the start and room for
 /// `min` bytes in all. `grow` (a reader that accumulates) doubles it
 /// rather than making it exactly `min`.
-fn prepare_fill(p: Value, min: usize, grow: bool) -> Value {
-    let b = rbuf(p);
-    let (cur, end) = (bcur(b), bend(b));
+fn prepare_fill(p: Value, min: usize, grow: bool) -> Span {
+    let s = span(rbuf(p));
     // A primitive that takes more than the buffer holds keeps what it
     // has there while the kernel reads more; the stream is still asked
     // for a buffer's worth, as when libguile has emptied the buffer.
-    let size = if grow { (end - cur + fx(p, READ_BUFFERING)).max(min) } else { min };
-    if size > bsize(b) {
-        return expand_read_buffer(p, size, false);
+    let size = if grow { (s.len() + fx(p, READ_BUFFERING)).max(min) } else { min };
+    if size > s.bytes.len() {
+        return span(expand_read_buffer(p, size, false));
     }
-    if cur > 0 {
-        bv::bytes(bbv(b)).copy_within(cur..end, 0);
-        set_fx(b, B_CUR, 0);
-        set_fx(b, B_END, end - cur);
+    if s.cur > 0 {
+        s.bytes.copy_within(s.cur..s.end, 0);
+        set_fx(s.b, B_CUR, 0);
+        set_fx(s.b, B_END, s.end - s.cur);
     }
-    b
+    Span { cur: 0, end: s.end - s.cur, ..s }
 }
 
 /// How many bytes the next read of the stream asks for, after
 /// `prepare_fill` (libguile's scm_fill_input).
-fn fill_count(p: Value, b: Value, min: usize, grow: bool) -> usize {
+fn fill_count(p: Value, s: &Span, min: usize, grow: bool) -> usize {
     let buffering = fx(p, READ_BUFFERING);
     if !grow {
-        return buffering.max(min).min(bsize(b)) - bend(b);
+        return buffering.max(min).min(s.bytes.len()) - s.end;
     }
     // scm_c_read_bytes: less than a buffer's worth is read through the
     // buffer, more goes straight to the caller.
-    let left = min.saturating_sub(bend(b));
+    let left = min.saturating_sub(s.end);
     if left < buffering { buffering } else { left }
 }
 
 /// libguile's scm_fill_input after its byte-order-mark step: at least
 /// `min` unread bytes in the read buffer, or fewer and `has-eof?`.
-fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Value> {
+fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
     let min = min.max(1);
-    let b = rbuf(p);
-    if bend(b) - bcur(b) >= min || beof(b) {
-        return Ok(b);
+    let s = span(rbuf(p));
+    if s.len() >= min || beof(s.b) {
+        return Ok(s);
     }
     if kind(p) == K_SCHEME {
         return Err(redirect(c, p, min, "%rvm-port-fill-retry"));
@@ -825,18 +863,22 @@ fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Value> {
     if flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
     }
-    let b = prepare_fill(p, min, false);
-    while bend(b) < min && !beof(b) {
-        let (end, count) = (bend(b), fill_count(p, b, min, false));
-        match stream_read(p, &mut bv::bytes(bbv(b))[end..end + count])? {
+    loop {
+        let s = prepare_fill(p, min, false);
+        if s.len() >= min || beof(s.b) {
+            return Ok(s);
+        }
+        let to = s.end..s.end + fill_count(p, &s, min, false);
+        // Another thread may give the port a new buffer during the read.
+        c.busy_buffer = s.b;
+        match stream_read(p, &mut s.bytes[to])? {
             Some(n) => {
-                set_fx(b, B_END, end + n);
-                set_beof(b, n == 0);
+                set_fx(s.b, B_END, s.end + n);
+                set_beof(s.b, n == 0);
             }
             None => wait_fd(fd_of(p), libc::POLLIN),
         }
     }
-    Ok(b)
 }
 
 fn clear_bom_read(p: Value) {
@@ -850,15 +892,14 @@ fn clear_bom_write(p: Value) {
 
 /// libguile's maybe_consume_bom.
 fn consume_bom(c: &mut Ctx, p: Value, bom: &[u8]) -> R<bool> {
-    let b = fill_raw(c, p, 1)?;
-    if bbytes(b).first() != Some(&bom[0]) {
+    if fill_raw(c, p, 1)?.held().first() != Some(&bom[0]) {
         return Ok(false);
     }
-    let b = fill_raw(c, p, bom.len())?;
-    if !bbytes(b).starts_with(bom) {
+    let s = fill_raw(c, p, bom.len())?;
+    if !s.held().starts_with(bom) {
         return Ok(false);
     }
-    set_fx(b, B_CUR, bcur(b) + bom.len());
+    s.take(bom.len());
     Ok(true)
 }
 
@@ -897,7 +938,7 @@ fn bom_read(c: &mut Ctx, p: Value) -> R<()> {
 }
 
 /// libguile's scm_fill_input.
-fn fill_input(c: &mut Ctx, p: Value, min: usize) -> R<Value> {
+fn fill_input(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
     bom_read(c, p)?;
     fill_raw(c, p, min)
 }
@@ -911,8 +952,7 @@ enum Peek {
 
 /// libguile's peek_utf8_codepoint.
 fn peek_utf8(c: &mut Ctx, p: Value) -> R<Peek> {
-    let b = fill_input(c, p, 1)?;
-    let Some(&b0) = bbytes(b).first() else { return Ok(Peek::Eof) };
+    let Some(&b0) = fill_input(c, p, 1)?.held().first() else { return Ok(Peek::Eof) };
     if b0 < 0x80 {
         return Ok(Peek::Char(b0 as char, 1));
     }
@@ -922,8 +962,8 @@ fn peek_utf8(c: &mut Ctx, p: Value) -> R<Peek> {
         0xf0..=0xf4 => 4,
         _ => return Ok(Peek::Bad(1)),
     };
-    let b = fill_input(c, p, n)?;
-    let s = bbytes(b);
+    let s = fill_input(c, p, n)?;
+    let s = s.held();
     let cont = |i: usize| s.get(i).is_some_and(|x| x & 0xc0 == 0x80);
     if !cont(1)
         || (b0 == 0xe0 && s[1] < 0xa0)
@@ -949,8 +989,8 @@ fn peek_iconv(c: &mut Ctx, p: Value) -> R<Peek> {
     let name = precise(p)?;
     let mut n = 0;
     loop {
-        let b = fill_raw(c, p, n + 1)?;
-        let s = bbytes(b);
+        let s = fill_raw(c, p, n + 1)?;
+        let s = s.held();
         if s.len() <= n {
             return Ok(if n == 0 { Peek::Eof } else { Peek::Bad(n) });
         }
@@ -974,11 +1014,11 @@ fn decoding_error(p: Value, subr: &str) -> Error {
 fn peek_codepoint(c: &mut Ctx, p: Value) -> R<(Option<char>, usize)> {
     let r = match flags(p) & E_MASK {
         E_UTF8 => peek_utf8(c, p)?,
-        E_LATIN1 => match bbytes(fill_input(c, p, 1)?).first() {
+        E_LATIN1 => match fill_input(c, p, 1)?.held().first() {
             Some(&x) => Peek::Char(x as char, 1),
             None => Peek::Eof,
         },
-        E_ASCII => match bbytes(fill_input(c, p, 1)?).first() {
+        E_ASCII => match fill_input(c, p, 1)?.held().first() {
             Some(&x) if x < 0x80 => Peek::Char(x as char, 1),
             Some(_) => Peek::Bad(1),
             None => Peek::Eof,
@@ -1000,20 +1040,27 @@ pub fn buffered_char(p: Value, peek: bool) -> Option<Value> {
     if !is_port(p) || flags(p) & (F_IN | F_CLOSED | F_BOM_READ) != F_IN || flags(p) & E_MASK == E_ICONV {
         return None;
     }
-    let b = rbuf(p);
-    let cur = bcur(b);
-    if cur >= bend(b) {
-        return None;
-    }
-    let x = bv::bytes(bbv(b))[cur];
+    let s = span(rbuf(p));
+    let x = *s.held().first()?;
     if x >= 0x80 && flags(p) & E_MASK != E_LATIN1 {
         return None;
     }
     if !peek {
-        set_fx(b, B_CUR, cur + 1);
+        s.take(1);
         track(p, std::iter::once(x as char));
     }
     Some(Value::chr(x as char))
+}
+
+/// The write buffer of `p`, from its start when it is empty.
+#[inline(always)]
+fn unwritten(p: Value) -> Span {
+    let s = span(wbuf(p));
+    if s.len() > 0 {
+        return s;
+    }
+    breset(s.b);
+    Span { cur: 0, end: 0, ..s }
 }
 
 /// `write-char` of `ch` to `p` when that is one byte stored in the
@@ -1035,20 +1082,13 @@ pub fn buffered_put(p: Value, ch: Value) -> bool {
         return false;
     }
     // Buffered input of a random-access port is given back first.
-    let r = rbuf(p);
-    if f & F_RANDOM != 0 && bend(r) != bcur(r) {
+    if f & F_RANDOM != 0 && span(rbuf(p)).len() != 0 {
         return false;
     }
-    let b = wbuf(p);
-    if bend(b) == bcur(b) {
-        breset(b);
-    }
-    let end = bend(b);
-    if end + 1 >= bsize(b) {
+    let mut s = unwritten(p);
+    if s.end + 1 >= s.bytes.len() || !s.put(&[x]) {
         return false;
     }
-    bv::bytes(bbv(b))[end] = x;
-    set_fx(b, B_END, end + 1);
     track(p, std::iter::once(x as char));
     true
 }
@@ -1062,8 +1102,8 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
     if peek {
         return Ok(ch.map(Value::chr).unwrap_or(EOF));
     }
-    let b = rbuf(p);
-    set_fx(b, B_CUR, bcur(b) + n);
+    let s = span(rbuf(p));
+    s.take(n);
     match ch {
         Some(ch) => {
             track(p, std::iter::once(ch));
@@ -1071,7 +1111,7 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
         }
         None => {
             // The next read asks the stream again.
-            set_beof(b, false);
+            set_beof(s.b, false);
             Ok(EOF)
         }
     }
@@ -1079,17 +1119,18 @@ fn read_char(c: &mut Ctx, p: Value, peek: bool) -> R<Value> {
 
 /// Move the buffered ASCII characters before the next newline to `line`
 /// in one step: what `read_char` would do one character at a time.
-fn take_ascii_run(p: Value, line: &mut String) {
+fn take_ascii_run(p: Value, line: &mut Vec<u8>) {
     if flags(p) & F_BOM_READ != 0 || flags(p) & E_MASK == E_ICONV {
         return;
     }
-    let b = rbuf(p);
-    let (cur, end) = (bcur(b), bend(b));
-    let bytes = &bv::bytes(bbv(b))[cur..end];
+    let s = span(rbuf(p));
+    let bytes = s.held();
     let n = bytes.iter().position(|&x| x == b'\n' || x >= 0x80).unwrap_or(bytes.len());
-    line.push_str(&String::from_utf8_lossy(&bytes[..n]));
-    track_text(p, &bytes[..n]);
-    set_fx(b, B_CUR, cur + n);
+    let at = line.len();
+    line.extend_from_slice(&bytes[..n]);
+    // Not `bytes`, which other threads can write to.
+    track_text(p, &line[at..]);
+    s.take(n);
 }
 
 /// Run a reader that takes several characters. If a Scheme port must be
@@ -1100,18 +1141,17 @@ fn restartable<T>(c: &mut Ctx, p: Value, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<
         return f(c);
     }
     bom_read(c, p)?;
-    let b = rbuf(p);
-    let cur = bcur(b);
+    let before = span(rbuf(p));
     let pos = o::get(p, POSITION);
     let (line, col) = (o::get(pos, 0), o::get(pos, 1));
     let r = f(c);
     if let Err(Error::Redirect(_)) = &r {
         // Nothing filled the buffer since `f` started: the bytes are
         // still there, before `cur`.
-        set_fx(b, B_CUR, cur);
+        before.take(0);
         o::set(pos, 0, line);
         o::set(pos, 1, col);
-        c.slow_need = bend(b) - cur + 1;
+        c.slow_need = before.len() + 1;
         c.slow_grow = true;
     }
     r
@@ -1122,26 +1162,25 @@ fn unget(c: &mut Ctx, p: Value, bytes: &[u8]) -> R<()> {
     if flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
     }
-    let mut b = rbuf(p);
-    let mut cur = bcur(b);
-    if cur < bytes.len() {
-        let buffered = bend(b) - cur;
-        let mut size = bsize(b);
-        if bytes.len() <= size - buffered {
-            // They fit once the unread bytes move to the end.
-            bv::bytes(bbv(b)).copy_within(cur..cur + buffered, size - buffered);
-            set_fx(b, B_END, size);
-        } else {
-            while size < bytes.len() + buffered {
-                size *= 2;
-            }
-            b = expand_read_buffer(p, size, true);
+    let s = span(rbuf(p));
+    let held = s.len();
+    let mut size = s.bytes.len();
+    let s = if bytes.len() <= s.cur {
+        s
+    } else if bytes.len() <= size - held {
+        // They fit once the unread bytes move to the end.
+        s.bytes.copy_within(s.cur..s.end, size - held);
+        set_fx(s.b, B_END, size);
+        Span { cur: size - held, end: size, ..s }
+    } else {
+        while size < bytes.len() + held {
+            size *= 2;
         }
-        cur = size - buffered;
-    }
-    let at = cur - bytes.len();
-    bv::bytes(bbv(b))[at..cur].copy_from_slice(bytes);
-    set_fx(b, B_CUR, at);
+        span(expand_read_buffer(p, size, true))
+    };
+    let at = s.cur.saturating_sub(bytes.len());
+    s.bytes[at..s.cur].copy_from_slice(&bytes[..s.cur - at]);
+    set_fx(s.b, B_CUR, at);
     Ok(())
 }
 
@@ -1170,39 +1209,38 @@ const LARGE_READ: usize = 1 << 20;
 /// Take up to `n` bytes (libguile's scm_c_read_bytes): fewer only at end
 /// of file, which is then consumed.
 fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
-    let take = |b: Value, n: usize, out: &mut Vec<u8>| {
-        let s = bbytes(b);
+    let take = |s: &Span, n: usize, out: &mut Vec<u8>| {
         let k = s.len().min(n);
-        out.extend_from_slice(&s[..k]);
-        set_fx(b, B_CUR, bcur(b) + k);
+        out.extend_from_slice(&s.held()[..k]);
+        s.take(k);
         k
     };
     let mut out = Vec::with_capacity(n.min(1 << 16));
-    let b = rbuf(p);
-    if bend(b) - bcur(b) < n {
+    let s = span(rbuf(p));
+    if s.len() < n {
         // A binary read: a byte-order mark is data.
         if flags(p) & F_BOM_READ != 0 {
             clear_bom_read(p);
         }
         if kind(p) == K_SCHEME {
             // Nothing is taken before all of it is there.
-            let b = fill_raw(c, p, n).inspect_err(|_| c.slow_grow = true)?;
-            if take(b, n, &mut out) < n {
-                set_beof(b, false);
+            let s = fill_raw(c, p, n).inspect_err(|_| c.slow_grow = true)?;
+            if take(&s, n, &mut out) < n {
+                set_beof(s.b, false);
             }
             return Ok(out);
         }
     }
-    take(b, n, &mut out);
+    take(&s, n, &mut out);
     if out.len() < n && flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
     }
     while out.len() < n {
         let left = n - out.len();
         if left < fx(p, READ_BUFFERING) {
-            let b = fill_raw(c, p, 1)?;
-            if take(b, left, &mut out) == 0 {
-                set_beof(b, false);
+            let s = fill_raw(c, p, 1)?;
+            if take(&s, left, &mut out) == 0 {
+                set_beof(s.b, false);
                 break;
             }
         } else {
@@ -1239,11 +1277,12 @@ fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
         ))
     };
     Ok(match flags(p) & E_MASK {
-        E_UTF8 => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_string(),
-            Err(_) => {
+        // The copy is checked: other threads can write to `bytes`.
+        E_UTF8 => match String::from_utf8(bytes.to_vec()) {
+            Ok(s) => s,
+            Err(e) => {
                 bad("scm_from_utf8_stringn")?;
-                String::from_utf8_lossy(bytes).replace('\u{FFFD}', "?")
+                String::from_utf8_lossy(e.as_bytes()).replace('\u{FFFD}', "?")
             }
         },
         E_LATIN1 => bytes.iter().map(|&b| b as char).collect(),
@@ -1279,9 +1318,8 @@ fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
 /// libguile's scm_flush: the write buffer goes to the stream. A Scheme
 /// port's goes through the kernel, and the primitive runs again.
 fn flush(c: &mut Ctx, p: Value) -> R<()> {
-    let b = wbuf(p);
-    let (cur, end) = (bcur(b), bend(b));
-    if end == cur {
+    let s = span(wbuf(p));
+    if s.len() == 0 {
         return Ok(());
     }
     if kind(p) == K_SCHEME {
@@ -1290,8 +1328,9 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
     clear_bom_write(p);
     // The cursors move first: a write that fails is not tried again by
     // close-port or force-output (ports.c).
-    breset(b);
-    stream_write_all(p, &bv::bytes(bbv(b))[cur..end])
+    breset(s.b);
+    c.busy_buffer = s.b;
+    stream_write_all(p, s.held())
 }
 
 /// Flush every open port (exit, `flush-all-ports`); errors are dropped.
@@ -1317,16 +1356,15 @@ pub fn flush_stdout(c: &mut Ctx) {
 /// libguile's scm_end_input: read-ahead is dropped and the stream moved
 /// back over it, before a write to a port with one position.
 fn end_input(c: &mut Ctx, p: Value) -> R<()> {
-    let b = rbuf(p);
-    let avail = bend(b) - bcur(b);
-    if avail == 0 {
+    let s = span(rbuf(p));
+    if s.len() == 0 {
         return Ok(());
     }
     if kind(p) == K_SCHEME {
         return Err(redirect(c, p, 0, "%rvm-port-end-input-retry"));
     }
-    set_fx(b, B_CUR, bend(b));
-    stream_seek(p, -(avail as i64), 1)?;
+    s.take(s.len());
+    stream_seek(p, -(s.len() as i64), 1)?;
     Ok(())
 }
 
@@ -1335,50 +1373,39 @@ fn put_bytes(c: &mut Ctx, p: Value, src: &[u8]) -> R<()> {
     if flags(p) & F_RANDOM != 0 {
         end_input(c, p)?;
     }
-    let b = wbuf(p);
-    if bend(b) == bcur(b) {
-        breset(b);
-    }
+    let mut s = unwritten(p);
     if kind(p) == K_SCHEME {
         // The kernel calls the write procedure after the primitive
         // returns; until then the buffer grows, and marks where Guile
         // would have flushed (the branches below, for the other ports).
         let size = fx(p, WRITE_BUFFERING);
         let large = src.len() >= size;
-        if large || size - (bend(b) - segment_start(b)) < src.len() {
-            mark_flush(c, p, b);
+        if large || s.end - segment_start(&s) + src.len() > size {
+            mark_flush(c, p, &s);
         }
-        let end = bend(b);
-        if end + src.len() > bsize(b) {
-            let nb = bv::make((end + src.len()).max(2 * bsize(b)), 0);
-            bv::bytes(nb)[..end].copy_from_slice(&bv::bytes(bbv(b))[..end]);
-            o::set(b, B_BV, nb);
+        if s.bytes.len() - s.end < src.len() {
+            let nb = bv::make((s.end + src.len()).max(2 * s.bytes.len()), 0);
+            bv::bytes(nb)[..s.end].copy_from_slice(&s.bytes[..s.end]);
+            o::set(s.b, B_BV, nb);
+            s.bytes = bv::bytes(nb);
         }
-        bv::bytes(bbv(b))[end..end + src.len()].copy_from_slice(src);
-        set_fx(b, B_END, end + src.len());
-        if large || bend(b) - segment_start(b) == size {
-            mark_flush(c, p, b);
+        s.put(src);
+        if large || s.end - segment_start(&s) == size {
+            mark_flush(c, p, &s);
         }
         return Ok(());
     }
-    let size = bsize(b);
-    if src.len() < size {
-        if size - bend(b) < src.len() {
-            flush(c, p)?;
+    // Larger than the buffer: one write of its own.
+    while src.len() < s.bytes.len() {
+        if s.put(src) {
+            return if s.end == s.bytes.len() { flush(c, p) } else { Ok(()) };
         }
-        let end = bend(b);
-        bv::bytes(bbv(b))[end..end + src.len()].copy_from_slice(src);
-        set_fx(b, B_END, end + src.len());
-        if bend(b) == size {
-            flush(c, p)?;
-        }
-        Ok(())
-    } else {
-        // Larger than the buffer: one write of its own.
         flush(c, p)?;
-        clear_bom_write(p);
-        stream_write_all(p, src)
+        s = unwritten(p);
     }
+    flush(c, p)?;
+    clear_bom_write(p);
+    stream_write_all(p, src)
 }
 
 fn encoding_error(p: Value, subr: &str, ch: char) -> Error {
@@ -1518,7 +1545,7 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
     }
     if f & F_LINEBUF != 0 && s.contains('\n') {
         if kind(p) == K_SCHEME {
-            mark_flush(c, p, wbuf(p));
+            mark_flush(c, p, &span(wbuf(p)));
         } else {
             flush(c, p)?;
         }
@@ -1573,8 +1600,7 @@ fn seek_port(c: &mut Ctx, p: Value, off: i64, whence: i64) -> R<i64> {
     let seekable = kind(p) != K_VOID;
     if seekable && whence == 1 && off == 0 {
         // Only asking where the port is: the buffers stay.
-        let (r, w) = (rbuf(p), wbuf(p));
-        return Ok(stream_seek(p, 0, 1)? - (bend(r) - bcur(r)) as i64 + (bend(w) - bcur(w)) as i64);
+        return Ok(stream_seek(p, 0, 1)? - span(rbuf(p)).len() as i64 + span(wbuf(p)).len() as i64);
     }
     if !seekable || flags(p) & F_RANDOM == 0 {
         return Err(Error::misc(Some("seek"), "port is not seekable", vec![p]));
@@ -1629,7 +1655,7 @@ fn setvbuf(c: &mut Ctx, p: Value, mode: Value, size: Option<Value>) -> R<()> {
     o::set(p, READ_BUF, make_buffer(r, pos));
     o::set(p, WRITE_BUF, make_buffer(w, pos));
     // Read-ahead stays, in a buffer grown to hold it if need be.
-    let pending = bbytes(saved).to_vec();
+    let pending = span(saved).held().to_vec();
     if !pending.is_empty() {
         unget(c, p, &pending)?;
     }
@@ -1826,9 +1852,7 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("get-output-string", 1, "string output port", p));
         }
         flush(c, p)?;
-        let s = o::get(p, STREAM);
-        let bytes: &[u8] = if bv::is_bv(s) { &bv::bytes(s)[..fx(p, SLEN)] } else { &[] };
-        Ok(o::string(&decode_bytes(p, bytes)?))
+        Ok(o::string(&decode_bytes(p, contents(p))?))
     });
     prim!(b, "%make-void-port", 1, 1, ALLOCATES, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
@@ -1839,17 +1863,17 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |c, a| {
         let p = in_port(a, 0, "%read-line")?;
         restartable(c, p, |c| {
-            let mut line = String::new();
+            let mut line = Vec::new();
             loop {
                 take_ascii_run(p, &mut line);
                 let ch = read_char(c, p, false)?;
-                if ch == EOF {
-                    return Ok(if line.is_empty() { o::cons(EOF, EOF) } else { o::cons(o::string(&line), EOF) });
+                if ch == EOF && line.is_empty() {
+                    return Ok(o::cons(EOF, EOF));
                 }
-                if ch.char_val() == '\n' {
-                    return Ok(o::cons(o::string(&line), ch));
+                if ch == EOF || ch.char_val() == '\n' {
+                    return Ok(o::cons(o::string(&String::from_utf8_lossy(&line)), ch));
                 }
-                line.push(ch.char_val());
+                line.extend_from_slice(ch.char_val().encode_utf8(&mut [0; 4]).as_bytes());
             }
         })
     });
@@ -1869,8 +1893,7 @@ pub fn register(b: &mut Builder) {
                 };
                 let delim = delims.contains(&ch);
                 if !delim || a[2].is_true() {
-                    let b = rbuf(p);
-                    set_fx(b, B_CUR, bcur(b) + n);
+                    span(rbuf(p)).take(n);
                     track(p, std::iter::once(ch));
                 }
                 if delim {
@@ -1891,7 +1914,7 @@ pub fn register(b: &mut Builder) {
         restartable(c, p, |c| {
             let mut j = start;
             while j < end {
-                if j > start && bbytes(rbuf(p)).is_empty() {
+                if j > start && span(rbuf(p)).len() == 0 {
                     break;
                 }
                 let ch = read_char(c, p, false)?;
@@ -2001,24 +2024,24 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-port-fill-target", 3, 3, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-fill-target", 1)?;
         let (min, grow) = (int_arg(a[1], "%rvm-port-fill-target", 2)?.max(1) as usize, a[2].is_true());
-        let b = rbuf(p);
-        if bend(b) - bcur(b) >= min || beof(b) {
+        let s = span(rbuf(p));
+        if s.len() >= min || beof(s.b) {
             return Ok(FALSE);
         }
-        let b = prepare_fill(p, min, grow);
-        Ok(o::cons(bbv(b), o::cons(o::get(b, B_END), Value::fix(fill_count(p, b, min, grow) as i64))))
+        let s = prepare_fill(p, min, grow);
+        Ok(o::cons(bbv(s.b), o::cons(Value::fix(s.end as i64), Value::fix(fill_count(p, &s, min, grow) as i64))))
     });
     // (%rvm-port-filled! port n): the read procedure stored n bytes.
     prim!(b, "%rvm-port-filled!", 2, 2, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-filled!", 1)?;
-        let b = rbuf(p);
+        let s = span(rbuf(p));
         let n = int_arg(a[1], "%rvm-port-filled!", 2)?;
-        if n < 0 || bend(b) + n as usize > bsize(b) {
+        if n < 0 || n as usize > s.bytes.len() - s.end {
             // The read procedure returned more than it was asked for.
             return Err(Error::out_of_range("port-read", 1, a[1]));
         }
-        set_fx(b, B_END, bend(b) + n as usize);
-        set_beof(b, n == 0);
+        set_fx(s.b, B_END, s.end + n as usize);
+        set_beof(s.b, n == 0);
         Ok(UNSPECIFIED)
     });
     // (%rvm-port-pending port all?) => (bytevector (start . count) ...):
@@ -2027,10 +2050,9 @@ pub fn register(b: &mut Builder) {
     // `all?`. #f when there is none.
     prim!(b, "%rvm-port-pending", 2, 2, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-pending", 1)?;
-        let b = wbuf(p);
-        let (cur, end) = (bcur(b), bend(b));
+        let Span { b, cur, end, .. } = span(wbuf(p));
         let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
-        let stop = if a[1].is_true() { end } else { marks.first().map_or(cur, |m| m.fix_val() as usize) };
+        let stop = if a[1].is_true() { end } else { marks.first().map_or(cur, |m| (m.fix_val() as usize).clamp(cur, end)) };
         if stop == cur {
             return Ok(FALSE);
         }
@@ -2038,8 +2060,8 @@ pub fn register(b: &mut Builder) {
         let data = bbv(b);
         let mut at = stop;
         let mut segments = NIL;
-        for m in marks.iter().map(|m| m.fix_val() as usize).filter(|&m| m < stop).chain([cur]) {
-            segments = o::cons(o::cons(Value::fix(m as i64), Value::fix((at - m) as i64)), segments);
+        for m in marks.iter().map(|m| (m.fix_val() as usize).max(cur)).filter(|&m| m < stop).chain([cur]) {
+            segments = o::cons(o::cons(Value::fix(m as i64), Value::fix(at.saturating_sub(m) as i64)), segments);
             at = m;
         }
         if stop == end {
@@ -2057,13 +2079,12 @@ pub fn register(b: &mut Builder) {
     // (%rvm-port-buffered port) => (unread . unwritten) byte counts.
     prim!(b, "%rvm-port-buffered", 1, 1, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-buffered", 1)?;
-        let (r, w) = (rbuf(p), wbuf(p));
-        Ok(o::cons(Value::fix((bend(r) - bcur(r)) as i64), Value::fix((bend(w) - bcur(w)) as i64)))
+        Ok(o::cons(Value::fix(span(rbuf(p)).len() as i64), Value::fix(span(wbuf(p)).len() as i64)))
     });
     // (%rvm-port-drop-input! port): forget read-ahead (scm_end_input).
     prim!(b, "%rvm-port-drop-input!", 1, 1, 0, |_c, a| {
-        let b = rbuf(port_arg(a[0], "%rvm-port-drop-input!", 1)?);
-        set_fx(b, B_CUR, bend(b));
+        let s = span(rbuf(port_arg(a[0], "%rvm-port-drop-input!", 1)?));
+        s.take(s.len());
         Ok(UNSPECIFIED)
     });
     // (%rvm-port-sought! port position): after the seek procedure ran.
@@ -2212,8 +2233,8 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "char-ready?", 0, 1, BLOCKS, |c, a| {
         let p = in_port(a, 0, "char-ready?")?;
-        let r = rbuf(p);
-        if bend(r) > bcur(r) || beof(r) {
+        let r = span(rbuf(p));
+        if r.len() > 0 || beof(r.b) {
             return Ok(TRUE);
         }
         match kind(p) {
@@ -2238,10 +2259,10 @@ pub fn register(b: &mut Builder) {
     // libguile's scm_drain_input: the read-ahead, as a string.
     prim!(b, "drain-input", 1, 1, ALLOCATES, |_c, a| {
         let p = in_arg(a[0], "drain-input", 1)?;
-        let b = rbuf(p);
-        let s = decode_bytes(p, bbytes(b))?;
-        set_fx(b, B_CUR, bend(b));
-        Ok(o::string(&s))
+        let s = span(rbuf(p));
+        let text = decode_bytes(p, s.held())?;
+        s.take(s.len());
+        Ok(o::string(&text))
     });
     prim!(b, "flush-all-ports", 0, 0, BLOCKS, |c, a| {
         c.flush_all();
@@ -2387,7 +2408,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "expand-port-read-buffer!", 2, 3, ALLOCATES, |_c, a| {
         let p = in_arg(a[0], "expand-port-read-buffer!", 1)?;
         let size = int_arg(a[1], "expand-port-read-buffer!", 2)?;
-        if size < bsize(rbuf(p)) as i64 {
+        if size < span(rbuf(p)).bytes.len() as i64 {
             return Err(Error::out_of_range("expand-port-read-buffer!", 2, a[1]));
         }
         Ok(expand_read_buffer(p, super::room(size as usize, 1)?, opt(a, 2).is_some_and(|v| v.is_true())))
@@ -2418,10 +2439,9 @@ pub fn register(b: &mut Builder) {
             ("UTF-32", _) => &[0, 0, 0xFE, 0xFF],
             _ => return Ok(Value::fix(0)),
         };
-        let end = bend(buf);
-        let n = bom.len().min(bsize(buf) - end);
-        bv::bytes(bbv(buf))[end..end + n].copy_from_slice(&bom[..n]);
-        set_fx(buf, B_END, end + n);
+        let mut s = span(buf);
+        let n = bom.len().min(s.bytes.len() - s.end);
+        s.put(&bom[..n]);
         Ok(Value::fix(n as i64))
     });
     prim!(b, "specialize-port-encoding!", 2, 2, 0, |_c, a| {
@@ -2793,8 +2813,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%bytevector-output-port-extract!", 1, 1, ALLOCATES, |c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;
         flush(c, p)?;
-        let s = o::get(p, STREAM);
-        let out = bv::from_bytes(if bv::is_bv(s) { &bv::bytes(s)[..fx(p, SLEN)] } else { &[] }, 0);
+        let out = bv::from_bytes(contents(p), 0);
         o::set(p, STREAM, FALSE);
         set_fx(p, SPOS, 0);
         set_fx(p, SLEN, 0);
@@ -2802,21 +2821,21 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-u8", 1, 1, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-u8", 1)?;
-        let b = fill_input(c, p, 1)?;
-        match bbytes(b).first() {
+        let s = fill_input(c, p, 1)?;
+        match s.held().first() {
             Some(&x) => {
-                set_fx(b, B_CUR, bcur(b) + 1);
+                s.take(1);
                 Ok(Value::fix(x as i64))
             }
             None => {
-                set_beof(b, false);
+                set_beof(s.b, false);
                 Ok(EOF)
             }
         }
     });
     prim!(b, "lookahead-u8", 1, 1, BLOCKS, |c, a| {
         let p = in_arg(a[0], "lookahead-u8", 1)?;
-        Ok(match bbytes(fill_input(c, p, 1)?).first() {
+        Ok(match fill_input(c, p, 1)?.held().first() {
             Some(&x) => Value::fix(x as i64),
             None => EOF,
         })
@@ -2840,14 +2859,13 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-bytevector-some", 1, 1, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-bytevector-some", 1)?;
-        let b = fill_input(c, p, 1)?;
-        let s = bbytes(b);
-        if s.is_empty() {
-            set_beof(b, false);
+        let s = fill_input(c, p, 1)?;
+        if s.len() == 0 {
+            set_beof(s.b, false);
             return Ok(EOF);
         }
-        let out = bv::from_bytes(s, 0);
-        set_fx(b, B_CUR, bend(b));
+        let out = bv::from_bytes(s.held(), 0);
+        s.take(s.len());
         Ok(out)
     });
     prim!(b, "get-bytevector-some!", 4, 4, BLOCKS, |c, a| {
@@ -2857,15 +2875,14 @@ pub fn register(b: &mut Builder) {
         if n == 0 {
             return Ok(Value::fix(0));
         }
-        let b = fill_input(c, p, 1)?;
-        let s = bbytes(b);
-        if s.is_empty() {
-            set_beof(b, false);
+        let s = fill_input(c, p, 1)?;
+        if s.len() == 0 {
+            set_beof(s.b, false);
             return Ok(EOF);
         }
         let k = s.len().min(n);
-        bv::bytes(dst)[start..start + k].copy_from_slice(&s[..k]);
-        set_fx(b, B_CUR, bcur(b) + k);
+        bv::bytes(dst)[start..start + k].copy_from_slice(&s.held()[..k]);
+        s.take(k);
         Ok(Value::fix(k as i64))
     });
     prim!(b, "get-string-n!", 4, 4, BLOCKS, |c, a| {
@@ -2921,7 +2938,7 @@ fn scheme_ports_pending() -> Vec<Value> {
     ht::handles(r.get())
         .iter()
         .map(|&h| o::get(h, 0))
-        .filter(|&p| is_port(p) && kind(p) == K_SCHEME && flags(p) & F_CLOSED == 0 && bend(wbuf(p)) > bcur(wbuf(p)))
+        .filter(|&p| is_port(p) && kind(p) == K_SCHEME && flags(p) & F_CLOSED == 0 && span(wbuf(p)).len() > 0)
         .collect()
 }
 
@@ -2954,12 +2971,9 @@ fn encode_into(p: Value, buf: Value, chars: &[char]) -> R<usize> {
                 _ => return Err(encoding_error(p, "put-char", ch)),
             }
         }
-        let end = bend(buf);
-        if end + out.len() > bsize(buf) {
+        if !span(buf).put(&out) {
             break;
         }
-        bv::bytes(bbv(buf))[end..end + out.len()].copy_from_slice(&out);
-        set_fx(buf, B_END, end + out.len());
         track(p, std::iter::once(ch));
         taken += 1;
     }
@@ -3016,7 +3030,7 @@ fn file_coding(p: Value) -> Option<String> {
         return None;
     }
     let fd = fd_of(p);
-    let buffered = bbytes(rbuf(p)).len() as i64;
+    let buffered = span(rbuf(p)).len() as i64;
     // SAFETY: lseek and pread on the port's descriptor, into a local buffer.
     let cur = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
     if cur < 0 {

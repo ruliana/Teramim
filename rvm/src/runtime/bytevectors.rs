@@ -668,8 +668,9 @@ pub fn register(b: &mut Builder) {
     prim!(b, "utf8->string", 1, 3, ALLOCATES, |c, a| {
         let v = bv_arg(a[0], "utf8->string", 1)?;
         let (st, en) = super::range_arg(a, 1, len(v))?;
-        match std::str::from_utf8(&bytes(v)[st..en]) {
-            Ok(s) => Ok(o::string(s)),
+        // The copy is checked: other threads can write to `v`.
+        match String::from_utf8(bytes(v)[st..en].to_vec()) {
+            Ok(s) => Ok(o::string(&s)),
             // strings.c, scm_from_utf8_stringn.
             Err(_) => Err(Error::KeyArgs(
                 o::intern("decoding-error"),

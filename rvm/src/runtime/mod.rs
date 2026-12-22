@@ -59,11 +59,14 @@ pub struct Ctx {
     pub slow_port: Value,
     pub slow_need: usize,
     pub slow_grow: bool,
+    /// The port buffer a `read` or `write` works on, a root: another
+    /// thread can take it from the port while this one waits.
+    pub busy_buffer: Value,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { exit: None, drain: FALSE, slow_port: FALSE, slow_need: 0, slow_grow: false }
+        Ctx { exit: None, drain: FALSE, slow_port: FALSE, slow_need: 0, slow_grow: false, busy_buffer: FALSE }
     }
     /// Flush every open port (at exit).
     pub fn flush_all(&mut self) {

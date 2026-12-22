@@ -125,6 +125,7 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));
     }
     scan_state(&mut t.cx, f);
+    f(&mut t.ctx.busy_buffer.0 as *mut u64);
     for w in t.latent.iter_mut() {
         f(w as *mut u64);
     }
