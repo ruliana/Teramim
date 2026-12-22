@@ -3,7 +3,8 @@
 The ground truth for "compatible with Guile" (docs/final-push.md, M7).
 
 - `fetch.sh` unpacks Guile 3.0.12's `test-suite/` into `src/` (pinned
-  tarball, checked by SHA-256). `setup-locales.sh` generates the locales
+  tarball, checked by SHA-256) and applies `web-server.patch`, a fix to
+  a test that reused a refused socket, which macOS forbids. `setup-locales.sh` generates the locales
   the tests use (Debian and Ubuntu).
 - `run.sh OUT [guile|rvm] [NAME.test...]` runs each test file in its own
   process and temporary directory with `driver.scm`, which loads the file
