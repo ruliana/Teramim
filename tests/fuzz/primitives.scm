@@ -93,6 +93,8 @@
         (lambda (name var)
           (when (and (variable-bound? var) (procedure? (variable-ref var))
                      (not (string-prefix? "%" (symbol->string name)))
+                     ;; They change the module this program runs in.
+                     (not (string-prefix? "set-module-" (symbol->string name)))
                      (not (memq name left-out)))
             (hashq-set! found name (variable-ref var))))
         module))
@@ -139,7 +141,7 @@
         (note "~a ~a" (car entry) (map show args))
         (setitimer ITIMER_REAL 0 0 2 0)
         (catch 'slow (lambda () (call-quietly (cdr entry) args)) (lambda _ #f))
-        (setitimer ITIMER_REAL 0 0 0 0))))
+        (setitimer ITIMER_REAL 0 0 0 0)))
+    (note "finished"))
   (lambda _ (primitive-_exit 3)))
-(note "finished")
 (primitive-_exit 0)
