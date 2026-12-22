@@ -115,7 +115,7 @@ fn thread_main(s: Start) {
     t.activate();
     ME.with(|m| m.set(me));
     let here = &t as *const _ as usize;
-    t.native_limit = here.saturating_sub(CHILD_STACK - (8 << 20));
+    t.set_native_limit(here.saturating_sub(CHILD_STACK - (8 << 20)));
     if crate::interp::det::on() {
         crate::interp::det::acquire();
     }
@@ -274,7 +274,7 @@ fn deadline(v: Value, who: &str) -> R<Instant> {
 
 fn timeout_arg(a: &[Value], i: usize, who: &str) -> R<Option<Instant>> {
     match a.get(i) {
-        Some(&v) if v != FALSE && v != o::UNDEFINED => Ok(Some(deadline(v, who)?)),
+        Some(&v) if v.is_true() && v != o::UNDEFINED => Ok(Some(deadline(v, who)?)),
         _ => Ok(None),
     }
 }

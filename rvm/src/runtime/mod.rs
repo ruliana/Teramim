@@ -334,6 +334,9 @@ impl Error {
             Some(vec![v]),
         )
     }
+    pub fn out_of_memory() -> Error {
+        Error::Throw { key: "out-of-memory", subr: None, msg: "Out of memory".to_string(), args: None, rest: None }
+    }
     pub fn misc(subr: Option<&str>, msg: &str, args: Vec<Value>) -> Error {
         Error::throw("misc-error", subr, msg, args, None)
     }
@@ -367,7 +370,7 @@ impl Error {
         Error::misc(None, &format!("{} is not supported yet", what), vec![])
     }
     pub fn stack_overflow() -> Error {
-        Error::throw("stack-overflow", None, "Stack overflow", vec![], None)
+        Error::Throw { key: "stack-overflow", subr: None, msg: "Stack overflow".to_string(), args: None, rest: None }
     }
 
     /// (key . args) as Scheme values, in Guile's layout.
@@ -466,27 +469,77 @@ pub fn format_message(msg: &str, args: &[Value]) -> String {
 
 // ---------------------------------------------------------------- helpers
 
-/// Guile's scm_to_ulong: a non-negative exact integer below 2^64.
+/// An exact integer from `lo` to `hi`: Guile's scm_to_unsigned_integer
+/// and scm_to_signed_integer, with their errors. Every integer the
+/// program passes for a size, an index or a C integer enters here.
+#[inline]
+pub fn in_range<T: Copy + PartialOrd + TryInto<i128> + TryFrom<i128>>(v: Value, lo: T, hi: T) -> R<T> {
+    let n = if v.is_fix() { Some(v.fix_val() as i128) } else { numbers::to_i128(v) };
+    match n.and_then(|n| T::try_from(n).ok()) {
+        Some(n) if lo <= n && n <= hi => Ok(n),
+        _ => Err(not_in_range(v, [lo, hi].map(|x| x.try_into().unwrap_or(0)))),
+    }
+}
+
+#[cold]
+fn not_in_range(v: Value, bounds: [i128; 2]) -> Error {
+    if !numbers::is_exact_integer(v) {
+        let what = object::string("exact integer");
+        return Error::throw("wrong-type-arg", None, "Wrong type (expecting ~A): ~S", vec![what, v], Some(vec![v]));
+    }
+    let [lo, hi] = bounds.map(|x| numbers::val(numbers::norm_i128(x)));
+    Error::throw("out-of-range", None, "Value out of range ~S to< ~S: ~S", vec![lo, hi, v], Some(vec![v]))
+}
+
+/// Guile's scm_to_ulong.
 pub fn to_ulong(v: Value) -> R<u64> {
-    if let Some(x) = crate::runtime::numbers::to_u64(v) {
-        return Ok(x);
-    }
-    if crate::runtime::numbers::is_exact_integer(v) {
-        let max = crate::runtime::numbers::from_u64(u64::MAX);
-        return Err(Error::throw(
-            "out-of-range",
-            None,
-            "Value out of range ~S to< ~S: ~S",
-            vec![Value::fix(0), max, v],
-            Some(vec![v]),
-        ));
-    }
-    Err(Error::throw("wrong-type-arg", None, "Wrong type argument in position ~A: ~S", vec![Value::fix(1), v], Some(vec![v])))
+    in_range(v, 0, u64::MAX)
+}
+/// Guile's scm_to_size_t.
+pub fn size_arg(v: Value) -> R<usize> {
+    in_range(v, 0, usize::MAX)
+}
+/// Guile's scm_to_int.
+pub fn c_int(v: Value) -> R<i32> {
+    in_range(v, i32::MIN, i32::MAX)
+}
+/// Guile's scm_to_uint.
+pub fn c_uint(v: Value) -> R<u32> {
+    in_range(v, 0, u32::MAX)
+}
+
+/// The optional arguments `i` and `i + 1` as the part [start, end) of
+/// something `len` long: `lo <= start <= end <= len` holds for the
+/// result, so the caller can slice with it.
+#[inline]
+pub fn range_arg(a: &[Value], i: usize, len: usize) -> R<(usize, usize)> {
+    let given = |i: usize| a.get(i).copied().filter(|&v| v != object::UNDEFINED);
+    let start = given(i).map_or(Ok(0), |v| in_range(v, 0, len))?;
+    let end = given(i + 1).map_or(Ok(len), |v| in_range(v, start, len))?;
+    Ok((start, end))
+}
+
+/// Where the program's sizes enter: `n` elements of `size` bytes, before
+/// they are allocated. The allocators below take what they are given;
+/// a request that cannot be met is Guile's `out-of-memory`.
+#[inline]
+pub fn room(n: usize, size: usize) -> R<usize> {
+    /// Below this a failure is the machine's, not the request's.
+    const PROBE: usize = 1 << 24;
+    let fits = n.checked_mul(size).is_some_and(|b| b < PROBE || (b <= isize::MAX as usize / 2 && crate::heap::has_room(b)));
+    if fits { Ok(n) } else { Err(Error::out_of_memory()) }
+}
+
+/// The length of a new vector (vectors.c: at most VECTOR_MAX_LENGTH).
+pub fn vector_size(v: Value) -> R<usize> {
+    room(in_range(v, 0, (1 << 56) - 1)?, 8)
 }
 
 pub fn int_arg(v: Value, who: &str, pos: usize) -> R<i64> {
     if v.is_fix() {
         Ok(v.fix_val())
+    } else if numbers::is_exact_integer(v) {
+        Err(Error::out_of_range(who, pos, v))
     } else {
         Err(Error::wrong_type(who, pos, "exact integer", v))
     }
@@ -498,6 +551,15 @@ pub fn index_arg(v: Value, len: usize, who: &str, pos: usize) -> R<usize> {
         return Err(Error::out_of_range(who, pos, v));
     }
     Ok(i as usize)
+}
+
+/// The index of `vector-ref` and `vector-set!`: for Guile's VM any index
+/// that is not a fixnum has the wrong type.
+pub fn vector_index(v: Value, len: usize, who: &str) -> R<usize> {
+    if !v.is_fix() {
+        return Err(Error::wrong_type(who, 2, "small integer", v));
+    }
+    index_arg(v, len, who, 2)
 }
 
 pub fn proper_list(v: Value, who: &str, pos: usize) -> R<Vec<Value>> {

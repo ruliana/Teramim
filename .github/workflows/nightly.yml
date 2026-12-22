@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [reader, cache, soak]
+        run: [reader, cache, primitives, soak]
     env:
       SECONDS_PER_JOB: ${{ inputs.seconds || '18000' }}
     steps:
@@ -39,6 +39,9 @@ jobs:
       - name: Code cache fuzz
         if: matrix.run == 'cache'
         run: tests/fuzz/cache.sh "$SECONDS_PER_JOB"
+      - name: Random calls to every primitive
+        if: matrix.run == 'primitives'
+        run: tests/fuzz/primitives.py "$SECONDS_PER_JOB"
       - name: Soak
         if: matrix.run == 'soak'
         run: rvm/target/release/tera tests/soak/soak.scm "$SECONDS_PER_JOB"

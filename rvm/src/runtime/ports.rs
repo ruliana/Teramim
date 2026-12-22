@@ -1163,6 +1163,10 @@ fn unget_char(c: &mut Ctx, p: Value, ch: char) -> R<()> {
     Ok(())
 }
 
+/// The most one read past the buffer asks for: memory is taken as the
+/// data comes, not as the program asks.
+const LARGE_READ: usize = 1 << 20;
+
 /// Take up to `n` bytes (libguile's scm_c_read_bytes): fewer only at end
 /// of file, which is then consumed.
 fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
@@ -1204,7 +1208,7 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
         } else {
             // A read at least as large as the buffer skips it.
             let old = out.len();
-            out.resize(n, 0);
+            out.resize(old + left.min(LARGE_READ), 0);
             let got = loop {
                 match stream_read(p, &mut out[old..])? {
                     Some(k) => break k,
@@ -1591,7 +1595,7 @@ fn reset_after_seek(p: Value, rv: i64) {
 /// libguile's scm_setvbuf.
 fn setvbuf(c: &mut Ctx, p: Value, mode: Value, size: Option<Value>) -> R<()> {
     let csize = match size {
-        Some(v) => Some(int_arg(v, "setvbuf", 3)?),
+        Some(v) => Some(super::c_int(v)?),
         None => None,
     };
     let bit = match o::symbol_name(mode) {
@@ -1606,7 +1610,7 @@ fn setvbuf(c: &mut Ctx, p: Value, mode: Value, size: Option<Value>) -> R<()> {
         _ => return Err(Error::out_of_range("setvbuf", 2, mode)),
     };
     if csize.is_some_and(|n| n < 0) {
-        return Err(Error::out_of_range("setvbuf", 3, size.unwrap()));
+        return Err(Error::value_out_of_range("setvbuf", size.unwrap()));
     }
     let sizes = match (bit, csize) {
         (F_UNBUF, _) => (1, 1),
@@ -1779,16 +1783,16 @@ pub fn register(b: &mut Builder) {
         if needs_scheme(a[0], 0) {
             return Ok(FALSE);
         }
-        if a[2] == FALSE && o::is_string(a[0]) {
+        if !a[2].is_true() && o::is_string(a[0]) {
             o::with_str(a[0], |s| put_str(c, p, s))?;
         } else {
-            put_str(c, p, &print_for(p, a[0], a[2] != FALSE))?;
+            put_str(c, p, &print_for(p, a[0], a[2].is_true()))?;
         }
         Ok(TRUE)
     });
     prim!(b, "%print-simple-force", 3, 3, BLOCKS, |c, a| {
         let p = out_port(a, 1, "write")?;
-        put_str(c, p, &print_for(p, a[0], a[2] != FALSE))?;
+        put_str(c, p, &print_for(p, a[0], a[2].is_true()))?;
         Ok(TRUE)
     });
     prim!(b, "newline", 0, 1, BLOCKS, |c, a| {
@@ -1851,37 +1855,39 @@ pub fn register(b: &mut Builder) {
     });
     // (%rvm-read-delimited! delims str gobble port start end)
     prim!(b, "%rvm-read-delimited!", 6, 6, BLOCKS, |c, a| {
-        let delims = o::string_chars(a[0]);
+        let delims = super::strings::chars(a[0], "%read-delimited!", 1)?;
+        let len = o::string_len(super::strings::mut_str_arg(a[1], "%read-delimited!", 2)?);
         let p = in_port(a, 3, "%read-delimited!")?;
-        let (start, end) = (int_arg(a[4], "%read-delimited!", 5)?, int_arg(a[5], "%read-delimited!", 6)?);
+        let (start, end) = super::range_arg(a, 4, len)?;
         restartable(c, p, |c| {
             let mut j = start;
             while j < end {
                 let (ch, n) = peek_codepoint(c, p)?;
                 let Some(ch) = ch else {
                     set_beof(rbuf(p), false);
-                    return Ok(o::cons(EOF, Value::fix(j - start)));
+                    return Ok(o::cons(EOF, Value::fix((j - start) as i64)));
                 };
                 let delim = delims.contains(&ch);
-                if !delim || a[2] != FALSE {
+                if !delim || a[2].is_true() {
                     let b = rbuf(p);
                     set_fx(b, B_CUR, bcur(b) + n);
                     track(p, std::iter::once(ch));
                 }
                 if delim {
-                    return Ok(o::cons(Value::chr(ch), Value::fix(j - start)));
+                    return Ok(o::cons(Value::chr(ch), Value::fix((j - start) as i64)));
                 }
-                o::string_set(a[1], j as usize, ch);
+                o::string_set(a[1], j, ch);
                 j += 1;
             }
-            Ok(o::cons(FALSE, Value::fix(j - start)))
+            Ok(o::cons(FALSE, Value::fix((j - start) as i64)))
         })
     });
     // (%rvm-read-string!/partial str port start end): what is available,
     // at least one character, #f at end of file.
     prim!(b, "%rvm-read-string!/partial", 4, 4, BLOCKS, |c, a| {
         let p = in_port(a, 1, "read-string!/partial")?;
-        let (start, end) = (int_arg(a[2], "read-string!/partial", 3)?, int_arg(a[3], "read-string!/partial", 4)?);
+        let len = o::string_len(super::strings::mut_str_arg(a[0], "read-string!/partial", 1)?);
+        let (start, end) = super::range_arg(a, 2, len)?;
         restartable(c, p, |c| {
             let mut j = start;
             while j < end {
@@ -1890,20 +1896,19 @@ pub fn register(b: &mut Builder) {
                 }
                 let ch = read_char(c, p, false)?;
                 if ch == EOF {
-                    return Ok(if j == start { FALSE } else { Value::fix(j - start) });
+                    return Ok(if j == start { FALSE } else { Value::fix((j - start) as i64) });
                 }
-                o::string_set(a[0], j as usize, ch.char_val());
+                o::string_set(a[0], j, ch.char_val());
                 j += 1;
             }
-            Ok(Value::fix(j - start))
+            Ok(Value::fix((j - start) as i64))
         })
     });
     prim!(b, "%rvm-put-substring", 4, 4, BLOCKS, |c, a| {
         let p = out_port(a, 0, "write-string/partial")?;
-        let s = o::string_chars(a[1]);
-        let (start, end) = (a[2].fix_val() as usize, a[3].fix_val() as usize);
-        let t: String = s[start.min(s.len())..end.min(s.len())].iter().collect();
-        put_str(c, p, &t)?;
+        let s = super::strings::str_arg(a[1], "write-string/partial", 1)?;
+        let (start, end) = super::range_arg(a, 2, o::string_len(s))?;
+        put_str(c, p, &o::substring_to_rust(s, start, end))?;
         Ok(UNSPECIFIED)
     });
     // (%rvm-fdopen fd mode name): fdopen for the kernel (fdopen itself is
@@ -1975,10 +1980,10 @@ pub fn register(b: &mut Builder) {
             _ => Err(Error::wrong_type("get-natural-buffer-sizes", i, "positive integer", v)),
         };
         let sizes = (size(a[2], 1)?, size(a[3], 2)?);
-        if a[1] != FALSE {
+        if a[1].is_true() {
             set_flags(p, flags(p) | F_RANDOM);
         }
-        o::set(procs(p), 7, Value::bool(a[1] != FALSE));
+        o::set(procs(p), 7, Value::bool(a[1].is_true()));
         o::set(procs(p), 8, o::cons(a[2], a[3]));
         init_buffers(p, sizes);
         Ok(UNSPECIFIED)
@@ -1995,7 +2000,7 @@ pub fn register(b: &mut Builder) {
     // buffer holds `need` bytes or the stream ended.
     prim!(b, "%rvm-port-fill-target", 3, 3, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-fill-target", 1)?;
-        let (min, grow) = (int_arg(a[1], "%rvm-port-fill-target", 2)?.max(1) as usize, a[2] != FALSE);
+        let (min, grow) = (int_arg(a[1], "%rvm-port-fill-target", 2)?.max(1) as usize, a[2].is_true());
         let b = rbuf(p);
         if bend(b) - bcur(b) >= min || beof(b) {
             return Ok(FALSE);
@@ -2025,7 +2030,7 @@ pub fn register(b: &mut Builder) {
         let b = wbuf(p);
         let (cur, end) = (bcur(b), bend(b));
         let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
-        let stop = if a[1] != FALSE { end } else { marks.first().map_or(cur, |m| m.fix_val() as usize) };
+        let stop = if a[1].is_true() { end } else { marks.first().map_or(cur, |m| m.fix_val() as usize) };
         if stop == cur {
             return Ok(FALSE);
         }
@@ -2162,14 +2167,14 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%port-encoding", 1, 1, PURE, |_c, a| Ok(o::get(port_arg(a[0], "%port-encoding", 1)?, ENCODING)));
     prim!(b, "port-conversion-strategy", 1, 1, PURE, |_c, a| {
-        if a[0] == FALSE {
+        if !a[0].is_true() {
             return Ok(conv_symbol(default_conv()));
         }
         Ok(conv_symbol(flags(port_arg(a[0], "port-conversion-strategy", 1)?)))
     });
     prim!(b, "set-port-conversion-strategy!", 2, 2, 0, |_c, a| {
         let conv = conv_flag(a[1]).ok_or_else(|| Error::wrong_type("set-port-conversion-strategy!", 2, "conversion strategy", a[1]))?;
-        if a[0] == FALSE {
+        if !a[0].is_true() {
             if let Some(fl) = CONV_FLUID.get() {
                 o::fluid_set(fl.get(), a[1]);
             }
@@ -2302,7 +2307,7 @@ pub fn register(b: &mut Builder) {
         let off = super::numbers::to_i128(a[1]).ok_or_else(|| Error::wrong_type("seek", 2, "integer", a[1]))? as i64;
         if !is_port(a[0]) {
             // A file descriptor.
-            let fd = int_arg(a[0], "seek", 1)? as i32;
+            let fd = super::c_int(a[0])?;
             // SAFETY: lseek on a descriptor number.
             let r = unsafe { libc::lseek(fd, off, whence as i32) };
             if r < 0 {
@@ -2329,7 +2334,7 @@ pub fn register(b: &mut Builder) {
             return Ok(UNSPECIFIED);
         }
         if !is_port(a[0]) {
-            let fd = int_arg(a[0], "truncate-file", 1)? as i32;
+            let fd = super::c_int(a[0])?;
             // SAFETY: lseek and ftruncate on a descriptor number.
             let l = len.unwrap_or_else(|| unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) });
             if unsafe { libc::ftruncate(fd, l) } < 0 {
@@ -2385,7 +2390,7 @@ pub fn register(b: &mut Builder) {
         if size < bsize(rbuf(p)) as i64 {
             return Err(Error::out_of_range("expand-port-read-buffer!", 2, a[1]));
         }
-        Ok(expand_read_buffer(p, size as usize, opt(a, 2).is_some_and(|v| v != FALSE)))
+        Ok(expand_read_buffer(p, super::room(size as usize, 1)?, opt(a, 2).is_some_and(|v| v.is_true())))
     });
     // Unlike bom_read, the caller consumes the mark: #t if this was the
     // start of the stream.
@@ -2451,7 +2456,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "port-encode-chars", 5, 5, 0, |_c, a| {
         let p = out_arg(a[0], "port-encode-chars", 1)?;
         let buf = a[1];
-        let s = o::string_chars(a[2]);
+        let s = super::strings::chars(a[2], "port-encode-chars", 3)?;
         let (start, count) = bv_range(a, 3, s.len(), "port-encode-chars")?;
         Ok(Value::fix(encode_into(p, buf, &s[start..start + count])? as i64))
     });
@@ -2498,7 +2503,7 @@ pub fn register(b: &mut Builder) {
             events |= libc::POLLOUT;
         }
         let timeout = match opt(a, 2) {
-            Some(v) => int_arg(v, "port-poll", 3)? as i32,
+            Some(v) => super::c_int(v)?,
             None => -1,
         };
         if kind(p) != K_FILE {
@@ -2605,7 +2610,7 @@ pub fn register(b: &mut Builder) {
             while i + 1 < a.len() {
                 match o::is_keyword(a[i]).then(|| o::symbol_name(o::get(a[i], 0))).flatten() {
                     Some("encoding") if o::is_string(a[i + 1]) => encoding = Some(o::string_to_rust(a[i + 1])),
-                    Some("guess-encoding") => guess = a[i + 1] != FALSE,
+                    Some("guess-encoding") => guess = a[i + 1].is_true(),
                     _ => {}
                 }
                 i += 2;
@@ -2709,11 +2714,11 @@ pub fn register(b: &mut Builder) {
             }
             fd_of(p)
         } else {
-            int_arg(a[0], "dup->fdes", 1)? as i32
+            super::c_int(a[0])?
         };
         // SAFETY: dup and dup2 on descriptor numbers.
         let r = match opt(a, 1) {
-            Some(n) => unsafe { libc::dup2(fd, int_arg(n, "dup->fdes", 2)? as i32) },
+            Some(n) => unsafe { libc::dup2(fd, super::c_int(n)?) },
             None => unsafe { libc::dup(fd) },
         };
         if r < 0 {
@@ -2723,14 +2728,14 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "dup2", 2, 2, 0, |_c, a| {
         // SAFETY: dup2 on descriptor numbers.
-        let r = unsafe { libc::dup2(int_arg(a[0], "dup2", 1)? as i32, int_arg(a[1], "dup2", 2)? as i32) };
+        let r = unsafe { libc::dup2(super::c_int(a[0])?, super::c_int(a[1])?) };
         if r < 0 {
             return Err(sys_err("dup2", a[0]));
         }
         Ok(UNSPECIFIED)
     });
     prim!(b, "fdopen", 2, 2, ALLOCATES, |_c, a| {
-        let fd = int_arg(a[0], "fdopen", 1)? as i32;
+        let fd = super::c_int(a[0])?;
         let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("fdopen", 2, "string", a[1]))?;
         let fl = mode_flags(&mode, "fdopen")?;
         // fports.c checks that the descriptor is open, in a mode that
@@ -2748,7 +2753,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "primitive-move->fdes", 2, 2, BLOCKS, |c, a| {
         let p = file_port_arg(a[0], "primitive-move->fdes", 1)?;
-        let to = int_arg(a[1], "primitive-move->fdes", 2)? as i32;
+        let to = super::c_int(a[1])?;
         if flags(p) & F_OUT != 0 {
             flush(c, p)?;
         }
@@ -2765,7 +2770,7 @@ pub fn register(b: &mut Builder) {
         Ok(TRUE)
     });
     prim!(b, "fdes->ports", 1, 1, ALLOCATES, |_c, a| {
-        let fd = int_arg(a[0], "fdes->ports", 1)? as i32;
+        let fd = super::c_int(a[0])?;
         let ports: Vec<Value> = ht::handles(PORTS.get().unwrap().get())
             .iter()
             .map(|&h| o::get(h, 0))
@@ -2818,11 +2823,8 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-bytevector-n", 2, 2, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-bytevector-n", 1)?;
-        let n = int_arg(a[1], "get-bytevector-n", 2)?;
-        if n < 0 {
-            return Err(Error::out_of_range("get-bytevector-n", 2, a[1]));
-        }
-        let v = read_bytes(c, p, n as usize)?;
+        let n = super::room(super::size_arg(a[1])?, 1)?;
+        let v = read_bytes(c, p, n)?;
         Ok(if v.is_empty() && n > 0 { EOF } else { bv::from_bytes(&v, 0) })
     });
     prim!(b, "get-bytevector-n!", 4, 4, BLOCKS, |c, a| {

@@ -60,6 +60,8 @@ jobs:
         run: tests/cache.sh
       - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
         run: tests/fuzz/reader.sh 60
+      - name: Random calls to every primitive (60 s)
+        run: tests/fuzz/primitives.py 60
       - name: Code cache fuzz (60 s)
         run: tests/fuzz/cache.sh 60
       - name: Soak (120 s)

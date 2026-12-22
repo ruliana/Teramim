@@ -424,15 +424,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bv(a[0]))));
     prim!(b, "native-endianness", 0, 0, PURE, |c, a| Ok(o::intern("little")));
     prim!(b, "make-bytevector", 1, 2, ALLOCATES, |c, a| {
-        let n = super::int_arg(a[0], "make-bytevector", 1)?;
-        if n < 0 {
-            return Err(Error::out_of_range("make-bytevector", 1, a[0]));
-        }
-        let v = make(n as usize, 0);
+        let v = make(super::room(super::size_arg(a[0])?, 1)?, 0);
         if let Some(&f) = a.get(1) {
             let x = super::int_arg(f, "make-bytevector", 2)?;
             if !(-128..=255).contains(&x) {
-                return Err(Error::out_of_range("make-bytevector", 2, f));
+                return Err(Error::value_out_of_range("make-bytevector", f));
             }
             bytes(v).fill(x as u8);
         }
@@ -447,25 +443,22 @@ pub fn register(b: &mut Builder) {
     prim!(b, "bytevector-fill!", 2, 4, 0, |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-fill!", 1)?;
         let x = super::int_arg(a[1], "bytevector-fill!", 2)?;
-        let n = len(v);
-        let s = match a.get(2) { Some(&s) => super::int_arg(s, "bytevector-fill!", 3)? as usize, None => 0 };
-        let e = match a.get(3) { Some(&e) => super::int_arg(e, "bytevector-fill!", 4)? as usize, None => n };
-        if s > e || e > n {
-            return Err(Error::out_of_range("bytevector-fill!", 3, a[2]));
+        if !(-128..=255).contains(&x) {
+            return Err(Error::value_out_of_range("bytevector-fill!", a[1]));
         }
+        let (s, e) = super::range_arg(a, 2, len(v))?;
         bytes(v)[s..e].fill(x as u8);
         Ok(UNSPECIFIED)
     });
     prim!(b, "bytevector-copy!", 5, 5, 0, |c, a| {
         let src = bv_arg(a[0], "bytevector-copy!", 1)?;
-        let ss = super::int_arg(a[1], "bytevector-copy!", 2)? as usize;
         let dst = mut_bv_arg(a[2], "bytevector-copy!", 3)?;
-        let ds = super::int_arg(a[3], "bytevector-copy!", 4)? as usize;
-        let n = super::int_arg(a[4], "bytevector-copy!", 5)? as usize;
-        if ss + n > len(src) {
+        let (ss, ds, n) = (super::size_arg(a[1])?, super::size_arg(a[3])?, super::size_arg(a[4])?);
+        let inside = |at: usize, v: Value| at.checked_add(n).is_some_and(|end| end <= len(v));
+        if !inside(ss, src) {
             return Err(Error::out_of_range("bytevector-copy!", 2, a[1]));
         }
-        if ds + n > len(dst) {
+        if !inside(ds, dst) {
             return Err(Error::out_of_range("bytevector-copy!", 4, a[3]));
         }
         unsafe { std::ptr::copy(data(src).add(ss), data(dst).add(ds), n) };
@@ -668,21 +661,13 @@ pub fn register(b: &mut Builder) {
     ieee!("bytevector-ieee-double-ref", "bytevector-ieee-double-set!", "bytevector-ieee-double-native-ref", "bytevector-ieee-double-native-set!", 8);
     prim!(b, "string->utf8", 1, 3, ALLOCATES, |c, a| {
         let s = super::strings::chars(a[0], "string->utf8", 1)?;
-        let st = match a.get(1) { Some(&x) => super::int_arg(x, "string->utf8", 2)? as usize, None => 0 };
-        let en = match a.get(2) { Some(&x) => super::int_arg(x, "string->utf8", 3)? as usize, None => s.len() };
-        if st > en || en > s.len() {
-            return Err(Error::out_of_range("string->utf8", 2, a[1]));
-        }
+        let (st, en) = super::range_arg(a, 1, s.len())?;
         let t: String = s[st..en].iter().collect();
         Ok(from_bytes(t.as_bytes(), 0))
     });
     prim!(b, "utf8->string", 1, 3, ALLOCATES, |c, a| {
         let v = bv_arg(a[0], "utf8->string", 1)?;
-        let st = match a.get(1) { Some(&x) => super::int_arg(x, "utf8->string", 2)? as usize, None => 0 };
-        let en = match a.get(2) { Some(&x) => super::int_arg(x, "utf8->string", 3)? as usize, None => len(v) };
-        if st > en || en > len(v) {
-            return Err(Error::out_of_range("utf8->string", 2, a[1]));
-        }
+        let (st, en) = super::range_arg(a, 1, len(v))?;
         match std::str::from_utf8(&bytes(v)[st..en]) {
             Ok(s) => Ok(o::string(s)),
             // strings.c, scm_from_utf8_stringn.
@@ -736,8 +721,8 @@ pub fn register(b: &mut Builder) {
             .iter()
             .position(|(n, _)| *n == tag)
             .ok_or_else(|| Error::wrong_type("make-srfi-4-vector", 1, "srfi-4 type", a[0]))?;
-        let n = super::int_arg(a[1], "make-srfi-4-vector", 2)?.max(0) as usize;
         let size = ETYPES[et].1;
+        let n = super::room(super::size_arg(a[1])?, size)?;
         let v = make(n * size, et);
         if let Some(&fill) = a.get(2) {
             if fill != UNSPECIFIED && fill != FALSE {

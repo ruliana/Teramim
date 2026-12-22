@@ -207,6 +207,10 @@ pub fn minimum_arity(p: Value) -> Option<(usize, usize, bool)> {
 /// fstat(2) on a descriptor that stays open.
 pub(crate) fn fd_metadata(fd: i32) -> std::io::Result<std::fs::Metadata> {
     use std::os::fd::FromRawFd;
+    // A File cannot hold a descriptor that is none.
+    if fd < 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::EBADF));
+    }
     // SAFETY: the File is never dropped, so the descriptor is not closed.
     std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) }).metadata()
 }
@@ -459,7 +463,7 @@ pub fn register(b: &mut Builder) {
 
     // --- macros (macros.c): payload [name, type, binding]
     prim!(b, "make-syntax-transformer", 3, 3, ALLOCATES, |c, a| {
-        if a[0] != FALSE && !o::is_symbol(a[0]) {
+        if a[0].is_true() && !o::is_symbol(a[0]) {
             return Err(Error::wrong_type("make-syntax-transformer", 1, "symbol", a[0]));
         }
         if !o::is_symbol(a[1]) {
@@ -596,7 +600,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "setenv", 2, 2, 0, |c, a| {
         let k = str_arg(a[0], "setenv", 1)?;
-        if a[1] == FALSE {
+        if !a[1].is_true() {
             unsafe { std::env::remove_var(&k) };
         } else {
             let v = str_arg(a[1], "setenv", 2)?;
@@ -696,7 +700,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-pop-allocation-limit!", 1, 1, 0, |c, a| {
         let m = unsafe { &mut *crate::heap::current() };
         let over = m.over_limit || m.allocated > m.limit_at;
-        m.limit_at = if a[0] == FALSE { u64::MAX } else { super::to_ulong(a[0])? };
+        m.limit_at = if !a[0].is_true() { u64::MAX } else { super::to_ulong(a[0])? };
         m.over_limit = false;
         Ok(Value::bool(over))
     });
@@ -741,7 +745,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "access?", 2, 2, 0, |c, a| {
         let p = std::ffi::CString::new(str_arg(a[0], "access?", 1)?).map_err(|_| Error::wrong_type("access?", 1, "string", a[0]))?;
         // SAFETY: access(2) on a NUL-terminated path.
-        Ok(Value::bool(unsafe { libc::access(p.as_ptr(), super::int_arg(a[1], "access?", 2)? as i32) } == 0))
+        Ok(Value::bool(unsafe { libc::access(p.as_ptr(), super::c_int(a[1])?) } == 0))
     });
     prim!(b, "delete-file", 1, 1, 0, |c, a| {
         let p = str_arg(a[0], "delete-file", 1)?;
@@ -772,8 +776,8 @@ pub fn register(b: &mut Builder) {
         let m = if o::is_string(a[0]) {
             std::fs::metadata(str_arg(a[0], "stat", 1)?)
         } else {
-            let fd = if a[0].is_fix() { Some(a[0].fix_val() as i32) } else { super::ports::port_fd(a[0], false) };
-            fd_metadata(fd.ok_or_else(|| Error::wrong_type("stat", 1, "string, port or file descriptor", a[0]))?)
+            let fd = if super::numbers::is_exact_integer(a[0]) { Some(super::c_int(a[0])?) } else { super::ports::port_fd(a[0], false) };
+            fd_metadata(fd.ok_or_else(|| Error::wrong_type("stat", 1, "open file port", a[0]))?)
         };
         match m {
             Ok(m) => Ok(stat_vector(&m)),
@@ -810,7 +814,7 @@ pub fn register(b: &mut Builder) {
         let Some(name) = o::string_or_symbol(a[0]) else {
             return Err(Error::wrong_type("%rvm-note-mutation!", 1, "symbol", a[0]));
         };
-        if a[1] == FALSE {
+        if !a[1].is_true() {
             crate::passes::effects::note_mutations(vec![name], vec![]);
         } else {
             crate::passes::effects::note_mutations(vec![], vec![name]);
@@ -834,7 +838,7 @@ pub fn register(b: &mut Builder) {
             Some("bytestrings") => &BYTESTRINGS,
             _ => return Err(Error::out_of_range("%set-printer-flag!", 1, a[0])),
         };
-        flag.store(a[1] != FALSE, std::sync::atomic::Ordering::Relaxed);
+        flag.store(a[1].is_true(), std::sync::atomic::Ordering::Relaxed);
         Ok(o::UNSPECIFIED)
     });
 
@@ -846,7 +850,7 @@ fn exit_code(v: Option<Value>) -> i32 {
     match v {
         None => 0,
         Some(v) if v == TRUE => 0,
-        Some(v) if v == FALSE => 1,
+        Some(v) if !v.is_true() => 1,
         Some(v) if v.is_fix() => v.fix_val() as i32,
         Some(_) => 0,
     }

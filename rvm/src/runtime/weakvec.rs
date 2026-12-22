@@ -20,6 +20,9 @@ fn at(wv: Value, i: usize) -> Value {
     ht::lookup(o::get(wv, 1), Value::fix(i as i64)).expect(ht::OWN_KEYS).unwrap_or(FALSE)
 }
 
+/// Memory for one element: its table entry and bucket.
+const WEAK_SLOT: usize = 64;
+
 fn make(items: &[Value]) -> Value {
     let wv = o::alloc_object(ty(), 2, FALSE);
     o::set(wv, 0, Value::fix(items.len() as i64));
@@ -64,7 +67,12 @@ pub fn register(b: &mut Builder) {
     });
     b.begin_extension("scm_init_weak_vector_builtins");
     prim!(b, "make-weak-vector", 1, 2, ALLOCATES, |_c, a| {
-        let n = to_ulong(a[0])? as usize;
+        let n = super::size_arg(a[0])?;
+        // weak-vector.c: the byte count of the slots.
+        if n > (usize::MAX >> 4) {
+            return Err(Error::out_of_range("make-weak-vector", 1, a[0]));
+        }
+        super::room(n, WEAK_SLOT)?;
         let fill = match a.get(1) {
             Some(&v) if v != UNDEFINED => v,
             _ => UNSPECIFIED,

@@ -263,15 +263,7 @@ pub fn to_i128(v: Value) -> Option<i128> {
     }
 }
 
-pub fn scm_to_u64(v: Value, who: &str) -> R<u64> {
-    match to_i128(v) {
-        Some(i) if (0..=u64::MAX as i128).contains(&i) => Ok(i as u64),
-        Some(_) => Err(Error::out_of_range(who, 1, v)),
-        None => Err(Error::wrong_type(who, 1, "exact integer", v)),
-    }
-}
-
-/// `scm->u64/truncate`: the low 64 bits of an exact integer (two's
+// `scm->u64/truncate`: the low 64 bits of an exact integer (two's
 /// complement).
 pub fn scm_to_u64_truncate(v: Value, who: &str) -> R<u64> {
     if let Some(i) = to_i128(v) {
@@ -281,14 +273,6 @@ pub fn scm_to_u64_truncate(v: Value, who: &str) -> R<u64> {
     let m = IBig::from(1u8) << 64;
     let r = ((b % &m) + &m) % &m;
     Ok(u64::try_from(r).unwrap_or(0))
-}
-
-pub fn scm_to_s64(v: Value, who: &str) -> R<i64> {
-    match to_i128(v) {
-        Some(i) if (i64::MIN as i128..=i64::MAX as i128).contains(&i) => Ok(i as i64),
-        Some(_) => Err(Error::out_of_range(who, 1, v)),
-        None => Err(Error::wrong_type(who, 1, "exact integer", v)),
-    }
 }
 
 /// The exact value of a finite double.
@@ -1034,27 +1018,36 @@ fn log10(v: Value) -> R<Value> {
     })
 }
 
+/// b^e, for a result of at most 2^32 bits (as `ash`).
+fn exact_pow(b: &IBig, e: u64) -> R<IBig> {
+    if (b.bit_len() as u128).saturating_sub(1) * e as u128 > 1 << 32 {
+        return Err(Error::overflow("integer-expt"));
+    }
+    Ok(b.pow(e as usize))
+}
+
 fn expt(a: Value, b: Value) -> R<Value> {
     let x = num(a, "expt", 1)?;
     let y = num(b, "expt", 2)?;
     match (&x, &y) {
+        (Num::I(-1 | 0 | 1), Num::I(_) | Num::B(_)) => {
+            let e = y.ibig();
+            return Ok(match x {
+                _ if e.is_zero() => Value::fix(1),
+                Num::I(0) if e.is_negative() => flonum(f64::NAN),
+                Num::I(-1) if !e.bit(0) => Value::fix(1),
+                _ => a,
+            });
+        }
         (_, Num::I(e)) if x.exact() => {
-            let e = *e;
-            if e >= 0 {
-                return Ok(val(match &x {
-                    Num::Q(q) => norm_rat(RBig::from_parts(
-                        q.numerator().pow(e as usize),
-                        q.denominator().pow(e as usize),
-                    )),
-                    _ => norm_int(x.ibig().pow(e as usize)),
-                }));
-            }
-            if x.is_zero() {
-                return Ok(flonum(f64::NAN));
-            }
-            let p = arith_num(Op::Div, Num::I(1), x.clone())?;
-            let p = val(p);
-            return expt(p, Value::fix(-e));
+            // x^|e| = n/d; a negative exponent turns it over.
+            let (n, d) = match &x {
+                Num::Q(q) => (q.numerator().clone(), IBig::from(q.denominator().clone())),
+                _ => (x.ibig(), IBig::ONE),
+            };
+            let (up, down) = (exact_pow(&n, e.unsigned_abs())?, exact_pow(&d, e.unsigned_abs())?);
+            let p = |n: IBig, d: IBig| val(norm_rat(RBig::from_parts_signed(n, d)));
+            return Ok(if *e >= 0 { p(up, down) } else { p(down, up) });
         }
         // An inexact base: by squaring (integer-expt), which gives exact 1
         // for a zero exponent and 5e-324 for (expt 2.0 -1074).
@@ -1067,14 +1060,9 @@ fn expt(a: Value, b: Value) -> R<Value> {
             let r = integer_expt(base, val(f64_to_exact(*f)))?;
             return to_inexact(r, "expt");
         }
-        (_, Num::B(_)) if x.exact() && matches!(x, Num::I(-1 | 0 | 1)) => {
-            let e = y.ibig();
-            return Ok(match x {
-                Num::I(1) => Value::fix(1),
-                Num::I(0) if e.is_positive() => Value::fix(0),
-                Num::I(0) => flonum(f64::NAN),
-                _ => Value::fix(if e.bit(0) { -1 } else { 1 }),
-            });
+        (_, Num::B(_)) if x.exact() => {
+            // More digits than there is memory for.
+            return Err(Error::overflow("integer-expt"));
         }
         _ => {}
     }
@@ -1324,15 +1312,6 @@ fn logbit(i: usize, x: &IBig) -> bool {
 
 pub fn is_exact_integer(v: Value) -> bool {
     matches!(num(v, "", 1), Ok(Num::I(_) | Num::B(_)))
-}
-
-/// An exact integer that fits 64 unsigned bits.
-pub fn to_u64(v: Value) -> Option<u64> {
-    match num(v, "", 1) {
-        Ok(Num::I(i)) => u64::try_from(i).ok(),
-        Ok(Num::B(b)) => u64::try_from(&b).ok(),
-        _ => None,
-    }
 }
 
 pub fn from_u64(x: u64) -> Value {
@@ -1749,7 +1728,14 @@ impl NumReader<'_> {
         Ok(if radix == 10 && text.len() <= 18 {
             IBig::from(text.parse::<i64>().map_err(|_| Bad::Syntax)?)
         } else {
-            IBig::from(UBig::from_str_radix(&text, radix).map_err(|_| Bad::Syntax)?)
+            // (Guile's radixes go past 36, its digits do not.)
+            match UBig::from_str_radix(&text, radix) {
+                Ok(n) if radix <= 36 => IBig::from(n),
+                _ if radix > 36 && !text.is_empty() => {
+                    text.chars().fold(IBig::ZERO, |n, c| n * radix + c.to_digit(36).unwrap_or(0))
+                }
+                _ => return Err(Bad::Syntax),
+            }
         })
     }
 
@@ -2377,20 +2363,14 @@ pub fn register(b: &mut Builder) {
         _ => true,
     })));
     prim!(b, "number->string", 1, 2, PURE, |_c, a| {
-        let radix = match a.get(1) {
-            Some(&r) => super::int_arg(r, "number->string", 2)?,
-            None => 10,
-        };
+        let radix = a.get(1).map_or(Ok(10), |&r| super::in_range(r, 2, 36))?;
         Ok(o::string(&number_to_string(a[0], radix)?))
     });
     prim!(b, "string->number", 1, 2, PURE, |_c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string->number", 1, "string", a[0]));
         }
-        let radix = match a.get(1) {
-            Some(&r) => super::int_arg(r, "string->number", 2)? as u32,
-            None => 10,
-        };
+        let radix = a.get(1).map_or(Ok(10), |&r| super::in_range(r, 2, i32::MAX as u32))?;
         string_to_number(&o::string_to_rust(a[0]), radix)
     });
     fn logfold(a: &[Value], init: i64, op: Log, name: &str) -> R<Value> {
@@ -2415,11 +2395,8 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(r != Value::fix(0)))
     });
     prim!(b, "logbit?", 2, 2, PURE, |_c, a| {
-        let i = super::int_arg(a[0], "logbit?", 1)?;
-        if i < 0 {
-            return Err(Error::out_of_range("logbit?", 1, a[0]));
-        }
-        Ok(Value::bool(logbit(i as usize, &exact_int(a[1], "logbit?", 2)?)))
+        let i = super::size_arg(a[0])?;
+        Ok(Value::bool(logbit(i, &exact_int(a[1], "logbit?", 2)?)))
     });
     prim!(b, "logcount", 1, 1, PURE, |_c, a| Ok(Value::fix(logcount(&exact_int(a[0], "logcount", 1)?) as i64)));
     prim!(b, "integer-length", 1, 1, PURE, |_c, a| {
@@ -2441,14 +2418,16 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "bit-extract", 3, 3, PURE, |_c, a| {
         let x = exact_int(a[0], "bit-extract", 1)?;
-        let s = super::int_arg(a[1], "bit-extract", 2)?;
-        let e = super::int_arg(a[2], "bit-extract", 3)?;
-        if s < 0 || e < s {
-            return Err(Error::out_of_range("bit-extract", 2, a[1]));
+        let (s, e) = (super::size_arg(a[1])?, super::size_arg(a[2])?);
+        if e < s {
+            return Err(Error::out_of_range("bit-extract", 3, a[2]));
         }
-        let shifted = ash(val(norm_int(x)), -s, "bit-extract")?;
-        let mask = IBig::from((UBig::ONE << (e - s) as usize) - UBig::ONE);
-        Ok(val(norm_int(exact_int(shifted, "bit-extract", 1)? & mask)))
+        let shifted = ash(val(norm_int(x)), -(s.min(i64::MAX as usize) as i64), "bit-extract")?;
+        let shifted = exact_int(shifted, "bit-extract", 1)?;
+        // The bits past the end of a number that is not negative are zero.
+        let width = if shifted.is_negative() { e - s } else { (e - s).min(shifted.bit_len()) };
+        let mask = exact_int(ash(Value::fix(1), width.min(i64::MAX as usize) as i64, "bit-extract")?, "bit-extract", 1)? - IBig::ONE;
+        Ok(val(norm_int(shifted & mask)))
     });
     prim!(b, "gcd", 0, VARIADIC, PURE, |_c, a| gcd(a));
     prim!(b, "lcm", 0, VARIADIC, PURE, |_c, a| lcm(a));

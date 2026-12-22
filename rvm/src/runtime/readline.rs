@@ -132,7 +132,7 @@ pub fn register(b: &mut Builder) {
     // (%readline-bounce-parens! on?): show the matching parenthesis.
     prim!(b, "%readline-bounce-parens!", 1, 1, 0, |c, a| {
         if let Some(h) = editor().lock().unwrap().helper_mut() {
-            h.bounce = a[0] != FALSE;
+            h.bounce = a[0].is_true();
         }
         Ok(o::UNSPECIFIED)
     });

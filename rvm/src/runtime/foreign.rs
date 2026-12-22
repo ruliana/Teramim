@@ -88,10 +88,6 @@ fn nonnull(v: Value, who: &str) -> R<u64> {
     Ok(a)
 }
 
-fn size_arg(v: Value) -> R<usize> {
-    Ok(super::to_ulong(v)? as usize)
-}
-
 /// (size, alignment) of a type descriptor: an integer code, `*`, or a
 /// list (a struct).
 fn layout(t: Value, who: &str) -> R<(usize, usize)> {
@@ -1066,10 +1062,10 @@ pub fn register(b: &mut Builder) {
             }
         };
         let off = match a.get(2) {
-            Some(&o) => size_arg(o)?,
+            Some(&o) => super::size_arg(o)?,
             None => 0,
         };
-        let n = size_arg(a[1])?;
+        let n = super::size_arg(a[1])?;
         Ok(bv::alias((p as usize + off) as *mut u8, n, et))
     });
     prim!(b, "bytevector->pointer", 1, 2, ALLOCATES, |c, a| {
@@ -1104,7 +1100,7 @@ pub fn register(b: &mut Builder) {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string->pointer", 1, "string", a[0]));
         }
-        let enc = if a[1] == FALSE { None } else { Some(o::string_to_rust(a[1])) };
+        let enc = if !a[1].is_true() { None } else { Some(super::system::str_arg(a[1], "string->pointer", 2)?) };
         let strategy = o::symbol_name(a[2]).unwrap_or_default();
         let mut bytes = encode(&o::string_to_rust(a[0]), enc.as_deref(), a[0], &strategy)?;
         bytes.push(0);
@@ -1114,10 +1110,13 @@ pub fn register(b: &mut Builder) {
     prim!(b, "pointer->string", 1, 3, ALLOCATES, |c, a| {
         let p = ptr_arg(a[0], "pointer->string", 1)?;
         let len = match a.get(1) {
-            Some(&l) if l != Value::fix(-1) => Some(size_arg(l)?),
+            Some(&l) if l != Value::fix(-1) => Some(super::size_arg(l)?),
             _ => None,
         };
-        let enc = a.get(2).map(|&e| o::string_to_rust(e));
+        let enc = a.get(2).map(|&e| super::system::str_arg(e, "pointer->string", 3)).transpose()?;
+        if p == 0 {
+            return Err(Error::misc(Some("scm_from_stringn"), "NULL string pointer", vec![]));
+        }
         let bytes = unsafe {
             match len {
                 Some(n) => std::slice::from_raw_parts(p as *const u8, n),
@@ -1129,14 +1128,14 @@ pub fn register(b: &mut Builder) {
     prim!(b, "alignof", 1, 1, 0, |c, a| Ok(Value::fix(layout(a[0], "alignof")?.1 as i64)));
     prim!(b, "sizeof", 1, 1, 0, |c, a| Ok(Value::fix(layout(a[0], "sizeof")?.0 as i64)));
     prim!(b, "%ffi-valid-type?", 2, 2, 0, |c, a| {
-        Ok(if is_struct_type(a[0]) || valid_type(a[0], a[1] != FALSE) { TRUE } else { FALSE })
+        Ok(if is_struct_type(a[0]) || valid_type(a[0], a[1].is_true()) { TRUE } else { FALSE })
     });
     prim!(b, "procedure->pointer", 3, 3, ALLOCATES, |c, a| procedure_to_pointer(a[0], a[1], a[2]));
     prim!(b, "%ffi-call", 5, 5, ALLOCATES | super::BLOCKS, |c, a| {
         let f = ptr_arg(a[0], "pointer->procedure", 2)?;
         let ats = super::proper_list(a[2], "pointer->procedure", 3)?;
         let args = super::proper_list(a[4], "pointer->procedure", 1)?;
-        ffi_call(f, a[1], &ats, a[3] != FALSE, &args)
+        ffi_call(f, a[1], &ats, a[3].is_true(), &args)
     });
     for (n, v) in [
         ("void", VOID),
@@ -1170,11 +1169,11 @@ pub fn register(b: &mut Builder) {
 
     b.begin_extension("scm_init_system_foreign_library");
     prim!(b, "dlopen", 2, 2, ALLOCATES, |c, a| {
-        let flags = super::int_arg(a[1], "dlopen", 2)? as i32;
-        let h = if a[0] == FALSE {
+        let flags = super::c_int(a[1])?;
+        let h = if !a[0].is_true() {
             unsafe { libc::dlopen(std::ptr::null(), flags) }
         } else {
-            let name = std::ffi::CString::new(o::string_to_rust(a[0])).unwrap_or_default();
+            let name = std::ffi::CString::new(super::system::str_arg(a[0], "dlopen", 1)?).unwrap_or_default();
             unsafe { libc::dlopen(name.as_ptr(), flags) }
         };
         if h.is_null() {
@@ -1193,7 +1192,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "dlsym", 2, 2, ALLOCATES, |c, a| {
         let h = ptr_arg(a[0], "dlsym", 1)?;
-        let name = std::ffi::CString::new(o::string_to_rust(a[1])).unwrap_or_default();
+        let name = std::ffi::CString::new(super::system::str_arg(a[1], "dlsym", 2)?).unwrap_or_default();
         unsafe { libc::dlerror() };
         let s = unsafe { libc::dlsym(h as *mut libc::c_void, name.as_ptr()) };
         if s.is_null() {

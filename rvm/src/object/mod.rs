@@ -716,8 +716,11 @@ fn buf_table(buf: Value, blen: usize) -> *const utf8::Entry {
 fn table_words(blen: usize, clen: usize) -> usize {
     if blen == clen || blen <= TABLE_MIN { 0 } else { (utf8::entries(clen) * 12).div_ceil(8) }
 }
+/// A string holds fewer bytes of text than this.
+pub const MAX_TEXT: usize = u32::MAX as usize;
+
 fn check_len(n: usize) {
-    assert!(n < u32::MAX as usize, "string too long");
+    assert!(n < MAX_TEXT, "string too long");
 }
 
 /// A string over a new UTF-8 buffer of `blen` bytes and `clen`
@@ -782,21 +785,12 @@ pub fn make_string(n: usize, fill: char) -> Value {
 pub fn string(s: &str) -> Value {
     utf8_of(0, false, s)
 }
-/// A new string made of the pieces `(string, start, end)`, copied as
-/// blocks (substring, string-copy). Indices are trusted.
-pub fn string_concat(parts: &[(Value, usize, usize)]) -> Value {
-    string_concat_by(|f| {
-        for &(s, a, b) in parts {
-            f(s, a, b);
-        }
-    })
-}
-
 /// A new string made of the pieces `(string, start, end)` that `each`
 /// passes to its argument (string-append, string-join). `each` runs
 /// twice, to size the string and to fill it, so no list of the pieces
-/// is built (200,000 pieces took 42 MB). Indices are trusted.
-pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> Value {
+/// is built (200,000 pieces took 42 MB). Indices are trusted. None when
+/// the text is too long for a string.
+pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> Option<Value> {
     let (mut clen, mut blen) = (0, 0);
     each(&mut |s, a, b| {
         let v = view(s);
@@ -804,7 +798,10 @@ pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> V
         // A wide piece is encoded: its byte count is found first.
         blen += if v.wide { (a..b).map(|i| v.wide_ref(i).len_utf8()).sum() } else { v.locate(b) - v.locate(a) };
     });
-    new_utf8(0, false, blen, clen, |out| {
+    if blen >= MAX_TEXT {
+        return None;
+    }
+    Some(new_utf8(0, false, blen, clen, |out| {
         let mut at = 0;
         each(&mut |s, a, b| {
             let v = view(s);
@@ -819,7 +816,7 @@ pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> V
                 at += n;
             }
         });
-    })
+    }))
 }
 pub fn string_from_chars(cs: &[char]) -> Value {
     utf8_of_chars(0, cs)
@@ -1422,26 +1419,62 @@ pub fn eqv(a: Value, b: Value) -> bool {
     false
 }
 
-/// The answer of an equality on two objects: `Err` when a method of the
-/// generic `equal?` has to decide, which only Scheme can call.
-pub type Eq = Result<bool, NeedsGeneric>;
+/// The answer of an equality on two objects, when there is one.
+pub type Eq = Result<bool, NoAnswer>;
 
-/// Two instances of one GOOPS class were compared. A primitive that gets
-/// this answers with `Error::Redirect` to its Scheme version (`From` in
-/// `runtime::goops`), which starts over: it must not have changed
-/// anything its Scheme version would then see.
+/// Why `equal?` has no answer here; `From` in `runtime::goops` says what a
+/// primitive does with it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NeedsGeneric;
+pub enum NoAnswer {
+    /// Two instances of one GOOPS class: a method of the generic
+    /// `equal?` decides, which only Scheme can call. The primitive's
+    /// Scheme version starts over: the primitive must not have changed
+    /// anything it would then see.
+    Generic,
+    /// The objects are circular, or nested deeper than the machine stack.
+    TooDeep,
+}
+
+thread_local! {
+    /// The lowest address native recursion may reach on this thread.
+    static NATIVE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+pub fn set_native_limit(low: usize) {
+    NATIVE_LIMIT.with(|l| l.set(low));
+}
+
+/// `equal` on a part of an object.
+fn equal_part(a: Value, b: Value) -> Eq {
+    if a == b {
+        return Ok(true);
+    }
+    let here = 0u8;
+    if (&raw const here as usize) < NATIVE_LIMIT.with(|l| l.get()) {
+        return Err(NoAnswer::TooDeep);
+    }
+    equal(a, b)
+}
 
 pub fn equal(a: Value, b: Value) -> Eq {
     let (mut a, mut b) = (a, b);
+    // Lists have no depth: two circular ones come back to a pair of pairs
+    // they were at, here one kept for twice as many steps each time.
+    let (mut kept, mut left, mut lap) = ((a, b), 64u64, 64u64);
     while is_pair(a) && is_pair(b) && a != b {
-        if !equal(get(a, 0), get(b, 0))? {
+        if !equal_part(get(a, 0), get(b, 0))? {
             return Ok(false);
         }
         (a, b) = (get(a, 1), get(b, 1));
+        if (a, b) == kept {
+            return Err(NoAnswer::TooDeep);
+        }
+        left -= 1;
+        if left == 0 {
+            lap *= 2;
+            (kept, left) = ((a, b), lap);
+        }
     }
-    equal_with(a, b, &mut equal)
+    equal_with(a, b, &mut equal_part)
 }
 
 /// `equal?` on `a` and `b`, with `rec` for what they contain, in the
@@ -1479,7 +1512,7 @@ pub fn equal_with<F: FnMut(Value, Value) -> Eq>(a: Value, b: Value, rec: &mut F)
         T_STRUCT if get(a, 0) != get(b, 0) => Ok(false),
         // Classes point at each other in cycles: what makes two instances
         // equal is for the generic to say, whose default method says #f.
-        T_STRUCT if crate::runtime::goops::is_instance(a) => Err(NeedsGeneric),
+        T_STRUCT if crate::runtime::goops::is_instance(a) => Err(NoAnswer::Generic),
         // Same vtable and equal fields (scm_i_struct_equalp); unboxed
         // fields hold fixnums, so `equal` on them is `eqv`. A field that
         // points at its own struct is skipped (R6RS enums).

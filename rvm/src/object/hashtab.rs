@@ -358,7 +358,7 @@ fn bucket_of(t: Value, key: Value) -> (Value, usize) {
 }
 
 /// `get_handle` without the lock (the caller holds it).
-fn get_handle_u(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
+fn get_handle_u(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
     let kind = kind(t);
     let w = is_weak(t);
     let (b, j) = bucket_of(t, key);
@@ -374,23 +374,23 @@ fn get_handle_u(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
 }
 
 /// The handle `(key . value)` for `key`, if present.
-pub fn get_handle(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
+pub fn get_handle(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
     let _g = lock(t);
     get_handle_u(t, key)
 }
 
-pub fn lookup(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
+pub fn lookup(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
     let _g = lock(t);
     Ok(get_handle_u(t, key)?.map(|h| get(h, 1)))
 }
 
 /// The handle for `key`, created with `init` if absent.
-pub fn create_handle(t: Value, key: Value, init_val: Value) -> Result<Value, NeedsGeneric> {
+pub fn create_handle(t: Value, key: Value, init_val: Value) -> Result<Value, NoAnswer> {
     let _g = lock(t);
     create_handle_u(t, key, init_val)
 }
 
-fn create_handle_u(t: Value, key: Value, init_val: Value) -> Result<Value, NeedsGeneric> {
+fn create_handle_u(t: Value, key: Value, init_val: Value) -> Result<Value, NoAnswer> {
     if let Some(h) = get_handle_u(t, key)? {
         return Ok(h);
     }
@@ -415,7 +415,7 @@ fn create_handle_u(t: Value, key: Value, init_val: Value) -> Result<Value, Needs
 /// `expect` text of the VM's own tables, which are keyed by `eq?` or `eqv?`.
 pub const OWN_KEYS: &str = "eq? and eqv? keys need no generic";
 
-pub fn insert(t: Value, key: Value, val: Value) -> Result<(), NeedsGeneric> {
+pub fn insert(t: Value, key: Value, val: Value) -> Result<(), NoAnswer> {
     let _g = lock(t);
     let h = create_handle_u(t, key, val)?;
     if is_weak(t) { super::weak::put(h, 1, val) } else { set(h, 1, val) }
@@ -423,7 +423,7 @@ pub fn insert(t: Value, key: Value, val: Value) -> Result<(), NeedsGeneric> {
 }
 
 /// Remove `key`; returns its handle if it was present.
-pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NeedsGeneric> {
+pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
     let _g = lock(t);
     let kind = kind(t);
     let w = is_weak(t);

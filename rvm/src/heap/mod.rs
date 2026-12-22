@@ -62,6 +62,23 @@ pub fn current() -> *mut Mutator {
     CURRENT.with(|c| c.get())
 }
 
+/// Can `bytes` more be allocated? Asks the kernel for them, without
+/// touching them, and looks at the heap's address range. For the large
+/// sizes a program passes in; not a reservation.
+pub fn has_room(bytes: usize) -> bool {
+    unsafe {
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        );
+        p != libc::MAP_FAILED && libc::munmap(p, bytes) == 0 && tree::address_room(bytes)
+    }
+}
+
 /// Allocate `words` 8-byte words (8-aligned, uninitialized).
 #[inline(always)]
 pub fn alloc_words(words: usize) -> *mut u64 {

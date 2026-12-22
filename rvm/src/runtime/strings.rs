@@ -1,7 +1,7 @@
 //! Strings plugin. The string layout is in `object` because literals and
 //! error messages need it; every string operation is here.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list, unicode};
+use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list, range_arg, unicode};
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
 
@@ -63,6 +63,22 @@ fn char_arg(v: Value, who: &str, pos: usize) -> R<char> {
     }
 }
 
+/// `room` for `n` characters of `size` bytes: a string holds less than
+/// 4 GiB of text.
+pub fn text_room(n: usize, size: usize) -> R<usize> {
+    if n.checked_mul(size).is_some_and(|b| b < o::MAX_TEXT) { super::room(n, size) } else { Err(Error::out_of_memory()) }
+}
+
+/// A new string made of the pieces that `each` passes on.
+fn concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> R<Value> {
+    o::string_concat_by(each).ok_or_else(Error::out_of_memory)
+}
+/// A new string made of the pieces `(string, start, end)`, copied as
+/// blocks (substring, string-copy).
+fn concat_parts(parts: &[(Value, usize, usize)]) -> R<Value> {
+    concat_by(|f| parts.iter().for_each(|&(s, a, b)| f(s, a, b)))
+}
+
 fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) -> bool) -> R<Value> {
     // UTF-8 bytes order as code points do, so the plain comparison is
     // one of bytes.
@@ -82,12 +98,12 @@ fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) 
 pub fn register(b: &mut Builder) {
     prim!(b, "string?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_string(a[0]))));
     prim!(b, "make-string", 1, 2, ALLOCATES, |_c, a| {
-        let n = int_arg(a[0], "make-string", 1)?;
+        let n = super::size_arg(a[0])?;
         let c = match a.get(1) {
             Some(&c) => char_arg(c, "make-string", 2)?,
             None => ' ',
         };
-        Ok(o::make_string(n.max(0) as usize, c))
+        Ok(o::make_string(text_room(n, c.len_utf8())?, c))
     });
     prim!(b, "string-length", 1, 1, PURE, |_c, a| Ok(Value::fix(
         o::string_len(str_arg(a[0], "string-length", 1)?) as i64
@@ -103,50 +119,15 @@ pub fn register(b: &mut Builder) {
         o::string_set(a[0], i, char_arg(a[2], "string-set!", 3)?);
         Ok(o::UNSPECIFIED)
     });
-    prim!(b, "string-append", 0, VARIADIC, ALLOCATES, |_c, a| {
-        for (i, &s) in a.iter().enumerate() {
-            str_arg(s, "string-append", i + 1)?;
-        }
-        Ok(o::string_concat_by(|f| {
-            for &s in a {
-                f(s, 0, o::string_len(s));
-            }
-        }))
-    });
     prim!(b, "substring", 1, 3, ALLOCATES, |_c, a| {
         let sv = str_arg(a[0], "substring", 1)?;
-        let len = o::string_len(sv);
-        let start = match a.get(1) {
-            Some(&x) => int_arg(x, "substring", 2)?,
-            None => 0,
-        };
-        let end = match a.get(2) {
-            Some(&e) => int_arg(e, "substring", 3)?,
-            None => len as i64,
-        };
-        if end < 0 || end as usize > len {
-            return Err(Error::out_of_range("substring", 3, a.get(2).copied().unwrap_or(Value::fix(end))));
-        }
-        if start < 0 || start > end {
-            return Err(Error::out_of_range("substring", 2, a[1]));
-        }
-        Ok(o::string_concat(&[(sv, start as usize, end as usize)]))
+        let (start, end) = range_arg(a, 1, o::string_len(sv))?;
+        concat_parts(&[(sv, start, end)])
     });
     prim!(b, "string-copy", 1, 3, ALLOCATES, |_c, a| {
         let sv = str_arg(a[0], "string-copy", 1)?;
-        let len = o::string_len(sv);
-        let start = match a.get(1) {
-            Some(&x) => int_arg(x, "string-copy", 2)? as usize,
-            None => 0,
-        };
-        let end = match a.get(2) {
-            Some(&x) => int_arg(x, "string-copy", 3)? as usize,
-            None => len,
-        };
-        if start > end || end > len {
-            return Err(Error::out_of_range("string-copy", 2, a[1]));
-        }
-        Ok(o::string_concat(&[(sv, start, end)]))
+        let (start, end) = range_arg(a, 1, o::string_len(sv))?;
+        concat_parts(&[(sv, start, end)])
     });
     prim!(b, "string=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string=?", false, |o| o.is_eq()));
     prim!(b, "string<?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string<?", false, |o| o.is_lt()));
@@ -184,7 +165,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-fill!", 2, 4, 0, |_c, a| {
         mut_str_arg(a[0], "string-fill!", 1)?;
         let c = char_arg(a[1], "string-fill!", 2)?;
-        let (st, en) = range(a, 2, o::string_len(a[0]), "string-fill!")?;
+        let (st, en) = range_arg(a, 2, o::string_len(a[0]))?;
         for i in st..en {
             o::string_set(a[0], i, c);
         }
@@ -220,7 +201,7 @@ pub fn register(b: &mut Builder) {
             str_arg(s, "string-append", 1)?;
         }
         let n = o::string_len(sep);
-        Ok(o::string_concat_by(|f| {
+        concat_by(|f| {
             for (i, &s) in items.iter().enumerate() {
                 if grammar == "prefix" || i > 0 && grammar != "suffix" {
                     f(sep, 0, n);
@@ -230,28 +211,14 @@ pub fn register(b: &mut Builder) {
                     f(sep, 0, n);
                 }
             }
-        }))
+        })
     });
 
     // --- srfi-13 subset implemented in C by Guile ---
-    fn range(a: &[Value], i: usize, len: usize, who: &str) -> R<(usize, usize)> {
-        let s = match a.get(i) {
-            Some(v) => int_arg(*v, who, i + 1)? as usize,
-            None => 0,
-        };
-        let e = match a.get(i + 1) {
-            Some(v) => int_arg(*v, who, i + 2)? as usize,
-            None => len,
-        };
-        if s > e || e > len {
-            return Err(Error::out_of_range(who, i + 1, a[i]));
-        }
-        Ok((s, e))
-    }
     /// The ranges `s1 e1 s2 e2` of the two strings of a SRFI-13 procedure.
     fn two(a: &[Value], who: &str) -> R<((usize, usize), (usize, usize))> {
         let (x, y) = (str_arg(a[0], who, 1)?, str_arg(a[1], who, 2)?);
-        Ok((range(a, 2, o::string_len(x), who)?, range(a, 4, o::string_len(y), who)?))
+        Ok((range_arg(a, 2, o::string_len(x))?, range_arg(a, 4, o::string_len(y))?))
     }
     /// `f` gets the UTF-8 bytes of the two ranges (s1 s2 [start1 end1
     /// start2 end2]).
@@ -280,7 +247,7 @@ pub fn register(b: &mut Builder) {
     }
     fn find(a: &[Value], who: &str, right: bool) -> R<Value> {
         let s = str_arg(a[0], who, 1)?;
-        let (st, en) = range(a, 2, o::string_len(s), who)?;
+        let (st, en) = range_arg(a, 2, o::string_len(s))?;
         let (p, want) = (char_pred(a[1], who)?, a[4].is_true());
         Ok(o::string_find(s, st, en, right, |c| p(c) == want).map_or(FALSE, |i| Value::fix(i as i64)))
     }
@@ -288,7 +255,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%string-index-right", 5, 5, PURE, |_c, a| find(a, "string-index-right", true));
     prim!(b, "%string-filter", 5, 5, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "string-filter", 1)?;
-        let (st, en) = range(a, 2, o::string_len(s), "string-filter")?;
+        let (st, en) = range_arg(a, 2, o::string_len(s))?;
         let (p, want) = (char_pred(a[1], "string-filter")?, a[4].is_true());
         let mut out = Vec::new();
         o::string_find(s, st, en, false, |c| {
@@ -301,12 +268,12 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%string-tokenize", 4, 4, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "string-tokenize", 1)?;
-        let (st, en) = range(a, 2, o::string_len(s), "string-tokenize")?;
+        let (st, en) = range_arg(a, 2, o::string_len(s))?;
         let p = char_pred(a[1], "string-tokenize")?;
         let (mut out, mut end) = (Vec::new(), en);
         while let Some(last) = o::string_find(s, st, end, true, &p) {
             let first = o::string_find(s, st, last, true, |c| !p(c)).map_or(st, |i| i + 1);
-            out.push(o::string_concat(&[(s, first, last + 1)]));
+            out.push(concat_parts(&[(s, first, last + 1)])?);
             end = first;
         }
         out.reverse();
@@ -335,8 +302,8 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "string-contains", 2, 6, PURE, |_c, a| {
         let (s, n) = (str_arg(a[0], "string-contains", 1)?, str_arg(a[1], "string-contains", 2)?);
-        let (s1, e1) = range(a, 2, o::string_len(s), "string-contains")?;
-        let (s2, e2) = range(a, 4, o::string_len(n), "string-contains")?;
+        let (s1, e1) = range_arg(a, 2, o::string_len(s))?;
+        let (s2, e2) = range_arg(a, 4, o::string_len(n))?;
         // In UTF-8 the bytes of a character match only that character.
         let at = o::with_text(n, |n, at, _| {
             let n = &n[at(s2)..at(e2)];
@@ -351,7 +318,7 @@ pub fn register(b: &mut Builder) {
     // --- more of srfi-13 (the parts that take no procedure) ---
     fn sub(a: &[Value], i: usize, who: &str) -> R<Vec<char>> {
         let s = chars(a[i], who, i + 1)?;
-        let (st, en) = range(a, i + 1, s.len(), who)?;
+        let (st, en) = range_arg(a, i + 1, s.len())?;
         Ok(s[st..en].to_vec())
     }
     fn ord_cmp(a: &[Value], who: &str, ci: bool) -> R<(std::cmp::Ordering, usize)> {
@@ -438,8 +405,8 @@ pub fn register(b: &mut Builder) {
         let l = |v: Vec<char>| -> Vec<char> { v.iter().map(|c| unicode::fold(*c)).collect() };
         let x = l(chars(a[0], "string-contains-ci", 1)?);
         let y = l(chars(a[1], "string-contains-ci", 2)?);
-        let (s1, e1) = range(a, 2, x.len(), "string-contains-ci")?;
-        let (s2, e2) = range(a, 4, y.len(), "string-contains-ci")?;
+        let (s1, e1) = range_arg(a, 2, x.len())?;
+        let (s2, e2) = range_arg(a, 4, y.len())?;
         let (h, n) = (&x[s1..e1], &y[s2..e2]);
         if n.is_empty() {
             return Ok(Value::fix(s1 as i64));
@@ -449,120 +416,103 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
-    fn count_arg(a: &[Value], who: &str, len: usize) -> R<usize> {
-        let n = int_arg(a[1], who, 2)?;
-        if n < 0 || n as usize > len {
-            return Err(Error::out_of_range(who, 2, a[1]));
-        }
-        Ok(n as usize)
+    fn count_arg(a: &[Value], len: usize) -> R<usize> {
+        super::in_range(a[1], 0, len)
     }
     prim!(b, "string-take", 2, 2, ALLOCATES, |_c, a| {
         let len = o::string_len(str_arg(a[0], "string-take", 1)?);
-        let n = count_arg(a, "string-take", len)?;
-        Ok(o::string_concat(&[(a[0], 0, n)]))
+        let n = count_arg(a, len)?;
+        concat_parts(&[(a[0], 0, n)])
     });
     prim!(b, "string-drop", 2, 2, ALLOCATES, |_c, a| {
         let len = o::string_len(str_arg(a[0], "string-drop", 1)?);
-        let n = count_arg(a, "string-drop", len)?;
-        Ok(o::string_concat(&[(a[0], n, len)]))
+        let n = count_arg(a, len)?;
+        concat_parts(&[(a[0], n, len)])
     });
     prim!(b, "string-take-right", 2, 2, ALLOCATES, |_c, a| {
         let len = o::string_len(str_arg(a[0], "string-take-right", 1)?);
-        let n = count_arg(a, "string-take-right", len)?;
-        Ok(o::string_concat(&[(a[0], len - n, len)]))
+        let n = count_arg(a, len)?;
+        concat_parts(&[(a[0], len - n, len)])
     });
     prim!(b, "string-drop-right", 2, 2, ALLOCATES, |_c, a| {
         let len = o::string_len(str_arg(a[0], "string-drop-right", 1)?);
-        let n = count_arg(a, "string-drop-right", len)?;
-        Ok(o::string_concat(&[(a[0], 0, len - n)]))
+        let n = count_arg(a, len)?;
+        concat_parts(&[(a[0], 0, len - n)])
     });
     fn pad(a: &[Value], who: &str, right: bool) -> R<Value> {
-        let s = chars(a[0], who, 1)?;
-        let n = int_arg(a[1], who, 2)?.max(0) as usize;
+        let s = str_arg(a[0], who, 1)?;
+        let n = super::size_arg(a[1])?;
         let c = match a.get(2) {
             Some(&c) => char_arg(c, who, 3)?,
             None => ' ',
         };
-        let (st, en) = range(a, 3, s.len(), who)?;
-        let s = &s[st..en];
-        let out: Vec<char> = if right {
-            if s.len() >= n { s[..n].to_vec() } else { s.iter().copied().chain(std::iter::repeat(c).take(n - s.len())).collect() }
-        } else if s.len() >= n {
-            s[s.len() - n..].to_vec()
-        } else {
-            std::iter::repeat(c).take(n - s.len()).chain(s.iter().copied()).collect()
-        };
-        Ok(o::string_from_chars(&out))
+        let (st, en) = range_arg(a, 3, o::string_len(s))?;
+        let kept = n.min(en - st);
+        let fill = o::make_string(text_room(n - kept, c.len_utf8())?, c);
+        let fill = (fill, 0, n - kept);
+        concat_parts(&if right { [(s, st, st + kept), fill] } else { [fill, (s, en - kept, en)] })
     }
     prim!(b, "string-pad", 2, 5, ALLOCATES, |_c, a| pad(a, "string-pad", false));
     prim!(b, "string-pad-right", 2, 5, ALLOCATES, |_c, a| pad(a, "string-pad-right", true));
     prim!(b, "string-reverse", 1, 3, ALLOCATES, |_c, a| {
         let mut s = chars(a[0], "string-reverse", 1)?;
-        let (st, en) = range(a, 1, s.len(), "string-reverse")?;
+        let (st, en) = range_arg(a, 1, s.len())?;
         s[st..en].reverse();
         Ok(o::string_from_chars(&s))
     });
     prim!(b, "string-reverse!", 1, 3, 0, |_c, a| {
         let mut s = o::string_chars(mut_str_arg(a[0], "string-reverse!", 1)?);
-        let (st, en) = range(a, 1, s.len(), "string-reverse!")?;
+        let (st, en) = range_arg(a, 1, s.len())?;
         s[st..en].reverse();
         for (i, c) in s.iter().enumerate() {
             o::string_set(a[0], i, *c);
         }
         Ok(o::UNSPECIFIED)
     });
-    fn concat(l: Value, who: &str, rev: bool) -> R<Vec<char>> {
-        let mut items = proper_list(l, who, 1)?;
-        if rev {
-            items.reverse();
-        }
-        let mut out = Vec::new();
-        for s in items {
-            out.extend(chars(s, who, 1)?);
-        }
-        Ok(out)
-    }
-    prim!(b, "string-concatenate", 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&concat(a[0], "string-concatenate", false)?)));
-    prim!(b, "string-concatenate/shared", 1, 1, ALLOCATES, |_c, a| Ok(o::string_from_chars(&concat(a[0], "string-concatenate/shared", false)?)));
     fn concat_rev(a: &[Value], who: &str) -> R<Value> {
-        let mut out = concat(a[0], who, true)?;
-        if let Some(&fin) = a.get(1) {
-            let f = chars(fin, who, 2)?;
-            let end = match a.get(2) {
-                Some(&e) => int_arg(e, who, 3)? as usize,
-                None => f.len(),
-            };
-            out.extend_from_slice(&f[..end.min(f.len())]);
+        let mut items = proper_list(a[0], who, 1)?;
+        items.reverse();
+        if let Some(&last) = a.get(1) {
+            let len = o::string_len(str_arg(last, who, 2)?);
+            let end = a.get(2).map_or(Ok(len), |&e| super::in_range(e, 0, len))?;
+            items.push(concat_parts(&[(last, 0, end)])?);
         }
-        Ok(o::string_from_chars(&out))
+        append(&items, who)
     }
+    fn append(a: &[Value], who: &str) -> R<Value> {
+        for (i, &s) in a.iter().enumerate() {
+            str_arg(s, who, i + 1)?;
+        }
+        concat_by(|f| a.iter().for_each(|&s| f(s, 0, o::string_len(s))))
+    }
+    prim!(b, "string-append", 0, VARIADIC, ALLOCATES, |_c, a| append(a, "string-append"));
+    prim!(b, "string-append/shared", 0, VARIADIC, ALLOCATES, |_c, a| append(a, "string-append/shared"));
+    prim!(b, "string-concatenate", 1, 1, ALLOCATES, |_c, a| {
+        append(&proper_list(a[0], "string-concatenate", 1)?, "string-concatenate")
+    });
+    prim!(b, "string-concatenate/shared", 1, 1, ALLOCATES, |_c, a| {
+        append(&proper_list(a[0], "string-concatenate/shared", 1)?, "string-concatenate/shared")
+    });
     prim!(b, "string-concatenate-reverse", 1, 3, ALLOCATES, |_c, a| concat_rev(a, "string-concatenate-reverse"));
     prim!(b, "string-concatenate-reverse/shared", 1, 3, ALLOCATES, |_c, a| concat_rev(a, "string-concatenate-reverse/shared"));
-    prim!(b, "string-append/shared", 0, VARIADIC, ALLOCATES, |_c, a| {
-        let mut out = Vec::new();
-        for (i, &s) in a.iter().enumerate() {
-            out.extend(chars(s, "string-append/shared", i + 1)?);
-        }
-        Ok(o::string_from_chars(&out))
-    });
     // strings.c, scm_substring_shared: the whole string is the string itself.
     prim!(b, "substring/shared", 1, 3, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "substring/shared", 1)?;
-        let (st, en) = range(a, 1, o::string_len(s), "substring/shared")?;
+        let (st, en) = range_arg(a, 1, o::string_len(s))?;
         Ok(if en - st == o::string_len(s) { s } else { o::shared_substring(s, st, en) })
     });
     prim!(b, "substring/copy", 1, 3, ALLOCATES, |_c, a| {
         let s = str_arg(a[0], "substring/copy", 1)?;
-        let (st, en) = range(a, 1, o::string_len(s), "substring/copy")?;
-        Ok(o::string_concat(&[(s, st, en)]))
+        let (st, en) = range_arg(a, 1, o::string_len(s))?;
+        concat_parts(&[(s, st, en)])
     });
     prim!(b, "substring/read-only", 1, 3, ALLOCATES, |_c, a| Ok(o::read_only_string(&sub(a, 0, "substring/read-only")?)));
     prim!(b, "string-copy!", 3, 5, 0, |_c, a| {
         let t = mut_str_arg(a[0], "string-copy!", 1)?;
-        let at = int_arg(a[1], "string-copy!", 2)? as usize;
+        let at = super::in_range(a[1], 0, o::string_len(t))?;
         let src = sub(a, 2, "string-copy!")?;
-        if at + src.len() > o::string_len(t) {
-            return Err(Error::out_of_range("string-copy!", 2, a[1]));
+        if src.len() > o::string_len(t) - at {
+            return Err(Error::out_of_range("string-copy!", 3, a[2]));
         }
         for (i, c) in src.iter().enumerate() {
             o::string_set(t, at + i, *c);
@@ -571,10 +521,10 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "substring-move!", 5, 5, 0, |_c, a| {
         let src = chars(a[0], "substring-move!", 1)?;
-        let (s, e) = range(a, 1, src.len(), "substring-move!")?;
+        let (s, e) = range_arg(a, 1, src.len())?;
         let t = mut_str_arg(a[3], "substring-move!", 4)?;
-        let at = int_arg(a[4], "substring-move!", 5)? as usize;
-        if at + (e - s) > o::string_len(t) {
+        let at = super::in_range(a[4], 0, o::string_len(t))?;
+        if e - s > o::string_len(t) - at {
             return Err(Error::out_of_range("substring-move!", 5, a[4]));
         }
         for i in 0..(e - s) {
@@ -584,11 +534,11 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "string-replace", 2, 6, ALLOCATES, |_c, a| {
         let ((st1, en1), (st2, en2)) = two(a, "string-replace")?;
-        Ok(o::string_concat(&[(a[0], 0, st1), (a[1], st2, en2), (a[0], en1, o::string_len(a[0]))]))
+        concat_parts(&[(a[0], 0, st1), (a[1], st2, en2), (a[0], en1, o::string_len(a[0]))])
     });
     fn case_map(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>, bang: bool) -> R<Value> {
         let s = o::string_chars(if bang { mut_str_arg(a[0], who, 1)? } else { str_arg(a[0], who, 1)? });
-        let (st, en) = range(a, 1, s.len(), who)?;
+        let (st, en) = range_arg(a, 1, s.len())?;
         let mapped = f(&s[st..en]);
         if bang && mapped.len() == en - st {
             for (i, c) in mapped.iter().enumerate() {
@@ -631,7 +581,7 @@ pub fn register(b: &mut Builder) {
     // the largest fixnum.
     fn hash_sub(a: &[Value], who: &str, f: fn(&[char]) -> Vec<char>) -> R<Value> {
         let s = chars(a[0], who, 1)?;
-        let (st, en) = range(a, 2, s.len(), who)?;
+        let (st, en) = range_arg(a, 2, s.len())?;
         let bound = match a.get(1) {
             Some(&v) => super::hashtab::bound_arg(v)?,
             None => crate::object::value::FIX_MAX as u64,
@@ -644,7 +594,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-rindex", 2, 4, PURE, |_c, a| {
         let s = chars(a[0], "string-rindex", 1)?;
         let c = char_arg(a[1], "string-rindex", 2)?;
-        let (st, en) = range(a, 2, s.len(), "string-rindex")?;
+        let (st, en) = range_arg(a, 2, s.len())?;
         Ok(match s[st..en].iter().rposition(|&x| x == c) { Some(i) => Value::fix((st + i) as i64), None => FALSE })
     });
     prim!(b, "string-utf8-length", 1, 1, PURE, |_c, a| Ok(Value::fix(
@@ -692,14 +642,15 @@ pub fn register(b: &mut Builder) {
     }
     prim!(b, "xsubstring", 2, 5, ALLOCATES, |_c, a| {
         let s = chars(a[0], "xsubstring", 1)?;
-        let (st, en) = range(a, 3, s.len(), "xsubstring")?;
+        let (st, en) = range_arg(a, 3, s.len())?;
         let src = &s[st..en];
         let (first, n) = cyclic(a, "xsubstring", src, 1)?;
+        text_room(n, 4)?;
         Ok(o::string_from_chars(&src.iter().cycle().skip(first).take(n).copied().collect::<Vec<_>>()))
     });
     prim!(b, "string-xcopy!", 4, 7, 0, |_c, a| {
         let s = chars(a[2], "string-xcopy!", 3)?;
-        let (st, en) = range(a, 5, s.len(), "string-xcopy!")?;
+        let (st, en) = range_arg(a, 5, s.len())?;
         let src = &s[st..en];
         let t = mut_str_arg(a[0], "string-xcopy!", 1)?;
         let tlen = o::string_len(t);

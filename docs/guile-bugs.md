@@ -392,6 +392,27 @@ Status values:
 - **Cause:** the handler is looked up when the delivery thread gets to the signal, not when the signal arrives.
 - **rvm:** `sigaction` hands a pending signal to the handler it replaces. Seen as `sandbox.test` "has not continuation barrier" failing once in CI (PR 125).
 
+## G42. Large numbers end the process (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(expt 3 (expt 2 45))` and `(bit-extract -1 0 (expt 2 62))` end with SIGFPE (GMP's "overflow"); `(make-vector (expt 2 45))` and `(make-array 7 (expt 2 45))` with SIGSEGV; `(append a '(1))` with a circular `a` takes all memory.
+- **Expected:** an error the program can catch, as `(ash 1 (expt 2 61))` gives.
+- **rvm:** `numerical-overflow`, `out-of-memory` and `wrong-type-arg` errors (`tests/diff/edge-guile-fails.scm`).
+
+## G43. A shift by a constant past 64 bits does not compile (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(compile '(lambda () (ash 1 (expt 2 70))))`.
+- **Result:** the compiler fails: "In procedure bytevector-u32-native-set!: Argument 3 out of range: 274877906944".
+- **Expected:** code that raises `out-of-range`, as the evaluator does.
+- **rvm:** raises `out-of-range` when it runs.
+
+## G44. `ucs-range->char-set` past the last character is not empty (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(char-set-size (ucs-range->char-set 1114112 1114113))`.
+- **Result:** 1. **Expected:** 0, no character is in the range. **rvm:** 0.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

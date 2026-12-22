@@ -93,10 +93,9 @@ fn handle(v: Value) -> R<H> {
         let root = o::get(v, 0);
         let n = (o::len_of(v) - 2) / 3;
         let dims = (0..n)
-            .map(|k| Dim {
-                lb: o::get(v, 2 + 3 * k).fix_val(),
-                ub: o::get(v, 3 + 3 * k).fix_val(),
-                inc: o::get(v, 4 + 3 * k).fix_val(),
+            .map(|k| {
+                let [lb, ub, inc] = [2, 3, 4].map(|i| o::get(v, i + 3 * k)).map(|x| if x.is_fix() { x.fix_val() } else { ssize(x).unwrap() });
+                Dim { lb, ub, inc }
             })
             .collect();
         return Ok(H { root, base: o::get(v, 1).fix_val(), dims, et: root_kind(root).unwrap() });
@@ -170,7 +169,7 @@ fn root_set(root: Value, et: Et, i: usize, x: Value) -> R<()> {
             }
             o::string_set(root, i, x.char_val())
         }
-        Et::Bit => super::bitvectors::put(root, i, x != FALSE),
+        Et::Bit => super::bitvectors::put(root, i, x.is_true()),
         Et::Bv(e) => {
             let (name, size) = bv::ETYPES[e];
             let b = &mut bv::bytes(root)[i * size..(i + 1) * size];
@@ -241,27 +240,23 @@ impl H {
     }
 }
 
-/// scm_to_signed_integer (x, lo, hi).
+/// An index within `lo` and `hi`.
 fn signed_in(x: Value, lo: i64, hi: i64) -> R<i64> {
-    if x.is_fix() {
-        let k = x.fix_val();
-        if k >= lo && k <= hi {
-            return Ok(k);
-        }
-    } else if !numbers::is_exact_integer(x) {
-        return Err(Error::throw("wrong-type-arg", None, "Wrong type argument in position ~A: ~S", vec![Value::fix(1), x], Some(vec![x])));
+    let k = ssize(x)?;
+    if k >= lo && k <= hi {
+        return Ok(k);
     }
-    Err(Error::throw(
-        "out-of-range",
-        None,
-        "Value out of range ~S to ~S: ~S",
-        vec![Value::fix(lo), Value::fix(hi), x],
-        Some(vec![x]),
-    ))
+    Err(Error::throw("out-of-range", None, "Value out of range ~S to ~S: ~S", vec![int(lo), int(hi), x], Some(vec![x])))
 }
 
+/// Guile's scm_to_ssize_t.
 fn ssize(x: Value) -> R<i64> {
-    signed_in(x, i64::MIN >> 2, i64::MAX >> 2)
+    super::in_range(x, i64::MIN, i64::MAX)
+}
+
+/// A bound or an increment: any i64, so past a fixnum's range a bignum.
+fn int(x: i64) -> Value {
+    numbers::val(numbers::norm_i128(x as i128))
 }
 
 fn make_view(root: Value, base: i64, dims: &[Dim]) -> Value {
@@ -269,9 +264,9 @@ fn make_view(root: Value, base: i64, dims: &[Dim]) -> Value {
     o::set(v, 0, root);
     o::set(v, 1, Value::fix(base));
     for (k, d) in dims.iter().enumerate() {
-        o::set(v, 2 + 3 * k, Value::fix(d.lb));
-        o::set(v, 3 + 3 * k, Value::fix(d.ub));
-        o::set(v, 4 + 3 * k, Value::fix(d.inc));
+        o::set(v, 2 + 3 * k, int(d.lb));
+        o::set(v, 3 + 3 * k, int(d.ub));
+        o::set(v, 4 + 3 * k, int(d.inc));
     }
     v
 }
@@ -279,10 +274,10 @@ fn make_view(root: Value, base: i64, dims: &[Dim]) -> Value {
 /// scm_make_generalized_vector; `fill` None leaves the default.
 fn make_root(et: Et, n: usize, fill: Option<Value>) -> R<Value> {
     let v = match et {
-        Et::Vector => o::make_vector(n, fill.unwrap_or(UNSPECIFIED)),
-        Et::Str => o::make_string(n, '\0'),
-        Et::Bit => super::bitvectors::make(n),
-        Et::Bv(e) => bv::make(n * bv::ETYPES[e].1, e),
+        Et::Vector => o::make_vector(super::vector_size(numbers::from_u64(n as u64))?, fill.unwrap_or(UNSPECIFIED)),
+        Et::Str => o::make_string(super::strings::text_room(n, 1)?, '\0'),
+        Et::Bit => super::bitvectors::make_checked(n)?,
+        Et::Bv(e) => bv::make(super::room(n, bv::ETYPES[e].1)? * bv::ETYPES[e].1, e),
     };
     if let (Some(f), false) = (fill, et == Et::Vector) {
         for i in 0..n {
@@ -292,8 +287,8 @@ fn make_root(et: Et, n: usize, fill: Option<Value>) -> R<Value> {
     Ok(v)
 }
 
-fn bad_spec() -> Error {
-    Error::misc(None, "Bad scm_array dimension", vec![])
+fn bad_bound(spec: Value) -> Error {
+    Error::misc(None, "bad array bound ~a", vec![spec])
 }
 
 /// scm_i_shap2ra: dims with increments unset.
@@ -303,17 +298,18 @@ fn shape(bounds: &[Value]) -> R<Vec<Dim>> {
         if numbers::is_exact_integer(spec) || numbers::is_integer(spec) {
             let n = ssize(spec)?;
             if n < 0 {
-                return Err(bad_spec());
+                return Err(Error::misc(None, "negative array dimension ~a", vec![spec]));
             }
             dims.push(Dim { lb: 0, ub: n - 1, inc: 1 });
         } else {
-            let parts = o::list_to_vec(spec).ok_or_else(bad_spec)?;
+            let parts = o::list_to_vec(spec).ok_or_else(|| bad_bound(spec))?;
             if parts.len() != 2 || !numbers::is_integer(parts[0]) || !numbers::is_integer(parts[1]) {
-                return Err(bad_spec());
+                return Err(bad_bound(spec));
             }
             let (lb, ub) = (ssize(parts[0])?, ssize(parts[1])?);
-            if ub - lb < -1 {
-                return Err(bad_spec());
+            // The length is an i64 too.
+            if ub.checked_sub(lb).is_none_or(|n| n < -1 || n == i64::MAX) {
+                return Err(bad_bound(spec));
             }
             dims.push(Dim { lb, ub, inc: 1 });
         }
@@ -328,15 +324,17 @@ fn bad_type(t: Value) -> Error {
 }
 
 fn make_typed_array(t: Value, fill: Value, bounds: &[Value]) -> R<Value> {
-    let et = et_of_type(t).ok_or_else(|| bad_type(t))?;
     let mut dims = shape(bounds)?;
-    let mut rlen: i64 = 1;
+    let et = et_of_type(t).ok_or_else(|| bad_type(t))?;
+    // The length of the root: a product the program chose (saturated, it
+    // is more than there is room for).
+    let mut rlen: usize = 1;
     for d in dims.iter_mut().rev() {
-        d.inc = rlen;
-        rlen *= d.ub - d.lb + 1;
+        d.inc = rlen as i64;
+        rlen = rlen.saturating_mul((d.ub - d.lb + 1) as usize);
     }
     let fill = if fill == UNSPECIFIED { None } else { Some(fill) };
-    let root = make_root(et, rlen as usize, fill)?;
+    let root = make_root(et, rlen, fill)?;
     if dims.len() == 1 && dims[0].lb == 0 {
         return Ok(root);
     }
@@ -420,7 +418,7 @@ fn list_to_typed_array(t: Value, shp: Value, lst: Value) -> R<Value> {
                 bounds.push(spec);
             } else {
                 let lb = ssize(spec)?;
-                bounds.push(o::list(&[spec, Value::fix(lb + list_length(row)? - 1)]));
+                bounds.push(o::list(&[spec, int(lb.saturating_add(list_length(row)?).saturating_sub(1))]));
             }
             if j + 1 < specs.len() && !null(row) {
                 row = car(row)?;
@@ -545,7 +543,7 @@ fn literal(a: &[Value]) -> Value {
         Et::Str => o::literal_string(&elems.iter().map(|c| c.char_val()).collect::<String>()),
         Et::Bit => {
             let f = o::literal_ctor("bitvector").unwrap();
-            f(&elems.iter().map(|&x| Value::fix((x != FALSE) as i64)).collect::<Vec<_>>())
+            f(&elems.iter().map(|&x| Value::fix(x.is_true() as i64)).collect::<Vec<_>>())
         }
         Et::Bv(e) => {
             let f = o::literal_ctor("bytevector").unwrap();
@@ -565,9 +563,9 @@ fn literal(a: &[Value]) -> Value {
     o::set(v, 0, root);
     o::set(v, 1, Value::fix(0));
     for (k, d) in dims.iter().enumerate() {
-        o::set(v, 2 + 3 * k, Value::fix(d.lb));
-        o::set(v, 3 + 3 * k, Value::fix(d.ub));
-        o::set(v, 4 + 3 * k, Value::fix(d.inc));
+        o::set(v, 2 + 3 * k, numbers::literal(numbers::norm_i128(d.lb as i128)));
+        o::set(v, 3 + 3 * k, numbers::literal(numbers::norm_i128(d.ub as i128)));
+        o::set(v, 4 + 3 * k, numbers::literal(numbers::norm_i128(d.inc as i128)));
     }
     v
 }
@@ -678,7 +676,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::list(
             &h.dims
                 .iter()
-                .map(|d| if d.lb != 0 { o::list(&[Value::fix(d.lb), Value::fix(d.ub)]) } else { Value::fix(d.ub + 1) })
+                .map(|d| if d.lb != 0 { o::list(&[int(d.lb), int(d.ub)]) } else { int(d.ub + 1) })
                 .collect::<Vec<_>>(),
         ))
     });
@@ -754,7 +752,7 @@ pub fn register(b: &mut Builder) {
                 len *= d.ub - d.lb + 1;
             }
         }
-        if a.get(1).is_some_and(|&s| s != FALSE) {
+        if a.get(1).is_some_and(|s| s.is_true()) {
             if h.dims.last().is_some_and(|d| d.inc != 1) {
                 return Ok(FALSE);
             }
@@ -930,7 +928,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%array-shape", 1, 1, ALLOCATES, |c, a| {
         let bounds = super::proper_list(a[0], "%array-shape", 1)?;
         Ok(o::list(
-            &shape(&bounds)?.iter().map(|d| o::list(&[Value::fix(d.lb), Value::fix(d.ub)])).collect::<Vec<_>>(),
+            &shape(&bounds)?.iter().map(|d| o::list(&[int(d.lb), int(d.ub)])).collect::<Vec<_>>(),
         ))
     });
 }

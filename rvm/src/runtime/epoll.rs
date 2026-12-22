@@ -10,7 +10,7 @@
 //! records on both systems, with the flag values of Linux's epoll.h.
 
 use super::system::sys_error;
-use super::{BLOCKS, Builder, Error, R, int_arg};
+use super::{BLOCKS, Builder, Error, int_arg};
 use crate::object::{UNDEFINED, UNSPECIFIED, Value};
 use crate::runtime::bytevectors as bv;
 use crate::prim;
@@ -164,10 +164,6 @@ fn errno_err(who: &str, e: std::io::Error) -> Error {
     sys_error(who, e, vec![])
 }
 
-fn fd_arg(v: Value, who: &str, pos: usize) -> R<i32> {
-    Ok(int_arg(v, who, pos)? as i32)
-}
-
 pub fn register(b: &mut Builder) {
     b.begin_extension(INIT);
     prim!(b, "primitive-epoll-create", 1, 1, 0, |c, a| match backend::create(a[0].is_true()) {
@@ -176,9 +172,9 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "primitive-epoll-ctl", 3, 4, 0, |c, a| {
         let who = "primitive-epoll-ctl";
-        let (epfd, op, fd) = (fd_arg(a[0], who, 1)?, fd_arg(a[1], who, 2)?, fd_arg(a[2], who, 3)?);
+        let (epfd, op, fd) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         let events = match a.get(3).copied().filter(|&v| v != UNDEFINED) {
-            Some(v) => int_arg(v, who, 4)? as u32,
+            Some(v) => super::c_int(v)? as u32,
             None if op == EPOLL_CTL_DEL => 0,
             None => return Err(Error::misc(Some(who), "missing events arg", vec![])),
         };
@@ -192,7 +188,7 @@ pub fn register(b: &mut Builder) {
     // the wake pipe's own event (`wokefd`) is drained and left out.
     prim!(b, "primitive-epoll-wait", 5, 5, BLOCKS, |c, a| {
         let who = "primitive-epoll-wait";
-        let (epfd, wakefd, wokefd) = (fd_arg(a[0], who, 1)?, fd_arg(a[1], who, 2)?, fd_arg(a[2], who, 3)?);
+        let (epfd, wakefd, wokefd) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         if !bv::is_bv(a[3]) {
             return Err(Error::wrong_type(who, 2, "bytevector", a[3]));
         }
@@ -232,7 +228,7 @@ pub fn register(b: &mut Builder) {
         Ok(Value::fix(n as i64))
     });
     prim!(b, "primitive-epoll-wake", 1, 1, 0, |c, a| {
-        let fd = fd_arg(a[0], "primitive-epoll-wake", 1)?;
+        let fd = super::c_int(a[0])?;
         // SAFETY: one byte to a pipe.
         let r = unsafe { libc::write(fd, [0u8].as_ptr() as *const libc::c_void, 1) };
         let e = std::io::Error::last_os_error();

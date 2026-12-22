@@ -392,6 +392,9 @@ fn ticker_thread() {
 pub fn register(b: &mut Builder) {
     // (%system-async-mark thunk [thread]): queue only (kernel.scm).
     prim!(b, "%system-async-mark", 1, 2, 0, |c, a| {
+        if !o::is_procedure(a[0]) {
+            return Err(Error::not_a_procedure(a[0]));
+        }
         let intr = match a.get(1) {
             Some(&t) if t != o::UNDEFINED => {
                 let i = super::threads::interrupt_of(t, "system-async-mark")?;
@@ -512,12 +515,12 @@ pub fn register(b: &mut Builder) {
         }
         let mut act: libc::sigaction = unsafe { std::mem::zeroed() };
         unsafe { libc::sigemptyset(&mut act.sa_mask) };
-        act.sa_flags = int_arg(a[2], who, 3)? as i32;
+        act.sa_flags = super::c_int(a[2])?;
         {
             let mut orig = ORIGINAL.lock().unwrap();
             orig.resize(NSIG, None);
             orig[sig].get_or_insert(old);
-            if a[1] == FALSE {
+            if !a[1].is_true() {
                 act = orig[sig].unwrap();
             }
         }
@@ -526,7 +529,7 @@ pub fn register(b: &mut Builder) {
             start_delivery()?;
             TARGETS[sig].store(intr as *const Interrupt as *mut Interrupt, SeqCst);
             act.sa_sigaction = take_signal as *const () as usize;
-        } else if a[1] != FALSE {
+        } else if a[1].is_true() {
             act.sa_sigaction = int_arg(a[1], who, 2)? as usize;
         }
         if unsafe { libc::sigaction(sig as i32, &act, std::ptr::null_mut()) } != 0 {
@@ -543,7 +546,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "getitimer", 1, 1, ALLOCATES, |c, a| {
         let mut v: libc::itimerval = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getitimer(int_arg(a[0], "getitimer", 1)? as _, &mut v) } != 0 {
+        if unsafe { libc::getitimer(super::c_int(a[0])? as _, &mut v) } != 0 {
             return Err(super::system::sys_error("getitimer", std::io::Error::last_os_error(), vec![]));
         }
         Ok(itimer_pair(&v))
@@ -557,7 +560,7 @@ pub fn register(b: &mut Builder) {
         };
         let new = libc::itimerval { it_interval: tv(a[1], a[2], 2)?, it_value: tv(a[3], a[4], 4)? };
         let mut old: libc::itimerval = unsafe { std::mem::zeroed() };
-        if unsafe { libc::setitimer(int_arg(a[0], who, 1)? as _, &new, &mut old) } != 0 {
+        if unsafe { libc::setitimer(super::c_int(a[0])? as _, &new, &mut old) } != 0 {
             return Err(super::system::sys_error(who, std::io::Error::last_os_error(), vec![]));
         }
         Ok(itimer_pair(&old))
@@ -565,16 +568,16 @@ pub fn register(b: &mut Builder) {
     super::define_value("ITIMER_REAL", Value::fix(libc::ITIMER_REAL as i64));
     super::define_value("ITIMER_VIRTUAL", Value::fix(libc::ITIMER_VIRTUAL as i64));
     super::define_value("ITIMER_PROF", Value::fix(libc::ITIMER_PROF as i64));
-    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(Value::fix(unsafe { libc::alarm(int_arg(a[0], "alarm", 1)? as u32) } as i64)));
+    prim!(b, "alarm", 1, 1, 0, |c, a| Ok(Value::fix(unsafe { libc::alarm(super::c_uint(a[0])?) } as i64)));
 
     // Interruptible sleeps: the time left (kernel.scm runs the asyncs).
     prim!(b, "%sleep", 1, 1, BLOCKS, |c, a| {
-        let n = int_arg(a[0], "sleep", 1)?.max(0) as u64;
+        let n = super::c_uint(a[0])? as u64;
         let left = nap(Some(Instant::now() + Duration::from_secs(n)));
         Ok(Value::fix(left.as_secs_f64().round() as i64))
     });
     prim!(b, "%usleep", 1, 1, BLOCKS, |c, a| {
-        let n = int_arg(a[0], "usleep", 1)?.max(0) as u64;
+        let n = super::to_ulong(a[0])?;
         let left = nap(Some(Instant::now() + Duration::from_micros(n)));
         Ok(Value::fix(left.as_micros() as i64))
     });

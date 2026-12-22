@@ -252,6 +252,12 @@ static POOL: Mutex<Pool> =
 /// Blocks handed out and not returned.
 static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
+/// Is there address range left for a huge object of `bytes`?
+pub fn address_room(bytes: usize) -> bool {
+    let used = POOL.lock().unwrap().chunks.len();
+    bytes / CHUNK_PAYLOAD + 2 + used <= SIZE / CHUNK
+}
+
 impl Pool {
     fn grow(&mut self, n: usize) -> usize {
         let i = self.chunks.len();
