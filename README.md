@@ -279,7 +279,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 132 programs whose output must equal what
+- **Differential tests:** 133 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
