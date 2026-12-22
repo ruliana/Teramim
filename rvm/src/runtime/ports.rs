@@ -788,14 +788,25 @@ pub fn drain_proc() -> Option<Value> {
 }
 
 /// Call the kernel procedure `name` with the primitive and its arguments
-/// (`Error::Redirect`'s convention); it finds `p` in `Ctx::slow_port`.
-fn redirect(c: &mut Ctx, p: Value, need: usize, name: &str) -> Error {
-    c.slow_port = p;
-    c.slow_need = need;
-    c.slow_grow = false;
+/// (`Error::Redirect`'s convention) and the request `(p need . grow?)`:
+/// the port, how many unread bytes the primitive needs in its read
+/// buffer, and whether it accumulates (the buffer grows geometrically).
+fn redirect(p: Value, need: usize, name: &str) -> Error {
     match kernel_proc(name) {
-        Some(f) => Error::Redirect(f),
+        Some(f) => Error::Redirect(f, request(p, need, false)),
         None => Error::unsupported("Scheme ports before the kernel is loaded"),
+    }
+}
+
+fn request(p: Value, need: usize, grow: bool) -> Value {
+    o::cons(p, o::cons(Value::fix(need as i64), Value::bool(grow)))
+}
+
+/// `e`, asking for `need` bytes of `p` by a primitive that accumulates.
+fn accumulating(e: Error, p: Value, need: usize) -> Error {
+    match e {
+        Error::Redirect(f, _) => Error::Redirect(f, request(p, need, true)),
+        e => e,
     }
 }
 
@@ -858,7 +869,7 @@ fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
         return Ok(s);
     }
     if kind(p) == K_SCHEME {
-        return Err(redirect(c, p, min, "%rvm-port-fill-retry"));
+        return Err(redirect(p, min, "%rvm-port-fill-retry"));
     }
     if flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
@@ -1145,16 +1156,14 @@ fn restartable<T>(c: &mut Ctx, p: Value, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<
     let pos = o::get(p, POSITION);
     let (line, col) = (o::get(pos, 0), o::get(pos, 1));
     let r = f(c);
-    if let Err(Error::Redirect(_)) = &r {
+    if let Err(Error::Redirect(..)) = &r {
         // Nothing filled the buffer since `f` started: the bytes are
         // still there, before `cur`.
         before.take(0);
         o::set(pos, 0, line);
         o::set(pos, 1, col);
-        c.slow_need = before.len() + 1;
-        c.slow_grow = true;
     }
-    r
+    r.map_err(|e| accumulating(e, p, before.len() + 1))
 }
 
 /// libguile's scm_unget_bytes.
@@ -1224,7 +1233,7 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
         }
         if kind(p) == K_SCHEME {
             // Nothing is taken before all of it is there.
-            let s = fill_raw(c, p, n).inspect_err(|_| c.slow_grow = true)?;
+            let s = fill_raw(c, p, n).map_err(|e| accumulating(e, p, n))?;
             if take(&s, n, &mut out) < n {
                 set_beof(s.b, false);
             }
@@ -1323,7 +1332,7 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
         return Ok(());
     }
     if kind(p) == K_SCHEME {
-        return Err(redirect(c, p, 0, "%rvm-port-flush-retry"));
+        return Err(redirect(p, 0, "%rvm-port-flush-retry"));
     }
     clear_bom_write(p);
     // The cursors move first: a write that fails is not tried again by
@@ -1355,13 +1364,13 @@ pub fn flush_stdout(c: &mut Ctx) {
 
 /// libguile's scm_end_input: read-ahead is dropped and the stream moved
 /// back over it, before a write to a port with one position.
-fn end_input(c: &mut Ctx, p: Value) -> R<()> {
+fn end_input(p: Value) -> R<()> {
     let s = span(rbuf(p));
     if s.len() == 0 {
         return Ok(());
     }
     if kind(p) == K_SCHEME {
-        return Err(redirect(c, p, 0, "%rvm-port-end-input-retry"));
+        return Err(redirect(p, 0, "%rvm-port-end-input-retry"));
     }
     s.take(s.len());
     stream_seek(p, -(s.len() as i64), 1)?;
@@ -1371,7 +1380,7 @@ fn end_input(c: &mut Ctx, p: Value) -> R<()> {
 /// libguile's scm_c_write_bytes.
 fn put_bytes(c: &mut Ctx, p: Value, src: &[u8]) -> R<()> {
     if flags(p) & F_RANDOM != 0 {
-        end_input(c, p)?;
+        end_input(p)?;
     }
     let mut s = unwritten(p);
     if kind(p) == K_SCHEME {
@@ -1574,7 +1583,7 @@ fn close_port(c: &mut Ctx, p: Value) -> R<Value> {
         return Ok(FALSE);
     }
     if kind(p) == K_SCHEME {
-        return Err(redirect(c, p, 0, "%rvm-port-close-slow"));
+        return Err(redirect(p, 0, "%rvm-port-close-slow"));
     }
     if flags(p) & F_OUT != 0 {
         flush(c, p)?;
@@ -1595,7 +1604,7 @@ fn close_port(c: &mut Ctx, p: Value) -> R<Value> {
 /// libguile's scm_seek on a port.
 fn seek_port(c: &mut Ctx, p: Value, off: i64, whence: i64) -> R<i64> {
     if kind(p) == K_SCHEME {
-        return Err(redirect(c, p, 0, "%rvm-port-seek-slow"));
+        return Err(redirect(p, 0, "%rvm-port-seek-slow"));
     }
     let seekable = kind(p) != K_VOID;
     if seekable && whence == 1 && off == 0 {
@@ -1605,7 +1614,7 @@ fn seek_port(c: &mut Ctx, p: Value, off: i64, whence: i64) -> R<i64> {
     if !seekable || flags(p) & F_RANDOM == 0 {
         return Err(Error::misc(Some("seek"), "port is not seekable", vec![p]));
     }
-    end_input(c, p)?;
+    end_input(p)?;
     flush(c, p)?;
     let rv = stream_seek(p, off, whence)?;
     reset_after_seek(p, rv);
@@ -2011,12 +2020,6 @@ pub fn register(b: &mut Builder) {
         init_buffers(p, sizes);
         Ok(UNSPECIFIED)
     });
-    // The port a redirected primitive is about, how many unread bytes it
-    // needs and whether it accumulates: (port need . grow?).
-    prim!(b, "%rvm-slow-port", 0, 0, ALLOCATES, |c, a| {
-        let p = std::mem::replace(&mut c.slow_port, FALSE);
-        Ok(o::cons(p, o::cons(Value::fix(c.slow_need as i64), Value::bool(c.slow_grow))))
-    });
     prim!(b, "%rvm-port-procs", 1, 1, PURE, |_c, a| Ok(procs(port_arg(a[0], "%rvm-port-procs", 1)?)));
     // (%rvm-port-fill-target port need grow?): where the next read of
     // the stream goes, (bytevector start . count), or #f when the read
@@ -2247,7 +2250,7 @@ pub fn register(b: &mut Builder) {
                 }
                 Ok(Value::bool(r > 0))
             }
-            K_SCHEME => Err(redirect(c, p, 0, "%rvm-port-input-waiting")),
+            K_SCHEME => Err(redirect(p, 0, "%rvm-port-input-waiting")),
             _ => Ok(TRUE),
         }
     });
@@ -2267,11 +2270,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "flush-all-ports", 0, 0, BLOCKS, |c, a| {
         c.flush_all();
         if !scheme_ports_pending().is_empty() {
-            return Err(redirect(c, FALSE, 0, "%rvm-flush-scheme-ports"));
+            return Err(redirect(FALSE, 0, "%rvm-flush-scheme-ports"));
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "port-for-each", 1, 1, 0, |c, a| Err(redirect(c, FALSE, 0, "%rvm-port-for-each")));
+    prim!(b, "port-for-each", 1, 1, 0, |c, a| Err(redirect(FALSE, 0, "%rvm-port-for-each")));
     prim!(b, "port-line", 1, 1, PURE, |_c, a| Ok(o::get(o::get(port_arg(a[0], "port-line", 1)?, POSITION), 0)));
     prim!(b, "set-port-line!", 2, 2, 0, |_c, a| {
         o::set(o::get(port_arg(a[0], "set-port-line!", 1)?, POSITION), 0, a[1]);
@@ -2365,7 +2368,7 @@ pub fn register(b: &mut Builder) {
         }
         let p = out_arg(a[0], "truncate-file", 1)?;
         if kind(p) == K_SCHEME {
-            return Err(redirect(c, p, 0, "%rvm-port-truncate-slow"));
+            return Err(redirect(p, 0, "%rvm-port-truncate-slow"));
         }
         let l = match len {
             Some(l) => l,
@@ -2376,7 +2379,7 @@ pub fn register(b: &mut Builder) {
         }
         set_beof(rbuf(p), false);
         if flags(p) & (F_IN | F_RANDOM) == F_IN | F_RANDOM {
-            end_input(c, p)?;
+            end_input(p)?;
         }
         flush(c, p)?;
         if kind(p) == K_FILE {
@@ -2717,7 +2720,7 @@ pub fn register(b: &mut Builder) {
             flush(c, q)?;
         }
         if flags(q) & F_IN != 0 {
-            end_input(c, q)?;
+            end_input(q)?;
         }
         let (fp, fq) = (fd_of(p), fd_of(q));
         // SAFETY: dup2 between the two ports' descriptors.
