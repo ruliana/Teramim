@@ -313,7 +313,7 @@ jobs:
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
-        run: tests/exports/check.sh
+        run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
@@ -371,7 +371,7 @@ jobs:
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
-        run: tests/exports/check.sh
+        run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet

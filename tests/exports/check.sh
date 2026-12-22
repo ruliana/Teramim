@@ -1,18 +1,20 @@
 #!/bin/sh
 # Every module of Guile's library loads on tera and exports what it
 # exports on Guile, except for left-out.txt.
-# Usage: tests/exports/check.sh        compare (needs no Guile)
-#        tests/exports/check.sh DIR    the same, on the library in DIR
-#        RECORD=1 tests/exports/check.sh DIR   write reference.txt with Guile
+# Usage: tests/exports/check.sh        compare (needs no Guile; RVM names
+#                                      the binary)
+#        RECORD=1 tests/exports/check.sh DIR   write reference.txt with
+#                                      Guile, for the library in DIR
 here=$(cd "$(dirname "$0")" && pwd)
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
-TERA=${TERA:-$here/../../rvm/target/release/tera}
-lib=${1:-$("$TERA" -c '(display (dirname (dirname (search-path %load-path "ice-9/match.scm"))))')}
+RVM=${RVM:-$here/../../rvm/target/release/tera}
 if [ -n "$RECORD" ]; then
-  exec guile --no-auto-compile "$here/exports.scm" "$lib" >"$here/reference.txt" 2>/dev/null
+  (cd "${1:?DIR}" && find . -name '*.scm' ! -path './scripts/*' | sed 's|^\./||; s|\.scm$||' | sort | sed 's|/| |g; s|.*|(&)|') |
+    guile --no-auto-compile "$here/exports.scm" >"$here/reference.txt" 2>/dev/null
+  exit
 fi
 out=$(mktemp)
-"$TERA" "$here/exports.scm" "$lib" >"$out" 2>/dev/null
+grep -v '^(guile) ' "$here/reference.txt" | sed 's/^\(([^)]*)\).*/\1/' | "$RVM" "$here/exports.scm" >"$out" 2>/dev/null
 python3 "$here/compare.py" "$here/reference.txt" "$out" "$here/left-out.txt"
 status=$?
 rm -f "$out"
