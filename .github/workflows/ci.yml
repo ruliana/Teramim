@@ -56,6 +56,11 @@ jobs:
         run: tests/stress/det-replay.sh
       - name: Fibers library test-suite (fetched at the bundled commit)
         run: tests/fibers/run.sh
+      - name: Keep the ecosystem's tarballs (their servers fail at times)
+        uses: actions/cache@v4
+        with:
+          path: /tmp/tera-ecosystem
+          key: ecosystem-${{ hashFiles('tests/ecosystem/**') }}
       - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt)
         run: tests/ecosystem/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
@@ -64,6 +69,8 @@ jobs:
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
         run: tests/fuzz/primitives.py 60
+      - name: Random programs, interpreted and in every tier (60 s)
+        run: tests/fuzz/tiers.py 60
       - name: Code cache fuzz (60 s)
         run: tests/fuzz/cache.sh 60
       - name: Soak (120 s)
@@ -191,6 +198,39 @@ jobs:
           name: tera-x86_64-unknown-linux-gnu
           path: build/tera-*.tar.gz
           retention-days: 1
+  checked:
+    # The differential tests on a build that stops at an overflow and at
+    # a debug assertion, which the release build lets pass.
+    needs: bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+      - name: Locales, libunistring
+        run: |
+          tests/guile-suite/setup-locales.sh
+          sudo apt-get install -y -qq libunistring-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Install with the image
+        run: tools/install.sh /tmp/checked /tmp/image/stage2.rvi
+      - name: Differential tests
+        run: RVM=/tmp/checked/bin/tera DIFF_RECORDED=1 tests/run-diff.sh
+      - name: Random calls to every primitive (60 s)
+        run: TERA=/tmp/checked/bin/tera tests/fuzz/primitives.py 60
   fresh-machine:
     # A machine with no Guile and no Rust: unpack the release archive,
     # run a script, the REPL, the differential tests against Guile's
@@ -350,7 +390,7 @@ jobs:
     # every job above tested, the bootstrap image and their checksums go
     # to a GitHub Release (docs/releasing.md).
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [test, tsan, guile-suite, bootstrap, fresh-machine, platform, macos]
+    needs: [test, tsan, guile-suite, bootstrap, checked, fresh-machine, platform, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

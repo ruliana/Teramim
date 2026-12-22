@@ -1,5 +1,7 @@
-# Long robustness runs (docs/final-push.md, M12 step 4): the fuzzers and
-# the soak, five hours each, every night. A hosted job ends after six
+# Long robustness runs (docs/final-push.md, M12 step 4): the fuzzers,
+# the soak and the property tests, up to five hours each, every night,
+# and ThreadSanitizer under many scheduler seeds. A failure opens an
+# issue, or adds to the one that is open. A hosted job ends after six
 # hours, so "24 CPU-hours" and "24 hours" are reached over nights, not in
 # one run; each night uses new seeds (the date).
 name: Nightly
@@ -18,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [reader, cache, primitives, soak]
+        run: [reader, cache, primitives, tiers, properties, soak]
     env:
       SECONDS_PER_JOB: ${{ inputs.seconds || '18000' }}
     steps:
@@ -42,6 +44,12 @@ jobs:
       - name: Random calls to every primitive
         if: matrix.run == 'primitives'
         run: tests/fuzz/primitives.py "$SECONDS_PER_JOB"
+      - name: Random programs, interpreted and in every tier
+        if: matrix.run == 'tiers'
+        run: tests/fuzz/tiers.py "$SECONDS_PER_JOB"
+      - name: Property tests, many cases
+        if: matrix.run == 'properties'
+        run: PROPTEST_CASES=$((SECONDS_PER_JOB / 18)) cargo test --release --manifest-path rvm/Cargo.toml --test props
       - name: Soak
         if: matrix.run == 'soak'
         run: rvm/target/release/tera tests/soak/soak.scm "$SECONDS_PER_JOB"
@@ -50,5 +58,45 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: failures-${{ matrix.run }}
-          path: /tmp/tera-fuzz-*/failures
+          path: |
+            /tmp/tera-fuzz-*/failures
+            rvm/tests/props.proptest-regressions
           if-no-files-found: ignore
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm -> /tmp/tsan
+      - name: ThreadSanitizer, 40 scheduler seeds
+        run: TSAN_TARGET=/tmp/tsan TSAN_SEEDS="$(seq -s ' ' "$GITHUB_RUN_NUMBER"00 "$GITHUB_RUN_NUMBER"39)" tests/tsan.sh
+  report:
+    # Scheduled runs notify nobody.
+    needs: [long, tsan]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly run fails"
+          jobs=$(gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- " + .name')
+          printf '%s\n\n%s\n' "$RUN" "$jobs" >body.md
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
