@@ -1976,23 +1976,25 @@
                    (scm-error 'out-of-range who
                               "Value out of range: ~S" (list x) (list x))))
                (check "call-with-stack-overflow-handler" limit)
+               ;; The handler is in place before the limit is: with a
+               ;; small limit, the call of THUNK is what overflows.
                (let ((old #f))
-                 (dynamic-wind
-                   (lambda () (set! old (%rvm-limit-stack! limit)))
+                 (with-throw-handler 'stack-overflow
                    (lambda ()
-                     (with-throw-handler 'stack-overflow
+                     (dynamic-wind
+                       (lambda () (set! old (%rvm-limit-stack! limit)))
                        thunk
-                       (lambda args
-                         (let ((mine #f))
-                           (dynamic-wind
-                             (lambda () (set! mine (%rvm-restore-stack-limit! old)))
-                             (lambda ()
-                               (%push-barrier!)
-                               (let ((more (handler)))
-                                 (%dynstack-pop!)
-                                 (check "call-with-stack-overflow-handler" more)))
-                             (lambda () (%rvm-restore-stack-limit! mine)))))))
-                   (lambda () (%rvm-restore-stack-limit! old))))))
+                       (lambda () (%rvm-restore-stack-limit! old))))
+                   (lambda args
+                     (let ((mine #f))
+                       (dynamic-wind
+                         (lambda () (set! mine (%rvm-restore-stack-limit! old)))
+                         (lambda ()
+                           (%push-barrier!)
+                           (let ((more (handler)))
+                             (%dynstack-pop!)
+                             (check "call-with-stack-overflow-handler" more)))
+                         (lambda () (%rvm-restore-stack-limit! mine)))))))))
        ;; THUNK runs while the calling thread may allocate LIMIT more
        ;; bytes of heap (gc-malloc.c); going over raises `out-of-memory'
        ;; at the thread's next poll (an async), or as THUNK returns.
