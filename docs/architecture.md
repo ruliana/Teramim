@@ -942,9 +942,12 @@ Seven parts, in order of how much each decides the outcome.
 
 One heap per task, arranged as a tree that mirrors the fork-join tree.
 
-- A heap is a list of Immix-style blocks. Allocation is a bump pointer in
+- A heap is a list of 32 KiB blocks. Allocation is a bump pointer in
   the running task's current block, the same fast path as today with the
-  pointer taken from the task instead of the thread.
+  pointer taken from the task instead of the thread. Holes are runs of
+  free 16-byte granules (nofl's layout; Immix's 256-byte lines were
+  replaced in 2026-12: they kept up to 13x the live bytes in use, and the
+  heap budget is now computed from live bytes).
 - **Fork:** each child gets an empty heap whose parent is the forking
   task's heap. A fork that is never promoted to a real task (10.5) creates
   no heap.
@@ -1951,7 +1954,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - What a fiber swaps is one `Context` struct (PR 68).
 - **Parallel marking:** a global collection marks alone for its first
   65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
-  of processors): mark bits and line marks are atomic, an idle marker
+  of processors): mark bits and granule live bits are atomic, an idle marker
   takes the oldest half of a busy one's stack (shared only while idle
   markers outnumber the chunks waiting, else a busy stack was shredded
   into one-entry chunks: 1M-pair tree 29 ms on one thread, 20 to 12 ms on
