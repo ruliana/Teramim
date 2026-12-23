@@ -65,3 +65,11 @@
     (let ((l (read-line i 'split)))
       (p l (port-line i) (port-column i))
       (unless (eof-object? (cdr l)) (lp)))))
+
+;; The comparisons with ranges answer #t or #f, not where they stopped.
+(let ((s "abcd") (t "wxyz"))
+  (p (string= s t 0 0 2 2) (string= s s 1 3 1 3) (string= s t) (string= s "zabcd" 0 4 1)
+     (string<> s t) (string<> "xab" "ab" 1) (string< s t 1) (string> t s 1)
+     (string<= "xab" "ab" 1) (string>= "abc" "ab") (string-ci= "xAB" "ab" 1)
+     (string-ci<> "xAC" "ab" 1) (string-ci< s t 1) (string-ci> t s)
+     (string-ci<= s s) (string-ci>= t s 2)))
