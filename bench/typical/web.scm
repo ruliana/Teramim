@@ -39,7 +39,7 @@
                   "User-Agent: Mozilla/5.0 (X11; Linux x86_64)\r\n"
                   "Accept: text/html,application/json;q=0.9\r\nAccept-Language: en\r\n\r\n")))
 (define paths
-  (vector (get "/items?min=1500") (get "/hello/ronie") (get "/nope") (get "/hello/a%20b?x=1")))
+  (vector (get "/items?min=1500") (get "/hello/maria") (get "/nope") (get "/hello/a%20b?x=1")))
 
 ;; What (web server http) does with one request.
 (define (serve bytes)
