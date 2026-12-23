@@ -1,0 +1,8 @@
+# Only the stencils need nightly (`become`, rust-preserve-none); Teramim is
+# built with stable. Pinned: another compiler makes other machine code. To
+# move it, change the date, run `cargo run --release` here, run the tests and
+# the benchmarks, and commit the new tables.
+[toolchain]
+channel = "nightly-2026-12-22"
+profile = "minimal"
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-none"]

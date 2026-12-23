@@ -109,6 +109,9 @@ pub struct Thread {
     pub ctx: Ctx,
     /// Deepest stack position seen (property P1).
     pub max_sp: usize,
+    /// P13: the pairs each live frame made, (frame, pair).
+    #[cfg(feature = "check")]
+    pub fresh: Vec<(usize, Value)>,
     /// Machine stack limit for native code.
     pub native_limit: usize,
     /// Slow-path polls taken (GC stress mode).
@@ -439,6 +442,8 @@ impl Thread {
             targ: [0; 5],
             ctx: Ctx::new(),
             max_sp: 0,
+            #[cfg(feature = "check")]
+            fresh: Vec::new(),
             native_limit: 0,
             polls: 0,
             nargs: 0,

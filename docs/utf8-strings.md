@@ -49,7 +49,7 @@ character string went from 3.8 s to 0.25 s (ASCII) and from 10.1 s to
 
 Native code reads and writes a character of an ASCII string that is
 no shared substring inline (`string_ref`, `string_set` in
-`rvm/stencils/stencils.c`); every other string calls the runtime.
+`rvm/stencils/stencils.rs`); every other string calls the runtime.
 
 ## Writes
 
