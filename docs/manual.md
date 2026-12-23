@@ -9,7 +9,8 @@ what differs, what is left out, and the settings.
 - `make install PREFIX=...` or unpack a release archive anywhere: the
   tree needs no Guile and can be moved (README, "Install").
 - Nothing named `guile` or `guild` is installed, so Guile can stay on
-  the same machine. The commands are `tera` and `tera-guild`.
+  the same machine. The commands are `tera`, `tera-repl` and
+  `tera-guild`.
 - Libraries installed for Guile under the same prefix
   (`PREFIX/share/guile/site/3.0`) are found. `GUILE_LOAD_PATH` and `-L`
   work as in Guile.
@@ -109,6 +110,89 @@ fails, the error is printed as Guile prints it.
 - **Foreign structs off x86-64.** On AArch64, `pointer->procedure`
   passes and returns structs of up to 16 bytes that hold an integer or
   pointer; larger structs and all-float structs raise an error.
+
+## The prompt
+
+`tera` without a file starts Guile's REPL, with Guile's commands
+(`,help` lists them). On a terminal it also has:
+
+- **Editing.** The arrow keys, Ctrl-R to search the history, and Tab to
+  complete a name. Enter inside an unfinished expression starts a new
+  line of it, and the up arrow brings the whole expression back. The
+  history is in `~/.guile_history`, shared with Guile, or in the file
+  that `GUILE_HISTORY` names. Ctrl-C drops what you typed.
+- **Colors** for what you type and for results. Set `NO_COLOR` to turn
+  them off.
+- **Short results.** A list or a vector shows its first 50 elements and
+  how many are left: `$1 = (0 1 2 ... 250 more)`. The value itself is
+  whole, and `,pp $1` prints all of it. Input or output that is not a
+  terminal is never cut or colored.
+
+An error prints as an error report, with the line you typed or the line
+of the file, and opens a new prompt inside the error. `,bt` and
+`,locals` look around there, and `,q` leaves it. With `TERM=dumb`, as
+inside Emacs, there is no line editing.
+
+## Operating the REPL from other programs
+
+Every REPL started by `tera` accepts connections from other programs of
+the same user. They share its definitions and data, and can work while
+your prompt is busy. What they run shows above the line you are typing,
+after the client's name.
+
+`tera-repl` does one thing in the running REPL and exits:
+
+```console
+$ tera-repl eval '(price 4)'
+$ tera-repl errors
+$ tera-repl frames e1
+$ tera-repl eval --in e1 --frame 0 '(* x 10)'
+$ tera-repl load shop.scm
+$ tera-repl interrupt
+```
+
+`tera-repl help` lists the commands. For programs:
+
+- `--json` gives one line of JSON, with values, output and error apart.
+- `--as NAME` picks the session. Each has its own current module, and
+  keeps it between commands.
+- An error of running code stays open under a name (`e1`), with its
+  frames and their variables, until `drop`, or until its session has ten
+  newer ones. The errors open at your prompt are in the same list.
+  Variables that the code no longer needed at the error are not there.
+- Values are cut as at the prompt. Each has a name (`$3`) that later
+  code can use; `--full` prints all of it.
+- `eval` and `load` stop after 30 seconds; `--timeout SECONDS` changes
+  that. Code that reads input finds its end.
+- The exit status is 0, 1 when the code failed, 2 when the command could
+  not run, 3 when it took too long.
+
+`tera-repl serve` is a REPL without a terminal. With several REPLs
+running, `tera-repl` takes the one started in the current directory, or
+the one that `--repl PID` names.
+
+**Who can connect.** Running code in a REPL is doing anything your user
+can do. The connection is a socket file, `PID.sock`, in
+`$XDG_RUNTIME_DIR/tera-repl` or `~/.cache/tera-repl`, a directory only
+you can enter. `tera-repl port` also opens a port on 127.0.0.1 and writes its
+number to `.nrepl-port`, for clients that need one. Every user of the
+machine can connect to that port, until the REPL ends.
+
+**The protocol** is [nREPL](https://nrepl.org)'s: bencode messages with
+`clone`, `close`, `describe`, `eval`, `load-file`, `interrupt`, `stdin`,
+`completions`, `lookup` and `ls-sessions`. Teramim adds to it:
+
+| Operation | Fields | Answer |
+|---|---|---|
+| `clone` | `name` | the session of that name, new if there is none |
+| `eval` | `cut` = 1 | the value cut; `name` has its name |
+| `eval` | `error`, `frame` | the code runs with the variables of that frame |
+| `eval`, when the code fails | | `error`: `name`, `key`, `message`, `at`, `report` |
+| `tera/status` | | `pid`, `cwd`, `sessions`, `errors` |
+| `tera/error` | `error` | `error`, as above |
+| `tera/frames` | `error` | `frames`: `index`, `name`, `file`, `line`, `column`, `variables` |
+| `tera/drop` | `error` | closes the error |
+| `tera/port` | `port` (0: any) | `port` |
 
 ## Settings
 

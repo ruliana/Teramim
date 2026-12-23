@@ -737,7 +737,7 @@ comes first, because every later primitive is written against it:
 A baseline JIT built by copy and patch (stencils), on x86-64 and AArch64
 (Linux and macOS).
 History: a Cranelift JIT from M2.4 (2026-12-07) to 2026-12-20, replaced
-by this one (Ronie, 2026-12-20): about 100x less compile time and 3 to 8x
+by this one (the project owner, 2026-12-20): about 100x less compile time and 3 to 8x
 less peak memory on large programs, for code 1.18x slower by geometric
 mean over sets A and B (measurements in PR 109 and its results doc).
 
@@ -1667,7 +1667,7 @@ Deviations:
   failures, 59 errors; CI requires the totals and a floor of passes
   (`check-guile-passes.txt`). The harness (`check.sh`) stays the
   ratchet: one process per file, test files compiled.
-- **`(ice-9 readline)` is not in M8** (Claude, for Ronie, 2026-12-09):
+- **`(ice-9 readline)` is not in M8** (Claude, for the project owner, 2026-12-09):
   Guile's module is GPL (guile-readline) and cannot ship, so it needs a
   module of our own over a Rust line editor; it moves to M10 with the
   REPL and debugger work.
@@ -1774,7 +1774,7 @@ Deviations:
   extent, which is what `(ice-9 sandbox)` needs to stop a runaway
   program. A handler that returns (a number of words of Guile's VM
   stack to add) does not resume the call: the overflow error is raised.
-  Listed as an exclusion (decided for Ronie, 2026-12-09).
+  Listed as an exclusion (decided for the project owner, 2026-12-09).
 - **Collected ports:** a port that is collected while open comes back
   through a guardian and is closed after the collection, which flushes
   it, as libguile's port finalizer does; a revealed file port stays
@@ -1866,7 +1866,7 @@ The misses, each with what explains it:
   Guile's 16. 1.25x needs headerless pairs, a smaller allocator base
   and a JIT that makes less IR; none of it is in M9.
 
-Decided during M9 (Claude, for Ronie): no boot heap snapshot in M9;
+Decided during M9 (Claude, for the project owner): no boot heap snapshot in M9;
 heap growth factor 2 and first heap 8 MiB; two compiler threads (speed
 over RSS); array1 and narrow strings left as candidates; G21 (loop
 hoisting of box reads) stays open for M11.
@@ -1926,7 +1926,23 @@ and 66.
   `*readline-completion-function*`, matching parentheses, the readline
   port, `activate-readline`. The history file is plain lines at
   `$GUILE_HISTORY` or `~/.guile_history`, so Guile and tera share it.
+  Since the REPL work (2026-12-23) `top-repl` activates it by itself on
+  a terminal; an expression over several lines is one input (one line
+  in the history file), with colors from `runtime/highlight.rs`, which
+  also color the results. What was typed is the source text of the file
+  `<prompt>`, so error reports at the prompt show it.
   `rvm/tests/readline.rs` drives a REPL on a pseudo-terminal.
+- **Several clients in one REPL** (2026-12-23). `(teramim nrepl)` is an
+  nREPL server that `top-repl` starts on a socket file; `tools/tera-repl`
+  (`(teramim nrepl-client)`) is a client of it. A connection has a thread
+  that answers everything but evaluations; a session has a thread that
+  evaluates, and outlives its connections. `(teramim repl)` holds what
+  the terminal and the sessions share: the source text each client typed
+  (`<prompt>`, `<NAME>`) and the open errors. An open error is a stack
+  object, which copied its frames, so the code that failed has ended and
+  no thread waits. An interrupt is an async on the session's thread that
+  checks there that the job still runs. `rvm/tests/nrepl.rs` runs several
+  clients at once.
 - **Assembler and friends** (plan step 6) needed no work:
   `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,
   `(system vm dwarf)` and `with-target` run as Guile's Scheme
@@ -1956,7 +1972,7 @@ print `#<procedure > _>`, Guile `(#:optional _ _ . _)`; one srfi-18
 line that depends on when a top-level name is looked up. A compiled
 ratchet in CI (second reference file) is not built.
 
-Decided during M10 (Claude, for Ronie): rustyline as the line editor;
+Decided during M10 (Claude, for the project owner): rustyline as the line editor;
 `frame-local-set!` raises; bindings leave out unboxed locals and free
 variables; backtraces are compared with what `guile FILE` prints, not
 with Guile's REPL; two more suite lines EXCLUDED (source properties on
@@ -2254,18 +2270,18 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
-- **Unicode data:** libunistring, 2026-12-09 (Claude, for Ronie). It is
+- **Unicode data:** libunistring, 2026-12-09 (Claude, for the project owner). It is
   the library Guile uses, so case mapping and categories match on the
   same machine; Rust's tables follow another Unicode version and have
   no character names. Cost: one C library at run time (LGPL, present
   wherever Guile is).
 - **Shared substrings by a header flag, not a string buffer object,**
-  2026-12-09 (Claude, for Ronie). libguile makes every string a view of
+  2026-12-09 (Claude, for the project owner). libguile makes every string a view of
   a separate buffer, which also gives copy-on-write `substring` and
   one-byte storage. That costs every string an indirection and a second
   object; revisit in M9 with memory numbers. Until then `substring`
   copies and all strings are UTF-32.
-- **Strings are UTF-8 with a sampled index,** 2026-12-14 (Ronie).
+- **Strings are UTF-8 with a sampled index,** 2026-12-14 (the project owner).
   Replaces the entry above: a string points to a buffer, and the
   buffer is UTF-8. Design, measurements and what was rejected:
   [utf8-strings.md](utf8-strings.md).

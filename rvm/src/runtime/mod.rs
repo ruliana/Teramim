@@ -26,6 +26,7 @@ pub mod sys;
 pub mod asyncs;
 pub mod foreign;
 pub mod random;
+mod highlight;
 pub mod readline;
 pub mod regex;
 pub mod strings;

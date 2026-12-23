@@ -328,33 +328,16 @@ pub fn register(b: &mut Builder) {
         let (st, en) = range_arg(a, i + 1, s.len())?;
         Ok(s[st..en].to_vec())
     }
-    fn ord_cmp(a: &[Value], who: &str, ci: bool) -> R<(std::cmp::Ordering, usize)> {
+    fn ord_cmp(a: &[Value], who: &str, ci: bool) -> R<std::cmp::Ordering> {
         let ((s1, e1), (s2, e2)) = two(a, who)?;
         if !ci {
-            return Ok(o::with_text(a[0], |x, at, char_of| {
-                let (from, xs) = (at(s1), &x[at(s1)..at(e1)]);
-                o::with_text(a[1], |ys, at, _| {
-                    let ys = &ys[at(s2)..at(e2)];
-                    let ord = xs.cmp(ys);
-                    let mut n = if ord.is_eq() { xs.len() } else { xs.iter().zip(ys).take_while(|(p, q)| p == q).count() };
-                    // Back to the start of the character that differs.
-                    while n < xs.len() && xs[n] & 0xc0 == 0x80 {
-                        n -= 1;
-                    }
-                    (ord, char_of(from + n))
-                })
+            // UTF-8 bytes order as their characters do.
+            return Ok(o::with_text(a[0], |x, at, _| {
+                let xs = &x[at(s1)..at(e1)];
+                o::with_text(a[1], |y, at, _| xs.cmp(&y[at(s2)..at(e2)]))
             }));
         }
-        let (mut p, mut q) = (o::string_iter(a[0], s1, e1).map(unicode::fold), o::string_iter(a[1], s2, e2).map(unicode::fold));
-        let mut i = s1;
-        loop {
-            // At an end, `None` orders before any character.
-            let (x, y) = (p.next(), q.next());
-            if x != y || x.is_none() {
-                return Ok((x.cmp(&y), i));
-            }
-            i += 1;
-        }
+        Ok(o::string_iter(a[0], s1, e1).map(unicode::fold).cmp(o::string_iter(a[1], s2, e2).map(unicode::fold)))
     }
     /// How many characters the two ranges have in common, from the start
     /// or (`back`) from the end; and the lengths of the ranges.
@@ -368,9 +351,8 @@ pub fn register(b: &mut Builder) {
     macro_rules! cmp13 {
         ($name:expr, $ci:expr, $pred:expr) => {{
             prim!(b, $name, 2, 6, PURE, |_c, a| {
-                let (ord, mismatch) = ord_cmp(a, $name, $ci)?;
                 let ok: fn(std::cmp::Ordering) -> bool = $pred;
-                Ok(if ok(ord) { Value::fix(mismatch as i64) } else { FALSE })
+                Ok(Value::bool(ok(ord_cmp(a, $name, $ci)?)))
             });
         }};
     }

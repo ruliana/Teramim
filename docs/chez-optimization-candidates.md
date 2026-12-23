@@ -211,7 +211,7 @@ identity, already a rule for moving GC). JIT code is not snapshotted.
 
 **Gain.** Start-up toward single-digit milliseconds. Full collections stop
 re-tracing the boot heap (several MB of modules and closures). It is also
-the "image" Ronie wanted for Teramim.
+the "image" the project owner wanted for Teramim.
 
 **Cost and risk.** Medium-high. Weak tables, guardians, ports and
 finalizer-owned buffers in the boot heap need care. Snapshot validity has

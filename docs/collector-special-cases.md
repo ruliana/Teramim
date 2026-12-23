@@ -1,9 +1,9 @@
 # Collector special cases: audit and proposal
 
-Status: accepted by Ronie 2026-12-15 (S2 confirmed, see "Decided").
+Status: accepted by the project owner 2026-12-15 (S2 confirmed, see "Decided").
 Built: S1 and S3 (PR 75), S5 and S4 (PR 76), S2 (PR 79). S6 is a design
 note only (see "S6 after S2"). Asked for by
-Ronie: audit the heap-tree collector against principle 2 of
+the project owner: audit the heap-tree collector against principle 2 of
 docs/principles.md ("make the special case the normal case") and
 principle 1 ("less is more").
 
@@ -253,7 +253,7 @@ by fiber programs (bench/fibers spawn: 11 collections, about 300 ms of
 
 ## Decided
 
-- 2026-12-15, Ronie: S2 stays. He first questioned it as a departure
+- 2026-12-15, the project owner: S2 stays. They first questioned it as a departure
   from MPL (MPL has no unstructured threads, so any placement of Guile's
   raw threads goes beyond it) and weighed two alternatives:
   - **`freeze`** (architecture 10.4, extension project). Freezing alone

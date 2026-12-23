@@ -253,7 +253,8 @@ impl Drop for Thread {
 /// thread's frame is published (a blocking primitive called through the
 /// general call path), it enters native code so collections do not wait
 /// for it (spec/Safepoint.tla EnterNative/LeaveNative). Heap values held
-/// across `f` stay valid: the collector never moves an object.
+/// across `f` stay valid: the collector never moves an object. `errno`
+/// is what `f` left: coming back may wait for a collection.
 pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     let native = enter_native();
     // A wait on the outside world: under the deterministic scheduler the
@@ -263,12 +264,14 @@ pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
         super::det::release();
     }
     let r = f();
+    let errno = unsafe { *crate::runtime::sys::errno_ptr() };
     if det {
         super::det::acquire();
     }
     if native {
         leave_native();
     }
+    unsafe { *crate::runtime::sys::errno_ptr() = errno };
     r
 }
 
