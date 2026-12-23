@@ -673,7 +673,9 @@ for a label, it isn't known to be constant at that label."
                                 consts)
               (#(taken not-taken)
                (values (build-term ($continue taken src ($values ())))
-                       (prune-branch analysis label not-taken)))
+                       ;; rvm: not only pruned: both ways may go to one
+                       ;; label (tests/diff/cse-one-way.scm).
+                       (forward-branch analysis label not-taken taken)))
               (#f
                (values term analysis)))))))))
 

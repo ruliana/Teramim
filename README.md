@@ -56,7 +56,8 @@ tera -c '(display 42)'  # evaluate an expression
 - **Fix: some valid programs did not compile.** Constants from 2^63 to
   2^64-1 stopped the compiler in arithmetic and comparisons, and so did
   integer operations on a sum with a fraction, such as `(ash (+ 1/3 n) 2)`
-  (Guile's own compiler fails there too: G45).
+  (Guile's own compiler fails there too: G45). A rare "not found" error
+  in the compiler is gone.
 - **The JIT's templates are written in Rust**, not C. Same speed, and
   Teramim still builds with stable Rust.
 
@@ -315,7 +316,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 139 programs whose output must equal what
+- **Differential tests:** 140 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
