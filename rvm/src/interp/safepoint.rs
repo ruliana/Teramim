@@ -93,5 +93,5 @@ pub fn poll_slow(t: &mut Thread) -> bool {
         }
     }
     heap::safepoint(t as *mut Thread as *mut u8);
-    t.block_asyncs == 0 && t.intr.noticed()
+    !crate::runtime::asyncs::blocked(t) && t.intr.noticed()
 }

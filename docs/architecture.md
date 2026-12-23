@@ -2052,10 +2052,20 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   cancel of a running fork sends an async to every thread with a task
   queue; each throws `%task-cancelled` if the fork it runs is cancelled
   and its thunk is inside the catch of `%run-stolen` (`%task-arm!`), so
-  the throw never lands between the steal and the finish. Workers run
+  the throw never lands between the steal and the finish. The same holds
+  for every async (a signal handler may throw too): between the steal
+  and the finish they wait, except inside that catch. An escape from the
+  fork stops there as well: `%push-task!` puts a boundary on the dynamic
+  stack that hides the prompts below it, which belong to whatever the
+  thread was doing when it took the fork. Workers run
   with asyncs unblocked. A cancelled fork stays CANCELLING after it
   ends, so forks it made still see it. tests/diff/par-cancel.scm: an
   element that never ends no longer keeps a worker busy.
+- **A finished fork's heap leaves its thread:** it becomes part of the
+  heap of whoever waits for the fork, and that owner frees what it does
+  not reach. So a root of a thread must not outlive the operation it
+  serves (the buffer of a port read or write, `ports::with_buffer`).
+  tests/diff/futures-ports.scm and futures-escape.scm.
 - **Automatic parallelism, extended:** `vector-map` and
   `vector-for-each` of `(rnrs base)` and `(scheme base)` with any number
   of vectors (unequal lengths go to the sequential loop); `(srfi

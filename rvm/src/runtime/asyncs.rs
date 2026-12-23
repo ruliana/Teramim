@@ -108,9 +108,23 @@ fn me() -> Option<&'static mut Thread> {
     (!t.is_null()).then(|| unsafe { &mut *t })
 }
 
+/// Whether asyncs must wait: the program blocked them, or the thread is
+/// between the steal of a fork and the catch around it, where a throw would
+/// leave the thread in the fork's heap.
+pub fn blocked(t: &Thread) -> bool {
+    t.block_asyncs != 0 || super::tasks::asyncs_wait(t)
+}
+
+/// Asyncs may run again: announce those that waited.
+pub fn unblocked(t: &Thread) {
+    if !blocked(t) && t.intr.pending() {
+        t.intr.notify();
+    }
+}
+
 /// Whether the calling thread should stop waiting and run asyncs.
 pub fn interrupted() -> bool {
-    me().is_some_and(|t| t.block_asyncs == 0 && t.intr.pending())
+    me().is_some_and(|t| !blocked(t) && t.intr.pending())
 }
 
 /// The error an interruptible primitive returns when `interrupted`: the
@@ -458,7 +472,7 @@ pub fn register(b: &mut Builder) {
     // `out-of-memory` (over the heap allocation limit), or #f.
     prim!(b, "%rvm-next-async", 0, 0, ALLOCATES, |c, a| {
         let Some(t) = me() else { return Ok(FALSE) };
-        if t.block_asyncs != 0 {
+        if blocked(t) {
             return Ok(FALSE);
         }
         let intr = t.intr;
@@ -530,9 +544,7 @@ pub fn register(b: &mut Builder) {
         let Some(t) = me() else { return Ok(Value::fix(0)) };
         let n = t.block_asyncs as i64 + int_arg(a[0], "%rvm-block-asyncs!", 1)?;
         t.block_asyncs = n.max(0) as u32;
-        if t.block_asyncs == 0 && t.intr.pending() {
-            t.intr.notify();
-        }
+        unblocked(t);
         Ok(Value::fix(t.block_asyncs as i64))
     });
 

@@ -23,9 +23,14 @@
       (lambda () (apply throw args)))))
 
 (define (%run-stolen g)
-  ;; A cancel may throw only inside %run's catch (`%task-arm!').
-  (let ((thunk (%task-thunk g)))
-    (%task-finish! g (%run (lambda () (%task-arm!) (thunk))))))
+  ;; As on a thread of its own: no prompt outside is in reach
+  ;; (`%push-task!'), and an async may throw only inside %run's catch
+  ;; (`%task-arm!').
+  (%push-task!)
+  (let* ((thunk (%task-thunk g))
+         (r (%run (lambda () (%task-arm!) (thunk)))))
+    (%dynstack-pop!)
+    (%task-finish! g r)))
 
 (define (%worker-loop)
   ;; A thread starts with asyncs blocked; a worker takes them, so that
@@ -61,7 +66,10 @@ error it raised is raised again by every touch."
       (cond ((eq? c #t)
              ((%task-result future)))
             (c
-             (let ((r (%run c)))
+             (let ((r (if (procedure? c)
+                          (%run c)
+                          (with-dynamic-state c
+                            (lambda () (%run (%task-thunk future)))))))
                (%task-done! future r)
                (r)))
             (else
