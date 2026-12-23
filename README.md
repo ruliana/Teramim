@@ -355,9 +355,9 @@ What happened:
   1.0.0 on 2026-12-16, with a five-day pause in between. That covered 89
   merged pull requests, about 42,000 lines of Rust and 5,000 of
   Scheme of its own.
-- **Rewrites inside the rewrite were cheap too.** I approved moving every
-  string from UTF-32 to UTF-8. That changed the string layout under the
-  whole VM, and it was merged 1 hour 51 minutes later
+- **Rewrites inside the rewrite were cheap too.** Moving every string
+  from UTF-32 to UTF-8 changed the string layout under the whole VM, and
+  took 1 hour 51 minutes from the go-ahead to the merge
   ([docs/utf8-strings.md](docs/utf8-strings.md)). The macOS port went
   from a map of 129 compile errors to passing the whole test suite in
   one day.
