@@ -137,16 +137,18 @@ fn supports_source_props(v: Value) -> bool {
     v.is_heap() && !o::is_symbol(v) && !o::is_keyword(v)
 }
 
-/// A procedure's property alist: the one set on it, else its code's.
+/// A procedure's property alist, its name included: the one set on it,
+/// else its code's.
 fn properties(v: Value) -> Value {
-    let p = table_ref(tables().procprops, v);
-    if p != FALSE {
-        return p;
+    let p = match table_ref(tables().procprops, v) {
+        FALSE if o::is(v, o::T_CLOSURE) => crate::code::full(o::closure_code(v)).props,
+        FALSE => NIL,
+        p => p,
+    };
+    match procedure_name(v) {
+        n if n != FALSE && assq(p, sym("name")).is_none() => o::cons(o::cons(sym("name"), n), p),
+        _ => p,
     }
-    if o::is(v, o::T_CLOSURE) {
-        return crate::code::full(o::closure_code(v)).props;
-    }
-    NIL
 }
 
 pub fn procedure_name(v: Value) -> Value {
@@ -554,35 +556,34 @@ pub fn register(b: &mut Builder) {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("procedure-properties", 1, "procedure", a[0]));
         }
-        let p = properties(a[0]);
-        if assq(p, sym("name")).is_none() {
-            let n = procedure_name(a[0]);
-            if n != FALSE {
-                return Ok(o::cons(o::cons(sym("name"), n), p));
-            }
-        }
-        Ok(p)
+        Ok(properties(a[0]))
     });
     prim!(b, "set-procedure-properties!", 2, 2, 0, |c, a| {
         table_set(tables().procprops, a[0], a[1]);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "procedure-property", 2, 2, 0, |c, a| {
+    prim!(b, "procedure-property", 2, 2, ALLOCATES, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("procedure-property", 1, "procedure", a[0]));
         }
-        if a[1] == sym("name") {
-            return Ok(procedure_name(a[0]));
-        }
-        let p = table_ref(tables().procprops, a[0]);
-        Ok(assq(p, a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
+        Ok(assq(properties(a[0]), a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
     prim!(b, "set-procedure-property!", 3, 3, ALLOCATES, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("set-procedure-property!", 1, "procedure", a[0]));
         }
-        let p = table_ref(tables().procprops, a[0]);
-        let p = if p == FALSE { NIL } else { p };
+        // The first change copies the properties: the code's are constants.
+        let mut p = table_ref(tables().procprops, a[0]);
+        if p == FALSE {
+            p = NIL;
+            let mut l = properties(a[0]);
+            while o::is_pair(l) {
+                let h = o::get(l, 0);
+                p = o::cons(if o::is_pair(h) { o::cons(o::get(h, 0), o::get(h, 1)) } else { h }, p);
+                l = o::get(l, 1);
+            }
+            table_set(tables().procprops, a[0], p);
+        }
         match assq(p, a[1]) {
             Some(h) => o::set(h, 1, a[2]),
             None => table_set(tables().procprops, a[0], o::cons(o::cons(a[1], a[2]), p)),
@@ -595,7 +596,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(procedure_name(a[0]))
     });
-    prim!(b, "procedure-documentation", 1, 1, 0, |c, a| {
+    prim!(b, "procedure-documentation", 1, 1, ALLOCATES, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("procedure-documentation", 1, "procedure", a[0]));
         }

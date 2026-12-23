@@ -1,0 +1,9 @@
+0
+"Doc a."
+("Doc a." a 1 ((documentation . "Doc a.") (name . a) (zip . 1)))
+("New." ((documentation . "New.") (name . a) (zip . 2)))
+(#f c ((name . c)))
+3
+(ee ((documentation . "Doc e.") (name . ee) (zap . 3)))
+("Mine." "Doc of both.")
+(car 1 #f)

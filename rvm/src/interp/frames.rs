@@ -32,6 +32,75 @@ fn me() -> &'static mut Thread {
     unsafe { &mut *super::thread::current() }
 }
 
+/// The variables that function `id` and the functions inside it name, in
+/// code order: a variable, or for a reference that has not run yet what
+/// it will look up, #(module name) or #(module-name name public?).
+///
+/// `passes::toplevel` makes every reference a cache cell, read first, and
+/// a call of a kernel procedure that fills it: the cell answers once it
+/// is filled, the arguments of the call before that.
+fn references(id: u32) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut todo = vec![id];
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(f) = code::try_full(id) else { continue };
+        // The constants and variables the slots hold, in straight-line code:
+        // the arguments of such a call are all set up there.
+        let mut slots: rustc_hash::FxHashMap<S, Value> = Default::default();
+        for i in f.code.iter() {
+            let made = match *i {
+                I::Const(d, v) => {
+                    if o::is_closure(v) {
+                        todo.push(o::closure_code(v));
+                    }
+                    Some((d, v))
+                }
+                I::Mov(d, a) => slots.get(&a).map(|&v| (d, v)),
+                I::Op1 { op: O1::VarRef | O1::VarRefChecked, d, a } => match slots.get(&a) {
+                    // A variable of the root module stands for its value.
+                    Some(&v) if o::is_variable(v) && o::get(v, 1).is_heap() => Some((d, v)),
+                    Some(&cell) if o::is_variable(cell) => {
+                        let v = o::get(cell, 0);
+                        if o::is_variable(v) {
+                            out.push(v);
+                        }
+                        Some((d, v))
+                    }
+                    _ => None,
+                },
+                I::Code(_, g) => {
+                    todo.push(g);
+                    None
+                }
+                I::Call { f, .. } => {
+                    let name = slots.get(&f).filter(|&&v| o::is_variable(v)).and_then(|&v| o::symbol_name(o::get(v, 1)));
+                    let args = match name {
+                        Some("%rvm-toplevel-box") => 1..3,
+                        Some("%rvm-module-box") => 1..4,
+                        _ => 0..0,
+                    };
+                    let args: Option<Vec<Value>> = args.map(|k| slots.get(&(f + k as S)).copied()).collect();
+                    // No module (#f): the unit that sets it has not run.
+                    out.extend(args.filter(|a| a.first().is_some_and(|&m| m != FALSE)).map(|a| o::vector(&a)));
+                    slots.clear();
+                    None
+                }
+                _ => None,
+            };
+            crate::jit::spec::writes(i, f, &mut |d| drop(slots.remove(&d)));
+            if crate::jit::spec::target(i).is_some() {
+                slots.clear();
+            }
+            slots.extend(made);
+        }
+    }
+    out
+}
+
 /// The stack words of continuation `k`, or of hook run `k`.
 fn slice(who: &str, k: Value) -> R<&'static [u64]> {
     if k.is_fix() {
@@ -190,6 +259,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%function-name", 1, 1, 0, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
         Ok(u32::try_from(id).ok().and_then(code::try_full).map_or(FALSE, |f| f.name))
+    });
+    // (%function-references id): see `references`.
+    prim!(b, "%function-references", 1, 1, ALLOCATES, |c, a| {
+        let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
+        Ok(o::list(&u32::try_from(id).map(references).unwrap_or_default()))
     });
     prim!(b, "%continuation?", 1, 1, 0, |c, a| Ok(Value::bool(o::is(a[0], o::T_CONT))));
     // A primitive's index in the registry, and back.

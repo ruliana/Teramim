@@ -1564,7 +1564,7 @@ fn allocates(ins: &I) -> bool {
 }
 
 /// The slots `ins` writes (calls aside: they write their frame).
-fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
+pub(crate) fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
     match *ins {
         I::Mov(d, _)
         | I::Const(d, _)
@@ -1612,7 +1612,7 @@ fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
 }
 
 /// The pc a branch or jump of `ins` goes to.
-fn target(ins: &I) -> Option<usize> {
+pub(crate) fn target(ins: &I) -> Option<usize> {
     let mut i = *ins;
     target_mut(&mut i).map(|t| *t as usize)
 }

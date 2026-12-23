@@ -23,16 +23,16 @@ what differs, what is left out, and the settings.
 
 ## What is left out
 
-Guile's own test-suite passes except for 208 result lines, all in these
+Guile's own test-suite passes except for 139 result lines, all in these
 groups (`tests/guile-suite/known-differences.txt` lists every line):
 
 | Group | Lines | What it means for a program |
 |---|---|---|
-| Guile bytecode and ELF | 107 | `.go` files are not loaded or written; `load-thunk-from-memory` and the assembler's output do not run. tera has its own compiled form and cache. |
+| Guile bytecode and ELF | 44 | Files Guile compiled and the output of `(system vm assembler)` do not run. What tera compiles has its own form (see "Compiled files"). |
 | Guile object layout | 83 | Code that looks inside libguile's objects sees nothing: `scm->object` of `(system base types)` raises an error; `%string-dump` and stringbuf sharing show nothing of libguile's. |
-| C API and C extensions | 15 | No libguile: extensions written in C against `libguile.h` do not load. `(system foreign)` works: `dynamic-link`, `pointer->procedure`, callbacks, structs. |
-| Guile bugs fixed here | 2 | Tests that expect the bug. |
-| VM stack accounting | 1 | A test of Guile's own stack limit arithmetic. |
+| C API and C extensions | 5 | No libguile: extensions written in C against `libguile.h` do not load. `(system foreign)` works: `dynamic-link`, `pointer->procedure`, callbacks, structs. |
+| Guile bugs fixed here | 5 | Tests that expect the bug. |
+| VM stack accounting | 2 | Tests of Guile's own stack limit arithmetic. |
 
 Names that are missing from Guile's modules, all about the first two
 groups or about how `(oop goops)` dispatches, are in
@@ -215,6 +215,28 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 
 The other `RVM_` variables in the source are for tests and debugging of
 tera itself.
+
+## Compiled files
+
+`compile #:to 'bytecode` and `compile-file` make Teramim's own form, and
+`load-thunk-from-memory`, `load-thunk-from-file` and `load-compiled` run
+it. The first line names the version; another version refuses the file.
+Guile's `.go` files are refused too, and `.go` files on the load path are
+not looked for: the code cache does that job. With a target named
+(`with-target`), `compile` still makes Guile's ELF for that machine.
+
+## Emacs
+
+[Geiser](https://www.nongnu.org/geiser/) works as it is, with
+geiser-guile told which program to run:
+
+```elisp
+(setq geiser-guile-binary "tera")
+```
+
+Evaluating, compiling and loading a buffer, completion, documentation,
+jumping to a definition, and callers and callees (which Guile leaves
+empty, G48) all work. `tests/geiser/run.sh` checks them in a batch Emacs.
 
 ## The code cache
 

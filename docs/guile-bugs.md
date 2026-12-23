@@ -447,6 +447,16 @@ Status values:
 - **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
   that may come before the init (`tests/diff/define-order.scm`).
 
+## G48. `(system xref)` finds no callers and no callees (confirmed)
+
+- **Guile version:** 3.0.9.
+- **Repro:** `(use-modules (system xref)) (define (f) (g)) (define (g) 1)
+  (procedure-callees f)`, or Geiser's "callers" and "callees" commands.
+- **Result:** `()`. **Expected:** `g`.
+- **Cause:** `program-callee-rev-vars` looks for the `toplevel-box`
+  instruction, which the compiler no longer makes (its own FIXME says so).
+- **rvm:** answers (`tests/diff/xref.scm`), also for code that has not run.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

@@ -266,7 +266,7 @@ fn literal(a: &[Value]) -> Value {
     v
 }
 
-fn bv_arg(v: Value, who: &str, pos: usize) -> R<Value> {
+pub fn bv_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     if is_bv(v) { Ok(v) } else { Err(Error::wrong_type(who, pos, "bytevector", v)) }
 }
 
