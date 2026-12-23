@@ -1,0 +1,36 @@
+name: tmp-bench-arm
+on:
+  push:
+    branches: [claude/project-thread-dxjcv3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get install -y -qq libunistring-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Installed tree of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tera-ubuntu-24.04-arm&per_page=50" --jq '[.artifacts[]|select(.workflow_run.head_branch=="main" and .workflow_run.head_sha=="20f9783'"$(git rev-parse origin/main | cut -c8-)"'")][0].id')
+          mkdir -p /tmp/d /tmp/img/pbase; gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > /tmp/d/a.zip
+          cd /tmp/d && unzip -q a.zip && tar -C /tmp/img/pbase --strip-components=1 -xzf tera-*.tar.gz && cp -r /tmp/img/pbase /tmp/img/prust
+      - name: Build both (main, and main with this branch's jit)
+        run: |
+          git worktree add /tmp/b origin/main && git worktree add /tmp/r origin/main
+          rm -rf /tmp/r/rvm/src/jit && cp -r rvm/src/jit /tmp/r/rvm/src/jit
+          for t in b r; do
+            sed -i 's/let body = (pool/let body = ((pool/; s/+ 63) & !63;/+ 63) \& !63) + std::env::var("XPAD").map_or(0, |v| v.parse::<usize>().unwrap());/; s/ar.alloc(total)?/ar.alloc(total + 64)?/' /tmp/$t/rvm/src/jit/stencil/mod.rs
+            grep -c XPAD /tmp/$t/rvm/src/jit/stencil/mod.rs
+            (cd /tmp/$t && cargo build --release --manifest-path rvm/Cargo.toml 2>&1 | tail -1)
+          done
+          cp /tmp/b/rvm/target/release/tera /tmp/img/pbase/bin/; cp /tmp/r/rvm/target/release/tera /tmp/img/prust/bin/
+      - name: Bench
+        run: python3 tmp-bench/abp.py 3 fib.scm tak.scm nqueens.scm tmp-rc.scm fpsum.scm apps/goops.scm apps/match.scm apps/json.scm apps/vectors.scm apps/closures.scm apps/records.scm apps/bytevectors.scm apps/string-ports.scm apps/alists.scm apps/fixnum-loop.scm apps/flonum-kernel.scm apps/hash-tables.scm apps/exceptions.scm
