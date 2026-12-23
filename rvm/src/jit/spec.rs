@@ -1516,8 +1516,7 @@ fn reachable(g: &Func, start: usize) -> Option<Vec<usize>> {
                 todo.push(t as usize);
             }
         }
-        let ends = matches!(ins, I::Jmp(_) | I::Ret1(_) | I::Ret { .. } | I::TailCall { .. } | I::TailCallK { .. } | I::Throw { .. } | I::Unreachable | I::Switch { .. });
-        if !ends {
+        if !ends(ins) {
             todo.push(pc + 1);
         }
     }
@@ -1565,7 +1564,7 @@ fn allocates(ins: &I) -> bool {
 }
 
 /// The slots `ins` writes (calls aside: they write their frame).
-fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
+pub fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
     match *ins {
         I::Mov(d, _)
         | I::Const(d, _)
@@ -1612,8 +1611,76 @@ fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
     }
 }
 
+/// The slots `ins` reads.
+pub fn reads(ins: &I, f: &Func, r: &mut dyn FnMut(S)) {
+    match *ins {
+        I::Mov(_, a)
+        | I::Ret1(a)
+        | I::Br1 { a, .. }
+        | I::BrFalse { a, .. }
+        | I::BrConst { a, .. }
+        | I::BrCode { a, .. }
+        | I::BrImm { a, .. }
+        | I::BrCmpI { a, .. }
+        | I::Switch { a, .. }
+        | I::AddImm { a, .. }
+        | I::SubImm { a, .. }
+        | I::Op1 { a, .. }
+        | I::OpI { a, .. }
+        | I::Prompt { tag: a, .. }
+        | I::PushState { a }
+        | I::PrimFast { a, two: false, .. } => r(a),
+        I::Br2 { a, b, .. }
+        | I::BrEq { a, b, .. }
+        | I::BrLt { a, b, .. }
+        | I::BrNumEq { a, b, .. }
+        | I::Add { a, b, .. }
+        | I::Sub { a, b, .. }
+        | I::Op2 { a, b, .. }
+        | I::Set2 { a, b, .. }
+        | I::SetI { a, b, .. }
+        | I::SetCode { c: a, code: b }
+        | I::Wind { a, b }
+        | I::PushFluid { a, b }
+        | I::PrimFast { a, b, two: true, .. } => {
+            r(a);
+            r(b);
+        }
+        I::Set3 { a, b, c, .. } => {
+            r(a);
+            r(b);
+            r(c);
+        }
+        I::Call { f, nargs } | I::CallK { f, nargs, .. } | I::TailCall { f, nargs } | I::TailCallK { f, nargs, .. } => (f..=f + nargs).for_each(r),
+        I::PrimCall { f, nargs, .. } => (f + 1..=f + nargs).for_each(r),
+        I::Recv1 { f, .. } => r(f),
+        // (The values a call left, which the frame has.)
+        I::Recv { f: fs, list, .. } => (fs..fs + f.lists[list as usize].len() as S).for_each(r),
+        I::Ret { list } | I::Throw { list, .. } => f.lists[list as usize].iter().for_each(|&s| r(s)),
+        I::Arity { req, opt, rest, .. } | I::ArityKw { req, opt, rest, .. } => (0..=req + opt + rest as S).for_each(r),
+        I::Const(..)
+        | I::Raw(..)
+        | I::Code(..)
+        | I::Jmp(_)
+        | I::Loop(_)
+        | I::Enter
+        | I::Decode
+        | I::MakeClosure { .. }
+        | I::MakePairEnv { .. }
+        | I::BailCount
+        | I::Unwind
+        | I::PopFluid
+        | I::Unreachable => {}
+    }
+}
+
+/// Whether nothing follows `ins` by falling through.
+pub fn ends(ins: &I) -> bool {
+    matches!(ins, I::Jmp(_) | I::Loop(_) | I::Ret1(_) | I::Ret { .. } | I::TailCall { .. } | I::TailCallK { .. } | I::Throw { .. } | I::Unreachable | I::Switch { .. })
+}
+
 /// The pc a branch or jump of `ins` goes to.
-fn target(ins: &I) -> Option<usize> {
+pub fn target(ins: &I) -> Option<usize> {
     let mut i = *ins;
     target_mut(&mut i).map(|t| *t as usize)
 }

@@ -19,7 +19,10 @@
     ((allocate-vector)              (&allocate &vector))
     ((make-vector n x)              (&allocate &vector)        &type-check)
     ((make-vector/immediate x)      (&allocate &vector))
-    ((allocate-struct vtable)       (&allocate &struct)        &type-check)
+    ;; (An allocation counts as a read of what CSE takes from it: here the
+    ;; vtable, which no store to a field changes.  It also checks the
+    ;; vtable, but that is no reason to keep an unused structure.)
+    ((allocate-struct vtable)       (&allocate &header))
     ((struct-vtable s)              &type-check)
     ((struct-ref s i)               (&read-object &struct)     &type-check)
     ((struct-set! s i x)            (&write-object &struct)    &type-check)
@@ -27,7 +30,16 @@
     ((string-ref s i)               (&read-object &string)     &type-check)
     ((string-set! s i c)            (&write-object &string)    &type-check)
     ((integer->char i)              &type-check)
-    ((char->integer c)              &type-check))
+    ((char->integer c)              &type-check)
+    ;; Guile has no entry for these: each ended all that was known.
+    ((exact-integer? x))
+    ((dynamic-state? x))
+    ((frame? x))
+    ((weak-table? x))
+    ((weak-vector? x))
+    ((smob? x))
+    ((stringbuf? x))
+    ((atomic-box? x)))
 
 (define-primitive-effects* param
     ((vector-ref/immediate v)       (&read-field &vector param) &type-check)

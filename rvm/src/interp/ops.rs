@@ -59,6 +59,7 @@ pub fn br1(op: B1, v: Value) -> R<bool> {
         B1::Undefined => v == UNDEFINED,
         B1::Zero => num::num_eq(v, Value::fix(0))?,
         B1::Struct => o::is_struct(v),
+        B1::Bytevector => crate::runtime::bytevectors::is_bv(v),
         B1::Fluid => o::is_fluid(v),
         B1::Never => false,
     })

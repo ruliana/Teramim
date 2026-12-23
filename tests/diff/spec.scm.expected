@@ -1,0 +1,95 @@
+3
+In procedure clamp: argument x is not exact-integer?: a
+In procedure clamp: (<= lo hi) does not hold for (5 3 0)
+(2 4)
+In procedure half: argument n is not (and exact-integer? even?): 3
+4
+In procedure wrong-result: the result is not string?: 1
+done
+In procedure count-down: argument n is not (between 0 1000000): -1
+6
+In procedure total: argument l is not (list-of exact-integer?): x
+3.5
+In procedure tilde: argument s is not (one-of "~a" #\~): #\x
+(#t #t #f #t #f #f)
+(#t #f #t #f)
+In procedure passed?: argument g is not grade: other
+clamp: 100 inputs passed
+#t
+half: 100 inputs passed
+#t
+passed?: 100 inputs passed
+#t
+bad-reverse: failed after 1 inputs, simplest one found:
+  (bad-reverse (1 0 0))
+  it gave (1 0 0), which breaks (lambda (r) (equal? l (reverse r)))
+#f
+mean: failed after 2 inputs, simplest one found:
+  (mean #())
+  it raised Throw to key `numerical-overflow' with args `("divide" "Numerical overflow" #f #f)'.
+#f
+below-1000: failed after 4 inputs, simplest one found:
+  (below-1000 1000)
+  it gave 1000, which is not (between -100000000000000000000000000 999)
+#f
+wrong-result: failed after 1 inputs, simplest one found:
+  (wrong-result 0)
+  it gave 0, which is not string?
+#f
+In procedure make-point: field x is not single?: 1
+In procedure make-cell: field level is not percent: 101
+#<cells of 2 cell?>
+#t
+#\λ
+((1.5 0.1) (0.10000000149011612 -4.0) (1.5 0.1))
+In procedure points-ref: Argument 2 out of range: 3
+In procedure points-ref: Argument 2 out of range: -1
+In procedure points-ref: Argument 2 out of range: 1.0
+In procedure points-count: Wrong type argument: #<cells of 2 cell?>
+In procedure points-set!: the element is not point?: x
+In procedure points-set!: Argument 2 out of range: 3
+In procedure shorts-set!: the element is not (between 0 65535): 65536
+In procedure make-shorts: the length is not (between 0 1099511627775): -1
+(65535 0 256)
+In procedure shorts-set!: the element is not (between 0 65535): -1
+0
+mirror: 100 inputs passed
+#t
+sum-x: 100 inputs passed
+#t
+shift!: 100 inputs passed
+#t
+50000.0
+#t
+#t
+100000.0
+#t
+odd-prime: failed after 11 inputs, simplest one found:
+  (odd-prime 2)
+  it gave 2, which is not odd?
+#f
+clamp: 20 inputs passed
+half: 20 inputs passed
+wrong-result: failed after 1 inputs, simplest one found:
+  (wrong-result 0)
+  it gave 0, which is not string?
+count-down: 20 inputs passed
+total: 20 inputs passed
+tilde: 20 inputs passed
+passed?: 20 inputs passed
+bad-reverse: failed after 1 inputs, simplest one found:
+  (bad-reverse (1 0 0))
+  it gave (1 0 0), which breaks (lambda (r) (equal? l (reverse r)))
+mean: failed after 2 inputs, simplest one found:
+  (mean #())
+  it raised Throw to key `numerical-overflow' with args `("divide" "Numerical overflow" #f #f)'.
+below-1000: failed after 4 inputs, simplest one found:
+  (below-1000 1000)
+  it gave 1000, which is not (between -100000000000000000000000000 999)
+mirror: 20 inputs passed
+sum-x: 20 inputs passed
+shift!: 20 inputs passed
+odd-prime: failed after 11 inputs, simplest one found:
+  (odd-prime 2)
+  it gave 2, which is not odd?
+#f

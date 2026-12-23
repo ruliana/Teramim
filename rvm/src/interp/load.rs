@@ -1215,6 +1215,23 @@ pub fn compile_text(text: &str) -> Result<Value, String> {
     compile_ready(Ready::Cps(parse_text(text)?), None)
 }
 
+/// The first line of compiled code as a bytevector or a file: the text of
+/// the lowered CPS follows (runtime/modules/rvm/compile.scm). Another
+/// version's code is refused, because its primitives may differ.
+pub const CODE_HEADER: &str = concat!("tera ", env!("CARGO_PKG_VERSION"), "\n");
+
+/// Compile what `compile` or `compile-file` made.
+fn thunk_of_code(who: &str, code: &[u8]) -> Result<Value, Error> {
+    let Some(text) = code.strip_prefix(CODE_HEADER.as_bytes()) else {
+        let what = if code.starts_with(b"tera ") { "another version of tera" } else { "Guile, not tera" };
+        return Err(Error::misc(Some(who), "code compiled by ~A cannot be loaded", vec![o::string(what)]));
+    };
+    std::str::from_utf8(text)
+        .map_err(|e| e.to_string())
+        .and_then(compile_text)
+        .map_err(|e| Error::misc(Some(who), "~A", vec![o::string(&e)]))
+}
+
 /// Export (or fetch from the caches) and compile `file`.
 pub fn compile_file(file: &Path, env: &str) -> Result<Value, String> {
     let t0 = std::time::Instant::now();
@@ -1382,13 +1399,21 @@ pub fn register(b: &mut Builder) {
         let text = String::from_utf8_lossy(&text);
         Ok(Value::bool(text.lines().filter(|l| l.starts_with("(define-module")).count() <= 1))
     });
-    // (%compile-cps-text text) => thunk: lowered CPS in the exporter's
-    // text form, from rvm's own compiler ((rvm compile)).
-    prim!(b, "%compile-cps-text", 1, 1, 0, |_c, a| {
-        if !o::is_string(a[0]) {
-            return Err(Error::wrong_type("%compile-cps-text", 1, "string", a[0]));
+    define_value("%code-header", o::string(CODE_HEADER));
+    // The thunk of compiled code, from a bytevector and from a file.
+    prim!(b, "%load-code", 2, 2, 0, |_c, a| {
+        let who = o::string_to_rust(a[0]);
+        let bv = crate::runtime::bytevectors::bv_arg(a[1], &who, 1)?;
+        // A copy: compiling allocates, and other threads can write to it.
+        thunk_of_code(&who, &crate::runtime::bytevectors::bytes(bv).to_vec())
+    });
+    prim!(b, "%load-code-file", 2, 2, 0, |_c, a| {
+        let who = o::string_to_rust(a[0]);
+        if !o::is_string(a[1]) {
+            return Err(Error::wrong_type(&who, 1, "string", a[1]));
         }
-        compile_text(&o::string_to_rust(a[0])).map_err(|e| Error::misc(Some("compile"), "~A", vec![o::string(&e)]))
+        let code = std::fs::read(o::string_to_rust(a[1])).map_err(|e| crate::runtime::system::sys_error(&who, e, vec![a[1]]))?;
+        thunk_of_code(&who, &code)
     });
     // Variables of libguile/load.c and friends.
     use crate::runtime::define_value;

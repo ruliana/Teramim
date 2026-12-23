@@ -73,6 +73,7 @@ pub enum B1 {
     Undefined,
     Zero,
     Struct,
+    Bytevector,
     Fluid,
     Never,
 }

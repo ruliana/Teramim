@@ -151,6 +151,9 @@ export PATH="$PWD/tera-1.1.3-aarch64-apple-darwin/bin:$PATH"
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
   `xattr -dr com.apple.quarantine tera-1.1.3-aarch64-apple-darwin`.
+- **`https`** needs GnuTLS, loaded the first time a program uses it:
+  `libgnutls30` on Debian and Ubuntu (usually there already),
+  `brew install gnutls` on macOS.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later
@@ -305,7 +308,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G44): [docs/guile-bugs.md](docs/guile-bugs.md).
+G52): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 

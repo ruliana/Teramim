@@ -1,18 +1,24 @@
 ;;; compile.scm -- Guile's compiler on rvm (docs/architecture.md, M6).
 ;;;
-;;; Guile compiles to a value through its own bytecode, which rvm cannot
-;;; run.  This module routes tree-il -> value the way the exporter goes:
-;;; Guile's tree-il -> CPS, rvm's lowering ((rvm lower)), then rvm's
-;;; backend (%compile-cps-text).  It replaces the tree-il language with a
-;;; copy whose compiler chooser picks that route for the value language,
-;;; so `compile' and `compile-and-load' use it.  It loads when (system base
+;;; Guile compiles tree-il to CPS and CPS to its own bytecode, which rvm
+;;; cannot run.  Here the bytecode language holds rvm's form instead:
+;;; Guile's tree-il -> CPS, rvm's lowering ((rvm lower)), and the text of
+;;; the lowered CPS as a bytevector, behind a line that names the version
+;;; (%code-header).  `load-thunk-from-memory' compiles it with rvm's
+;;; backend.  So everything of Guile's that goes through bytecode (a
+;;; value, `compile-file', `load-compiled', `eval-string') works
+;;; unchanged.  This module replaces the tree-il language with a copy
+;;; whose compiler chooser takes that route.  It loads when (system base
 ;;; compile) does (kernel.scm, %after-load); (rvm repl) points Guile's REPL
 ;;; at it.
 (define-module (rvm compile)
   #:use-module (system base compile)
   #:use-module (system base language)
+  #:use-module (system base target)
   #:use-module (language tree-il)
-  #:export (tree-il->cps-text rvm-compile-tree-il compile-thunk))
+  #:use-module (rnrs bytevectors)
+  #:use-module (system vm loader)
+  #:export (tree-il->cps-text compile-thunk))
 
 ;; Guile's levels 0 and 1 use its baseline compiler, which never makes
 ;; CPS: rvm compiles those at level 2.
@@ -39,34 +45,14 @@
         (call-with-output-string
           (lambda (port) (emit-program (lower cps opts) port (eq? (vm-engine) 'debug))))))))
 
-;; Set by `compile-thunk': return the thunk instead of its value.
-(define %want-thunk (make-parameter #f))
-
-(define (rvm-compile-tree-il exp env level)
-  (let ((thunk (%compile-cps-text (tree-il->cps-text exp env level))))
-    (cond
-     ((%want-thunk) (values thunk env env))
-     ((eq? env (current-module)) (values (thunk) env env))
-     (else
-      (save-module-excursion
-       (lambda ()
-         (set-current-module env)
-         (values (thunk) env env)))))))
-
-;; Like `compile' to a value, but return the thunk that computes the
-;; value instead of calling it (what Guile's REPL gets from
-;; load-thunk-from-memory).
-(define* (compile-thunk x #:key (from (current-language)) (env (current-module))
-                        (optimization-level (default-optimization-level))
-                        (warning-level (default-warning-level)) (opts '()))
-  (parameterize ((%want-thunk #t))
-    (compile x #:from from #:to 'value #:env env #:opts opts
-             #:optimization-level optimization-level
-             #:warning-level warning-level)))
+;; The thunk that computes the value of X (what Guile's REPL runs).
+(define (compile-thunk x . options)
+  (load-thunk-from-memory (apply compile x #:to 'bytecode options)))
 
 (let* ((spec (resolve-module '(language tree-il spec)))
        (old (module-ref spec 'tree-il))
        (value (lookup-language 'value))
+       (bytecode (lookup-language 'bytecode))
        (choose (language-compiler-chooser old)))
   (module-set!
    spec 'tree-il
@@ -86,7 +72,13 @@
     #:analyzer (language-analyzer old)
     #:compiler-chooser
     (lambda (target level opts)
-      (if (eq? target value)
-          (cons 'value
-                (lambda (exp env opts) (rvm-compile-tree-il exp env level)))
+      ;; Code for a target that `with-target' names, this machine
+      ;; included, is for a Guile there.
+      (if (and (or (eq? target bytecode) (eq? target value))
+               (eq? (target-type) %host-type))
+          (cons 'bytecode
+                (lambda (exp env opts)
+                  (values (string->utf8
+                           (string-append %code-header (tree-il->cps-text exp env level)))
+                          env env)))
           (choose target level opts))))))
