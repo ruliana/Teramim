@@ -1943,6 +1943,35 @@ and 66.
   no thread waits. An interrupt is an async on the session's thread that
   checks there that the job still runs. `rvm/tests/nrepl.rs` runs several
   clients at once.
+- **Live code** (2026-12-23). Guile's command line picks the debug VM
+  engine for a REPL and for `--debug`. Here that means: the program's own
+  files compile "live". The environment string of the export starts with
+  `live`, so the two forms of a file have two cache entries. The module is
+  not declarative, so every call goes through its variable, and the CPS
+  text says `(keep-arguments)`, so liveness keeps the arguments of a
+  function, and its closure, until it returns. A tail call to `error` is
+  not one, so its caller has a frame.
+- **Going on from a frame.** `%call-in-frame` (kernel.scm) makes a
+  delimited continuation of the copied stack of an error, from a frame out
+  to the prompt of its evaluation (`%frame-continuation`), and runs a
+  thunk in it: the call again, or the values to return. It can do so many
+  times and on any thread. For this each entry of the dynamic stack knows
+  the frame that made it. The call goes through the variable that held
+  the function when the error happened, so it finds a new definition.
+- **Reload and save** (`(teramim definitions)`). The loader notes the
+  program's files (`%note-live-file!`). Of each file the REPL keeps the
+  forms that run now. A reload compares them with the text on disk and
+  runs the definitions that differ, and the functions that moved, so that
+  errors show the right line. A thread looks at the files every 0.3 s and
+  takes one that is the same twice; an evaluation looks first and takes
+  what is there. A definition typed at a prompt is a change until the
+  form in its file is equal to it.
+- **Language server** (`(teramim lsp)`). One more client of the REPL: it
+  turns LSP requests into the operations of `(teramim nrepl)`, on a
+  connection to the REPL of the directory, or to itself over a socket
+  pair. `(teramim check)` compiles a text to CPS in a module of its own
+  and collects the errors and warnings, so a check runs nothing but
+  macros. `rvm/tests/lsp.rs` is its editor.
 - **Assembler and friends** (plan step 6) needed no work:
   `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,
   `(system vm dwarf)` and `with-target` run as Guile's Scheme

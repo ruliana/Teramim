@@ -7,7 +7,10 @@
   #:use-module (rvm compile)
   #:use-module (ice-9 threads)
   #:use-module ((srfi srfi-1) #:select (length+))
-  #:export (name-value cut-text))
+  #:export (name-value cut-text before-compile-hook))
+
+;; Runs before a client's code is compiled.
+(define before-compile-hook (make-hook))
 
 ;; Guile's REPL compiles to bytecode and loads that; on rvm it compiles to
 ;; a thunk through (rvm compile).
@@ -16,6 +19,7 @@
   (module-set!
    common 'repl-prepare-eval-thunk
    (lambda (repl form)
+     (run-hook before-compile-hook)
      (let ((lang (repl-language repl)))
        (if (and (language-evaluator lang)
                 (or (null? (language-compilers lang))

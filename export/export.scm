@@ -66,14 +66,21 @@
     (primitive-eval '(define-syntax rvm-seed (syntax-rules () ((_ x) x))))
     (%rvm-end-program-manifest)))
 
-(define (export-file file env-name uses)
+;; LIVE? is for a program at a REPL (kernel.scm, `%compile-file'): its
+;; modules are not declarative, so that a definition changed at the prompt
+;; is the one its callers use, and its functions keep their arguments
+;; until they return, so that an error can show them.  The modules it
+;; imports are loaded the same way: Guile inlines small exports of the
+;; declarative ones.
+(define (export-file file env-name uses live?)
   ;; Modules are declarative, as Guile compiles them (top-level
   ;; definitions may be inlined and called directly, and a definition may
   ;; use one further down: srfi-207 does).  The kernel and boot files
   ;; define no module; their definitions stay in the root module, which
   ;; is not declarative.
   (finish-compiler-manifest!)
-  (user-modules-declarative? #t)
+  (when live? ((@ (system vm vm) set-default-vm-engine!) 'debug))
+  (user-modules-declarative? (not live?))
   (let* ((env (if (equal? env-name '(guile-user))
                   (fresh-guile-user)
                   (resolve-module env-name)))
@@ -91,7 +98,8 @@
                                     ;; the kernel, `@@' and `eval' find a
                                     ;; library's by name, as Guile's -O2.
                                     #:opts (if (and (= level 3)
-                                                    (or (not (equal? env-name '(guile-user)))
+                                                    (or live?
+                                                        (not (equal? env-name '(guile-user)))
                                                         uses
                                                         (reflective-file? file)))
                                                '(#:seal-private-bindings? #f)
@@ -107,7 +115,7 @@
                                            (string-prefix? %rvm-modules-dir f))))
                       (lset-difference* (loaded-module-files) %loaded-before)))
     (newline %cps-out)
-    (emit-program (lower cps (opts-for-level level)) %cps-out)))
+    (emit-program (lower cps (opts-for-level level)) %cps-out live?)))
 
 ;; A fresh (guile-user) for the program: its imports, nothing of the
 ;; exporter's, under the name the program runs in.  Since Guile 3.0.10 an
@@ -189,11 +197,15 @@
 
 (match (command-line)
   ((_ "--env" env file)
-   ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)".
+   ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)", after
+   ;; "live" for a program at a REPL.
    (call-with-input-string env
      (lambda (port)
-       (let* ((name (read port)) (uses (read port)))
+       (let* ((first (read port))
+              (live? (eq? first 'live))
+              (name (if live? (read port) first))
+              (uses (read port)))
          (export-or-return-error
-          file (lambda () (export-file file (list name) (if (eof-object? uses) #f uses))))))))
+          file (lambda () (export-file file (list name) (if (eof-object? uses) #f uses) live?)))))))
   ((_ file)
-   (export-or-return-error file (lambda () (export-file file '(guile-user) #f)))))
+   (export-or-return-error file (lambda () (export-file file '(guile-user) #f #f)))))

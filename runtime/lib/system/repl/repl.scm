@@ -1,8 +1,8 @@
 ;;; Read-Eval-Print Loop
 ;;;
-;;; Guile 3.0.12's module (module/system/repl/repl.scm), with one change
+;;; Guile 3.0.12's module (module/system/repl/repl.scm), with two changes
 ;;; for Teramim: read, syntax and meta-command errors print as Teramim's
-;;; error report.
+;;; error report, and an expression that an error ended has no values.
 
 ;; Copyright (C) 2001, 2009, 2010, 2011, 2013,
 ;;   2014 Free Software Foundation, Inc.
@@ -201,7 +201,10 @@
                                (call-with-error-handling
                                 (lambda ()
                                   (with-stack-and-prompt thunk))
-                                #:on-error (repl-option-ref repl 'on-error)))
+                                #:on-error (repl-option-ref repl 'on-error)
+                                ;; Teramim: no values, which tells
+                                ;; `before-print-with-exp-hook'.
+                                #:post-error (lambda _ (values))))
                              (lambda (k) (values))))
                       (lambda l
                         (run-hook before-print-with-exp-hook exp l)

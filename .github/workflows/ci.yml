@@ -274,6 +274,34 @@ jobs:
           tail -12 out.txt
           passes=$(awk '/^passes:/ { print $2 }' out.txt)
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
+  vscode:
+    # The VS Code extension, packaged and used in VS Code.
+    needs: bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tera-x86_64-unknown-linux-gnu
+          path: /tmp/dist
+      - name: Unpack
+        run: |
+          mkdir /tmp/tera /tmp/code
+          tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+          curl -sSL --retry 3 https://update.code.visualstudio.com/latest/linux-x64/stable |
+            tar -C /tmp/code --strip-components=1 -xz
+      - name: Package and test
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run package
+          CODE=/tmp/code/bin/code TERA=/tmp/tera/bin/tera xvfb-run -a npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tera-vscode
+          path: editors/vscode/teramim-vscode.vsix
+          retention-days: 1
   platform:
     # The other platforms of a release (docs/final-push.md, M12): build,
     # make the release archive around the bootstrap image, and run it:
@@ -401,7 +429,7 @@ jobs:
     # every job above tested, the bootstrap image and their checksums go
     # to a GitHub Release (docs/releasing.md).
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [test, stencils, tsan, guile-suite, bootstrap, checked, fresh-machine, platform, macos]
+    needs: [test, stencils, tsan, guile-suite, bootstrap, checked, fresh-machine, vscode, platform, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

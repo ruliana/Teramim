@@ -327,6 +327,14 @@ pub fn dynamic_state_value(state: Value, fl: Value) -> Option<Value> {
     (i < o::len_of(state)).then(|| o::get_raw(state, i)).filter(|&w| w != 0).map(Value)
 }
 
+/// `(%push-dynamic-state state)`, called by the frame at `fp`.
+pub fn push_dynamic_state(t: &mut Thread, state: Value, fp: usize) -> R<()> {
+    let outer = swap_dynamic_state(t, dynstate_arg(state, "with-dynamic-state")?);
+    let id = t.fresh_id();
+    t.cx.dynstack.push(Entry { kind: DS_DYNSTATE, escape: false, id, fp, a: outer, b: 0, c: 0 });
+    Ok(())
+}
+
 fn dynstate_arg(v: Value, who: &str) -> R<Value> {
     if o::is(v, *T_DYNSTATE.get().unwrap()) { Ok(v) } else { Err(Error::wrong_type_pos(who, 0, v)) }
 }
@@ -542,15 +550,9 @@ pub fn register(b: &mut Builder) {
     prim!(b, "set-current-dynamic-state", 1, 1, ALLOCATES, |c, a| {
         Ok(swap_dynamic_state(me(), dynstate_arg(a[0], "set-current-dynamic-state")?))
     });
-    // The two halves of with-dynamic-state (kernel.scm): the entry holds
+    // The other half of with-dynamic-state (kernel.scm) is a control
+    // primitive (`push_dynamic_state`): the entry holds
     // the state outside the extent, as a fluid binding holds the value.
-    prim!(b, "%push-dynamic-state", 1, 1, ALLOCATES, |c, a| {
-        let t = me();
-        let outer = swap_dynamic_state(t, dynstate_arg(a[0], "with-dynamic-state")?);
-        let id = t.fresh_id();
-        t.cx.dynstack.push(Entry { kind: DS_DYNSTATE, escape: false, id, a: outer, b: 0, c: 0 });
-        Ok(UNSPECIFIED)
-    });
     prim!(b, "%pop-dynamic-state", 0, 0, 0, |c, a| {
         crate::interp::control::unwind_one(me());
         Ok(UNSPECIFIED)
