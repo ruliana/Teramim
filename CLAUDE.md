@@ -25,6 +25,9 @@ first test file with a regression).
 
 ## Pitfalls
 
+- After a change to `rvm/stencils/stencils.rs`:
+  `cd rvm/stencils && cargo run --release` (rustup fetches the pinned
+  nightly), rebuild, commit the new tables with it.
 - After a change under `rvm/src/runtime`, `rvm/src/object` or
   `printer.rs` the code cache is stale: `rvm/target/release/tera tools/seed.scm`.
   After editing `runtime/kernel.scm` or `export/export.scm`:

@@ -93,6 +93,16 @@ jobs:
         with:
           path: ~/.cache/rvm
           key: rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
+  stencils:
+    # The JIT's machine code is committed; it must be what
+    # rvm/stencils/stencils.rs compiles to with the pinned nightly.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the stencils and compare
+        working-directory: rvm/stencils
+        run: cargo run --release -- --check
   tsan:
     # ThreadSanitizer build of the runtime on the threaded programs
     # (tests/tsan.sh): any data race report fails.
@@ -390,7 +400,7 @@ jobs:
     # every job above tested, the bootstrap image and their checksums go
     # to a GitHub Release (docs/releasing.md).
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [test, tsan, guile-suite, bootstrap, checked, fresh-machine, platform, macos]
+    needs: [test, stencils, tsan, guile-suite, bootstrap, checked, fresh-machine, platform, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

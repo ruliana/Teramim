@@ -1,0 +1,7 @@
+[package]
+name = "stencils"
+version = "0.0.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+publish = false
+description = "Compiles stencils.rs into the machine code the JIT copies (run it here: cargo run --release)"
