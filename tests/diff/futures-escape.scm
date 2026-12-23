@@ -34,9 +34,18 @@
 (sigaction SIGALRM (lambda (sig) (throw 'late (format #f "~a" sig))))
 (define ends 0)
 (do ((i 0 (+ i 1))) ((= i 12))
-  (setitimer ITIMER_REAL 0 0 0 (+ 2000 (* 1500 i)))
-  (catch 'late (lambda () (chain 0)) (lambda _ #f))
-  (catch 'late (lambda () (setitimer ITIMER_REAL 0 0 0 0)) (lambda _ #f))
+  ;; The outer catch is for a signal that comes when the chain has ended;
+  ;; its handler runs before SPIN returns.
+  (catch 'late
+    (lambda ()
+      (catch 'late
+        (lambda ()
+          (setitimer ITIMER_REAL 0 0 0 (+ 2000 (* 1500 i)))
+          (chain 0))
+        (lambda _ #f))
+      (setitimer ITIMER_REAL 0 0 0 0)
+      (spin 1))
+    (lambda _ #f))
   (set! ends (+ ends 1)))
 (write ends) (newline)
 (write (length (chain 90000))) (newline)
