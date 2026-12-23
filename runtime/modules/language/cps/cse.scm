@@ -16,12 +16,15 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.12's module with two changes: equal constants
+;;; rvm: copy of Guile 3.0.12's module with five changes: equal constants
 ;;; that are distinct heap objects are not one expression (see
-;;; `compute-expr-key'), and the high-level stores and constructors rvm
-;;; keeps (cons, vector-init!, set-car!, struct-init!, ...) define what a
-;;; later read of the same place returns, as Guile's scm-set! does (see
-;;; `add-auxiliary-definitions!').
+;;; `compute-expr-key'), the high-level stores and constructors rvm keeps
+;;; (cons, vector-init!, set-car!, struct-init!, ...) define what a later
+;;; read of the same place returns, as Guile's scm-set! does (see
+;;; `add-auxiliary-definitions!'), and a value is `eq?' to itself (see
+;;; `fold-constant-comparison'): with these an accessor needs neither the
+;;; structure nor its type check when the constructor is in sight.  The
+;;; fifth is a bug of Guile's (see `visit-branch').
 
 ;;; Commentary:
 ;;;
@@ -441,6 +444,8 @@ for a label, it isn't known to be constant at that label."
          (c*   (if (memq c c*)
                    #f
                    (vector kf kt)))))
+      ;; rvm: the vtable of a structure made here, against itself.
+      (('eq? #f v v*) (and (eqv? v v*) (vector kt kf)))
       (_ #f)))
   (define (fold-redundant-branch)
     (let ((equiv (lookup-equivalent-expressions table key avail)))
@@ -674,7 +679,7 @@ for a label, it isn't known to be constant at that label."
               (#(taken not-taken)
                (values (build-term ($continue taken src ($values ())))
                        ;; rvm: not only pruned: both ways may go to one
-                       ;; label (tests/diff/cse-one-way.scm).
+                       ;; label (docs/guile-bugs.md, G52).
                        (forward-branch analysis label not-taken taken)))
               (#f
                (values term analysis)))))))))

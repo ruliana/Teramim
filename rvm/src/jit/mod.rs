@@ -25,6 +25,7 @@
 //! function), so it happens on the thread that found the function hot.
 
 mod helpers;
+mod loops;
 pub mod spec;
 mod stencil;
 

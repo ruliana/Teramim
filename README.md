@@ -308,7 +308,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G44): [docs/guile-bugs.md](docs/guile-bugs.md).
+G52): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
