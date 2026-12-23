@@ -1230,6 +1230,11 @@ impl<'a> FnC<'a> {
                 .int()
                 .ok_or_else(|| format!("{}: expected integer param", name))
         };
+        let word = || -> R<u64> {
+            param
+                .word()
+                .ok_or_else(|| format!("{}: expected a 64-bit param", name))
+        };
         // (kind . index) annotation used by Guile's low-level memory ops.
         let ann = || -> R<(String, i64)> {
             let (k, i) = param.pair().ok_or("bad annotation")?;
@@ -1257,12 +1262,15 @@ impl<'a> FnC<'a> {
             }};
         }
         macro_rules! opi {
-            ($op:ident) => {{
+            ($op:ident) => {
+                opi!($op, imm()?)
+            };
+            ($op:ident, $imm:expr) => {{
                 self.emit(I::OpI {
                     op: OI::$op,
                     d,
                     a: arg(0)?,
-                    imm: imm()?,
+                    imm: $imm,
                 });
             }};
         }
@@ -1500,15 +1508,7 @@ impl<'a> FnC<'a> {
                 }
             }
             "load-u64" | "load-s64" => {
-                let w = match param {
-                    Sexp::BigInt(t) => t
-                        .parse::<u64>()
-                        .ok()
-                        .or_else(|| t.parse::<i64>().ok().map(|i| i as u64))
-                        .ok_or_else(|| format!("{}: bad param {}", name, t))?,
-                    _ => imm()? as u64,
-                };
-                self.emit(I::Raw(d, w));
+                self.emit(I::Raw(d, word()?));
             }
             "load-f64" => {
                 let f = param.as_f64().ok_or("load-f64 param")?;
@@ -1786,21 +1786,16 @@ impl<'a> FnC<'a> {
             "sadd" => op2!(SAdd),
             "ssub" => op2!(SSub),
             "smul" => op2!(SMul),
-            "uadd/immediate" => opi!(UAddImm),
-            "usub/immediate" => opi!(USubImm),
-            "umul/immediate" => opi!(UMulImm),
+            "uadd/immediate" => opi!(UAddImm, word()? as i64),
+            "usub/immediate" => opi!(USubImm, word()? as i64),
+            "umul/immediate" => opi!(UMulImm, word()? as i64),
             "sadd/immediate" => opi!(SAddImm),
             "ssub/immediate" => opi!(SSubImm),
             "smul/immediate" => opi!(SMulImm),
             "ulogand" => op2!(ULogand),
             "ulogand/immediate" => {
                 let t = self.scratch;
-                // A mask may be up to 2^64 - 1.
-                let m = match param {
-                    Sexp::BigInt(t) => t.parse::<u64>().ok(),
-                    _ => param.int().map(|i| i as u64),
-                };
-                self.emit(I::Raw(t, m.ok_or("ulogand/immediate: bad param")?));
+                self.emit(I::Raw(t, word()?));
                 self.emit(I::Op2 { op: O2::ULogand, d, a: arg(0)?, b: t });
             }
             "ulogior" => op2!(ULogior),
@@ -1853,11 +1848,6 @@ impl<'a> FnC<'a> {
 
     fn emit_branch(&mut self, op: &str, param: &Sexp, args: &[Var], t: u32, neg: bool) -> R<()> {
         let a = self.ss(args)?;
-        let imm = || -> R<i64> {
-            param
-                .int()
-                .ok_or_else(|| format!("{}: expected integer param", op))
-        };
         if op == "false?" {
             self.emit(I::BrFalse { neg, a: a[0], t });
             return Ok(());
@@ -1974,7 +1964,9 @@ impl<'a> FnC<'a> {
             _ => None,
         };
         if let Some(op) = bi {
-            let wide = imm()?;
+            let wide = param
+                .word()
+                .ok_or_else(|| format!("{:?}: expected a 64-bit param", op))? as i64;
             let Ok(imm) = i32::try_from(wide) else {
                 // Too wide for the instruction: compare against a register.
                 let r = self.scratch;
