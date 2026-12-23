@@ -56,9 +56,15 @@ Init ==
   /\ st = [t \in Threads |-> IF t = Main THEN "run" ELSE "absent"]
   /\ fin = [t \in Threads |-> FALSE]
 
+\* The threads that the last pause held run again: until then the next one
+\* waits (handshake `held`). Without this a thread that asks for one pause
+\* after the other starves them, since a condition variable is not fair.
+NoneHeld == \A t \in Threads : st[t] \notin {"stopped", "blocked"}
+
 \* An allocation that over-commits asks for a collection.
 Request ==
   /\ phase = "idle"
+  /\ NoneHeld
   /\ phase' = "stopping"
   /\ poll' = [t \in Threads |-> TRUE]
   /\ UNCHANGED <<st, fin>>
@@ -68,6 +74,7 @@ Request ==
 RequestGC(t) ==
   /\ st[t] = "run"
   /\ phase = "idle"
+  /\ NoneHeld
   /\ phase' = "stopping"
   /\ poll' = [u \in Threads |-> u # t]
   /\ st' = [st EXCEPT ![t] = "blocked"]
@@ -89,8 +96,8 @@ StartCollect ==
   /\ UNCHANGED <<poll, st, fin>>
 
 \* The collector is done (handshake::resume): the phase is idle and the
-\* requesters' `done` has moved. Stopped threads wake up later, one by one,
-\* and a new pause may start before they do.
+\* requesters' `done` has moved. Stopped threads wake up later, one by one;
+\* a new pause waits for them.
 Finish ==
   /\ phase = "collecting"
   /\ phase' = "idle"
@@ -161,9 +168,7 @@ Fairness ==
   /\ WF_vars(StartCollect)
   /\ WF_vars(Finish)
   /\ \A t \in Threads : WF_vars(Poll(t)) /\ WF_vars(LeaveNative2(t))
-  \* A woken waiter gets the mutex while the phase is idle, even if new
-  \* pauses keep starting (the condition variable is fair).
-  /\ \A t \in Threads : SF_vars(Wake(t)) /\ SF_vars(WakeRequester(t))
+  /\ \A t \in Threads : WF_vars(Wake(t)) /\ WF_vars(WakeRequester(t))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 

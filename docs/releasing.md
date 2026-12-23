@@ -44,5 +44,8 @@ must be deleted first: `git push origin :v1.0.0`).
   hardened runtime and the JIT entitlement (`tools/codesign-macos.sh`),
   not notarized: notarizing needs a Developer ID (`CODESIGN_IDENTITY`)
   and is not set up.
+- `libgnutls` (`libgnutls.so.30`, `libgnutls.30.dylib`) is needed only by
+  programs that use `https` or `(gnutls)`: the module opens it when it
+  loads (`runtime/lib/gnutls.scm`). It is not in the archives.
 - Archives that CI builds on pull requests are kept for one day; only a
   tag publishes them.

@@ -2574,6 +2574,10 @@
 (define %rvm-output-port?
   (cdr (assq 'output-port? (%extension-bindings "scm_init_ice_9_ports"))))
 
+;; `read' and `write' answer #f when the port is not ready: wait for its
+;; descriptor (ports.c, scm_i_read_bytes and scm_i_write_bytes).
+(define %rvm-port-wait
+  (cdr (assq 'port-poll (%extension-bindings "scm_init_ice_9_ports"))))
 ;; ports.c, scm_flush.
 ;; Calls the write procedure where scm_c_write_bytes would have: up to
 ;; the last flush mark, or for all buffered bytes with ALL?.
@@ -2587,7 +2591,9 @@
              (let lp ((start (car segment)) (count (cdr segment)))
                (if (> count 0)
                    (let ((n (write port bv start count)))
-                     (lp (+ start n) (- count n))))))
+                     (if n
+                         (lp (+ start n) (- count n))
+                         (begin (%rvm-port-wait port "w") (lp start count)))))))
            (cdr pending))))))
 (define (%rvm-port-flush! port)
   (%rvm-port-write-out! port #t))
@@ -2600,7 +2606,10 @@
         (let ((t (%rvm-port-fill-target port need grow?)))
           (if t
               (begin
-                (%rvm-port-filled! port (read port (car t) (cadr t) (cddr t)))
+                (let ((n (read port (car t) (cadr t) (cddr t))))
+                  (if n
+                      (%rvm-port-filled! port n)
+                      (%rvm-port-wait port "r")))
                 (lp))))))))
 ;; ports.c, scm_end_input.
 (define (%rvm-port-end-input! port)
@@ -2702,12 +2711,16 @@
 (define (%rvm-port-method port i)
   (let ((procs (%rvm-port-procs port)))
     (and (vector? procs) (vector-ref procs i))))
-(define (port-read-wait-fd port)
-  (let ((m (and (%rvm-port? port) (%rvm-port-method port 11))))
-    (if m (m port) ((@@ primitive port-read-wait-fd) port))))
-(define (port-write-wait-fd port)
-  (let ((m (and (%rvm-port? port) (%rvm-port-method port 12))))
-    (if m (m port) ((@@ primitive port-write-wait-fd) port))))
+(define (%rvm-port-wait-fd port i)
+  (let ((method (%rvm-port-method port i)))
+    (and method (method port))))
+(define (%rvm-port-read-wait-fd prim request port)
+  (%rvm-port-wait-fd port 11))
+(define (%rvm-port-write-wait-fd prim request port)
+  (%rvm-port-wait-fd port 12))
+(define* (%rvm-port-poll prim request port events #:optional (timeout -1))
+  (prim port events timeout
+        (%rvm-port-wait-fd port (if (string-index events #\r) 11 12))))
 
 (%register-extension!
  "scm_init_r6rs_ports"
@@ -2754,10 +2767,9 @@
 
 (define (%rvm-quit-status args)
   (cond ((null? args) 0)
-        ((eq? (car args) #t) 0)
         ((eq? (car args) #f) 1)
-        ((and (exact? (car args)) (integer? (car args))) (car args))
-        (else 1)))
+        ((exact-integer? (car args)) (car args))
+        (else 0)))
 
 (define (%rvm-run-program thunk)
   ;; As `guile FILE' runs it: through `load', with relative port names.

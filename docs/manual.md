@@ -45,7 +45,7 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 
 - **Guile bugs.** docs/guile-bugs.md lists every place where Guile
   was found wrong (G1 to G52, with the version) and what tera does: most are fixed,
-  three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
+  three quirks are kept on purpose (G1, G2, G6), and G35 and G49 are the same.
 - **Error messages.** The key and the arguments an exception handler
   gets are Guile's in what its test-suite checks. The text of some
   messages differs: Guile words the same error differently in compiled
@@ -56,6 +56,24 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
   (make-struct/simple 'not-a-vtable) 1)` is 1.
 - **Uncaught errors.** What a program prints when an error reaches the
   top is not Guile's backtrace but Teramim's error report (next section).
+
+## https and GnuTLS
+
+`(web client)` opens `https` addresses and checks certificates, as Guile
+does with Guile-GnuTLS installed. Teramim has its own `(gnutls)` module
+with the interface of Guile-GnuTLS 5.0.3, so programs that use it
+directly run too. It is written in Scheme over the C library, which must
+be installed: `libgnutls30` on Debian and Ubuntu, `brew install gnutls`
+on macOS. Without it `(web client)` throws `gnutls-not-available`, as
+Guile's does.
+
+- The authorities come from `/etc/ssl/certs`; on macOS, where that
+  directory is empty, from Apple's `/etc/ssl/cert.pem`.
+  `x509-certificate-directory`, `GUILE_TLS_CERTIFICATE_DIRECTORY` and
+  `SSL_CERT_DIR` choose another directory, as in Guile.
+- OpenPGP certificates are left out (GnuTLS dropped them in 3.6): those
+  procedures throw `error/unimplemented-feature`. So is `(gnutls extra)`.
+- SRP works only where the C library has it; Debian's and Ubuntu's do not.
 
 ## Error reports
 

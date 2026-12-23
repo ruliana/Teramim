@@ -4,7 +4,7 @@
 # release (checksum checked), the files its configure script would
 # generate are written with sed, and every test file runs as the
 # library's Makefile runs it.  Nothing of the libraries is shipped.
-# Needs libgcrypt and libsqlite3 (the shared libraries, not the headers).
+# Needs libgcrypt, libsqlite3 and libgnutls (the shared libraries, not the headers).
 # Fibers has its own script: tests/fibers/run.sh.
 # Usage: tests/ecosystem/run.sh [LIBRARY...]   (default: all; RVM names
 # the binary, ECO_SRC the download directory)
@@ -80,10 +80,20 @@ haunt() {
   check haunt "$src/haunt" "$src/haunt" tests/post.scm tests/utils.scm
 }
 
-[ $# -eq 0 ] && set -- json lib gcrypt sqlite3 haunt
+# Guile-GnuTLS's tests, on our own (gnutls) (runtime/lib/gnutls.scm). Its
+# Makefile leaves srp-base64.scm out too, unless configured for SRP.
+gnutls() {
+  fetch gnutls https://ftp.gnu.org/gnu/gnutls/guile-gnutls-5.0.3.tar.gz \
+    230ae4f89dffac6d57fff618410611820e1550907aeef6065b121fe6410a7b6b || return 1
+  dir=$src/gnutls/guile
+  check gnutls "$dir/tests" "$dir/modules:$dir/tests:$dir/examples" \
+    $(cd "$dir/tests" && ls *.scm | grep -v '^srp-base64.scm$')
+}
+
+[ $# -eq 0 ] && set -- json lib gcrypt sqlite3 haunt gnutls
 for l in "$@"; do
   case $l in
-    json|lib|gcrypt|sqlite3|haunt) $l || { fail=$((fail + 1)); echo "FAIL $l: could not fetch"; } ;;
+    json|lib|gcrypt|sqlite3|haunt|gnutls) $l || { fail=$((fail + 1)); echo "FAIL $l: could not fetch"; } ;;
     *) echo "unknown library $l"; exit 2 ;;
   esac
 done
