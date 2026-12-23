@@ -40,7 +40,7 @@ In procedure make-point: field x is not single?: 1
 In procedure make-cell: field level is not percent: 101
 #<cells of 2 cell?>
 #t
-#\1673
+#\λ
 ((1.5 0.1) (0.10000000149011612 -4.0) (1.5 0.1))
 In procedure points-ref: Argument 2 out of range: 3
 In procedure points-ref: Argument 2 out of range: -1

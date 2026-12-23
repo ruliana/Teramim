@@ -2038,9 +2038,20 @@ impl<'a> Gen<'a> {
     fn flonums(&mut self, i: usize, kind: LateKind) {
         let (LateKind::Arith(_, a, b) | LateKind::Cmp(_, a, b, ..)) = kind;
         let l = self.slow(i);
-        // At least one is a flonum (else this is no operation on doubles).
-        if self.fact(i, a) != Fact::Flo && self.fact(i, b) != Fact::Flo {
+        let go = self.out.asm.label();
+        if !self.flonum(i, a, b) {
+            // Most often both are flonums: one test for the two.
             let (x, y) = (self.get(i, a, X[0]), self.get(i, b, X[1]));
+            let mixed = self.out.asm.label();
+            self.a().alu(Op::And, X[2], x, y);
+            self.unless_flo(X[2], mixed);
+            self.decode(FX[0], x);
+            if a != b {
+                self.decode(FX[1], y);
+            }
+            self.a().jmp(go);
+            // Else one is (or this is no operation on doubles).
+            self.a().bind(mixed);
             self.a().alu(Op::Or, X[2], x, y);
             self.a().tsti(X[2], 2);
             self.a().jcc(Cc::Eq, l);
@@ -2048,6 +2059,7 @@ impl<'a> Gen<'a> {
         let exact = matches!(kind, LateKind::Cmp(..));
         let x = self.double(i, a, FX[0], exact);
         let y = if a == b { x } else { self.double(i, b, FX[1], exact) };
+        self.a().bind(go);
         match kind {
             LateKind::Arith(op, ..) => {
                 self.a().fop(op, FX[0], x, y);
