@@ -1,6 +1,6 @@
 # Names Guile 3.0.12 exports that Teramim leaves out (docs/manual.md).
 # Guile's own compiled files and object layout:
-(guile) %symbol-dump load-compiled
+(guile) %symbol-dump
 (system vm debug) arity-code arity-definitions arity-nlocals debug-context-from-image debug-context-image find-debug-context for-each-elf-symbol program-debug-info-image program-debug-info-u32-offset program-debug-info-u32-offset-end
 # How Guile's (oop goops) dispatches; Teramim has its own:
 (oop goops internal) arity-case memoize-generic-function-application! multiple-arity-dispatcher single-arity-cache-dispatch single-arity-dispatcher

@@ -61,6 +61,12 @@ jobs:
           key: ecosystem-${{ hashFiles('tests/ecosystem/**') }}
       - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt, Guile-GnuTLS)
         run: tests/ecosystem/run.sh
+      - name: Geiser in Emacs (evaluate, compile, documentation, callers)
+        run: |
+          (sudo apt-get update -qq || true) >/dev/null
+          # (Recommended packages bring another Guile, where this one looks for its library.)
+          sudo apt-get install -y -qq --no-install-recommends emacs-nox >/dev/null
+          tests/geiser/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
       - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)

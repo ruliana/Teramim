@@ -498,6 +498,16 @@ Status values:
 - **Expected:** it compiles. **rvm:** does.
 - **Cause:** `visit-branch` of `(language cps cse)` replaces a branch whose answer is known by a jump and notes that the other way lost a predecessor. When both ways go to one label, that label then counts as unreachable and is left out, but the jump still goes there.
 
+## G53. `(system xref)` finds no callers and no callees (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(use-modules (system xref)) (define (f) (g)) (define (g) 1)
+  (procedure-callees f)`, or Geiser's "callers" and "callees" commands.
+- **Result:** `()`. **Expected:** `g`.
+- **Cause:** `program-callee-rev-vars` looks for the `toplevel-box`
+  instruction, which the compiler no longer makes (its own FIXME says so).
+- **rvm:** answers (`tests/diff/xref.scm`), also for code that has not run.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
