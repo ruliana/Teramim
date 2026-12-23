@@ -1,0 +1,21 @@
+;; Loops that Guile 3.0.9 compiles wrong or not at all (docs/guile-bugs.md: G28, G45, G51),
+;; so with an expected output of their own.
+(define n 5000)
+(define (swap a b) (let loop ((i 0) (a a) (b b) (old #f)) (if (< i n) (loop (+ i 1) b a a) (list a b old))))
+(set! swap swap)
+(write (list (swap 1 2) (swap 1.5 2) (swap 'x 2.5))) (newline)
+(define (rotate a b c) (let loop ((i 0) (a a) (b b) (c c)) (if (< i n) (loop (+ i 1) b c a) (list a b c))))
+(set! rotate rotate)
+(write (list (rotate 1 2 3) (rotate 1.5 2 'x) (rotate 0.5 1.5 2.5))) (newline)
+(define (count-char s c) (let loop ((i 0) (k 0)) (if (< i (string-length s)) (loop (+ i 1) (if (char=? (string-ref s i) c) (+ k 1) k)) k)))
+(set! count-char count-char)
+(define s (make-string n #\a))
+(write (list (count-char (substring/shared s 1 4001) #\a) (count-char s #\a))) (newline)
+;; The compiler folds a shift of a flonum constant in a branch that cannot run.
+(define (quarter x) (let ((t (+ (logand x 7) 0.25))) (if (exact-integer? t) (ash t -3) t)))
+(set! quarter quarter)
+(define (halves n) (let loop ((j 0) (y 0) (s 0)) (if (< j n) (loop (+ j 1) (/ j 2.0) (+ s (if (exact-integer? y) (ash y -3) 1))) (list y s))))
+(set! halves halves)
+(define (negated n) (let loop ((j 0) (y 0) (s 0)) (if (< j n) (loop (+ j 1) (- (* j 0.5)) (+ s (if (exact-integer? y) (logior y j) 1))) (list y s))))
+(set! negated negated)
+(write (list (quarter 3) (halves 5000) (negated 5000))) (newline)
