@@ -5,9 +5,11 @@ program passes may end the process.
 Usage: tests/fuzz/primitives.py [SECONDS [SEED]]   (default 60 s; TERA
 names the binary, JOBS the processes at a time)
 
-A process past 2 GB, or 20 s in one call, is stopped and its call left out
-from then on: a program may ask for much, and the call is listed. A process that
-ends in any other way than by finishing is a failure.
+A process past 2 GB, 4000 threads, or 20 s in one call, is stopped and its
+call left out from then on: a program may ask for much, and the call is
+listed. (A few processes with 13000 threads each would leave the machine no
+thread to give.) A process that ends in any other way than by finishing is a
+failure.
 """
 import os, re, subprocess, sys, tempfile, threading, time
 
@@ -16,7 +18,7 @@ TERA = os.environ.get("TERA", os.path.join(HERE, "../../rvm/target/release/tera"
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
 SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 60
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else int(time.time())
-CALLS, MOST_KB, MOST_SECONDS = 5000, 2_000_000, 20
+CALLS, MOST_KB, MOST_THREADS, MOST_SECONDS = 5000, 2_000_000, 4000, 20
 
 work = tempfile.mkdtemp(prefix="tera-fuzz-primitives-")
 os.mkdir(f"{work}/failures")
@@ -25,13 +27,14 @@ lock = threading.Lock()
 end = time.time() + SECONDS
 
 
-def rss_kb(pid):
+def used(pid):
+    """The memory (kB) and the threads that a process has."""
     try:
         with open(f"/proc/{pid}/status") as f:
-            found = re.search(r"VmRSS:\s*(\d+)", f.read())
-            return int(found.group(1)) if found else 0
+            fields = dict(re.findall(r"(VmRSS|Threads):\s*(\d+)", f.read()))
     except OSError:
-        return 0
+        fields = {}
+    return int(fields.get("VmRSS", 0)), int(fields.get("Threads", 0))
 
 
 def call_start(log, start):
@@ -52,8 +55,11 @@ def one(seed):
             cwd=place, env=env, stdin=subprocess.DEVNULL, stdout=e, stderr=e)
         start, stopped = time.time() + 40, None  # to load and compile the program
         while p.poll() is None:
-            if rss_kb(p.pid) > MOST_KB:
+            kb, tasks = used(p.pid)
+            if kb > MOST_KB:
                 stopped = "over 2 GB"
+            elif tasks > MOST_THREADS:
+                stopped = "over 4000 threads"
             elif time.time() - call_start(log, start) > MOST_SECONDS:
                 stopped = "over 20 s"
             if stopped:
