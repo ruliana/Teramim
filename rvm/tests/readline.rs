@@ -160,7 +160,9 @@ fn repl_on_a_terminal() {
     s.send("(procedure? call-with-output-f\t)\r");
     s.expect("call-with-output-file");
     s.expect("$4 = #t");
-    // Ctrl-C drops the line.
+    // Ctrl-C drops the line.  (Only once the editor has the terminal: before
+    // that it is a signal, which can reach the next expression.)
+    s.expect("scheme@(guile-user)> ");
     s.send("(car '\x03");
     s.expect("scheme@(guile-user)> ");
     s.send("(iota 60)\r");
