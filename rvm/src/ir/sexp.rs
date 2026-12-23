@@ -74,6 +74,13 @@ impl Sexp {
             _ => None,
         }
     }
+    /// A raw 64-bit word: the parameter of a u64 or an s64 operation.
+    pub fn word(&self) -> Option<u64> {
+        match self {
+            Sexp::BigInt(t) => t.parse::<u64>().ok().or_else(|| self.int().map(|i| i as u64)),
+            _ => self.int().map(|i| i as u64),
+        }
+    }
     pub fn is_false(&self) -> bool {
         matches!(self, Sexp::Bool(false))
     }
