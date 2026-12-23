@@ -133,6 +133,95 @@ of the file, and opens a new prompt inside the error. `,bt` and
 `,locals` look around there, and `,q` leaves it. With `TERM=dumb`, as
 inside Emacs, there is no line editing.
 
+### Changing a program while it runs
+
+The files of your program that a REPL loads, as modules or with `load`,
+stay open to change. Library modules do not: they are compiled for speed.
+`tera --debug` runs a program the same way.
+
+**From a file.** Save it in your editor, and the definitions that differ
+run again within a second, or before the next expression if that comes
+first:
+
+```
+shop.scm: reloaded tax
+```
+
+Definitions that stayed the same do not run, so data that the program
+changed stays: `(define orders '())` does not empty the list. Functions
+that use a changed macro of the same file run again with it. Expressions
+that define nothing do not run, and the REPL says so; neither does a
+definition that you delete go away. A file that does not read changes
+nothing until it does. Each error prints as an error report.
+`,option reload off` stops this, and `,reload` then does it once. A file
+that defines several modules, or one that the program reads by itself,
+does not reload.
+
+**At the prompt.** Go to the module with `,m (shop)` and type the new
+definition. All callers use it. `,changes` lists what the files do not
+have yet, with who typed it, and `,save` writes it to them:
+
+```
+scheme@(shop)> ,save
+  1  tax  replaces shop.scm:3  (terminal, 14:06)
+  2  discount  new, for shop.scm  (claude, 14:07)
+Save which? (numbers, or all; Enter: none) 1
+shop.scm:3: replaced tax
+```
+
+A definition goes in the place of the old one, as you typed it. The rest
+of the file stays as it is, comments too. A new one goes to the end of its
+module's file, or to a file you name. A definition that you change in the
+file replaces the one you typed. `,save tax` and `,save all` ask nothing.
+
+**In an error.** The program is stopped where it failed, with the
+arguments of each function that has not returned. Fix the function, in
+the file or at the prompt, and go on:
+
+- `,retry` makes the failed call again, with the same arguments, and the
+  program goes on from there. `,up` and `,down` select another call, or
+  name it: `,retry price`. What the call had done before the error is
+  done twice.
+- `,return EXP` goes on as if the call had returned that value.
+
+**What it costs.** Code compiled this way ran 7% slower over 17
+benchmarks, and up to 27% slower for functions that do little but call
+themselves, because calls cannot be compiled into their callers. `tera
+FILE` without `--debug` compiles as always.
+
+## In an editor
+
+`tera-repl lsp` is a language server: any editor that speaks LSP can
+start it. It shows what is wrong as you type (parentheses, syntax, names
+that nothing defines, wrong numbers of arguments), completes names, shows
+documentation and goes to definitions. It checks a file without running
+it; only the file's macros run.
+
+It also offers three code actions. "Run this form" runs the top-level
+form at the cursor and shows its value or its error. "Run the file" does
+that for the file, saved or not. "Stop what runs" interrupts either.
+
+When a REPL runs in the project's directory, the editor works in that
+program: `(tax 3)` run from the editor uses the data and definitions of
+your prompt, and an error there is in `tera-repl errors`. Without one, the
+server runs the code itself. Tried with Neovim 0.9 and Emacs 29:
+
+```lua
+-- Neovim, init.lua
+vim.api.nvim_create_autocmd('FileType', { pattern = 'scheme', callback = function()
+  vim.lsp.start({ name = 'tera', cmd = { 'tera-repl', 'lsp' }, root_dir = vim.fn.getcwd() })
+end })
+```
+
+```lisp
+;; Emacs, then M-x eglot
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(scheme-mode . ("tera-repl" "lsp"))))
+```
+
+`tera-repl check FILE` prints the same problems in a terminal; it needs a
+running REPL.
+
 ## Operating the REPL from other programs
 
 Every REPL started by `tera` accepts connections from other programs of
@@ -147,6 +236,10 @@ $ tera-repl eval '(price 4)'
 $ tera-repl errors
 $ tera-repl frames e1
 $ tera-repl eval --in e1 --frame 0 '(* x 10)'
+$ tera-repl eval --module '(shop)' '(define (tax n) (/ n 10))'
+$ tera-repl retry e1
+$ tera-repl changes
+$ tera-repl save tax
 $ tera-repl load shop.scm
 $ tera-repl interrupt
 ```
@@ -159,7 +252,15 @@ $ tera-repl interrupt
 - An error of running code stays open under a name (`e1`), with its
   frames and their variables, until `drop`, or until its session has ten
   newer ones. The errors open at your prompt are in the same list.
-  Variables that the code no longer needed at the error are not there.
+  Arguments are always there; other variables only when the code still
+  needed them.
+- `retry E1` and `return E1 CODE` go on with the program of an error, as
+  `,retry` and `,return` do. `--frame` picks the call, by its number or
+  the name of its function.
+- `changes`, `save NAME...` and `reload` do what the commands of the
+  prompt do, and ask nothing. `save` needs `--to FILE` for a definition
+  whose module has no file. What reloaded since the last command prints
+  before the next one's result, on the error output.
 - Values are cut as at the prompt. Each has a name (`$3`) that later
   code can use; `--full` prints all of it.
 - `eval` and `load` stop after 30 seconds; `--timeout SECONDS` changes
@@ -186,12 +287,18 @@ machine can connect to that port, until the REPL ends.
 |---|---|---|
 | `clone` | `name` | the session of that name, new if there is none |
 | `eval` | `cut` = 1 | the value cut; `name` has its name |
-| `eval` | `error`, `frame` | the code runs with the variables of that frame |
+| `eval` | `error`, `frame` | the code runs with the variables of that frame; `frame` is a number or a name |
 | `eval`, when the code fails | | `error`: `name`, `key`, `message`, `at`, `report` |
 | `tera/status` | | `pid`, `cwd`, `sessions`, `errors` |
 | `tera/error` | `error` | `error`, as above |
 | `tera/frames` | `error` | `frames`: `index`, `name`, `file`, `line`, `column`, `variables` |
 | `tera/drop` | `error` | closes the error |
+| `tera/retry` | `error`, `frame` | as `eval`, with the values of the program |
+| `tera/return` | `error`, `frame`, `code` | the same |
+| `tera/changes` | | `changes`: `name`, `ns`, `session`, `time`, `code`, `file`, `line` |
+| `tera/save` | `names`, `file` | `lines`: what it wrote |
+| `tera/reload` | | `lines`: what it did |
+| `tera/check` | `code`, `file-path` | `problems`: `severity`, `message`, `line`, `column` |
 | `tera/port` | `port` (0: any) | `port` |
 
 ## Settings

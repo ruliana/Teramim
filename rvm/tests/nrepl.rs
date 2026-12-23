@@ -144,6 +144,139 @@ fn errors_stay_open() {
     r.end();
 }
 
+/// A module loaded from a file is changed in place, and the program that
+/// an error stopped goes on from the frame that failed.
+#[test]
+fn fix_and_go_on() {
+    let r = Repl::start("fix");
+    let module = "(define-module (shop) #:export (total))
+(define calls 0)
+(define (tax x) (* x (car 'oops)))
+(define (price order) (set! calls (+ calls 1)) (+ (cdr order) (tax (* 10 (cdr order)))))
+(define (total orders) (apply + (map price orders)))
+";
+    std::fs::write(r.dir.join("shop.scm"), module).unwrap();
+    r.ok(&["eval", "(add-to-load-path (getcwd)) (use-modules (shop))"]);
+    assert_eq!(r.run(&["eval", "(list 'total (total '((a . 3) (b . 4))))"]).0, 1);
+    // The arguments are there although nothing needs them any more.
+    let frames = r.ok(&["frames", "e1"]);
+    assert!(frames.contains("  price  ") && frames.contains("     order = (a . 3)\n"), "{frames}");
+    // Without a fix the same error comes back, as another one.
+    let (code, _, err) = r.run(&["retry", "e1"]);
+    assert!(code == 1 && err.contains("This error is e2"), "{err}");
+    assert!(r.ok(&["errors"]).starts_with("e2  "));
+    r.ok(&["eval", "--module", "(shop)", "(define (tax x) (* x 1/10))"]);
+    // From another session.  `price' ran for each order, once.
+    assert!(r.ok(&["retry", "e2", "--as", "other"]).ends_with("= (total 14)\n"));
+    assert!(r.ok(&["eval", "--module", "(shop)", "calls"]).ends_with("= 2\n"));
+    assert_eq!(r.ok(&["errors"]), "");
+
+    assert_eq!(r.run(&["eval", "(list 'total (total '((a . 3) (b . x))))"]).0, 1);
+    assert_eq!(r.run(&["retry", "e3", "--frame", "nothing"]).0, 1);
+    assert!(r.ok(&["return", "e3", "(* 2 50)", "--frame", "price"]).ends_with("= (total 106)\n"));
+    r.end();
+}
+
+/// A file that changes on disk replaces what changed in the program, and
+/// only that.
+#[test]
+fn reload() {
+    let r = Repl::start("reload");
+    let file = r.dir.join("shop.scm");
+    let edit = |old: &str, new: &str| {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(old), "{text}");
+        std::fs::write(&file, text.replace(old, new)).unwrap();
+    };
+    let module = "(define-module (shop) #:export (total))
+(define sold 0)
+(define-syntax-rule (percent n) (* n 1/100))
+(define (tax n) (* n (percent 10)))
+(define (total n) (set! sold (+ sold n)) (+ n (tax n)))
+(define (old) 1)
+";
+    std::fs::write(&file, module).unwrap();
+    // What the code printed, and what the REPL said before it.
+    let eval = |code: &str| {
+        let (_, out, err) = r.run(&["eval", "--module", "(shop)", code]);
+        (out.trim().split_once("= ").map_or("", |(_, v)| v).to_string(), err)
+    };
+    let got = |v: &str, e: &str| (v.to_string(), e.to_string());
+    r.ok(&["eval", "(add-to-load-path (getcwd)) (use-modules (shop))"]);
+    assert_eq!(eval("(total 100)"), got("110", ""));
+    edit("percent 10", "percent 20");
+    assert_eq!(eval("(total 100)"), got("120", "shop.scm: reloaded tax\n"));
+    // The data stays.
+    assert_eq!(eval("sold"), got("200", ""));
+    // A macro takes its users with it; the program's own thread sees it too.
+    edit("(* n 1/100)", "(* n 1/1000)");
+    let (out, err) = eval("(total 1000)");
+    assert!(out == "1020" && err.contains("percent") && err.contains("tax"), "{out} {err}");
+
+    // A file that is half written, a definition that fails, and one gone.
+    edit("(define (old) 1)\n", "(define (old) 1");
+    let (out, err) = eval("(old)");
+    assert!(out == "1" && err.contains("the file ends before") && err.ends_with("shop.scm: not reloaded\n"), "{out} {err}");
+    edit("(define (old) 1", "(define new (car 'x))\n(display \"no\")\n");
+    let (_, err) = eval("(old)");
+    assert!(err.contains("`car` needs a pair") && err.contains(" --> shop.scm:6:13"), "{err}");
+    assert!(err.contains("old left the file, and is still defined"), "{err}");
+    assert!(err.contains("not run, as only definitions reload: line 7"), "{err}");
+    edit("(car 'x)", "(car '(x))");
+    assert_eq!(eval("new"), got("x", "shop.scm: reloaded new\n"));
+    // A function that moved shows its new line.
+    edit("(define (total n)", "\n\n(define (total n)");
+    let (_, err) = eval("(total 'a)");
+    assert!(err.contains("shop.scm:7:"), "{err}");
+
+    r.ok(&["eval", "((@ (system repl common) repl-default-option-set!) 'reload #f)"]);
+    edit("percent 20", "percent 30");
+    assert_eq!(eval("(tax 1000)"), got("20", ""));
+    assert_eq!(r.ok(&["reload"]), "shop.scm: reloaded tax\n");
+    assert_eq!(eval("(tax 1000)"), got("30", ""));
+    r.end();
+}
+
+/// Definitions made at a prompt go to the place in the files where they
+/// belong.
+#[test]
+fn save() {
+    let r = Repl::start("save");
+    let file = r.dir.join("shop.scm");
+    let text = "(define-module (shop))\n;; The tax.\n(define (tax n) 0) ; none\n(define-public (total n) (+ n (tax n)))\n";
+    std::fs::write(&file, text).unwrap();
+    r.ok(&["eval", "(add-to-load-path (getcwd)) (use-modules (shop))"]);
+    r.ok(&["eval", "--as", "ann", "--module", "(shop)", "(define (tax n)\n  ;; a tenth\n  (/ n 10)) (define (more n) n) 7"]);
+    r.ok(&["eval", "--as", "bob", "--module", "(shop)", "(define (total n)\n  (+ n (tax n) 1))"]);
+    r.ok(&["eval", "--as", "bob", "(define (mine) 1)"]);
+    assert_eq!(r.run(&["eval", "--as", "bob", "(define failed (car 1))"]).0, 1);
+    let changes = r.ok(&["changes"]);
+    let lines: Vec<_> = changes.lines().map(|l| l.rsplit_once(',').unwrap().0).collect();
+    assert_eq!(
+        lines,
+        [
+            "tax  replaces shop.scm:3  (ann",
+            "more  new, for shop.scm  (ann",
+            "total  replaces shop.scm:4  (bob",
+            "mine  new, in no file  (bob"
+        ]
+    );
+    assert_eq!(r.run(&["save", "nothing"]).0, 2);
+    assert_eq!(r.run(&["save", "mine"]).0, 2);
+    assert_eq!(
+        r.ok(&["save", "tax", "more", "total"]),
+        "shop.scm:3: replaced tax\nshop.scm:8: added more\nshop.scm:6: replaced total\n"
+    );
+    assert_eq!(r.ok(&["save", "all", "--to", "mine.scm"]), "mine.scm:1: added mine\n");
+    assert_eq!(r.ok(&["changes"]), "");
+    let saved = ";; The tax.\n(define (tax n)\n  ;; a tenth\n  (/ n 10)) ; none\n(define-public (total n)\n  (+ n (tax n) 1))\n\n(define (more n) n)\n";
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("(define-module (shop))\n{saved}"));
+    // It runs already; errors show it in the file from now on.
+    let (_, _, err) = r.run(&["eval", "--module", "(shop)", "(total 'a)"]);
+    assert!(err.contains("shop.scm:5:") && !err.contains("reloaded"), "{err}");
+    r.end();
+}
+
 /// A port of the machine, on request, speaks nREPL and nothing else.
 #[test]
 fn port() {

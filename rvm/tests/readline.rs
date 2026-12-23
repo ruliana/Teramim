@@ -212,6 +212,23 @@ fn repl_errors() {
     s.expect("[1]> ");
     s.send(",frame\r");
     s.expect("(pick 9)");
+    // From there the program goes on, once with a value and once again.
+    s.send(",return 'nine\r");
+    s.expect("= (nine)");
+    s.expect("scheme@(guile-user)> ");
+    s.send("(list (pick 'x))\r");
+    s.expect("[1]> ");
+    s.send(",retry\r");
+    s.expect("[1]> ");
+    s.send("(define (pick y) (list y))\r");
+    s.expect("[1]> ");
+    s.send(",retry pick\r");
+    s.expect("= ((x))");
+    s.expect("scheme@(guile-user)> ");
+    s.send(",retry\r");
+    s.expect("error: no error stopped a program here");
+    s.send("(car 1)\r");
+    s.expect("[1]> ");
     s.send(",q\r");
     s.expect("scheme@(guile-user)> ");
     s.send("(+ 1 1))\r");
@@ -220,7 +237,7 @@ fn repl_errors() {
     // The bad line does not confuse the report of a later one.
     s.send("(let ((a 1) a) a)\r");
     s.expect("error: this `let` form has the wrong shape");
-    s.expect(" --> <prompt>:7:1");
+    s.expect(" --> <prompt>:14:1");
     s.quit();
     let _ = std::fs::remove_dir_all(&d);
 }

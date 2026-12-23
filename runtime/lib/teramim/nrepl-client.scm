@@ -8,8 +8,9 @@
   #:use-module (ice-9 textual-ports)
   #:use-module (ice-9 binary-ports)
   #:use-module (teramim bencode)
+  #:use-module (teramim json)
   #:use-module (teramim nrepl)
-  #:export (main))
+  #:export (main repl-here send receive status?))
 
 (define usage "usage: tera-repl COMMAND [OPTION...]
 Operates a running Teramim REPL.
@@ -21,11 +22,19 @@ Operates a running Teramim REPL.
   errors             the open errors
   error E1           the report of an error
   frames E1          its frames, innermost first, with their variables
+  retry E1           make the call that failed again, and go on from there
+  return E1 CODE     go on as if that call had returned the value of CODE
   drop E1            close an error
+  changes            the definitions made at a prompt that no file has yet
+  save NAME...       write those (or `all') to their files
+  reload             run the definitions that changed in the files (they
+                     reload by themselves, unless the REPL's user said no)
   complete PREFIX    the names that start with PREFIX
   doc NAME           what a name is
   port [N]           open a port of this machine, for nREPL clients that
                      cannot use a socket file; writes .nrepl-port
+  check FILE         what is wrong in a file, without running it
+  lsp                the language server that an editor starts
   serve              start a REPL without a terminal, and stay
 
   --json             answer with one line of JSON
@@ -33,10 +42,13 @@ Operates a running Teramim REPL.
                      own module and errors
   --repl PID         which REPL, when several run (default: the one
                      started in this directory, or the only one)
-  --timeout SECONDS  for eval and load: interrupt after this (default 30)
+  --timeout SECONDS  interrupt what runs after this (default 30)
   --in E1            for eval: run CODE where the error happened...
-  --frame N          ...in this frame of it (default 0)
+  --frame FRAME      for --in, retry and return: this frame of the error, by
+                     its number or the name of its procedure (default: the
+                     one where the error is)
   --module '(M)'     for eval, complete and doc: in this module
+  --to FILE          for save: the file for new definitions
   --full             for eval: do not cut long values
 
 Exit status: 0; 1 when the code failed; 2 when the command could not run;
@@ -50,7 +62,7 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
 ;;; Arguments: the words, and an alist of the options.
 
 (define flags '("--json" "--full"))
-(define settings '("--as" "--repl" "--timeout" "--in" "--frame" "--module"))
+(define settings '("--as" "--repl" "--timeout" "--in" "--frame" "--module" "--to"))
 
 (define (parse args)
   (let lp ((args args) (words '()) (options '()))
@@ -88,16 +100,29 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
           (false-if-exception (delete-file path)))
         #f))))
 
+;; The REPLs that run: (PID . CONNECTION).
+(define (running-repls)
+  (let ((dir (socket-directory)))
+    (filter-map
+     (lambda (file)
+       (let ((port (connect-to (string-append dir "/" file))))
+         (and port (cons (basename file ".sock") port))))
+     (or (scandir dir (lambda (f) (string-suffix? ".sock" f))) '()))))
+
+(define (cwd repl)
+  (assoc-ref (assoc-ref (request (cdr repl) '(("op" . "describe"))) "aux") "cwd"))
+
+;; The connection to the REPL that runs in this directory, or #f.
+(define (repl-here)
+  (call-with-values
+      (lambda () (partition (lambda (r) (equal? (cwd r) (getcwd))) (running-repls)))
+    (lambda (here others)
+      (for-each (lambda (r) (close-port (cdr r))) (append others (if (null? here) '() (cdr here))))
+      (and (pair? here) (cdar here)))))
+
 ;; The connection to the REPL that the options ask for.
 (define (find-repl options)
-  (let* ((dir (socket-directory))
-         (repls (filter-map
-                 (lambda (file)
-                   (let ((port (connect-to (string-append dir "/" file))))
-                     (and port (cons (basename file ".sock") port))))
-                 (or (scandir dir (lambda (f) (string-suffix? ".sock" f))) '())))
-         (cwd (lambda (r)
-                (assoc-ref (assoc-ref (request (cdr r) '(("op" . "describe"))) "aux") "cwd"))))
+  (let ((repls (running-repls)))
     (match (assoc-ref options "--repl")
       (#f
        (match repls
@@ -133,35 +158,6 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
                   (or (assoc-ref answer "err")
                       (string-join (vector->list (assoc-ref answer "status")))))))
     (alist-delete "session" (alist-delete "status" answer))))
-
-;;; JSON.
-
-(define (write-json x port)
-  (define (string s)
-    (write-char #\" port)
-    (string-for-each
-     (lambda (c)
-       (cond ((memv c '(#\" #\\)) (write-char #\\ port) (write-char c port))
-             ((char=? c #\newline) (display "\\n" port))
-             ((char<? c #\space)
-              (format port "\\u~4,'0x" (char->integer c)))
-             (else (write-char c port))))
-     s)
-    (write-char #\" port))
-  (define (items l open close item)
-    (display open port)
-    (fold (lambda (x first?)
-            (unless first? (display "," port))
-            (item x)
-            #f)
-          #t l)
-    (display close port))
-  (let lp ((x x))
-    (match x
-      ((? string?) (string x))
-      ((? number?) (display x port))
-      ((? vector?) (items (vector->list x) "[" "]" lp))
-      (_ (items x "{" "}" (lambda (e) (string (car e)) (display ":" port) (lp (cdr e))))))))
 
 ;; JSON is UTF-8, whatever the locale.
 (define (print-json x)
@@ -260,6 +256,15 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
                (vector->list (assoc-ref f "variables"))))
    (vector->list (assoc-ref answer "frames"))))
 
+(define (print-lines answer)
+  (for-each (lambda (l) (format #t "~a~%" l)) (vector->list (assoc-ref answer "lines"))))
+
+(define (print-problems file problems)
+  (for-each (lambda (p)
+              (format #t "~a:~@[~a:~]~@[~a:~] ~a: ~a~%" file (assoc-ref p "line") (assoc-ref p "column")
+                      (assoc-ref p "severity") (assoc-ref p "message")))
+            problems))
+
 (define (print-doc answer)
   (match (assoc-ref answer "info")
     (() (fail "no such name there"))
@@ -290,6 +295,11 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
         (let ((answer (request (force port) message)))
           (if json? (print-json answer) (print answer))
           0))
+      (define (error-fields name)
+        `(("error" . ,name)
+          ,@(match (assoc-ref options "--frame")
+              (#f '())
+              (frame `(("frame" . ,(or (string->number frame) frame)))))))
       (define (about-error op name print)
         (ask `(("op" . ,op) ("error" . ,name)) print))
       (setlocale LC_ALL "")
@@ -302,7 +312,10 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
                  ,@(module)
                  ,@(match (assoc-ref options "--in")
                      (#f '())
-                     (name `(("error" . ,name) ("frame" . ,(number-option options "--frame" 0))))))))
+                     (name (error-fields name))))))
+         (("retry" name) (run `(("op" . "tera/retry") ,@(error-fields name))))
+         (("return" name code)
+          (run `(("op" . "tera/return") ("code" . ,code) ,@(error-fields name))))
          (("load" file)
           (unless (file-exists? file) (fail "no such file: ~a" file))
           (run `(("op" . "load-file")
@@ -314,6 +327,29 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
          (("error" name)
           (about-error "tera/error" name (lambda (a) (display (assoc-ref (assoc-ref a "error") "report")))))
          (("frames" name) (about-error "tera/frames" name print-frames))
+         (("changes")
+          (ask '(("op" . "tera/changes"))
+               (lambda (a)
+                 (for-each (lambda (c) (format #t "~a~%" (assoc-ref c "text")))
+                           (vector->list (assoc-ref a "changes"))))))
+         (("save" name . names)
+          (ask `(("op" . "tera/save")
+                 ("names" . ,(match (cons name names)
+                               (("all")
+                                (list->vector
+                                 (map (lambda (c) (assoc-ref c "name"))
+                                      (vector->list
+                                       (assoc-ref (request (force port) '(("op" . "tera/changes")))
+                                                  "changes")))))
+                               (names (list->vector names))))
+                 ,@(match (assoc-ref options "--to")
+                     (#f '())
+                     ;; The REPL may be in another directory.
+                     (file `(("file" . ,(if (absolute-file-name? file)
+                                            file
+                                            (string-append (getcwd) "/" file)))))))
+               print-lines))
+         (("reload") (ask '(("op" . "tera/reload")) print-lines))
          (("drop" name) (about-error "tera/drop" name (const #t)))
          (("complete" prefix)
           (ask `(("op" . "completions") ("prefix" . ,prefix) ,@(module) ,(session))
@@ -327,6 +363,13 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
                               ((_) 0)
                               ((_ n) (or (string->number n) (fail "not a port number: ~a" n))))))
                (lambda (a) (format #t "127.0.0.1:~a~%" (assoc-ref a "port")))))
+         (("check" file)
+          (unless (file-exists? file) (fail "no such file: ~a" file))
+          (ask `(("op" . "tera/check")
+                 ("code" . ,(call-with-input-file file get-string-all #:guess-encoding #t))
+                 ("file-path" . ,(canonicalize-path file)))
+               (lambda (a) (print-problems file (vector->list (assoc-ref a "problems"))))))
+         (("lsp") ((@ (teramim lsp) serve-editor)))
          (("serve") (serve))
          ((or () ("help")) (display usage) 0)
          (_ (fail "no such command, or the wrong arguments for it: ~a~%~a" (string-join words) usage)))))))

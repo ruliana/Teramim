@@ -111,6 +111,8 @@ pub struct Program {
     /// Source location of a label's term (or of a `kfun`): (label, file
     /// in `strs`, line, column), sorted by label. Lines count from 0.
     pub srcs: Vec<(Label, u32, u32, u32)>,
+    /// Functions keep their arguments until they return.
+    pub keep_arguments: bool,
 }
 
 impl Program {
@@ -182,6 +184,7 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
     let mut conts: Vec<Option<Cont>> = Vec::new();
     let mut strs = Strs::default();
     let mut srcs = Vec::new();
+    let mut keep_arguments = false;
     for entry in rest(parts, 1)? {
         let e = items(entry)?;
         if at(e, 0)?.sym() == Some("sources") {
@@ -196,6 +199,10 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
                     }
                 }
             }
+            continue;
+        }
+        if at(e, 0)?.sym() == Some("keep-arguments") {
+            keep_arguments = true;
             continue;
         }
         let label = int(at(e, 0)?)? as usize;
@@ -223,7 +230,7 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         return Err(format!("label {} out of range", k));
     }
     srcs.sort();
-    Ok(Program { conts, top_procs: Default::default(), strs: strs.list, srcs })
+    Ok(Program { conts, top_procs: Default::default(), strs: strs.list, srcs, keep_arguments })
 }
 
 fn parse_cont(p: &[Sexp], strs: &mut Strs) -> R<Cont> {

@@ -25,12 +25,15 @@
   #:use-module (rnrs bytevectors)
   #:use-module (system vm frame)
   #:use-module (system vm program)
+  #:use-module ((system vm vm) #:select (set-default-vm-engine!))
   #:use-module (system repl common)
   #:use-module ((system repl error-handling) #:select (error-stack))
   #:use-module ((rvm repl) #:select (name-value cut-text))
   #:use-module (teramim bencode)
+  #:use-module (teramim check)
+  #:use-module (teramim definitions)
   #:use-module (teramim repl)
-  #:export (start-server! stop-server! serve socket-directory))
+  #:export (start-server! stop-server! serve serve-connection socket-directory))
 
 ;;; ------------------------------------------------------------------
 ;;; Connections and sessions
@@ -114,6 +117,7 @@
 
 (define (run-session s)
   (set-current-module (session-module s))
+  (current-client (session-name s))
   (let lp ()
     (match (take! s session-queue set-session-queue!)
       ('stop #f)
@@ -260,9 +264,51 @@
 ;; The name of the file that the session's code is in.
 (define (session-file s) (string-append "<" (session-name s) ">"))
 
-;; Evaluates the forms of the message in turn.  STARTED! gets #t before
-;; a form runs and #f before the next is read; SEND-VALUE gets the values.
+;; Does what the message asks: evaluates its forms in turn, or goes on
+;; with the program of an error.  STARTED! gets #t before the program runs
+;; and #f when it stops; SEND-VALUE gets the values.
 (define (evaluate-forms s message started! send-value)
+  (define (values-of thunk)
+    (started! #t)
+    (let ((vals (call-with-values (lambda () (start-stack #t (thunk))) list)))
+      (started! #f)
+      vals))
+  (define (send! vals)
+    (for-each (lambda (v) (unless (unspecified? v) (send-value v))) vals))
+  (define (run thunk) (send! (values-of thunk)))
+  (define (go-on what . args)
+    (let* ((e (named-error (required message "error")))
+           (thunk (apply what e (message-frame e message) args)))
+      (close-error! e)
+      (run thunk)))
+  (match (field message "op")
+    ;; Changes of the file that it runs are followed from here on.
+    ("load-file"
+     (let ((path (field message "file-path"))
+           (last '()))                  ; the values of the file
+       (run-forms s message (lambda (thunk) (set! last (values-of thunk))))
+       (send! last)
+       (when (and path (file-exists? path)) (%note-live-file! path))))
+    ("tera/retry" (go-on error-retry))
+    ("tera/return"
+     (required message "code")
+     (call-with-values
+         (lambda ()
+           (let ((vals '()))
+             (run-forms s message (lambda (thunk)
+                                    (call-with-values thunk (lambda l (set! vals l)))))
+             (apply values vals)))
+       (lambda vals (go-on error-return (lambda () (apply values vals))))))
+    (_ (run-forms s message run))))
+
+;; The index of the frame that the message names in the error E.
+(define (message-frame e message)
+  (error-frame-index e (match (field message "frame")
+                         ((? string? name) (string->symbol name))
+                         (index index))))
+
+;; Calls RUN with a thunk for each form of the message.
+(define (run-forms s message run)
   (let* ((code (or (field message "code") (field message "file")))
          (repl (make-repl (current-language)))
          (file (field message (if (field message "code") "file" "file-path")))
@@ -270,7 +316,9 @@
          (compile (lambda (form) (repl-prepare-eval-thunk repl (repl-parse repl form))))
          (compile (match (field message "error")
                     (#f compile)
-                    (name (in-frame name (or (field message "frame") 0) compile)))))
+                    (name (let ((e (named-error name)))
+                            (in-frame (vector-ref (error-frames e) (message-frame e message))
+                                      compile))))))
     (cond (file
            (set-port-filename! port file)
            (set-port-line! port (- (or (field message "line") 1) 1))
@@ -285,14 +333,9 @@
       (let ((form (read-syntax port)))
         (unless (eof-object? form)
           (run-hook before-eval-hook form)
-          (call-with-values
-              (lambda ()
-                (let ((thunk (compile form)))
-                  (started! #t)
-                  (start-stack #t (thunk))))
-            (lambda vals
-              (for-each (lambda (v) (unless (unspecified? v) (send-value v))) vals)))
-          (started! #f)
+          (run (compile form))
+          ;; A file has it, or an editor that will write the file.
+          (unless (or file (field message "error")) (note-definition! form))
           (lp))))))
 ;;; ------------------------------------------------------------------
 ;;; Errors and frames
@@ -304,17 +347,12 @@
        ("session" . ,(error-owner e))
        ("key" . ,(object->string (error-key e)))
        ("message" . ,message)
+       ("frame" . ,(error-index e))
        ,@(if place `(("at" . ,place)) '())
        ("report" . ,(error-report e))))))
 
 (define (named-error name)
   (or (find-error name) (error "no such open error:" name)))
-
-(define (named-frame name index)
-  (let ((frames (error-frames (named-error name))))
-    (if (< -1 index (vector-length frames))
-        (vector-ref frames index)
-        (error (format #f "~a has no frame ~a" name index)))))
 
 ;; The variables of a frame that hold a value: name -> value.
 (define (frame-variables frame)
@@ -342,8 +380,8 @@
                           (frame-variables frame))))))
 
 ;; COMPILE for forms that see the variables of the frame.
-(define (in-frame name index compile)
-  (let ((variables (frame-variables (named-frame name index))))
+(define (in-frame frame compile)
+  (let ((variables (frame-variables frame)))
     (lambda (form)
       (let ((thunk (compile `(lambda ,(map car variables) ,(syntax->datum form)))))
         (lambda () (apply (thunk) (map cdr variables)))))))
@@ -364,12 +402,18 @@
           (sort (delete-duplicates (apropos-internal (string-append "^" (regexp-quote prefix))) eq?)
                 (lambda (a b) (string<? (symbol->string a) (symbol->string b))))))))
 
+(define (defined-at module name)
+  (match (definition-place module (string->symbol name))
+    ((file . line) `(("file" . ,file) ("line" . ,(+ line 1)) ("column" . 1)))
+    (_ '())))
+
 (define (lookup name module)
   (let ((variable (module-variable module (string->symbol name))))
     (if (and variable (variable-bound? variable))
         (let ((v (variable-ref variable)))
           `(("name" . ,name)
             ("type" . ,(value-type v))
+            ,@(if (procedure? v) '() (defined-at module name))
             ,@(match (object-documentation v) ((? string? doc) `(("doc" . ,doc))) (_ '()))
             ,@(if (procedure? v)
                   `(("arglists-str" . ,(arguments-text v))
@@ -400,6 +444,16 @@
 (define (required message name)
   (or (field message name) (error "missing field:" name)))
 
+(define (change-data c)
+  `(("name" . ,(change-label c))
+    ("ns" . ,(module-text (change-module c)))
+    ("session" . ,(change-client c))
+    ("time" . ,(change-time c))
+    ("code" . ,(change-text c))
+    ,@(match (change-file c) (#f '()) (file `(("file" . ,file))))
+    ,@(match (change-line c) (#f '()) (line `(("line" . ,line))))
+    ("text" . ,(change-description c))))
+
 (define operations
   `(("clone"
      . ,(lambda (message session connection)
@@ -408,6 +462,7 @@
                      (#f (new-session! (or (field message "client-name") "client")))
                      (name (session-named! name)))))
             (when session (set-session-module! s (session-module session)))
+            (news (session-name s))
             `(("new-session" . ,(session-name s))))))
     ("close"
      . ,(lambda (message session connection)
@@ -423,6 +478,8 @@
             ("aux" . (("cwd" . ,(getcwd)) ("pid" . ,(getpid)))))))
     ("eval" . ,evaluation)
     ("load-file" . ,evaluation)
+    ("tera/retry" . ,evaluation)
+    ("tera/return" . ,evaluation)
     ("interrupt"
      . ,(lambda (message session connection)
           (if (interrupt! (or session (error "missing field:" "session")))
@@ -465,6 +522,32 @@
      . ,(lambda (message session connection)
           (close-error! (named-error (required message "error")))
           '()))
+    ("tera/reload"
+     . ,(lambda _ `(("lines" . ,(list->vector (reload-changed!))))))
+    ("tera/changes"
+     . ,(lambda _ `(("changes" . ,(list->vector (map change-data (changes)))))))
+    ("tera/save"
+     . ,(lambda (message session connection)
+          (let* ((names (vector->list (required message "names")))
+                 (l (changes))
+                 (named (lambda (name)
+                          (match (filter (lambda (c) (string=? name (change-label c))) l)
+                            (() (error "no such change:" name))
+                            (found found))))
+                 (chosen (delete-duplicates (append-map named names) eq?)))
+            `(("lines" . ,(list->vector (save-changes! chosen (field message "file"))))))))
+    ;; Problems have lines and columns from 1, in Guile's columns.
+    ("tera/check"
+     . ,(lambda (message session connection)
+          `(("problems"
+             . ,(list->vector
+                 (map (match-lambda
+                        (#(severity text line column)
+                         `(("severity" . ,severity)
+                           ("message" . ,text)
+                           ,@(if line `(("line" . ,(+ line 1)) ("column" . ,(+ column 1))) '()))))
+                      (check-text (required message "code")
+                                  (or (field message "file-path") "text"))))))))
     ("tera/port"
      . ,(lambda (message session connection)
           `(("port" . ,(open-port! (or (field message "port") 0))))))))
@@ -588,6 +671,9 @@ this user can reach."
 
 (define (serve)
   "A REPL without a terminal: only other programs operate it."
+  ;; What Guile's command line does for a REPL.
+  (set-default-vm-engine! 'debug)
+  (start-reloading!)
   (let ((path (start-server!)))
     (unless path (exit 1))
     (sigaction SIGTERM (lambda (sig) (exit 0)))

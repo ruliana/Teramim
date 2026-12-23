@@ -30,13 +30,14 @@
 (lazy opts-for-level (rvm lower))
 (lazy lower (rvm lower))
 (lazy emit-program (rvm lower))
+(lazy vm-engine (system vm vm))
 
 (define (tree-il->cps-text exp env level)
   (let ((opts (opts-for-level (cps-level level))))
     (call-with-values (lambda () (compile-cps exp env opts))
       (lambda (cps . _)
         (call-with-output-string
-          (lambda (port) (emit-program (lower cps opts) port)))))))
+          (lambda (port) (emit-program (lower cps opts) port (eq? (vm-engine) 'debug))))))))
 
 ;; Set by `compile-thunk': return the thunk instead of its value.
 (define %want-thunk (make-parameter #f))

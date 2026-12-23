@@ -1115,8 +1115,9 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             kind: DS_PROMPT,
                             escape,
                             id,
+                            fp,
                             a: get!(tag),
-                            b: fp as u64,
+                            b: 0,
                             c: ra(func, handler),
                         });
                     }
@@ -1132,6 +1133,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             kind: DS_WIND,
                             escape: false,
                             id,
+                            fp,
                             a: get!(a),
                             b: raw!(b),
                             c: 0,
@@ -1152,10 +1154,17 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             kind: DS_FLUID,
                             escape: false,
                             id,
+                            fp,
                             a: fl,
                             b: old.0,
                             c: 0,
                         });
+                    }
+                    I::PushState { a } => {
+                        #[cfg(feature = "check")]
+                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
+
+                        tryv!(crate::runtime::tasks::push_dynamic_state(t, get!(a), fp));
                     }
                     I::PopFluid => {
                         control::unwind_one(t);

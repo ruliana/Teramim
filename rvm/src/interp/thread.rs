@@ -17,18 +17,19 @@ pub const DS_DYNSTATE: u8 = 4;
 /// `with-continuation-barrier`: no continuation is invoked across it.
 pub const DS_BARRIER: u8 = 5;
 
-/// One dynamic-stack entry. `a` and `b` hold values except for prompts,
-/// where `b` is the frame pointer of the frame that installed the prompt.
+/// One dynamic-stack entry. `a` and `b` hold values.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
     pub kind: u8,
     pub escape: bool,
     /// Unique per thread; continuations compare entries by id.
     pub id: u64,
+    /// The frame pointer of the frame that made the entry.
+    pub fp: usize,
     /// Prompt: tag. Wind: winder thunk. Fluid: the fluid. Dynamic state:
     /// the state on the other side of the entry.
     pub a: Value,
-    /// Prompt: frame pointer (raw). Wind: unwinder thunk. Fluid: saved value.
+    /// Prompt: 0. Wind: unwinder thunk. Fluid: saved value.
     pub b: u64,
     /// Prompt: handler return address (function id << 32 | pc). Fluid: 0,
     /// or a box (a pair) shared with the continuations that captured the
