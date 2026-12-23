@@ -464,6 +464,16 @@ Status values:
 - **Effect:** none seen: a blocking socket never answers "try again".
 - **rvm:** the same.
 
+## G50. `(web client)` needs /etc/services (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(http-get "http://localhost/")` on a machine without
+  `/etc/services`, such as the `ubuntu:24.04` container.
+- **Result:** "Servname not supported for ai_socktype" from `getaddrinfo`.
+- **Cause:** without a port in the address, the scheme goes to
+  `getaddrinfo` as the name of a service.
+- **rvm:** ports 80 and 443 are known (`runtime/lib/web/client.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

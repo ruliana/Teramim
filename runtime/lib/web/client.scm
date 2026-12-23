@@ -1,7 +1,9 @@
 ;;; Web client
 ;;;
-;;; Guile 3.0.12's module (module/web/client.scm), with one change for
-;;; Teramim: on macOS the default of `x509-certificate-directory' is
+;;; Guile 3.0.12's module (module/web/client.scm), with two changes for
+;;; Teramim (docs/guile-bugs.md, G48 and G50). The ports of http and https
+;;; are known here (`uri-tcp-port'); Guile asks /etc/services, which
+;;; minimal containers do not have. And on macOS the default of `x509-certificate-directory' is
 ;;; /etc/ssl, where Apple keeps its bundle of authorities (cert.pem).
 ;;; Guile's default, /etc/ssl/certs, is empty there, so every https
 ;;; connection failed with an unknown signer.
@@ -331,15 +333,18 @@ host name without trailing dot."
    ((uri-reference? uri-or-string) uri-or-string)
    (else (error "Invalid URI-reference" uri-or-string))))
 
+(define (uri-tcp-port uri)
+  "Return the port number of URI, #f if neither it nor its scheme says."
+  (or (uri-port uri)
+      (match (uri-scheme uri)
+        ('http 80)
+        ('https 443)
+        (_ #f))))
+
 (define (setup-http-tunnel port uri)
   "Establish over PORT an HTTP tunnel to the destination server of URI."
   (define target
-    (string-append (uri-host uri) ":"
-                   (number->string
-                    (or (uri-port uri)
-                        (match (uri-scheme uri)
-                          ('http 80)
-                          ('https 443))))))
+    (string-append (uri-host uri) ":" (number->string (uri-tcp-port uri))))
   (format port "CONNECT ~a HTTP/1.1\r\n" target)
   (format port "Host: ~a\r\n\r\n" target)
   (force-output port)
@@ -363,7 +368,7 @@ options like SOCK_CLOEXEC or SOCK_NONBLOCK."
       (if https? (current-https-proxy) (current-http-proxy)))
     (define uri (ensure-uri-reference (or http-proxy uri-or-string)))
     (define addresses
-      (let ((port (uri-port uri)))
+      (let ((port (uri-tcp-port uri)))
         (delete-duplicates
          (getaddrinfo (uri-host uri)
                       (cond (port => number->string)
