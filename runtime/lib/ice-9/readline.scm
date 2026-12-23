@@ -9,6 +9,7 @@
   #:use-module (ice-9 session)
   #:use-module (ice-9 regex)
   #:use-module (ice-9 ftw)
+  #:use-module ((teramim repl) #:select (add-source!))
   #:export (readline
             add-history read-history write-history clear-history
             readline-port activate-readline
@@ -109,11 +110,28 @@
 (define* (readline #:optional (prompt ""))
   "Read a line from the terminal with editing, after showing PROMPT.
 The result is the line without its newline, or the end-of-file object."
+  (read-input prompt #f))
+
+;; With EXPRESSION?, Enter inside an unfinished expression starts a new
+;; line of it instead of ending the input.
+(define (read-input prompt expression?)
   (force-output (current-output-port))
   (force-output %output-port)
-  (let ((line (%readline (if (string? prompt) prompt (object->string prompt display)))))
-    ;; #f: the user interrupted; the signal's handler runs first.
-    (or line (readline prompt))))
+  (let ((line (%readline (if (string? prompt) prompt (object->string prompt display))
+                          expression?)))
+    ;; #f: the user interrupted.
+    (or line
+        (begin
+          (interrupt!)
+          (read-input prompt expression?)))))
+
+;; Ctrl-C at the editor, which reads it as a key.  The handler runs here,
+;; not as an async: that would interrupt the next line instead.
+(define (interrupt!)
+  (let ((handler (car (sigaction SIGINT))))
+    (if (procedure? handler)
+        (handler SIGINT)
+        (kill (getpid) SIGINT))))
 
 ;;; The readline port: characters come from lines the editor reads.
 ;;; The first line of a datum is read with the prompt, the lines after
@@ -141,12 +159,13 @@ The result is the line without its newline, or the end-of-file object."
 
 (define (fill-buffer!)
   (if (and %fresh? %read-hook) (%read-hook))
-  (let ((line (readline (prompt->string (if %fresh? %prompt %continuation-prompt)))))
+  (let ((line (read-input (prompt->string (if %fresh? %prompt %continuation-prompt)) #t)))
     (set! %fresh? #f)
     (cond ((eof-object? line) line)
           (else
            (if (not (string-null? line)) (add-history line))
            (set! %buffer (string-append line "\n"))
+           (add-source! "<prompt>" %buffer)
            (set! %at 0)
            #t))))
 
@@ -162,6 +181,8 @@ The result is the line without its newline, or the end-of-file object."
   (make-soft-port (vector #f #f #f read-char! #f
                           (lambda () (- (string-length %buffer) %at)))
                   "r"))
+
+(set-port-filename! %port "<prompt>")
 
 (define (readline-port) %port)
 

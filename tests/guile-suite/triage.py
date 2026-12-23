@@ -96,6 +96,8 @@ RULES = [
      'dynamic-state objects, unbound fluids, port parameters re-entered with call/cc, continuation barriers'),
     ('Guile bugs fixed here', 'EXCLUDED', r'tree-il', r'primitives: error: primitives-resolved',
      'expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)'),
+    ('Guile bugs fixed here', 'EXCLUDED', r'peval', r'\(letrec \(\(a [ab]\)',
+     'expects the compiler to give a variable that is read before its definition an unspecified value (docs/guile-bugs.md, G47); here that is an error'),
     ('syntax and expansion', 'M8', r'syntax|syncase|srfi-17|tree-il|ecmascript|elisp|modules|interp|load|options|r5rs_pitfall|r4rs', None,
      'internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path'),
     ('SRFI-19 time zones', 'M8', r'srfi-19', None,

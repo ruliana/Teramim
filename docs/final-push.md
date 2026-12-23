@@ -52,7 +52,7 @@ normalization (procedure printing, addresses, file descriptors, temporary
 names). "100%" means the known-difference list is empty except for the
 exclusions below.
 
-**Exclusions (the only ones allowed; confirmed by Ronie 2026-12-08:
+**Exclusions (the only ones allowed; confirmed by the project owner 2026-12-08:
 "100%" means the language, and bytecode and the C API are
 infrastructure).** Tests of libguile's
 implementation rather than of the language. Guile's bytecode bakes in
@@ -104,7 +104,7 @@ start-up, median of 5 alternating runs.
 
 **Machines.** Everything in this plan is measured on the 4-vCPU cloud
 VM, where no runtime gets past about 3.5x on 4 cores. Scaling to 16
-cores and beyond is a later push (decided by Ronie 2026-12-08); see
+cores and beyond is a later push (decided by the project owner 2026-12-08); see
 risk R1.
 
 ## Rules for every milestone
@@ -117,7 +117,7 @@ From the standing order:
   recorded in architecture.md under an "Mx status" section;
 - every Guile bug found goes into guile-bugs.md with a verified repro;
 - merge as you go: CI green plus auto-merge;
-- [principles.md](principles.md) (Ronie, 2026-12-08): keep the codebase
+- [principles.md](principles.md) (the project owner, 2026-12-08): keep the codebase
   lean (remove what is unused and not planned groundwork), and make the
   special case the normal case instead of adding a branch for it.
 
@@ -211,7 +211,7 @@ Steps:
    (trampolines generated with Cranelift, no libffi dependency).
 7. **Stack overflow:** `call-with-stack-overflow-handler` honors its
    limit.
-8. **`guile`-compatible command line, installed as `tera`:** (Ronie,
+8. **`guile`-compatible command line, installed as `tera`:** (the project owner,
    2026-12-08: the implementation is Teramim and its command is `tera`,
    never `guile`, so it and stock Guile can be installed side by side;
    not `rvm`, which is Ruby Version Manager.) Every option of `guile` and the
@@ -399,7 +399,7 @@ Exit criteria:
 | # | Risk | Effect | Answer |
 |---|------|--------|--------|
 | R1 | Scaling is measured on 4 vCPUs only | Contention that shows up at 16 cores or more stays hidden; "great at multithreading" is proven to 4 cores | Accepted. M11 targets are 4-core targets; scaling beyond is a separate push after M12 |
-| R2 | "100%" needs exclusions (Guile bytecode, object layout, C API) | The headline number is 100% of the language, not of libguile | Accepted by Ronie. Exclusions listed by name and counted in M7; reported if above 150 lines |
+| R2 | "100%" needs exclusions (Guile bytecode, object layout, C API) | The headline number is 100% of the language, not of libguile | Accepted by the project owner. Exclusions listed by name and counted in M7; reported if above 150 lines |
 | R3 | Calls as jumps is a rewrite of the JIT calling convention | Weeks of instability; stack maps, `call/cc`, fibers and overflow handling all touch it | Gate on measurement after the cheap steps; advisor review; behind a feature flag until it wins on set A with the test-suite green |
 | R4 | Bignum target needs GMP | A C dependency (LGPL) in a pure-Rust build | Backend behind a feature; default chosen by the numbers; pure-Rust build stays available |
 | R5 | Signals meet the parallel runtime | Async delivery at safepoints interacts with pin rules, fiber swaps and forks; new hangs | `Asyncs.tla` before code; stress runs; the hang counters in every exit criterion |

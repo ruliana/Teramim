@@ -679,7 +679,7 @@ for a label, it isn't known to be constant at that label."
               (#(taken not-taken)
                (values (build-term ($continue taken src ($values ())))
                        ;; rvm: not only pruned: both ways may go to one
-                       ;; label (docs/guile-bugs.md, G47).
+                       ;; label (docs/guile-bugs.md, G52).
                        (forward-branch analysis label not-taken taken)))
               (#f
                (values term analysis)))))))))

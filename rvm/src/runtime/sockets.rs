@@ -9,6 +9,7 @@
 use super::bytevectors as bv;
 use super::system::{str_arg, sys_error};
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, VARIADIC, int_arg, ports};
+use crate::interp::thread::blocking;
 use crate::object::{self as o, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
@@ -43,12 +44,13 @@ fn bytes_arg<'a>(v: Value, who: &str) -> R<&'a mut [u8]> {
     if bv::is_bv(v) { Ok(bv::bytes(v)) } else { Err(Error::wrong_type(who, 1, "bytevector", v)) }
 }
 
-/// Retry a call that a signal interrupted, after its handler has run
+/// A call that may wait, for a blocking primitive: retried when a signal
+/// interrupted it, after its handler has run
 /// (SCM_SYSCALL): with an async pending, the kernel runs it and calls
 /// the primitive again.
 fn syscall<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> R<T> {
     loop {
-        let r = f();
+        let r = blocking(&mut f);
         if r != T::from(-1) || errno() != libc::EINTR {
             return Ok(r);
         }
@@ -399,7 +401,7 @@ pub fn register(b: &mut Builder) {
         let fd = sock_fd(a[0], "connect")?;
         let (addr, _) = address_args(a[1], &a[2..], 2, "connect")?;
         // SAFETY: connect(2) reads the address.
-        if unsafe { libc::connect(fd, addr.ptr(), addr.len) } < 0 {
+        if blocking(|| unsafe { libc::connect(fd, addr.ptr(), addr.len) }) < 0 {
             // A non-blocking socket that has not connected yet.
             if matches!(errno(), libc::EINPROGRESS | libc::EAGAIN) {
                 return Ok(FALSE);
@@ -605,7 +607,7 @@ pub fn register(b: &mut Builder) {
         let mut res: *mut libc::addrinfo = std::ptr::null_mut();
         let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         // SAFETY: getaddrinfo(3) with NUL-terminated strings; the result is freed below.
-        let err = unsafe { libc::getaddrinfo(ptr(&name), ptr(&service), &hints, &mut res) };
+        let err = blocking(|| unsafe { libc::getaddrinfo(ptr(&name), ptr(&service), &hints, &mut res) });
         if err != 0 {
             return Err(Error::KeyArgs(o::intern("getaddrinfo-error"), o::list(&[Value::fix(err as i64)])));
         }
@@ -650,10 +652,13 @@ pub fn register(b: &mut Builder) {
         let entry = unsafe {
             match opt(a, 0) {
                 None => gethostent(),
-                Some(v) if o::is_string(v) => gethostbyname(cstr(v, who, 1)?.as_ptr()),
+                Some(v) if o::is_string(v) => {
+                    let name = cstr(v, who, 1)?;
+                    blocking(|| gethostbyname(name.as_ptr()))
+                }
                 Some(v) => {
                     let addr = (ulong(v, who, 1)? as u32).to_be();
-                    gethostbyaddr(&addr as *const u32 as *const libc::c_void, 4, libc::AF_INET)
+                    blocking(|| gethostbyaddr(&addr as *const u32 as *const libc::c_void, 4, libc::AF_INET))
                 }
             }
         };
@@ -811,7 +816,7 @@ pub fn register(b: &mut Builder) {
         // SAFETY: poll(2) on the local array. A signal ends it with EINTR,
         // which the caller sees, as in Guile.
         let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
-        if crate::interp::thread::blocking(|| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
+        if blocking(|| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
             return Err(errno_err(who));
         }
         let mut out = Vec::new();

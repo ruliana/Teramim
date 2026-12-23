@@ -3,8 +3,8 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    199 lines
-# total       199 lines
+# EXCLUDED    202 lines
+# total       202 lines
 
 ## Guile bytecode and ELF (EXCLUDED)
 # assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
@@ -234,6 +234,10 @@ PASS: sandbox.test: call-with-stack-overflow-handler: out-guard can not be run o
 
 ## Guile bugs fixed here (EXCLUDED)
 # expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)
-# 2 lines
+# expects the compiler to give a variable that is read before its definition an unspecified value (docs/guile-bugs.md, G47); here that is an error
+# 5 lines
+PASS: peval.test: partial evaluation: (letrec ((a a)) 1)
+PASS: peval.test: partial evaluation: (letrec ((a a)) a)
+PASS: peval.test: partial evaluation: (letrec ((a b) (b a)) a)
 PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message") (const 42))
 PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message"))

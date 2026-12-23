@@ -8,8 +8,8 @@ work around it. Every milestone thread adds to this file.
 (no argument: the list of confirmed entries). None has been sent.
 
 Rechecked against Guile 3.0.12 on 2026-12-19, with each repro below:
-fixed there are G5, G12, G18, G23, G25, G26, G28 and G30; still present are
-G1, G2, G4, G6, G10, G14, G16, G19, G24, G27, G31, G32, G33, G34 and G38.
+fixed there are G5, G12, G18, G23, G26, G28 and G30; still present are
+G1, G2, G4, G6, G10, G14, G16, G19, G24, G25, G27, G31, G32, G33, G34 and G38.
 The others (threads, timing, whole test files) were not rechecked.
 
 Status values:
@@ -236,13 +236,13 @@ Status values:
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
 
-## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed; fixed in 3.0.12)
+## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed; partly fixed in 3.0.12)
 
-- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
+- **Guile version:** 3.0.9. 3.0.12 fixes the repro, but not every such subtraction (rechecked 2026-12-23): in a module with `#:declarative? #f`, `(define (id x) x) (let ((x (exact->inexact (if (id #f) 1 0)))) (* x -1))` still gives `0.0`.
 - **Repro:** `(define (f a) (- (logand a 1) 0.0)) (write (f 0))` in a file, run compiled. Also `(- a b)` with `a` an exact integer that may be zero and `b` a flonum.
 - **Result:** `0.0`. The evaluator prints `-0.0`: libguile's subtraction treats an exact zero minus a flonum as the flonum's negation (the compiler itself turns `(- x)` into `(- 0 x)`). `specialize-numbers` rewrites the subtraction to `fsub` or `fadd/immediate` on unboxed operands, which answers `0.0`; the type folder also turns a flonum result of range [0, 0] into the constant `0.0` (G17).
 - **Expected:** `-0.0` in both.
-- **rvm:** `-0.0`. Until Guile 3.0.12 the copy of specialize-numbers.scm kept the subtraction generic when the minuend could be an exact zero and the subtrahend zero; 3.0.12 fixes it upstream and the copy has Guile's code (tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
+- **rvm:** `-0.0`. The copy of specialize-numbers.scm keeps the subtraction generic when the minuend could be an exact zero and the subtrahend zero (tests/diff/exact-zero-minus-flonum.scm, and tests/diff/exact-zero-not-declarative.scm for what 3.0.12 leaves). Found by property test P7.
 
 ## G26. A wide character written into a narrow string with a shared substring aborts (confirmed; fixed in 3.0.12)
 
@@ -413,24 +413,51 @@ Status values:
 - **Repro:** `(char-set-size (ucs-range->char-set 1114112 1114113))`.
 - **Result:** 1. **Expected:** 0, no character is in the range. **rvm:** 0.
 
-## G45. A flonum constant can stop the compiler (confirmed)
+## G45. Integer operations on a sum with a fraction do not compile (confirmed)
 
-- **Guile version:** 3.0.9 (run); the code is the same in 3.0.12.
-- **Repro:** `(compile '(lambda (x) (let ((t (+ (logand x 7) 0.25))) (if (exact-integer? t) (ash t -3) 1))))`.
-- **Result:** `(language cps types)` infers the range 0.25 to 7.25 and shifts it for the branch that cannot run: `ash` fails with wrong-type-arg. A loop whose variable is 0 or `(/ i 2.0)` fails the same way, through a constant loaded as a double. Ranges are integers everywhere else.
-- **Expected:** code that returns 1. **rvm:** does (`tests/diff/loops.scm`).
+- **Guile version:** 3.0.12.
+- **Repro:** `(compile '(lambda (b) (ash (+ 49/3 (if (eq? b 1) 1 0)) 60)))`.
+- **Result:** the compiler fails: "In procedure ash: Wrong type argument in
+  position 1: 49/3". `logand`, `logior`, `logxor`, `lognot`, `modulo` and
+  `remainder` too, and with a flonum such as 1.5.
+- **Expected:** code that raises `wrong-type-arg`, as the evaluator does.
+- **Cause:** the type inferrers of `add/immediate`, `sub/immediate` and
+  `load-f64` put the constant itself in a range, where every other inferrer
+  keeps integers; and `specialize-numbers` takes any constant from 0 to
+  2^64-1 for a u64.
+- **rvm:** raises `wrong-type-arg` when it runs
+  (`tests/diff/fraction-constants.scm`).
 
-## G46. A loop that swaps two variables and keeps one of them compiles wrong (confirmed)
+## G46. `logtest` of a bignum is wrong (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(logtest 12345678901234567892 5)`; `(logand 12345678901234567892 5)` is 4.
+- **Result:** `#f`. **Expected:** `#t`. **rvm:** `#t`.
+
+## G47. A variable read before its definition is `#<unspecified>` at -O2 (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(write (+ 1 later)) (define later 1)`, compiled at -O2.
+- **Result:** "In procedure +: Wrong type argument in position 1:
+  #<unspecified>". `letrec*` and inner definitions do it at -O1 too.
+- **Expected:** "Unbound variable: later", as the evaluator and -O1 say
+  (R7RS: it is an error; R6RS: an exception).
+- **Cause:** a declarative file becomes one `letrec*`, and `fix-letrec`
+  binds a variable whose init has not run to a void.
+- **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
+  that may come before the init (`tests/diff/define-order.scm`).
+
+## G51. A loop that swaps two variables and keeps one of them compiles wrong (confirmed)
 
 - **Guile version:** 3.0.9 (not run on 3.0.12).
 - **Repro:** `(define (swap n a b) (let loop ((i 0) (a a) (b b) (old #f)) (if (< i n) (loop (+ i 1) b a a) (list a b old))))`, `(set! swap swap)`, `(swap 4 'a 'b)`, compiled with `-O2`.
 - **Result:** `(b b b)`, from the third step on. The evaluator gives `(a b b)`.
 - **Expected:** `(a b b)`. **rvm:** does (`tests/diff/loops-guile-bugs.scm`).
 
-## G47. A type test with a known answer and one way out stops the compiler (confirmed)
+## G52. A type test with a known answer and one way out stops the compiler (confirmed)
 
 - **Guile version:** 3.0.9; the code is the same in 3.0.12.
-- **Repro:** the procedure `known` at the end of `tests/diff/loops-guile-bugs.scm`, compiled with `-O2`.
+- **Repro:** `known` in `tests/diff/cse-one-way.scm`, compiled with `-O2`.
 - **Result:** the compiler raises `not found 72` (a label number).
 - **Expected:** it compiles. **rvm:** does.
 - **Cause:** `visit-branch` of `(language cps cse)` replaces a branch whose answer is known by a jump and notes that the other way lost a predecessor. When both ways go to one label, that label then counts as unreachable and is left out, but the jump still goes there.

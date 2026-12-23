@@ -41,7 +41,29 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.2
+## What's new in 1.1.3
+
+- **A new REPL.** `tera` at a terminal has history, completion,
+  multi-line editing and colors. An error shows the line you typed, or
+  the line in your file, with the bad value marked.
+- **Other programs can work in your REPL**, such as an editor or an AI,
+  through the new command `tera-repl` or any nREPL client. They can look
+  into an open error, read its variables and replace a function typed
+  at the prompt while you work.
+- **Fix: a program with threads could freeze** while one of them waited
+  in `accept`, `connect`, `recv` or `open`: the garbage collector waited
+  for that thread.
+- **Fix: some valid programs did not compile.** Constants from 2^63 to
+  2^64-1 stopped the compiler in arithmetic and comparisons, and so did
+  integer operations on a sum with a fraction, such as `(ash (+ 1/3 n) 2)`
+  (Guile's own compiler fails there too: G45). A rare "not found" error
+  in the compiler is gone.
+- **Fix: a variable read before its `define`** was `#<unspecified>` in
+  compiled code. It is an "unbound variable" error now.
+- **The JIT's templates are written in Rust**, not C. Same speed, and
+  Teramim still builds with stable Rust.
+
+## What changed in 1.1.2
 
 - **First run in about 2 s instead of 12.** The bundled image now holds
   the whole library compiled. After that, the first use of a module such
@@ -108,17 +130,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.2-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.3-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.2-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.2-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.3-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.3-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -128,7 +150,7 @@ export PATH="$PWD/tera-1.1.2-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.2-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.3-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later
@@ -174,22 +196,41 @@ Fibers and channels, with no installation step:
       (display (get-message ch)))))
 ```
 
-Errors print Guile's backtrace, and the REPL has Guile's debugger:
+The REPL has line editing, colors and Guile's debugger. An error shows
+where it is in what you typed, or in the file:
 
 ```console
 $ tera
 scheme@(guile-user)> (define (f x) (car x))
-scheme@(guile-user)> (f 5)
-ice-9/boot-9.scm:1685:16: In procedure raise-exception:
-In procedure car: Wrong type argument in position 1 (expecting pair): 5
+scheme@(guile-user)> (list (f 5))
+called from (outermost first):
+  <prompt>:2:7
+      (f 5)
+
+error: `car` needs a pair as argument 1, but got 5
+ --> <prompt>:1:15, in `f`
+
+1 | (define (f x) (car x))
+  |                    ^ this is 5
+
+note: `x` is 5
 
 Entering a new prompt.  Type `,bt' for a backtrace or `,q' to continue.
-scheme@(guile-user) [1]> ,bt
-In current input:
-     1:14  1 (f 5)
-In ice-9/boot-9.scm:
-  1685:16  0 (raise-exception _ #:continuable? _)
+scheme@(guile-user) [1]>
 ```
+
+Other programs, such as an editor or an AI, can work in the same REPL
+while you use it, through `tera-repl` or any nREPL client:
+
+```console
+$ tera-repl frames e1
+0  f  <prompt>:1:15
+     x = 5
+1  _  <prompt>:2:7
+$ tera-repl eval --as ai '(define (f x) (car (list x)))'
+```
+
+The [manual](docs/manual.md#operating-the-repl-from-other-programs) has the rest.
 
 Anything in the [Guile manual](https://www.gnu.org/software/guile/manual/)
 works the same way, except what is listed under
@@ -264,7 +305,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G47): [docs/guile-bugs.md](docs/guile-bugs.md).
+G52): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
@@ -286,8 +327,8 @@ Rules every change follows: [docs/principles.md](docs/principles.md).
 
 ## How Teramim was built
 
-Teramim was written by AI agents (Claude), directed by me, Ronie
-Uliana, with no human code review. I had two questions.
+Teramim was written by AI agents (Claude), directed by me,
+with no human code review. I had two questions.
 
 ### 1. Is rewriting software cheap now, if the tests are good?
 
@@ -296,7 +337,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 135 programs whose output must equal what
+- **Differential tests:** 141 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
@@ -405,7 +446,8 @@ make install PREFIX=$HOME/.local               # with Guile 3.0.12 installed
 make install PREFIX=$HOME/.local IMAGE=tera.rvi  # without Guile
 ```
 
-`make install` lays out `bin/tera`, `bin/tera-guild` (the `guild`
+`make install` lays out `bin/tera`, `bin/tera-repl` (operates a running REPL),
+`bin/tera-guild` (the `guild`
 commands that apply), `share/tera` and Guile's site directory under
 `PREFIX` (default `/usr/local`; `DESTDIR` is honoured). `make dist`
 builds a release archive in `build/`.
@@ -428,8 +470,8 @@ Working on Teramim itself: [CLAUDE.md](CLAUDE.md) has the test loop.
 Teramim is free software under the GNU Lesser General Public License,
 version 3 or (at your option) any later version, the same terms as
 Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
-General Public License in [COPYING](COPYING). Copyright (C) 2026 Ronie
-Uliana. Before 2026-12-08 the repository was MIT-licensed.
+General Public License in [COPYING](COPYING). Copyright (C) 2026 the
+Teramim authors. Before 2026-12-08 the repository was MIT-licensed.
 
 Files copied or adapted from Guile keep their original copyright
 notices. Guile's own test suite (GPL) is downloaded by

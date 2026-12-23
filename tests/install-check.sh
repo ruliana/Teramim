@@ -39,6 +39,7 @@ done
 check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/diff/recorded/fib.scm.out)"
 check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1
 check "-c with a Guile module" "$("$tera" -c '(use-modules (srfi srfi-1)) (display (fold + 0 (iota 10)))')" 45
+check "repl command" "$(TERA=$tera "$prefix/bin/tera-repl" help | head -1)" "usage: tera-repl COMMAND [OPTION...]"
 check "guild" "$(TERA=$tera "$prefix/bin/tera-guild" help >/dev/null 2>&1; echo $?)" 0
 check "build info names the prefix" "$("$tera" -c '(display (assq-ref %guile-build-info (quote prefix)))')" "$prefix"
 check "site directory" "$("$tera" -c '(display (%site-dir))')" "$prefix/share/guile/site/3.0"

@@ -1,6 +1,6 @@
 # Principles
 
-Standing rules for every change to this repository, set by Ronie on
+Standing rules for every change to this repository, set by the project owner on
 2026-12-08. They apply to code, tests, tools and docs.
 
 ## 1. Less is more: keep the codebase lean

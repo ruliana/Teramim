@@ -7,6 +7,7 @@
 
 use super::system::{str_arg, sys_error};
 use super::{Builder, Ctx, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC, int_arg};
+use crate::interp::thread::blocking;
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
@@ -47,7 +48,7 @@ pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
 /// once the signal's handler has run (libguile's SCM_SYSCALL).
 fn restarting(mut f: impl FnMut() -> libc::c_int) -> R<libc::c_int> {
     loop {
-        let r = crate::interp::thread::blocking(&mut f);
+        let r = blocking(&mut f);
         if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
             return Ok(r);
         }
@@ -235,7 +236,7 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Val
     let Ok(pid) = spawned else { return Ok(wait_status(127 << 8)) };
     let mut st = 0;
     loop {
-        let w = crate::interp::thread::blocking(|| unsafe { libc::waitpid(pid, &mut st, 0) });
+        let w = blocking(|| unsafe { libc::waitpid(pid, &mut st, 0) });
         if w >= 0 {
             break;
         }
@@ -825,19 +826,20 @@ pub fn register(b: &mut Builder) {
         l.into_iter().for_each(o::unroot);
         Ok(out)
     });
-    prim!(b, "open-fdes", 2, 3, 0, |c, a| {
+    prim!(b, "open-fdes", 2, 3, BLOCKS, |c, a| {
         let p = cstr(a[0], "open-fdes", 1)?;
         let flags = super::c_int(a[1])?;
         let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
-        Ok(fix(check(unsafe { libc::open(p.as_ptr(), flags, mode) }, "open-fdes", a)? as i64))
+        Ok(fix(check(restarting(|| unsafe { libc::open(p.as_ptr(), flags, mode) })?, "open-fdes", a)? as i64))
     });
     // The *at family (filesys.c): the first argument is a port or
     // descriptor open on a directory.
-    prim!(b, "open-fdes-at", 3, 4, 0, |c, a| {
+    prim!(b, "open-fdes-at", 3, 4, BLOCKS, |c, a| {
         let who = "open-fdes-at";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
         let mode = opt_int(a, 3, who, 0o666)? as libc::c_uint;
-        Ok(fix(check(unsafe { libc::openat(d, p.as_ptr(), super::c_int(a[2])?, mode) }, who, a)? as i64))
+        let flags = super::c_int(a[2])?;
+        Ok(fix(check(restarting(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) })?, who, a)? as i64))
     });
     prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
         let who = "statat";
@@ -955,9 +957,9 @@ pub fn register(b: &mut Builder) {
         let mut total = 0usize;
         while total < count {
             let n = buf.len().min(count - total);
-            let r = unsafe {
+            let r = blocking(|| unsafe {
                 if off < 0 { libc::read(inp, buf.as_mut_ptr() as *mut _, n) } else { libc::pread(inp, buf.as_mut_ptr() as *mut _, n, off) }
-            };
+            });
             if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
@@ -969,7 +971,7 @@ pub fn register(b: &mut Builder) {
             }
             let mut sent = 0usize;
             while sent < r as usize {
-                let w = unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) };
+                let w = blocking(|| unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) });
                 if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
@@ -1279,7 +1281,7 @@ pub fn register(b: &mut Builder) {
         });
         prim!(b, "unshare", 1, 1, BLOCKS, |c, a| {
             let flags = super::c_int(a[0])?;
-            let r = crate::interp::thread::blocking(|| unsafe { libc::unshare(flags) });
+            let r = blocking(|| unsafe { libc::unshare(flags) });
             check(r, "unshare", a)?;
             Ok(UNSPECIFIED)
         });
