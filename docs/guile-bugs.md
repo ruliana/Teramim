@@ -413,6 +413,27 @@ Status values:
 - **Repro:** `(char-set-size (ucs-range->char-set 1114112 1114113))`.
 - **Result:** 1. **Expected:** 0, no character is in the range. **rvm:** 0.
 
+## G45. Integer operations on a sum with a fraction do not compile (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(compile '(lambda (b) (ash (+ 49/3 (if (eq? b 1) 1 0)) 60)))`.
+- **Result:** the compiler fails: "In procedure ash: Wrong type argument in
+  position 1: 49/3". `logand`, `logior`, `logxor`, `lognot`, `modulo` and
+  `remainder` too, and with a flonum such as 1.5.
+- **Expected:** code that raises `wrong-type-arg`, as the evaluator does.
+- **Cause:** the type inferrers of `add/immediate`, `sub/immediate` and
+  `load-f64` put the constant itself in a range, where every other inferrer
+  keeps integers; and `specialize-numbers` takes any constant from 0 to
+  2^64-1 for a u64.
+- **rvm:** raises `wrong-type-arg` when it runs
+  (`tests/diff/fraction-constants.scm`).
+
+## G46. `logtest` of a bignum is wrong (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(logtest 12345678901234567892 5)`; `(logand 12345678901234567892 5)` is 4.
+- **Result:** `#f`. **Expected:** `#t`. **rvm:** `#t`.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

@@ -65,9 +65,10 @@ PRELUDE = """
 (define (show x)
   (cond ((or (number? x) (symbol? x) (boolean? x) (string? x) (char? x) (null? x)) x)
         ((pair? x) (cons (show (car x)) (show (cdr x))))
+        ((vector? x) (list->vector (map show (vector->list x))))
         (else 'object)))
 (define (report x)
-  (write (list (show x) (show (list-head log (min 5 (length log)))) (length log) count V B S))
+  (write (list (show x) (show (list-head log (min 5 (length log)))) (length log) count (show V) B S))
   (newline)
   (reset!))
 """

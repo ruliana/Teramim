@@ -380,10 +380,12 @@ BITS indicating the significant bits needed for a variable.  BITS may be
 (define (specialize-operations cps)
   (define (u6-parameter? param)
     (<= 0 param 63))
+  ;; A constant may be a fraction or a flonum even where the bits used of
+  ;; the result fit: (logand (+ 49/3 x) 5) (docs/guile-bugs.md, G45).
   (define (s64-parameter? param)
-    (<= (ash -1 63) param (1- (ash 1 63))))
+    (and (exact-integer? param) (<= (ash -1 63) param (1- (ash 1 63)))))
   (define (u64-parameter? param)
-    (<= 0 param (1- (ash 1 64))))
+    (and (exact-integer? param) (<= 0 param (1- (ash 1 64)))))
   (define (visit-cont label cont cps types sigbits)
     (define (operand-in-range? var &type &min &max)
       (call-with-values (lambda ()

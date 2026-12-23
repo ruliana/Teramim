@@ -41,7 +41,26 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.2
+## What's new in 1.1.3
+
+- **A new REPL.** `tera` at a terminal has history, completion,
+  multi-line editing and colors. An error shows the line you typed, or
+  the line in your file, with the bad value marked.
+- **Other programs can work in your REPL**, such as an editor or an AI,
+  through the new command `tera-repl` or any nREPL client. They can look
+  into an open error, read its variables and replace a function while
+  you type.
+- **Fix: a program with threads could freeze** while one of them waited
+  in `accept`, `connect`, `recv` or `open`: the garbage collector waited
+  for that thread.
+- **Fix: some valid programs did not compile.** Constants from 2^63 to
+  2^64-1 stopped the compiler in arithmetic and comparisons, and so did
+  integer operations on a sum with a fraction, such as `(ash (+ 1/3 n) 2)`
+  (Guile's own compiler fails there too: G45).
+- **The JIT's templates are written in Rust**, not C. Same speed, and
+  Teramim still builds with stable Rust.
+
+## What changed in 1.1.2
 
 - **First run in about 2 s instead of 12.** The bundled image now holds
   the whole library compiled. After that, the first use of a module such
@@ -108,17 +127,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.2-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.3-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.2-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.2-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.3-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.3-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -128,7 +147,7 @@ export PATH="$PWD/tera-1.1.2-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.2-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.3-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later
@@ -296,7 +315,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 135 programs whose output must equal what
+- **Differential tests:** 139 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as

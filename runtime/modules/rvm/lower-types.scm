@@ -74,3 +74,24 @@
 (define-type-checker/param (vector-ref/immediate idx v)
   (and (check-type v &vector 0 (scm-size-max))
        (< idx (&min v))))
+
+;; A range is made of integers and infinities: `constant-type' rounds
+;; those of a fraction or a flonum outwards, and the inferrers of `ash',
+;; `logand' and the like compute on them as integers.  Guile takes the
+;; constant itself in these three (docs/guile-bugs.md, G45); take its
+;; range, as `add' and `sub' do.
+(for-each (lambda (op) (hashq-remove! *type-inferrers* op))
+          '(add/immediate sub/immediate load-f64))
+(define-type-inferrer/param (add/immediate param a result)
+  (let ((b (constant-type-entry param)))
+    (define-binary-result! (&type a) (type-entry-type b) result #t
+      (+ (&min a) (type-entry-min b))
+      (+ (&max a) (type-entry-max b)))))
+(define-type-inferrer/param (sub/immediate param a result)
+  (let ((b (constant-type-entry param)))
+    (define-binary-result! (&type a) (type-entry-type b) result #t
+      (- (&min a) (type-entry-max b))
+      (- (&max a) (type-entry-min b)))))
+(define-type-inferrer/param (load-f64 param result)
+  (let ((b (constant-type-entry param)))
+    (define! result &f64 (type-entry-min b) (type-entry-max b))))
