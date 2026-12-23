@@ -204,7 +204,8 @@ that for the file, saved or not. "Stop what runs" interrupts either.
 When a REPL runs in the project's directory, the editor works in that
 program: `(tax 3)` run from the editor uses the data and definitions of
 your prompt, and an error there is in `tera-repl errors`. Without one, the
-server runs the code itself. Tried with Neovim 0.9 and Emacs 29:
+server runs the code itself. Tried with Neovim 0.9, Emacs 29 and
+VS Code 1.151:
 
 ```lua
 -- Neovim, init.lua
@@ -218,6 +219,16 @@ end })
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs '(scheme-mode . ("tera-repl" "lsp"))))
 ```
+
+VS Code needs the extension that comes with each release:
+
+```console
+$ code --install-extension teramim-vscode.vsix
+```
+
+There, Ctrl+Enter (Cmd+Enter on macOS) runs the form at the cursor, and
+"Teramim: Run the file" is in the command palette. The setting
+`teramim.command` names `tera-repl` when it is not on `PATH`.
 
 `tera-repl check FILE` prints the same problems in a terminal; it needs a
 running REPL.
