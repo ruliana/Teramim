@@ -58,6 +58,8 @@ tera -c '(display 42)'  # evaluate an expression
   integer operations on a sum with a fraction, such as `(ash (+ 1/3 n) 2)`
   (Guile's own compiler fails there too: G45). A rare "not found" error
   in the compiler is gone.
+- **Fix: a variable read before its `define`** was `#<unspecified>` in
+  compiled code. It is an "unbound variable" error now.
 - **The JIT's templates are written in Rust**, not C. Same speed, and
   Teramim still builds with stable Rust.
 
@@ -316,7 +318,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 140 programs whose output must equal what
+- **Differential tests:** 141 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as

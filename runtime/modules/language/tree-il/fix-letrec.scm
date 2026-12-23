@@ -240,6 +240,42 @@ code to sort letrec* bindings by identifier value."
                             ids '()))
        sccs))
 
+;; Teramim (G47): what a variable holds until its init has run, and the
+;; error for a reference that finds it.  Guile's void there went on as a
+;; value.
+(define unset #:%letrec-variable-not-set-yet)
+(define (check-set ref)
+  (match ref
+    (($ <lexical-ref> src name sym)
+     (make-conditional
+      src
+      (make-primcall src 'eq? (list ref (make-const src unset)))
+      (make-primcall src 'throw
+                     (list (make-const src 'unbound-variable)
+                           (make-const src #f)
+                           (make-const src "Unbound variable: ~S")
+                           (make-const src (list name))
+                           (make-const src #f)))
+      ref))))
+
+;; Check the references to SYMS in EXP: inside a procedure, which may be
+;; called at any time, all; outside, those that are not in DONE.
+(define (check-references exp syms done)
+  (define depth 0)
+  (define (check? sym)
+    (and (memq sym syms)
+         (or (positive? depth) (not (memq sym done)))))
+  ((@@ (language tree-il) pre-post-order)
+   (lambda (x)
+     (when (lambda? x) (set! depth (1+ depth)))
+     x)
+   (lambda (x)
+     (when (lambda? x) (set! depth (1- depth)))
+     (match x
+       (($ <lexical-ref> src name (? check? sym)) (check-set x))
+       (_ x)))
+   exp))
+
 (define (fix-scc src binds body unreferenced? unassigned? recursive?)
   (match binds
     (((name sym init))
@@ -250,9 +286,11 @@ code to sort letrec* bindings by identifier value."
       ((and (lambda? init) (unassigned? sym))
        (make-fix src (list name) (list sym) (list init) body))
       ((recursive? init sym)
-       (make-let src (list name) (list sym) (list (make-void src))
+       (make-let src (list name) (list sym) (list (make-const src unset))
                  (make-seq src
-                           (make-lexical-set src name sym init)
+                           (make-lexical-set
+                            src name sym
+                            (check-references init (list sym) '()))
                            body)))
       (else
        (make-let src (list name) (list sym) (list init)
@@ -266,25 +304,32 @@ code to sort letrec* bindings by identifier value."
                                (and (lambda? init) (unassigned? sym)))))
                           binds))
        (lambda (l c)
+         (define complex-syms (map cadr c))
          (define (bind-complex-vars body)
            (match c
              (() body)
              (((names syms inits) ...)
-              (let ((inits (map (lambda (x) (make-void #f)) inits)))
+              (let ((inits (map (lambda (x) (make-const #f unset)) inits)))
                 (make-let src names syms inits body)))))
          (define (bind-lambdas body)
            (match l
              (() body)
              (((names syms inits) ...)
-              (make-fix src names syms inits body))))
+              (make-fix src names syms
+                        (map (lambda (init)
+                               (check-references init complex-syms '()))
+                             inits)
+                        body))))
          (define (initialize-complex body)
-           (fold-right (lambda (bind body)
-                         (match bind
-                           ((name sym init)
-                            (make-seq src
-                                      (make-lexical-set src name sym init)
-                                      body))))
-                       body c))
+           (let lp ((c c) (done '()))
+             (match c
+               (() body)
+               (((name sym init) . c)
+                (make-seq src
+                          (make-lexical-set
+                           src name sym
+                           (check-references init complex-syms done))
+                          (lp c (cons sym done)))))))
          (bind-complex-vars
           (bind-lambdas
            (initialize-complex body))))))))
