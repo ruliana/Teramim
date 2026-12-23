@@ -1,0 +1,4 @@
+#!/bin/sh
+# Operates a running REPL: see runtime/lib/teramim/nrepl-client.scm.
+# TERA names the binary when it is not on PATH.
+exec "${TERA:-tera}" -c '((@ (teramim nrepl-client) main) (command-line))' "$@"

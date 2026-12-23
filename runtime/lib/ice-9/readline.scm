@@ -9,6 +9,7 @@
   #:use-module (ice-9 session)
   #:use-module (ice-9 regex)
   #:use-module (ice-9 ftw)
+  #:use-module ((teramim repl) #:select (add-source!))
   #:export (readline
             add-history read-history write-history clear-history
             readline-port activate-readline
@@ -121,19 +122,6 @@ The result is the line without its newline, or the end-of-file object."
     ;; #f: the user interrupted; the signal's handler runs first.
     (or line (read-input prompt expression?))))
 
-;;; What was typed so far, newest first: the source text of the code
-;;; that the readline port gave, for error reports.  Its file name is
-;;; that of the port.  (system repl error-handling) reads it; it is not
-;;; part of the documented interface.
-
-(define %typed '())
-(define (typed-text) (string-concatenate-reverse %typed))
-;; The last input was no expression: keep only its line breaks, so that
-;; the lines after it keep their numbers.
-(define (forget-typed-line!)
-  (if (pair? %typed)
-      (set! %typed (cons (string-filter #\newline (car %typed)) (cdr %typed)))))
-
 ;;; The readline port: characters come from lines the editor reads.
 ;;; The first line of a datum is read with the prompt, the lines after
 ;;; it with the continuation prompt, until the reader of the port says
@@ -166,7 +154,7 @@ The result is the line without its newline, or the end-of-file object."
           (else
            (if (not (string-null? line)) (add-history line))
            (set! %buffer (string-append line "\n"))
-           (set! %typed (cons %buffer %typed))
+           (add-source! "<prompt>" %buffer)
            (set! %at 0)
            #t))))
 

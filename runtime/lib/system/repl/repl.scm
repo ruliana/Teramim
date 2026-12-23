@@ -27,6 +27,7 @@
 (define-module (system repl repl)
   #:use-module (system base language)
   #:use-module (system repl error-handling)
+  #:use-module ((teramim repl) #:select (forget-last-source!))
   #:use-module (system repl common)
   #:use-module (system repl command)
   #:use-module (ice-9 control)
@@ -117,7 +118,7 @@
         (else
          (flush-all-input)
          (print-error-report (current-output-port) key args #f)
-         (forget-typed-line!)
+         (forget-last-source! "<prompt>")
          *unspecified*)))))
 
 

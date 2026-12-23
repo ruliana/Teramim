@@ -63,14 +63,14 @@
              ((file-exists? file) file)
              (else (%search-load-path file)))))
 
-;; The texts read for this report.  The code typed at the REPL is in a
-;; file of its own, which only the cache has.
-(define text-cache '())
-(define typed-file "<prompt>")
+;; The texts read for this report, by file name; a fluid, since threads
+;; report at the same time.  It starts with the code typed at the REPL,
+;; whose files only the cache has.
+(define text-cache (make-fluid '()))
 (define (file-text file)
-  (let ((f (if (equal? file typed-file) file (resolve-file file))))
+  (let ((f (if (assoc-ref (fluid-ref text-cache) file) file (resolve-file file))))
     (and f
-         (or (assoc-ref text-cache f)
+         (or (assoc-ref (fluid-ref text-cache) f)
              (let ((t (false-if-exception
                        (call-with-input-file f
                          (lambda (p)
@@ -80,7 +80,7 @@
                                (if (eof-object? c)
                                    (list->string (reverse acc))
                                    (lp (cons c acc))))))))))
-               (when t (set! text-cache (acons f t text-cache)))
+               (when t (fluid-set! text-cache (acons f t (fluid-ref text-cache))))
                t)))))
 
 (define (text->lines text)
@@ -474,7 +474,12 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
            (filter (lambda (m) (and (= (car m) n) (list-ref m 3))) marks))
           (lp (cdr ls) n))))))
 
+;; The title and the place ("FILE:LINE:COL, in `F'", or #f) of the last
+;; diagnosis printed: what `report-error' returns.
+(define summary (make-fluid #f))
+
 (define (render-diag port file lines diag where)
+  (fluid-set! summary (list (diag-title diag) where))
   (out port (paint 'error "error") (paint 'bold (string-append ": " (diag-title diag))) "\n")
   (when where (out port (paint 'gutter " --> ") where "\n"))
   (when (and lines (pair? (diag-marks diag)))
@@ -503,7 +508,7 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
            (and p (string-append (dirname (dirname (dirname p))) "/")))))
 
 (define (library-file? file)
-  (let ((f (or (assoc-ref text-cache file)
+  (let ((f (or (assoc-ref (fluid-ref text-cache) file)
                (false-if-exception (canonicalize-path (resolve-file file))))))
     (or (not f)
         (any (lambda (d) (string-prefix? d f))
@@ -1565,21 +1570,23 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
 ;;; Entry point
 
 ;; Print the error KEY ARGS, raised where STACK (or #f) was made.  TYPED
-;; is the source of the code typed at the REPL.
+;; is the source of the code typed at the REPL: an alist from file name
+;; to text.  Returns (TITLE PLACE) of the diagnosis, or #f.
 (define (report-error port key args stack typed)
-  (set! text-cache (list (cons typed-file typed)))
-  (parameterize ((*color* (color? port)))
-    (let ((frames (stack-frames stack)))
-      (case key
-        ((read-error) (read-error-report port args frames))
-        ((syntax-error) (syntax-error-report port args frames))
-        (else
-         (match (runtime-diag key args frames)
-           ((diag loc)
-            (render-backtrace port frames loc)
-            (let* ((text (and loc (file-text (fi-file loc)))))
-              (render-diag port (and loc (fi-file loc)) (and text (text->lines text)) diag
-                           (and loc (where-string (fi-file loc) (fi-line loc) (fi-col loc) (fi-name loc))))
-              (when (and (not loc) (pair? frames) (fi-name (car frames)))
-                (out port (paint 'note "note") ": in " (code (symbol->string* (fi-name (car frames)))) "\n"))))))))
-    (force-output port)))
+  (with-fluids ((text-cache typed) (summary #f))
+    (parameterize ((*color* (color? port)))
+      (let ((frames (stack-frames stack)))
+        (case key
+          ((read-error) (read-error-report port args frames))
+          ((syntax-error) (syntax-error-report port args frames))
+          (else
+           (match (runtime-diag key args frames)
+             ((diag loc)
+              (render-backtrace port frames loc)
+              (let* ((text (and loc (file-text (fi-file loc)))))
+                (render-diag port (and loc (fi-file loc)) (and text (text->lines text)) diag
+                             (and loc (where-string (fi-file loc) (fi-line loc) (fi-col loc) (fi-name loc))))
+                (when (and (not loc) (pair? frames) (fi-name (car frames)))
+                  (out port (paint 'note "note") ": in " (code (symbol->string* (fi-name (car frames)))) "\n"))))))))
+      (force-output port))
+    (fluid-ref summary)))

@@ -24,6 +24,7 @@
   #:use-module (ice-9 top-repl)
   #:use-module ((system repl repl) #:select (start-repl))
   #:use-module ((ice-9 readline) #:select (activate-readline))
+  #:use-module ((teramim nrepl) #:select (start-server! stop-server!))
 
   ;; #:replace, as with deprecated code enabled these will be in the root env
   #:replace (top-repl))
@@ -76,6 +77,8 @@
                         (strerror (car errno))))))
 
        (activate-readline)
+       (start-server!)
        (let ((status (start-repl (current-language))))
+         (stop-server!)
          (run-hook exit-hook)
          status)))))

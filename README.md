@@ -197,6 +197,19 @@ Entering a new prompt.  Type `,bt' for a backtrace or `,q' to continue.
 scheme@(guile-user) [1]>
 ```
 
+Other programs, such as an editor or an AI, can work in the same REPL
+while you use it, through `tera-repl` or any nREPL client:
+
+```console
+$ tera-repl frames e1
+0  f  <prompt>:1:15
+     x = 5
+1  _  <prompt>:2:7
+$ tera-repl eval --as ai '(define (f x) (car (list x)))'
+```
+
+The [manual](docs/manual.md#operating-the-repl-from-other-programs) has the rest.
+
 Anything in the [Guile manual](https://www.gnu.org/software/guile/manual/)
 works the same way, except what is listed under
 [Compatibility](#compatibility).
@@ -411,7 +424,8 @@ make install PREFIX=$HOME/.local               # with Guile 3.0.12 installed
 make install PREFIX=$HOME/.local IMAGE=tera.rvi  # without Guile
 ```
 
-`make install` lays out `bin/tera`, `bin/tera-guild` (the `guild`
+`make install` lays out `bin/tera`, `bin/tera-repl` (operates a running REPL),
+`bin/tera-guild` (the `guild`
 commands that apply), `share/tera` and Guile's site directory under
 `PREFIX` (default `/usr/local`; `DESTDIR` is honoured). `make dist`
 builds a release archive in `build/`.

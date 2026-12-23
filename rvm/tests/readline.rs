@@ -91,6 +91,7 @@ impl Session {
         let child = command
             .env("TERM", "xterm")
             .env("GUILE_HISTORY", history)
+            .env("XDG_RUNTIME_DIR", history.parent().unwrap())
             .stdin(end())
             .stdout(end())
             .stderr(end())
@@ -220,5 +221,42 @@ fn repl_errors() {
     s.expect("error: this `let` form has the wrong shape");
     s.expect(" --> <prompt>:7:1");
     s.quit();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Another program looks into the error at the prompt and fixes the
+/// function; the line being typed meanwhile stays.
+#[test]
+fn repl_with_another_client() {
+    let d = dir("shared");
+    let client = |args: &[&str]| {
+        let out = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/tera-repl"))
+            .args(args)
+            .env("TERA", env!("CARGO_BIN_EXE_tera"))
+            .env("XDG_RUNTIME_DIR", &d)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let mut s = Session::start(&d.join("history"), false);
+    s.expect("scheme@(guile-user)> ");
+    s.send("(define (f x) (list (car x)))\r(f 5)\r");
+    s.expect("[1]> ");
+    s.send("(list 1");
+    s.expect("(list 1");
+    assert!(client(&["errors"]).starts_with("e1  `car` needs a pair as argument 1, but got 5"));
+    assert_eq!(client(&["frames", "e1"]), "0  f  <prompt>:1:21\n     x = 5\n");
+    assert_eq!(client(&["eval", "--as", "ai", "--in", "e1", "(list 'x x)"]), "$1 = (x 5)\n");
+    s.expect("ai> (list 'x x)");
+    assert_eq!(client(&["eval", "--as", "ai", "(define (f x) (list x))"]), "");
+    s.expect("ai> (define (f x) (list x))");
+    s.send(" (f 5))\r");
+    s.expect("$2 = (1 (5))");
+    // Leaving the error closes it.
+    s.send(",q\r");
+    s.expect("scheme@(guile-user)> ");
+    assert_eq!(client(&["errors"]), "");
+    s.quit();
+    assert_eq!(std::fs::read_dir(d.join("tera-repl")).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&d);
 }

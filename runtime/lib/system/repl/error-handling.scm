@@ -28,9 +28,10 @@
   #:use-module (system vm trap-state)
   #:use-module (system repl debug)
   #:use-module (ice-9 format)
+  #:use-module ((teramim repl) #:select (sources repl-error open-error! close-error!))
   #:export (call-with-error-handling
             print-error-report
-            forget-typed-line!
+            error-stack
             with-error-handling))
 
 
@@ -40,15 +41,23 @@
 ;;; Error handling via repl debugging
 ;;;
 
-;; The text typed at the prompt is the source of its code.  It is kept
-;; where it is read, when line editing is on.
-(define (typed name default)
-  (let ((m (resolve-module '(ice-9 readline) #f #:ensure #f)))
-    (if m ((module-ref m name)) default)))
-(define (forget-typed-line!) (typed 'forget-typed-line! #f))
-
 (define (print-error-report port key args stack)
-  (%rvm-report-error port key args stack (typed 'typed-text "")))
+  (%rvm-report-error port key args stack (sources)))
+
+;; The stack of the error being raised.
+(define (error-stack)
+  (let ((tag (and (pair? (fluid-ref %stacks))
+                  (cdr (fluid-ref %stacks)))))
+    (make-stack
+     (stack-ref (make-stack #t) 0)
+     ;; Cut the frames of the raise itself, so that the first one is
+     ;; where the error is.
+     raise-exception
+     ;; Narrow the end of the stack to the most recent start-stack.
+     tag
+     ;; And one more frame, because %start-stack invoking the
+     ;; start-stack thunk has its own frame too.
+     0 (and tag 1))))
 
 (define (error-string stack key args)
   (call-with-output-string
@@ -147,28 +156,19 @@
         ((debug)
          (lambda (key . args)
            (if (not (memq key pass-keys))
-               (let* ((tag (and (pair? (fluid-ref %stacks))
-                                (cdr (fluid-ref %stacks))))
-                      (narrowed (make-stack
-                                 (stack-ref (make-stack #t) 0)
-                                 ;; Cut the frames of the raise itself, so that
-                                 ;; the first one is where the error is.
-                                 raise-exception
-                                 ;; Narrow the end of the stack to the most recent
-                                 ;; start-stack.
-                                 tag
-                                 ;; And one more frame, because %start-stack invoking
-                                 ;; the start-stack thunk has its own frame too.
-                                 0 (and tag 1)))
-                      (stack (if narrowed (stack->vector narrowed) #()))
-                      (error-msg (error-string stack key args))
-                      (debug (make-debug stack 0 error-msg)))
+               (let* ((stack (error-stack))
+                      (frames (if stack (stack->vector stack) #()))
+                      (debug (make-debug frames 0 (error-string frames key args)))
+                      ;; Other clients of this REPL can look at it too.
+                      (open (repl-error "terminal" key args stack)))
+                 (open-error! open)
                  (with-saved-ports
                   (lambda ()
-                    (print-error-report out key args narrowed)
+                    (print-error-report out key args stack)
                     (format #t "~%Entering a new prompt.  ")
                     (format #t "Type `,bt' for a backtrace or `,q' to continue.\n")
-                    ((@ (system repl repl) start-repl) #:debug debug)))))))
+                    ((@ (system repl repl) start-repl) #:debug debug)))
+                 (close-error! open)))))
         ((report)
          (lambda (key . args)
            (unless (memq key pass-keys)

@@ -5,7 +5,9 @@
   #:use-module (system base language)
   #:use-module (system repl common)
   #:use-module (rvm compile)
-  #:use-module ((srfi srfi-1) #:select (length+)))
+  #:use-module (ice-9 threads)
+  #:use-module ((srfi srfi-1) #:select (length+))
+  #:export (name-value cut-text))
 
 ;; Guile's REPL compiles to bytecode and loads that; on rvm it compiles to
 ;; a thunk through (rvm compile).
@@ -29,7 +31,7 @@
                (lambda (repl val)
                  (if (not (unspecified? val))
                      (begin
-                       (run-hook before-print-hook val)
+                       (display (name-value val))
                        (cond
                         ((repl-option-ref repl 'print)
                          => (lambda (print) (print repl val)))
@@ -42,14 +44,20 @@
                          (write val)
                          (newline))))))))
 
+;; Runs `before-print-hook', where the value history gives VAL its name,
+;; and returns what it printed: "$1 = ".  One client of the REPL at a
+;; time, because the history counts.
+(define history-lock (make-mutex))
+(define (name-value val)
+  (with-mutex history-lock
+    (with-output-to-string (lambda () (run-hook before-print-hook val)))))
+
 ;;; What a terminal shows of a value: what `write' prints, but at most
 ;;; ITEMS elements of a list or vector, TOTAL values in all, and CHARS
 ;;; characters of anything else.  `,pp $1' prints all of it.
-(define items 50)
 (define total 1000)
-(define chars 2000)
 
-(define (cut-text val)
+(define* (cut-text val #:optional (items 50) (chars 2000))
   (define left total)
   (define (more n) (string-append "... " (number->string n) " more"))
   (define (cut-string s)

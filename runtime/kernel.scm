@@ -2785,23 +2785,25 @@
                  (lambda () (make-stack #t raise-exception))
                  (lambda _ #f))))
     (%rvm-end-stress)
-    (%rvm-report-error port key args stack "")))
+    (%rvm-report-error port key args stack '())))
 
 ;; The report of the error KEY ARGS raised where STACK (or #f) was made.
-;; TYPED is the source of the code typed at the REPL.
+;; TYPED is the source of the code typed at the REPL: an alist from file
+;; name to text.  Returns what `report-error' does, or #f.
 (define (%rvm-report-error port key args stack typed)
-    ;; The report is a program too: if it fails, the error is printed
-    ;; as Guile prints it, after a line that names the report's own error.
-    (catch #t
-      (lambda ()
-        ((module-ref (resolve-interface '(teramim errors)) 'report-error)
-         port key args stack typed))
-      (lambda (key2 . args2)
-        (display "(the error report failed: " port)
-        (display key2 port) (display " " port)
-        (catch #t (lambda () (write args2 port)) (lambda _ #f))
-        (display ")\n" port)
-        (print-exception port (and stack (stack-ref stack 0)) key args))))
+  ;; The report is a program too: if it fails, the error is printed
+  ;; as Guile prints it, after a line that names the report's own error.
+  (catch #t
+    (lambda ()
+      ((module-ref (resolve-interface '(teramim errors)) 'report-error)
+       port key args stack typed))
+    (lambda (key2 . args2)
+      (display "(the error report failed: " port)
+      (display key2 port) (display " " port)
+      (catch #t (lambda () (write args2 port)) (lambda _ #f))
+      (display ")\n" port)
+      (print-exception port (and stack (stack-ref stack 0)) key args)
+      #f)))
 
 ;;; ------------------------------------------------------------------
 ;;; Two-valued integer division (libguile/numbers.c).

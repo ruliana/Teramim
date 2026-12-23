@@ -1925,6 +1925,17 @@ and 66.
   also color the results. What was typed is the source text of the file
   `<prompt>`, so error reports at the prompt show it.
   `rvm/tests/readline.rs` drives a REPL on a pseudo-terminal.
+- **Several clients in one REPL** (2026-12-23). `(teramim nrepl)` is an
+  nREPL server that `top-repl` starts on a socket file; `tools/tera-repl`
+  (`(teramim nrepl-client)`) is a client of it. A connection has a thread
+  that answers everything but evaluations; a session has a thread that
+  evaluates, and outlives its connections. `(teramim repl)` holds what
+  the terminal and the sessions share: the source text each client typed
+  (`<prompt>`, `<NAME>`) and the open errors. An open error is a stack
+  object, which copied its frames, so the code that failed has ended and
+  no thread waits. An interrupt is an async on the session's thread that
+  checks there that the job still runs. `rvm/tests/nrepl.rs` runs several
+  clients at once.
 - **Assembler and friends** (plan step 6) needed no work:
   `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,
   `(system vm dwarf)` and `with-target` run as Guile's Scheme

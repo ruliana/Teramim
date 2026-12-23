@@ -15,7 +15,7 @@ use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
 use rustyline::history::{History, MemHistory, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
-use rustyline::{Config, Context, Editor, Helper};
+use rustyline::{Config, Context, Editor, ExternalPrinter, Helper};
 use std::borrow::Cow;
 use std::sync::{Mutex, OnceLock};
 
@@ -103,12 +103,17 @@ impl Helper for Help {}
 
 type Ed = Editor<Help, MemHistory>;
 
+/// Prints above the line being edited, from any thread.
+static NOTICES: Mutex<Option<Box<dyn ExternalPrinter + Send>>> = Mutex::new(None);
+
 fn editor() -> &'static Mutex<Ed> {
     static E: OnceLock<Mutex<Ed>> = OnceLock::new();
     E.get_or_init(|| {
         let config = Config::builder().auto_add_history(false).build();
         let mut e: Ed = Editor::with_config(config).expect("line editor");
         e.set_helper(Some(Help { bounce: true, expression: false }));
+        // No printer when the input is not a terminal.
+        *NOTICES.lock().unwrap() = e.create_external_printer().ok().map(|p| Box::new(p) as _);
         Mutex::new(e)
     })
 }
@@ -142,6 +147,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%highlight", 1, 1, ALLOCATES, |c, a| {
         let text = super::system::str_arg(a[0], "%highlight", 1)?;
         Ok(o::string(&highlight::highlight(&text, None)))
+    });
+    // (%readline-notice text): print TEXT, whole lines, above the line
+    // being edited.  Without an editor on a terminal it goes nowhere.
+    prim!(b, "%readline-notice", 1, 1, BLOCKS, |c, a| {
+        let text = super::system::str_arg(a[0], "%readline-notice", 1)?;
+        if let Some(p) = NOTICES.lock().unwrap().as_mut() {
+            crate::interp::thread::blocking(|| p.print(text)).map_err(|e| io_error("%readline-notice", e))?;
+        }
+        Ok(o::UNSPECIFIED)
     });
     // (%readline-set-completer! proc): PROC maps the word before the
     // cursor to a list of strings; #f completes nothing.
