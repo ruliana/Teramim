@@ -304,11 +304,30 @@
 ;; `vector-for-each' and srfi-43's `vector-map', `vector-map!' and
 ;; `vector-for-each'.
 (define (%after-load name)
-  ;; Guile's compiler and REPL on rvm (M6): compiling to a value goes
-  ;; through rvm's backend.
+  ;; Guile's compiler and REPL on rvm (M6).
   (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
-        ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
-        ((string=? name "ice-9/eval-string") (resolve-interface '(rvm eval-string))))
+        ((string=? name "system/repl/common") (resolve-interface '(rvm repl))))
+  ;; (system xref) reads who calls whom out of instructions: the ones that
+  ;; name a variable, here from `%function-references', in Guile's form.
+  (if (string=? name "system/vm/disassembler")
+      (module-set! (resolve-module '(system vm disassembler)) 'fold-program-code
+                   (lambda (proc seed program . options)
+                     (let lp ((refs (%function-references (%procedure-function program)))
+                              (seed seed))
+                       (if (null? refs)
+                           seed
+                           (let ((ref (car refs)))
+                             (lp (cdr refs)
+                                 (proc (cond
+                                        ((variable? ref)
+                                         (list 'toplevel-box #f ref #f #f #t))
+                                        ((= (vector-length ref) 2)
+                                         (list 'toplevel-box #f #f (vector-ref ref 0)
+                                               (vector-ref ref 1) #t))
+                                        (else
+                                         (list 'module-box #f #f (vector-ref ref 2)
+                                               (vector-ref ref 0) (vector-ref ref 1) #t)))
+                                       seed))))))))
   ;; G4: Guile's compiler folds a literal message of `error' into the
   ;; format string, so the throw arguments differ from the evaluator's.
   ;; With a literal message the call is left alone, to boot-9's `error'.
@@ -1885,19 +1904,18 @@
   (%define-in-current-module! 'read-string!/partial read-string!/partial)
   (%define-in-current-module! 'write-string/partial write-string/partial))
 
-;; (system vm loader) (loader.c): there are no ELF images; Guile's
-;; bytecode cannot run here.  `compile' to a value goes through rvm's own
-;; backend instead ((rvm compile)).
+;; (system vm loader) (loader.c): what `compile' and `compile-file' make
+;; is rvm's own form ((rvm compile)), not an ELF image of Guile's.
+;; (`compile-file' leaves the name of its source out, so a file that is
+;; loaded this way is not followed by `,reload'.)
+(define (load-compiled file)
+  ((%load-code-file "load-compiled" file)))
 (%register-extension!
  "scm_init_loader"
  (list (cons 'load-thunk-from-file
-             (lambda (file)
-               (scm-error 'misc-error "load-thunk-from-file"
-                          "Guile object files cannot be loaded by rvm: ~S" (list file) #f)))
+             (lambda (file) (%load-code-file "load-thunk-from-file" file)))
        (cons 'load-thunk-from-memory
-             (lambda (bv)
-               (scm-error 'misc-error "load-thunk-from-memory"
-                          "Guile bytecode cannot be loaded by rvm" '() #f)))
+             (lambda (bv) (%load-code "load-thunk-from-memory" bv)))
        (cons 'find-mapped-elf-image (lambda (addr) #f))
        (cons 'all-mapped-elf-images (lambda () '()))))
 

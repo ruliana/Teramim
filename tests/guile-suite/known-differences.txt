@@ -3,125 +3,8 @@
 # ratchet (gsuite.py compare --known) fails on any line not listed here.
 # The list only shrinks: remove lines as they start to match.
 #
-# EXCLUDED    202 lines
-# total       202 lines
-
-## Guile bytecode and ELF (EXCLUDED)
-# assembles, loads and runs Guile bytecode (load-thunk-from-memory); rvm runs its own code
-# loads a Guile ELF image
-# writes and reads Guile bytecode
-# runs the bytevector of read-and-compile with load-thunk-from-memory
-# checks the target triple in Guile ELF headers
-# folds eq? of two equal quoted lists to #t because Guile's assembler makes them one object; here they stay two, as in its evaluator
-# compiles a file to Guile bytecode and loads the .go
-# 107 lines
-PASS: compiler.test: current-reader: compile-time changes are honored and isolated
-PASS: compiler.test: read-and-compile tree-il: bytecode can be read
-PASS: compiler.test: read-and-compile tree-il: proc executes
-PASS: dwarf.test: ((load-thunk-from-memory bv))
-PASS: dwarf.test: (bar 10)
-PASS: dwarf.test: (source-column s1)
-PASS: dwarf.test: (source-column s1)
-PASS: dwarf.test: (source-column s2)
-PASS: dwarf.test: (source-column s2)
-PASS: dwarf.test: (source-column s3)
-PASS: dwarf.test: (source-column source)
-PASS: dwarf.test: (source-column source)
-PASS: dwarf.test: (source-file s1)
-PASS: dwarf.test: (source-file s1)
-PASS: dwarf.test: (source-file s2)
-PASS: dwarf.test: (source-file s2)
-PASS: dwarf.test: (source-file s3)
-PASS: dwarf.test: (source-file source)
-PASS: dwarf.test: (source-file source)
-PASS: dwarf.test: (source-line s1)
-PASS: dwarf.test: (source-line s1)
-PASS: dwarf.test: (source-line s2)
-PASS: dwarf.test: (source-line s2)
-PASS: dwarf.test: (source-line s3)
-PASS: dwarf.test: (source-line source)
-PASS: dwarf.test: (source-line source)
-PASS: dwarf.test: (source-line-for-user s1)
-PASS: dwarf.test: (source-line-for-user s1)
-PASS: dwarf.test: (source-line-for-user s2)
-PASS: dwarf.test: (source-line-for-user s2)
-PASS: dwarf.test: (source-line-for-user s3)
-PASS: dwarf.test: (source-line-for-user source)
-PASS: dwarf.test: (source-line-for-user source)
-PASS: load.test: return value of `load': load-compiled
-PASS: peval.test: partial evaluation: (eq? (quote (a b)) (quote (a b)))
-PASS: peval.test: partial evaluation: (eqv? (quote (a b)) (quote (a b)))
-PASS: rtl-compilation.test: case-lambda: no match
-PASS: rtl-compilation.test: case-lambda: simple
-PASS: rtl-compilation.test: case-lambda: zero clauses called with args
-PASS: rtl-compilation.test: case-lambda: zero clauses called with no args
-PASS: rtl-compilation.test: contification: ((run-bytecode (quote (lambda (x do-even?) (define (even? x) (if (null? x) #t (odd? (cdr x)))) (define (odd? x) (if (null? x) #f (even? (cdr x)))) (if do-even? (even? x) (odd? x))))) (quote (1 2 3 4)) #t)
-PASS: rtl-compilation.test: contification: ((run-bytecode (quote (lambda (x) (define (even? x) (if (null? x) #t (odd? (cdr x)))) (define (odd? x) (if (null? x) #f (even? (cdr x)))) (even? x)))) (quote (1 2 3 4)))
-PASS: rtl-compilation.test: contification: ((run-bytecode (quote (lambda (x) (define (even? x) (if (null? x) #t (odd? (cdr x)))) (define (odd? x) (if (null? x) #f (even? (cdr x)))) (list (even? x))))) (quote (1 2 3 4)))
-PASS: rtl-compilation.test: contification: (not ((run-bytecode (quote (lambda (x) (define (even? x) (if (null? x) #t (odd? (cdr x)))) (define (odd? x) (if (null? x) #f (even? (cdr x)))) (even? x)))) (quote (1 2 3))))
-PASS: rtl-compilation.test: mixed contexts: mutable lexicals
-PASS: rtl-compilation.test: mixed contexts: sequences
-PASS: rtl-compilation.test: tail context: ((((run-bytecode (quote (lambda (x) (lambda (y) (lambda (z) (+ x y z)))))) 1) 2) 3)
-PASS: rtl-compilation.test: tail context: ((run-bytecode (quote (lambda () 1))))
-PASS: rtl-compilation.test: tail context: ((run-bytecode (quote (lambda (x y z rest) (apply + x y z rest)))) 2 3 5 (quote (7 11)))
-PASS: rtl-compilation.test: tail context: ((run-bytecode (quote (lambda (x) 1))) 2)
-PASS: rtl-compilation.test: tail context: ((run-bytecode (quote (lambda (x) x))) 1)
-PASS: rtl-compilation.test: tail context: (call-with-values (lambda () (run-bytecode (quote (values 1 2)))) list)
-PASS: rtl-compilation.test: tail context: (run-bytecode (quote (cons 1 2)))
-PASS: rtl-compilation.test: tail context: (run-bytecode (quote (identity 1)))
-PASS: rtl-compilation.test: tail context: (run-bytecode (quote (if #f #f)))
-PASS: rtl-compilation.test: tail context: (run-bytecode (quote (let ((x 1)) x)))
-PASS: rtl-compilation.test: tail context: (run-bytecode (quote cons))
-PASS: rtl-compilation.test: tail context: (run-bytecode 1)
-PASS: rtl-compilation.test: tail context: call-with-values
-PASS: rtl-compilation.test: tail context: top-level apply [single value]
-PASS: rtl-compilation.test: tail context: top-level apply [two values]
-PASS: rtl-compilation.test: tail context: top-level apply [zero values]
-PASS: rtl-compilation.test: tail context: top-level define
-PASS: rtl-compilation.test: tail context: top-level set!
-PASS: rtl-compilation.test: values context: (run-bytecode (quote (let ((rat (lambda (n d) (call-with-values (lambda () (floor/ n d)) (lambda (q r) (cons q r)))))) (rat 10 3))))
-PASS: rtl.test: bad constants: #<uninterned-symbol foo ADDR>
-PASS: rtl.test: call: 42
-PASS: rtl.test: call: 6
-PASS: rtl.test: debug contexts: program address
-PASS: rtl.test: debug contexts: program name
-PASS: rtl.test: load-constant: "?"
-PASS: rtl.test: load-constant: "?"
-PASS: rtl.test: load-constant: "foo"
-PASS: rtl.test: load-constant: #("foo" "bar" (quote baz))
-PASS: rtl.test: load-constant: #(1 2 3)
-PASS: rtl.test: load-constant: #:foo
-PASS: rtl.test: load-constant: #\?
-PASS: rtl.test: load-constant: #\c
-PASS: rtl.test: load-constant: #t
-PASS: rtl.test: load-constant: #u32()
-PASS: rtl.test: load-constant: #u32(1 2 3 4 128 129 130 255 1000)
-PASS: rtl.test: load-constant: #vu8()
-PASS: rtl.test: load-constant: #vu8(1 2 3 4 128 129 130)
-PASS: rtl.test: load-constant: (1 . 2)
-PASS: rtl.test: load-constant: (1 2 3 4)
-PASS: rtl.test: load-constant: -1
-PASS: rtl.test: load-constant: -2305843009213693952
-PASS: rtl.test: load-constant: 0
-PASS: rtl.test: load-constant: 1
-PASS: rtl.test: load-constant: 2305843009213693951
-PASS: rtl.test: load-constant: 3.14
-PASS: rtl.test: load-constant: foo
-PASS: rtl.test: loop: 499500
-PASS: rtl.test: procedure docstrings: (procedure-documentation (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: procedure name: (procedure-name (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: procedure properties: (procedure-name (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux") (moo . "mooooooooooooo"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux") (moo . "mooooooooooooo"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ()) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-opt-arity #t (x) (y) z 4 #f) (definition closure 0 scm) (definition x 1 scm) (definition y 2 scm) (definition z 3 scm) (load-constant 3 42) (reset-frame 1) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t () 1 #f) (definition closure 0 scm) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t (x y) 3 #f) (definition closure 0 scm) (definition x 1 scm) (definition y 2 scm) (load-constant 2 42) (reset-frame 1) (return-values) (end-arity) (end-program)))))
-PASS: rtl.test: static procedure: 42
-PASS: rtl.test: tail-call: 3
-PASS: rtl.test: tail-call: 6
-PASS: vm.test: load-thunk-from-memory: wrong OS ABI
-PASS: vm.test: load-thunk-from-memory: wrong byte order
+# EXCLUDED    139 lines
+# total       139 lines
 
 ## Guile object layout (EXCLUDED)
 # a flonum is an immediate here: it has no identity to hang source properties on
@@ -214,6 +97,56 @@ PASS: types.test: structs: printed circular struct
 PASS: types.test: structs: printed deep circular struct
 PASS: types.test: structs: simple struct
 
+## Guile bytecode and ELF (EXCLUDED)
+# assembles, loads and runs Guile bytecode; rvm runs its own code
+# loads a Guile ELF image
+# folds eq? of two equal quoted lists to #t because Guile's assembler makes them one object; here they stay two, as in its evaluator
+# 44 lines
+PASS: peval.test: partial evaluation: (eq? (quote (a b)) (quote (a b)))
+PASS: peval.test: partial evaluation: (eqv? (quote (a b)) (quote (a b)))
+PASS: rtl.test: bad constants: #<uninterned-symbol foo ADDR>
+PASS: rtl.test: call: 42
+PASS: rtl.test: call: 6
+PASS: rtl.test: debug contexts: program address
+PASS: rtl.test: debug contexts: program name
+PASS: rtl.test: load-constant: "?"
+PASS: rtl.test: load-constant: "?"
+PASS: rtl.test: load-constant: "foo"
+PASS: rtl.test: load-constant: #("foo" "bar" (quote baz))
+PASS: rtl.test: load-constant: #(1 2 3)
+PASS: rtl.test: load-constant: #:foo
+PASS: rtl.test: load-constant: #\?
+PASS: rtl.test: load-constant: #\c
+PASS: rtl.test: load-constant: #t
+PASS: rtl.test: load-constant: #u32()
+PASS: rtl.test: load-constant: #u32(1 2 3 4 128 129 130 255 1000)
+PASS: rtl.test: load-constant: #vu8()
+PASS: rtl.test: load-constant: #vu8(1 2 3 4 128 129 130)
+PASS: rtl.test: load-constant: (1 . 2)
+PASS: rtl.test: load-constant: (1 2 3 4)
+PASS: rtl.test: load-constant: -1
+PASS: rtl.test: load-constant: -2305843009213693952
+PASS: rtl.test: load-constant: 0
+PASS: rtl.test: load-constant: 1
+PASS: rtl.test: load-constant: 2305843009213693951
+PASS: rtl.test: load-constant: 3.14
+PASS: rtl.test: load-constant: foo
+PASS: rtl.test: loop: 499500
+PASS: rtl.test: procedure docstrings: (procedure-documentation (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: procedure name: (procedure-name (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: procedure properties: (procedure-name (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux") (moo . "mooooooooooooo"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux") (moo . "mooooooooooooo"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ((name . foo) (documentation . "qux qux"))) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: procedure properties: (procedure-properties (assemble-program (quote ((begin-program foo ()) (begin-standard-arity #t () 1 #f) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-opt-arity #t (x) (y) z 4 #f) (definition closure 0 scm) (definition x 1 scm) (definition y 2 scm) (definition z 3 scm) (load-constant 3 42) (reset-frame 1) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t () 1 #f) (definition closure 0 scm) (load-constant 0 42) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: simple procedure arity: (object->string (assemble-program (quote ((begin-program foo ((name . foo))) (begin-standard-arity #t (x y) 3 #f) (definition closure 0 scm) (definition x 1 scm) (definition y 2 scm) (load-constant 2 42) (reset-frame 1) (return-values) (end-arity) (end-program)))))
+PASS: rtl.test: static procedure: 42
+PASS: rtl.test: tail-call: 3
+PASS: rtl.test: tail-call: 6
+PASS: vm.test: load-thunk-from-memory: wrong OS ABI
+PASS: vm.test: load-thunk-from-memory: wrong byte order
+
 ## C API and C extensions (EXCLUDED)
 # calls a libguile C function through the FFI
 # load-extension of a libguile C extension
@@ -225,13 +158,6 @@ PASS: optargs.test: scm_c_bind_keyword_arguments: invalid keyword
 PASS: optargs.test: scm_c_bind_keyword_arguments: missing argument
 PASS: optargs.test: scm_c_bind_keyword_arguments: unrecognized keyword
 
-## Guile VM stack accounting (EXCLUDED)
-# a stack overflow handler that returns a number of words of Guile's VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)
-# expects the out-guard of a dynamic-wind left by a stack overflow to overflow again, because Guile runs it still near the reinstated limit; here the out-guard runs
-# 2 lines
-PASS: eval.test: stack overflow handlers: overflow handler can allow recursion to continue
-PASS: sandbox.test: call-with-stack-overflow-handler: out-guard can not be run on overflow
-
 ## Guile bugs fixed here (EXCLUDED)
 # expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)
 # expects the compiler to give a variable that is read before its definition an unspecified value (docs/guile-bugs.md, G47); here that is an error
@@ -241,3 +167,10 @@ PASS: peval.test: partial evaluation: (letrec ((a a)) a)
 PASS: peval.test: partial evaluation: (letrec ((a b) (b a)) a)
 PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message") (const 42))
 PASS: tree-il.test: primitives: error: primitives-resolved in (primcall error (const "message"))
+
+## Guile VM stack accounting (EXCLUDED)
+# a stack overflow handler that returns a number of words of Guile's VM stack to add; here the overflow error is raised (a handler that throws works, which is what (ice-9 sandbox) uses)
+# expects the out-guard of a dynamic-wind left by a stack overflow to overflow again, because Guile runs it still near the reinstated limit; here the out-guard runs
+# 2 lines
+PASS: eval.test: stack overflow handlers: overflow handler can allow recursion to continue
+PASS: sandbox.test: call-with-stack-overflow-handler: out-guard can not be run on overflow

@@ -1535,9 +1535,12 @@ recompile dependents (10.6).
 - **Compiler and REPL:** Guile's `compile` runs on rvm. `(rvm compile)`
   replaces the tree-il language's compiler chooser: tree-il to CPS with
   Guile's passes, rvm's lowering (`(rvm lower)`, the same module the
-  exporter uses), then rvm's backend (`%compile-cps-text`). `rvm` with no
+  exporter uses). The text of the lowered CPS is what the bytecode
+  language holds here, and `load-thunk-from-memory` runs rvm's backend on
+  it, so `compile-file`, `load-compiled`, `eval-string` and Geiser
+  (`tests/geiser`) go Guile's way unchanged. `rvm` with no
   arguments starts Guile's REPL (`top-repl`), compiling each form the
-  same way; `eval-string #:compile? #t` too. Start-up after two
+  same way. Start-up after two
   optimization passes: `(compile ...)` in a fresh process 0.08 s
   (Guile 0.07), REPL to first result 0.10 s (Guile 0.06). The passes:
   the effect and type tables the lowering adds are compiled ahead
@@ -1717,7 +1720,7 @@ Deviations:
   `--dump`, `--cache` and `--image` are tera's own tools.
   `tools/tera-guild` (module `(rvm guild)`): `compile` fills the code
   cache, `disassemble` prints rvm code, `list`, `help`; there are no
-  `.go` files, so `compile -o` is refused.
+  `.go` files on a load path, so `compile -o` is refused.
 - **check-guile.** `tests/guile-suite/check-guile.sh` runs Guile's own
   `guile-test` driver on `tera` the way `check-guile` does: one process,
   the evaluator. 172 of 176 files (the four in `check-guile-skip.txt`
