@@ -48,8 +48,8 @@ tera -c '(display 42)'  # evaluate an expression
   the line in your file, with the bad value marked.
 - **Other programs can work in your REPL**, such as an editor or an AI,
   through the new command `tera-repl` or any nREPL client. They can look
-  into an open error, read its variables and replace a function while
-  you type.
+  into an open error, read its variables and replace a function typed
+  at the prompt while you work.
 - **Fix: a program with threads could freeze** while one of them waited
   in `accept`, `connect`, `recv` or `open`: the garbage collector waited
   for that thread.

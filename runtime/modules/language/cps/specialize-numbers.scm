@@ -49,7 +49,7 @@
 ;;; Code:
 
 ;;; rvm: a copy of Guile 3.0.12's module/language/cps/specialize-numbers.scm
-;;; (LGPLv3+, header above) with two changes, marked "rvm:" (G16, G25).
+;;; (LGPLv3+, header above) with three changes, marked "rvm:" (G16, G25, G45).
 
 (define-module (language cps specialize-numbers)
   #:use-module (ice-9 match)
