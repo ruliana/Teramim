@@ -163,9 +163,11 @@
 
 ;; One kernel thread, sockets that do not block: the slow answers overlap.
 (define (fiber-get path)
-  (let* ((uri (string->uri (url good path)))
-         (port (open-socket-for-uri uri #:socket-style (logior SOCK_STREAM SOCK_NONBLOCK))))
-    (get good path #:port port)))
+  ;; By hand: macOS has no SOCK_NONBLOCK for `open-socket-for-uri'.
+  (let ((port (socket PF_INET SOCK_STREAM 0)))
+    (connect port AF_INET INADDR_LOOPBACK good)
+    (fcntl port F_SETFL (logior O_NONBLOCK (fcntl port F_GETFL)))
+    (get good path #:port ((@@ (web client) tls-wrap) port "localhost"))))
 (let* ((start (get-internal-real-time))
        (answers (run-fibers
                  (lambda ()
