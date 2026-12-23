@@ -64,7 +64,8 @@ jobs:
       - name: Geiser in Emacs (evaluate, compile, documentation, callers)
         run: |
           (sudo apt-get update -qq || true) >/dev/null
-          sudo apt-get install -y -qq emacs-nox >/dev/null
+          # (Recommended packages bring another Guile, where this one looks for its library.)
+          sudo apt-get install -y -qq --no-install-recommends emacs-nox >/dev/null
           tests/geiser/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
