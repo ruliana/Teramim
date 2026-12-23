@@ -1,0 +1,13 @@
+good certificate: hello
+no authority: (invalid signer-not-found)
+not verified: hello
+another host: host-mismatch
+self-signed: (invalid signer-not-found)
+expired: (expired invalid)
+not yet valid: (invalid not-activated)
+proxy: CONNECT #t
+through a proxy: hello
+3 MB there and back: #t
+a waiting thread: slow, collections meanwhile: #t
+8 threads: ((hello hello hello hello hello))
+8 fibers: (slow), together: #t
