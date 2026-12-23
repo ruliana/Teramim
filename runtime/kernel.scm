@@ -1906,6 +1906,8 @@
 
 ;; (system vm loader) (loader.c): what `compile' and `compile-file' make
 ;; is rvm's own form ((rvm compile)), not an ELF image of Guile's.
+;; (`compile-file' leaves the name of its source out, so a file that is
+;; loaded this way is not followed by `,reload'.)
 (define (load-compiled file)
   ((%load-code-file "load-compiled" file)))
 (%register-extension!
