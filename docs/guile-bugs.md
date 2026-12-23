@@ -8,8 +8,8 @@ work around it. Every milestone thread adds to this file.
 (no argument: the list of confirmed entries). None has been sent.
 
 Rechecked against Guile 3.0.12 on 2026-12-19, with each repro below:
-fixed there are G5, G12, G18, G23, G25, G26, G28 and G30; still present are
-G1, G2, G4, G6, G10, G14, G16, G19, G24, G27, G31, G32, G33, G34 and G38.
+fixed there are G5, G12, G18, G23, G26, G28 and G30; still present are
+G1, G2, G4, G6, G10, G14, G16, G19, G24, G25, G27, G31, G32, G33, G34 and G38.
 The others (threads, timing, whole test files) were not rechecked.
 
 Status values:
@@ -236,13 +236,13 @@ Status values:
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
 
-## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed; fixed in 3.0.12)
+## G25. Compiled `(- 0 0.0)` loses the sign of zero (confirmed; partly fixed in 3.0.12)
 
-- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
+- **Guile version:** 3.0.9. 3.0.12 fixes the repro, but not every such subtraction (rechecked 2026-12-23): in a module with `#:declarative? #f`, `(define (id x) x) (let ((x (exact->inexact (if (id #f) 1 0)))) (* x -1))` still gives `0.0`.
 - **Repro:** `(define (f a) (- (logand a 1) 0.0)) (write (f 0))` in a file, run compiled. Also `(- a b)` with `a` an exact integer that may be zero and `b` a flonum.
 - **Result:** `0.0`. The evaluator prints `-0.0`: libguile's subtraction treats an exact zero minus a flonum as the flonum's negation (the compiler itself turns `(- x)` into `(- 0 x)`). `specialize-numbers` rewrites the subtraction to `fsub` or `fadd/immediate` on unboxed operands, which answers `0.0`; the type folder also turns a flonum result of range [0, 0] into the constant `0.0` (G17).
 - **Expected:** `-0.0` in both.
-- **rvm:** `-0.0`. Until Guile 3.0.12 the copy of specialize-numbers.scm kept the subtraction generic when the minuend could be an exact zero and the subtrahend zero; 3.0.12 fixes it upstream and the copy has Guile's code (tests/diff/exact-zero-minus-flonum.scm). Found by property test P7.
+- **rvm:** `-0.0`. The copy of specialize-numbers.scm keeps the subtraction generic when the minuend could be an exact zero and the subtrahend zero (tests/diff/exact-zero-minus-flonum.scm, and tests/diff/exact-zero-not-declarative.scm for what 3.0.12 leaves). Found by property test P7.
 
 ## G26. A wide character written into a narrow string with a shared substring aborts (confirmed; fixed in 3.0.12)
 

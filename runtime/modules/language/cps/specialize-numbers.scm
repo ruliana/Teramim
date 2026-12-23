@@ -49,7 +49,7 @@
 ;;; Code:
 
 ;;; rvm: a copy of Guile 3.0.12's module/language/cps/specialize-numbers.scm
-;;; (LGPLv3+, header above) with one change, marked "rvm:" (G16).
+;;; (LGPLv3+, header above) with two changes, marked "rvm:" (G16, G25).
 
 (define-module (language cps specialize-numbers)
   #:use-module (ice-9 match)
@@ -491,10 +491,14 @@ BITS indicating the significant bits needed for a variable.  BITS may be
     (define (box-f64 result)
       f64->scm)
 
-    ;; rvm: see the `div' clause below.
+    ;; rvm: see the `div' and `sub' clauses below.
     (define (maybe-exact-zero? arg)
       (let-values (((type min max) (lookup-pre-type types label arg)))
         (and (not (eqv? type &flonum)) (<= min 0 max))))
+
+    (define (maybe-zero? arg)
+      (let-values (((type min max) (lookup-pre-type types label arg)))
+        (<= min 0 max)))
 
     (define (specialize-primcall cps k src op param args)
       (match (intmap-ref cps k)
@@ -505,6 +509,15 @@ BITS indicating the significant bits needed for a variable.  BITS may be
            ;; NaN (docs/guile-bugs.md G16).  Keep the generic division
            ;; unless the divisor is a flonum or cannot be zero.
            (('div (? f64-result?) #f a (? maybe-exact-zero?))
+            (with-cps cps #f))
+           ;; rvm: an exact zero minus a flonum is its negation, so
+           ;; (- 0 0.0) is -0.0 where fsub answers 0.0
+           ;; (docs/guile-bugs.md G25).  Keep the generic subtraction
+           ;; when the minuend may be an exact zero and the subtrahend
+           ;; may be zero.
+           (('sub (? f64-result?) #f (? maybe-exact-zero?) (? maybe-zero?))
+            (with-cps cps #f))
+           (('sub/immediate (? f64-result?) 0.0 (? maybe-exact-zero?))
             (with-cps cps #f))
            (((or 'add 'sub 'mul 'div 'atan2)
              (? f64-result?) #f a b)
