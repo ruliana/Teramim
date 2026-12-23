@@ -17,7 +17,9 @@
   #:use-module (ice-9 match)
   #:use-module (system vm frame)
   #:export (report-error
-            lex
+            own-frame-index
+            lex lx-type lx-start lx-end lx-line lx-col lx-text matching-close
+            text->lines col->index
             paren-diagnosis
             edit-distance))
 
@@ -555,6 +557,19 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
                     (list (gap-info (- n inner-frames outer-frames)))
                     (infos (- n outer-frames) n))))
       '()))
+
+;; The index in STACK of the innermost frame of the program's own code (0
+;; when there is none).  TYPED is what `report-error' takes.
+(define (own-frame-index stack typed)
+  (with-fluids ((text-cache typed))
+    (own-index (stack-frames stack))))
+(define (own-index frames)
+  ;; Code read from a pipe has lines and no file.
+  (define (no-file? fi)
+    (match (and (fi-frame fi) (false-if-exception (frame-source (fi-frame fi))))
+      ((_ #f . _) #t)
+      (_ #f)))
+  (or (list-index (lambda (fi) (or (fi-user? fi) (no-file? fi))) frames) 0))
 
 ;; The place of N frames left out: no file, not the program's.
 (define (gap-info n) (vector #f #f #f #f #f #f n))
@@ -1586,7 +1601,9 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
               (let* ((text (and loc (file-text (fi-file loc)))))
                 (render-diag port (and loc (fi-file loc)) (and text (text->lines text)) diag
                              (and loc (where-string (fi-file loc) (fi-line loc) (fi-col loc) (fi-name loc))))
-                (when (and (not loc) (pair? frames) (fi-name (car frames)))
-                  (out port (paint 'note "note") ": in " (code (symbol->string* (fi-name (car frames)))) "\n"))))))))
+                (when (and (not loc) (pair? frames))
+                  (let ((name (fi-name (list-ref frames (own-index frames)))))
+                    (when name
+                      (out port (paint 'note "note") ": in " (code (symbol->string* name)) "\n"))))))))))
       (force-output port))
     (fluid-ref summary)))

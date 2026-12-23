@@ -1268,6 +1268,7 @@ impl Out {
                 | I::Unwind
                 | I::Wind { .. }
                 | I::PushFluid { .. }
+                | I::PushState { .. }
                 | I::PopFluid
                 | I::BailCount => {
                     why!(g, pc, "{:?}", ins);
@@ -1627,6 +1628,7 @@ pub fn reads(ins: &I, f: &Func, r: &mut dyn FnMut(S)) {
         | I::Op1 { a, .. }
         | I::OpI { a, .. }
         | I::Prompt { tag: a, .. }
+        | I::PushState { a }
         | I::PrimFast { a, two: false, .. } => r(a),
         I::Br2 { a, b, .. }
         | I::BrEq { a, b, .. }

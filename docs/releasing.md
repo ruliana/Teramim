@@ -10,6 +10,8 @@ publishes:
   (an installed tree under `tera-VERSION-TARGET/`)
 - `tera.rvi`, the bootstrap image, for `make install IMAGE=tera.rvi`
   on a machine without Guile
+- `teramim-vscode.vsix`, the VS Code extension (`editors/vscode`), which
+  job `vscode` tested
 - `SHA256SUMS`
 
 ## Cut a release

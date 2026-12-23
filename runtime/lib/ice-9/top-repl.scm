@@ -24,6 +24,8 @@
   #:use-module (ice-9 top-repl)
   #:use-module ((system repl repl) #:select (start-repl))
   #:use-module ((ice-9 readline) #:select (activate-readline))
+  #:use-module (teramim commands)
+  #:use-module ((teramim definitions) #:select (start-reloading! note-definition!))
   #:use-module ((teramim nrepl) #:select (start-server! stop-server!))
 
   ;; #:replace, as with deprecated code enabled these will be in the root env
@@ -77,6 +79,10 @@
                         (strerror (car errno))))))
 
        (activate-readline)
+       (add-hook! before-print-with-exp-hook
+                  ;; No values: an error ended it.
+                  (lambda (exp values) (when (pair? values) (note-definition! exp))))
+       (start-reloading!)
        (start-server!)
        (let ((status (start-repl (current-language))))
          (stop-server!)

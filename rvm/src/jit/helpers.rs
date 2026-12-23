@@ -632,8 +632,9 @@ pub unsafe extern "C" fn prompt(t: *mut Thread, fp: usize, func: u32, tag: u64, 
         kind: DS_PROMPT,
         escape: escape != 0,
         id,
+        fp,
         a: Value(tag),
-        b: fp as u64,
+        b: 0,
         c: ra(func, handler),
     });
 }
@@ -642,20 +643,29 @@ pub unsafe extern "C" fn unwind(t: *mut Thread) {
     control::unwind_one(th(t));
 }
 
-pub unsafe extern "C" fn wind(t: *mut Thread, a: u64, b: u64) {
+pub unsafe extern "C" fn wind(t: *mut Thread, fp: usize, a: u64, b: u64) {
     let t = th(t);
     let id = t.fresh_id();
     t.cx.dynstack.push(Entry {
         kind: DS_WIND,
         escape: false,
         id,
+        fp,
         a: Value(a),
         b,
         c: 0,
     });
 }
 
-pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
+pub unsafe extern "C" fn push_state(t: *mut Thread, fp: usize, a: u64) -> u32 {
+    let t = th(t);
+    match crate::runtime::tasks::push_dynamic_state(t, Value(a), fp) {
+        Ok(()) => 0,
+        Err(e) => fail(t, e),
+    }
+}
+
+pub unsafe extern "C" fn push_fluid(t: *mut Thread, fp: usize, a: u64, b: u64) -> u32 {
     let t = th(t);
     let fl = Value(a);
     if !o::is_fluid(fl) {
@@ -668,6 +678,7 @@ pub unsafe extern "C" fn push_fluid(t: *mut Thread, a: u64, b: u64) -> u32 {
         kind: DS_FLUID,
         escape: false,
         id,
+        fp,
         a: fl,
         b: old.0,
         c: 0,

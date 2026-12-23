@@ -263,6 +263,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_UNWIND => h::unwind as usize as i64,
         Sym::H_WIND => h::wind as usize as i64,
         Sym::H_PUSH_FLUID => h::push_fluid as usize as i64,
+        Sym::H_PUSH_STATE => h::push_state as usize as i64,
         Sym::H_PRIM => h::prim as usize as i64,
         Sym::H_PRIM_OBJECT => h::prim_object as usize as i64,
         Sym::H_DISPATCH => h::goops_dispatch as usize as i64,
@@ -1163,6 +1164,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
             I::Unwind | I::PopFluid => b.next(St::unwind, &[]),
             I::Wind { a, b: y } => b.next(St::wind, &[(A, sl(a)), (B, sl(y))]),
             I::PushFluid { a, b: y } => b.next(St::push_fluid, &[(A, sl(a)), (B, sl(y))]),
+            I::PushState { a } => b.next(St::push_state, &[(A, sl(a))]),
         }
     }
     b.start[n] = b.pieces.len();

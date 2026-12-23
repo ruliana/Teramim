@@ -538,6 +538,10 @@ pub enum I {
         a: S,
         b: S,
     },
+    /// Make `a`, a dynamic state, the current one (popped as a fluid is).
+    PushState {
+        a: S,
+    },
     PopFluid,
     Unreachable,
 }

@@ -28,7 +28,9 @@
   #:use-module (system vm trap-state)
   #:use-module (system repl debug)
   #:use-module (ice-9 format)
-  #:use-module ((teramim repl) #:select (sources repl-error open-error! close-error!))
+  #:use-module ((teramim repl) #:select (sources repl-error open-error! close-error!
+                                      error-index error-restart current-error
+                                      current-client))
   #:export (call-with-error-handling
             print-error-report
             error-stack
@@ -126,6 +128,16 @@
          (run-hook after-error-hook)
          (force-output err))))
 
+    ;; Teramim: how the program goes on, once `,retry' or `,return' said it.
+    (define restart #f)
+
+    (define (run thunk)
+      (call-with-values (lambda () (run-once thunk))
+        (lambda vals
+          (cond (restart => (lambda (thunk) (set! restart #f) (run thunk)))
+                (else (apply values vals))))))
+
+    (define (run-once thunk)
     (catch #t
       (lambda () 
         (with-default-trap-handler le-trap-handler
@@ -158,17 +170,20 @@
            (if (not (memq key pass-keys))
                (let* ((stack (error-stack))
                       (frames (if stack (stack->vector stack) #()))
-                      (debug (make-debug frames 0 (error-string frames key args)))
                       ;; Other clients of this REPL can look at it too.
-                      (open (repl-error "terminal" key args stack)))
+                      (open (repl-error (current-client) key args stack))
+                      (debug (make-debug frames (error-index open)
+                                         (error-string frames key args))))
                  (open-error! open)
                  (with-saved-ports
                   (lambda ()
                     (print-error-report out key args stack)
                     (format #t "~%Entering a new prompt.  ")
                     (format #t "Type `,bt' for a backtrace or `,q' to continue.\n")
-                    ((@ (system repl repl) start-repl) #:debug debug)))
-                 (close-error! open)))))
+                    (parameterize ((current-error open))
+                      ((@ (system repl repl) start-repl) #:debug debug))))
+                 (close-error! open)
+                 (set! restart (error-restart open))))))
         ((report)
          (lambda (key . args)
            (unless (memq key pass-keys)
@@ -194,7 +209,9 @@
          (if (procedure? on-error)
              (lambda (k . args)
                (apply (if (memq k pass-keys) throw on-error) k args))
-             (error "Unknown on-error strategy" on-error)))))))
+             (error "Unknown on-error strategy" on-error))))))
+
+    (run thunk)))
 
 (define-syntax-rule (with-error-handling form)
   (call-with-error-handling (lambda () form)))
