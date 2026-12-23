@@ -185,6 +185,38 @@ fn repl_on_a_terminal() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Interrupts that land anywhere in the REPL, between expressions or while
+/// it reports an error, do not end it and leave no lock held.
+#[test]
+fn interrupts_anywhere() {
+    let d = dir("interrupts");
+    let mut input = String::from(
+        "(use-modules (ice-9 threads))
+(define t (call-with-new-thread (lambda ()
+  (let lp ((n 1000)) (when (> n 0) (kill (getpid) SIGINT) (usleep 200) (lp (- n 1)))))))
+",
+    );
+    // (Atoms: an interrupt while a list is read would leave its end, and a
+    // read error drops the rest of the input.)
+    (0..3000).for_each(|i| input += &format!("{i}\n"));
+    // Outlasts the interrupts, each of which can end one line.
+    (0..60).for_each(|_| input += "(usleep 50000)\n");
+    input += "'still\n";
+    std::fs::write(d.join("input"), input).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tera"))
+        .arg("-q")
+        .env("XDG_RUNTIME_DIR", &d)
+        .stdin(File::open(d.join("input")).unwrap())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    let end = &said[said.len().saturating_sub(2000)..];
+    assert!(out.status.success(), "{:?}: {end}", out.status);
+    assert!(said.contains(" = still\n"), "{end}");
+    assert!(!said.contains("already locked"), "{end}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn repl_colors() {
     let d = dir("colors");

@@ -18,7 +18,7 @@
   #:use-module ((system repl error-handling) #:select (error-stack))
   #:use-module ((rvm repl) #:select (before-compile-hook))
   #:use-module ((teramim errors) #:select (text->lines col->index))
-  #:use-module ((teramim repl) #:select (sources current-client))
+  #:use-module ((teramim repl) #:select (sources current-client exclusively interruptible))
   #:export (text-forms form-key form-name form-datum form-syntax form-line form-text
             definition-place
             reload-changed! start-reloading! news
@@ -188,7 +188,7 @@ read-error in FILE."
 (define (definition-place module name)
   (let ((variable (module-variable module name)))
     (and variable
-         (with-mutex lock
+         (exclusively lock
            (note-files!)
            (any (lambda (file)
                   (and (eq? variable (module-local-variable (file-module file) name))
@@ -317,7 +317,7 @@ read-error in FILE."
   "Reload the files that changed on disk, and return lines of text that
 say what was done.  With SETTLED?, leave alone those that changed since the
 last such call: an editor may be writing them."
-  (with-mutex lock
+  (exclusively lock
     (note-files!)
     (let* ((before seen)
            (now (map (lambda (f) (cons (file-path f) (stamp (file-path f)))) files)))
@@ -332,7 +332,7 @@ last such call: an editor may be writing them."
                (begin
                  (set-file-stamp! f s)
                  (catch #t
-                   (lambda () (reload! f))
+                   (lambda () (interruptible (lambda () (reload! f))))
                    ;; It does not read: nothing of it ran.
                    (lambda (key . args)
                      (list (report-text key args #f)
@@ -351,13 +351,13 @@ last such call: an editor may be writing them."
 
 (define (news client)
   "The lines that reloads said since the last time CLIENT asked."
-  (with-mutex lock
+  (exclusively lock
     (let ((n (- (car said) (or (assoc-ref seen-by client) (car said)))))
       (set! seen-by (assoc-set! seen-by client (car said)))
       (reverse (list-head (cdr said) n)))))
 
 (define (reload-automatically! settled?)
-  (with-mutex lock
+  (exclusively lock
     (when (auto-reload?) (say! (reload-changed! #:settled? settled?)))))
 
 (define (start-reloading!)
@@ -403,7 +403,7 @@ it is a definition."
   (let* ((datum (syntax->datum syntax))
          (key (key+name datum)))
     (when (cdr key)
-      (with-mutex lock
+      (exclusively lock
         (forget-change! (current-module) (car key))
         (set! noted
               (cons (make-change (current-module)
@@ -453,7 +453,7 @@ it is a definition."
 
 (define (changes)
   "The definitions made at a prompt that no file has, oldest first."
-  (with-mutex lock
+  (exclusively lock
     (note-files!)
     (reverse
      (filter (lambda (c)
@@ -501,7 +501,7 @@ it is a definition."
   "Write the changes CHOSEN to their files, each in the place of the
 definition it replaces, or at the end of its file, or of PATH, when it is new.
 Return lines of text that say where."
-  (with-mutex lock
+  (exclusively lock
     ;; An edit on disk that did not run yet does not get lost, and wins.
     (note-files!)
     (map
