@@ -53,11 +53,15 @@ PRELUDE = """
 (define-method (gg (x <c>) y) (note! 'c) (if (pair? y) (car y) 5))
 (define variable (make-variable 5))
 (define count 0)
-(define V #f) (define B #f) (define S #f)
+;; Inlined, unlike the library's.
+(define-syntax-rule (fixnum? e) (let ((x e)) (and (exact-integer? x) (<= -1000000000 x 1000000000))))
+(define-syntax-rule (flonum? e) (let ((x e)) (and (real? x) (inexact? x))))
+(define V #f) (define B #f) (define S #f) (define D #f)
 (define (reset!)
   (set! log '())
   (set! V (vector 1 2 3 4 5 6 7 8))
   (set! B (make-bytevector 16 7))
+  (set! D (make-bytevector 64 0))
   (set! S (string-copy "abcλdefg")))
 (reset!)
 (define ia (make <a> #:v 3)) (define ib (make <b> #:v 9)) (define ic (make <c>))
@@ -67,7 +71,7 @@ PRELUDE = """
         ((pair? x) (cons (show (car x)) (show (cdr x))))
         (else 'object)))
 (define (report x)
-  (write (list (show x) (show (list-head log (min 5 (length log)))) (length log) count V B S))
+  (write (list (show x) (show (list-head log (min 5 (length log)))) (length log) count V B S D))
   (newline)
   (reset!))
 """
@@ -107,7 +111,45 @@ FORMS = """
 ((lambda* (a #:optional (b E) #:key (c 3)) (+ a b c)) E E #:c E)
 (try E)                                   (let ((t (try E))) (if (pair? t) 77 t))
 """
-FORMS = [f.strip() for line in FORMS.strip().split("\n") for f in line.split("   ") if f.strip()]
+# The same for loops without calls. K7, K15: an index into 8 or 16 elements.
+PURE = """
+(+ E E)                                   (- E E)
+(* E E)                                   (+ E 1)
+(- E 1)                                   (* E 0.5)
+(+ E 0.25)                                (/ E 2.0)
+(if (< E E) E E)                          (if (= E E) E E)
+(if (<= E E) E E)                         (if (eq? E E) E E)
+(logand (if (fixnum? E) i j) E)           (let ((t E)) (if (exact-integer? t) (logand t 65535) t))
+(let ((t E)) (if (exact-integer? t) (logxor t i) 1))
+(let ((t E)) (if (exact-integer? t) (ash t -3) 2.0))
+(let ((t E)) (if (exact-integer? t) (ash (logand t 255) 7) 2.0))
+(let ((t E)) (if (exact-integer? t) (ash t 3) 2.0))
+(let ((t E)) (if (fixnum? t) (ash t (logand i 31)) t))
+(let ((t E)) (if (fixnum? t) (ash t (- (logand i 63))) t))
+(let ((t E)) (if (and (exact-integer? t) (logtest t 5)) E t))
+(if (integer? E) E E)                     (if (number? E) E E)
+(if (bytevector? b) (bytevector-length b) 0)
+(let ((t E)) (if (exact-integer? t) (quotient t 3) t))
+(let ((t E)) (if (exact-integer? t) (remainder t 5) t))
+(let ((t E)) (if (exact-integer? t) (modulo t (+ i 1)) t))
+(let ((t E)) (if (real? t) (exact->inexact t) 0.0))
+(let ((t E)) (if (and (real? t) (>= t 0)) (sqrt (exact->inexact t)) t))
+(vector-ref v K7)                         (vector-ref w K7)
+(bytevector-u8-ref b K15)                 (char->integer (string-ref s K7))
+(bytevector-ieee-double-native-ref D (* 8 K7))
+(bytevector-s32-native-ref D (* 4 K15))   (bytevector-u16-native-ref D (* 2 K15))
+(if (char=? (string-ref s K7) #\\a) E E)   (if (vector? v) (vector-length v) 0)
+(if (flonum? E) E E)                      (min E E)
+(max E E)                                 (abs E)
+"""
+PURE_EFFECTS = ["(vector-set! v K E)", "(vector-set! V K E)", "(let ((t E)) (if (fixnum? t) (bytevector-u8-set! b B15 (logand t 255))))",
+                "(let ((t E)) (if (real? t) (bytevector-ieee-double-native-set! D (* 8 K) (exact->inexact t))))",
+                "(let ((t E)) (if (fixnum? t) (bytevector-s32-native-set! D (* 4 B15) (logand t 65535))))"]
+PURE_CONSTANTS = ["0", "1", "-1", "2", "7", "1.0", "0.5", "-2.5", "0.0", "1000000", "4611686018427387903", "'x"]
+INDEX = {"K7": 7, "K15": 15}
+
+FORMS, PURE = ([f.strip() for line in text.strip().split("\n") for f in line.split("   ") if f.strip()]
+               for text in (FORMS, PURE))
 
 
 class Program:
@@ -150,8 +192,56 @@ class Program:
             out.append(w)
         return " ".join(out)
 
+    def pure(self, names, depth):
+        """An expression without calls, for loops kept in registers: numbers
+        of either kind, elements of vectors, bytevectors and strings."""
+        r = self.r
+        if depth <= 0 or r.random() < 0.1:
+            return r.choice(names) if r.random() < 0.8 else r.choice(PURE_CONSTANTS)
+        words = r.choice(PURE).replace("(", "( ").replace(")", " )").split(" ")
+        return " ".join(self.pure(names, depth - 1) if w == "E" else self.index(names, w) if w in INDEX else w
+                        for w in words)
+
+    def index(self, names, w):
+        """An index, seldom outside: `i' and masks of it."""
+        r = self.r
+        return "i" if r.random() < 0.1 else f"(logand {r.choice(['i', 'j', '(+ i j)', '(* i 3)'])} {INDEX[w]})"
+
+    def pure_loop(self, name):
+        """A procedure of two nested loops, called with vectors and numbers of
+        changing types: what it left in variables and vectors is reported."""
+        r = self.r
+        names = ["i", "j", "x", "y", "p", "q"]
+        declared = "".join(f"(if (not ({r.choice(['exact-integer?', 'real?', 'fixnum?', 'flonum?'])} {v})) (throw 'wrong '{v}))"
+                           for v in ("p", "q") if r.random() < 0.3)
+        step = lambda: self.pure(names, r.randint(1, 3))
+        effect = lambda: r.choice(PURE_EFFECTS).replace("E", step()).replace("K", self.index(names, "K7")) \
+            .replace("B15", self.index(names, "K15"))
+        effects = " ".join(effect() for _ in range(r.randint(0, 2)))
+        after = " ".join(effect() for _ in range(r.randint(0, 1)))
+        return f"""(define ({name} v w b s p q n)
+  {declared}
+  (let outer ((i 0) (x p) (y q))
+    (if (< i n)
+        (let inner ((j {r.choice(['0', 'i', '1'])}) (x x) (y {r.choice(['y', 'x', '0', '0.0'])}))
+          (if (< j {r.choice(['3', '8', '(+ i 2)'])})
+              (begin {effects} (inner (+ j 1) {step()} {step()}))
+              (begin {after} (outer (+ i 1) {r.choice(['x', step()])} {r.choice(['y', step()])}))))
+        (list x y))))
+(set! {name} {name})"""
+
     def text(self):
         r, out = self.r, [PRELUDE]
+        if r.random() < 0.5:
+            loops = [self.fresh("loop") for _ in range(r.randint(1, 3))]
+            out += [self.pure_loop(name) for name in loops]
+            for _ in range(r.randint(6, 14)):
+                numbers = lambda: r.choice(["1", "0", "-7", "2.5", "0.0", "1e300", "+nan.0", *BIG, "'x"][:r.choice([5, 9, 21])])
+                vectors = lambda: r.choice(["V", "V", "(vector 1.5 2.5 -0.0 4.0 5.0 6.0 7.0 8.0)", "(vector 1 2.0 3 4.5 5 'a 7 8)",
+                                            "(vector 4611686018427387903 1 2 3 4 5 6 7)", "(vector 1 2 3)", "'(1 2)"][:r.choice([4, 4, 7])])
+                out.append(f"(report (try ({r.choice(loops)} {vectors()} {vectors()} B S {numbers()} {numbers()} "
+                           f"{r.choice([3, 40, 200, 700])})))")
+            return "\n".join(out) + "\n"
         procs, hot, makers = [], [], []
         for _ in range(r.randint(2, 4)):
             f = self.fresh("g")

@@ -43,13 +43,16 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 ## What behaves differently
 
 - **Guile bugs.** docs/guile-bugs.md lists every place where Guile
-  was found wrong (G1 to G39, with the version) and what tera does: most are fixed,
+  was found wrong (G1 to G46, with the version) and what tera does: most are fixed,
   three quirks are kept on purpose (G1, G2, G6), and G35 is the same.
 - **Error messages.** The key and the arguments an exception handler
   gets are Guile's in what its test-suite checks. The text of some
   messages differs: Guile words the same error differently in compiled
   code and in the evaluator, and tera matches one of the two, not
   always the same one. Do not match on message text.
+- **Unused structures.** A structure that nothing uses is not made, and
+  a bad vtable given for it is then not noticed: `(begin
+  (make-struct/simple 'not-a-vtable) 1)` is 1.
 - **Uncaught errors.** What a program prints when an error reaches the
   top is not Guile's backtrace but Teramim's error report (next section).
 
@@ -109,6 +112,88 @@ fails, the error is printed as Guile prints it.
 - **Foreign structs off x86-64.** On AArch64, `pointer->procedure`
   passes and returns structs of up to 16 bytes that hold an integer or
   pointer; larger structs and all-float structs raise an error.
+
+## Specs: tests and speed from one line
+
+`(teramim spec)` lets a function say what it takes and gives. It is an
+addition: programs that do not use it are not affected, and the module
+is plain Scheme that also runs on Guile (without the speed).
+
+```scheme
+(use-modules (teramim spec))
+
+(define/spec (clamp (x exact-integer?) (lo exact-integer?) (hi exact-integer?)) -> exact-integer?
+  #:requires (<= lo hi)
+  #:ensures (lambda (r) (<= lo r hi))
+  (max lo (min x hi)))
+
+(clamp 'a 0 3)       ; error: argument x is not exact-integer?: a
+(check-spec clamp)   ; clamp: 100 inputs passed
+```
+
+`-> SPEC`, `#:requires` and `#:ensures` may be left out.
+
+| Spec | Meets it |
+|---|---|
+| a predicate | what it is true for |
+| `(between LOW HIGH)` | an exact integer in the range |
+| `(or SPEC ...)`, `(and SPEC ...)` | |
+| `(one-of VALUE ...)` | one of the values (`eqv?`) |
+| `(list-of SPEC)`, `(vector-of SPEC)` | a list or vector of such elements |
+
+`(define-spec percent (between 0 100))` names a spec; the name is also a
+predicate.
+
+**What a call checks**: the arguments, `#:requires` and the result, as
+far as that takes constant time. The elements of lists and vectors and
+`#:ensures` are checked by the tests only. A call within the function to
+itself does not check its result.
+
+**Tests.** `(check-spec NAME)` calls the function with generated inputs;
+`(check-specs)` does so for every function with a spec. Both take
+`#:count` (100) and `#:seed` (1; the same seed gives the same inputs) and
+return `#t` if no promise was broken. A failing input is made as small as
+it gets before it is shown:
+
+```
+mean: failed after 2 inputs, simplest one found:
+  (mean #())
+  it raised Throw to key `numerical-overflow' ...
+```
+
+Inputs for a predicate of your own need a recipe:
+`(define-generator prime? (one-of 2 3 5 7 11))`, or
+`(built-by PROCEDURE SPEC ...)` for what a constructor makes.
+
+**Speed.** The compiler uses what the checks leave true. A loop over
+values with a `flonum?` or `(between ...)` spec, without calls or
+allocation, keeps its numbers in registers, unboxed.
+
+### Packed vectors
+
+```scheme
+(define-record/spec point (x single?) (y single?))
+(define-packed points point?)
+
+(define v (make-points 1000000 (make-point 0.0 1.0)))
+(points-set! v 3 (make-point 2.0 1.0))
+(point-x (points-ref v 3))
+```
+
+`define-record/spec` makes a record whose fields are checked and do not
+change. `define-packed` makes vectors of them that hold only the fields,
+side by side: here 8 bytes a point, where a vector of records takes 40.
+It defines `make-points`, `points?`, `points-length`, `points-ref`,
+`points-set!`, `list->points` and `points->list`.
+
+A field's spec is its size: `(between LOW HIGH)` takes 1, 2, 4 or 8
+bytes, `flonum?` 8, `single?` 4 (the number is rounded to single
+precision), `boolean?` 1, `char?` 4, and another record its fields. A
+packed vector can also hold one of these directly:
+`(define-packed samples (between 0 65535))`.
+
+`points-ref` makes a new record, so `eq?` does not hold between two
+reads. A record that only its accessors see is never allocated.
 
 ## Settings
 

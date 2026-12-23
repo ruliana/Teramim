@@ -127,6 +127,9 @@ enum Lbl {
     Next,
     /// The first piece of bytecode pc.
     Pc(usize),
+    /// The loop head at bytecode pc, taken by a back edge: its register
+    /// code if it has any (`jit::loops`).
+    Head(usize),
     /// Unused.
     None,
 }
@@ -737,7 +740,7 @@ impl Src {
         Src { code: &f.code, origin: Box::new([]), at: Box::new([]), misses: std::ptr::null() }
     }
     /// The function's pc that `pc` stands for, with its flags.
-    fn origin(&self, pc: usize) -> u32 {
+    pub fn origin(&self, pc: usize) -> u32 {
         self.origin.get(pc).copied().unwrap_or(pc as u32)
     }
     fn base(&self, pc: usize) -> usize {
@@ -747,7 +750,7 @@ impl Src {
     fn own_pc(&self, pc: usize) -> bool {
         self.origin(pc) & super::spec::FLAGS == 0
     }
-    fn at(&self, base_pc: usize) -> usize {
+    pub fn at(&self, base_pc: usize) -> usize {
         self.at.get(base_pc).map_or(base_pc, |&x| x as usize)
     }
 }
@@ -763,7 +766,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
     b.next(St::prologue, &[]);
     for &e in f.entries.iter() {
         if e != 0 {
-            b.put(St::entry_cmp, &[(I1, e as i64)], Lbl::Next, Lbl::Pc(src.at(e as usize)));
+            b.put(St::entry_cmp, &[(I1, e as i64)], Lbl::Next, Lbl::Head(src.at(e as usize)));
         }
     }
     let fid = f.id;
@@ -788,7 +791,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
             }
             I::Loop(t) => {
                 b.next(St::poll, &[]);
-                b.put(St::jmp, &[], Lbl::None, Lbl::Pc(t as usize));
+                b.put(St::jmp, &[], Lbl::None, Lbl::Head(t as usize));
             }
             I::Enter => b.next(St::poll, &[]),
             I::Arity { req, opt, rest, alt } => {
@@ -872,21 +875,13 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 }
                 B1::Undefined => b.branch(St::brconst, &[(A, sl(a)), (K, o::UNDEFINED.0 as i64)], neg, t),
                 B1::Char => b.branch(St::br1_char, &[(A, sl(a))], neg, t),
-                B1::Vector | B1::Struct | B1::Variable | B1::String | B1::Symbol | B1::Bignum => {
-                    let ty = match op {
-                        B1::Vector => o::T_VECTOR,
-                        B1::Struct => o::T_STRUCT,
-                        B1::Variable => o::T_VARIABLE,
-                        B1::String => o::T_STRING,
-                        B1::Symbol => o::T_SYMBOL,
-                        _ => o::T_BIGNUM,
-                    };
-                    b.branch(St::br1_type, &[(A, sl(a)), (I2, ty as i64)], neg, t)
-                }
                 B1::Flonum => b.branch(St::br1_flonum, &[(A, sl(a)), (I2, o::T_FLONUM as i64)], neg, t),
                 B1::Never if !neg => {}
                 B1::Never => b.put(St::jmp, &[], Lbl::None, Lbl::Pc(t as usize)),
-                _ => b.branch(St::br_slow, &[(INS, insp)], neg, t),
+                _ => match super::loops::heap_type(op) {
+                    Some(ty) => b.branch(St::br1_type, &[(A, sl(a)), (I2, ty as i64)], neg, t),
+                    None => b.branch(St::br_slow, &[(INS, insp)], neg, t),
+                },
             },
             I::Switch { a, table } => {
                 // A compare per entry, then the default.
@@ -1165,7 +1160,8 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         }
     }
     b.start[n] = b.pieces.len();
-    emit(f, &b)
+    let loops = super::loops::compile(f, src, &b.pins);
+    emit(f, &b, &loops)
 }
 
 /// The body slots kept in registers (at most `npin`): the most read
@@ -1307,12 +1303,13 @@ fn pick(b: &Builder, p: &Piece) -> (Stencil, Sigma) {
     (stencil(NBASE + first as usize + k), sigma)
 }
 
-fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
+fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8, *const u8), String> {
     let np = b.pieces.len();
     let label = |l: Lbl, i: usize| -> Option<usize> {
         match l {
             Lbl::Next => Some(i + 1),
-            Lbl::Pc(pc) => Some(b.start[pc]),
+            // (A head with register code: `resolve` below.)
+            Lbl::Pc(pc) | Lbl::Head(pc) => Some(b.start[pc]),
             Lbl::None => None,
         }
     };
@@ -1369,7 +1366,7 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     // of the pool before it.
     let pool_len = 8 * pool.len();
     let pre = body_len + pool_len + 64 > 1 << 20;
-    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 64 + body_len + 8 + pool_len;
+    let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 64 + body_len + 8 + pool_len + 64 + loops.len();
     let mut guard = arena()?;
     let ar = guard.as_mut().unwrap();
     let entry = ar.alloc(total)?;
@@ -1388,6 +1385,13 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
     let pool_at = (a + 7) & !7;
     // A piece past the end (a fall-through off the last pc) never runs.
     let resolve = |i: usize| -> usize { addr[i.min(np)] };
+    let loops_at = (pool_at + pool_len + 63) & !63;
+    let goes = |l: Lbl, i: usize| match l {
+        // (A conditional branch of AArch64 reaches 1 MiB: from farther the
+        // stencils run, up to the next back edge that is near.)
+        Lbl::Head(pc) if loops.head(pc).is_some_and(|o| loops_at + o - addr[i] < 1 << 20) => loops.head(pc).map(|o| loops_at + o),
+        l => label(l, i).map(resolve),
+    };
     crate::runtime::sys::code_writable(true);
     let r = (|| -> Result<(), String> {
         let mut cx = Patch { arena: &mut *ar, pool_at, pool_pre, slot_of: &slot_of, rename: [0; 32] };
@@ -1410,8 +1414,8 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
                 for (j, &r) in tables::PIN_REGS.iter().enumerate() {
                     cx.rename[r as usize] = tables::PIN_REGS[sigma[j] as usize];
                 }
-                let cont = label(p.cont, i).map(resolve);
-                let target = label(p.target, i).map(resolve);
+                let cont = goes(p.cont, i);
+                let target = goes(p.target, i);
                 cx.patch(s, addr[i] as *mut u8, size[i], |sym| match sym {
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
@@ -1419,6 +1423,8 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
                     s => fixed(p, &sigma, s),
                 })?;
             }
+            let code = loops.place(loops_at, |pc| resolve(b.start[pc]))?;
+            std::ptr::copy_nonoverlapping(code.as_ptr(), loops_at as *mut u8, code.len());
         }
         Ok(())
     })();
@@ -1431,10 +1437,11 @@ fn emit(f: &Func, b: &Builder) -> Result<(*const u8, *const u8), String> {
         let fname = crate::printer::to_string(f.name, false);
         if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(format!("/tmp/perf-{}.map", std::process::id())) {
             let _ = writeln!(fh, "{:x} {:x} stencil:{}#{}", body, body_len, fname, f.id);
+            let _ = writeln!(fh, "{:x} {:x} loops:{}#{}", loops_at, loops.len(), fname, f.id);
         }
     }
     if let Ok(dir) = std::env::var("RVM_JIT_BIN") {
-        let bytes = unsafe { std::slice::from_raw_parts(body as *const u8, body_len) };
+        let bytes = unsafe { std::slice::from_raw_parts(body as *const u8, loops_at + loops.len() - body) };
         let _ = std::fs::write(format!("{}/s{}-{:x}.bin", dir, f.id, body), bytes);
     }
     Ok((entry as *const u8, body as *const u8))

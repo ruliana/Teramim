@@ -413,6 +413,20 @@ Status values:
 - **Repro:** `(char-set-size (ucs-range->char-set 1114112 1114113))`.
 - **Result:** 1. **Expected:** 0, no character is in the range. **rvm:** 0.
 
+## G45. A flonum constant can stop the compiler (confirmed)
+
+- **Guile version:** 3.0.9 (run); the code is the same in 3.0.12.
+- **Repro:** `(compile '(lambda (x) (let ((t (+ (logand x 7) 0.25))) (if (exact-integer? t) (ash t -3) 1))))`.
+- **Result:** `(language cps types)` infers the range 0.25 to 7.25 and shifts it for the branch that cannot run: `ash` fails with wrong-type-arg. A loop whose variable is 0 or `(/ i 2.0)` fails the same way, through a constant loaded as a double. Ranges are integers everywhere else.
+- **Expected:** code that returns 1. **rvm:** does (`tests/diff/loops.scm`).
+
+## G46. A loop that swaps two variables and keeps one of them compiles wrong (confirmed)
+
+- **Guile version:** 3.0.9 (not run on 3.0.12).
+- **Repro:** `(define (swap n a b) (let loop ((i 0) (a a) (b b) (old #f)) (if (< i n) (loop (+ i 1) b a a) (list a b old))))`, `(set! swap swap)`, `(swap 4 'a 'b)`, compiled with `-O2`.
+- **Result:** `(b b b)`, from the third step on. The evaluator gives `(a b b)`.
+- **Expected:** `(a b b)`. **rvm:** does (`tests/diff/loops-guile-bugs.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
