@@ -1873,6 +1873,7 @@ impl<'a> FnC<'a> {
             "undefined?" => Some(B1::Undefined),
             "zero?" => Some(B1::Zero),
             "struct?" => Some(B1::Struct),
+            "bytevector?" => Some(B1::Bytevector),
             "fluid?" => Some(B1::Fluid),
             "bignum?" => Some(B1::Bignum),
             "fracnum?" => Some(B1::Fracnum),

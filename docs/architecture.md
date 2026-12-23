@@ -785,8 +785,9 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 - **Compiling** a function is one pass over its bytecode: pick a stencil
   per instruction, copy its bytes into an executable arena, patch the
   holes, drop a trailing jump to the next piece (a two-way branch is
-  inverted when that makes its last jump the droppable one). No IR, no
-  register allocator; memory is the machine code plus one small vector.
+  inverted when that makes its last jump the droppable one). No IR, and
+  register allocation only for loops (below); memory is the machine code
+  plus one small vector.
 - **Literal pool (AArch64)** after the body; a body over 1 MiB (out of
   `ldr literal` reach) gets a second copy before it.
 - **Pinned slots.** The hottest body slots of a function (static read
@@ -832,6 +833,64 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   generator refuses a stencil that does it.
 - **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
   `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
+
+**Loops in registers** (`rvm/src/jit/loops/`, 2026-12-23)
+- **Why.** A stencil stores its result in the frame, so a hot loop is a
+  chain of stores and loads however much is known about its types.
+  Declared types alone gave 0 to 5x; with the loop in registers the same
+  programs gain 1.2 to 8x, and most gain without any declaration.
+- **What.** A second, small code generator for loops whose instructions
+  are all simple: no calls, no allocation (`supported`). It runs when a
+  function is compiled by either tier and puts its code after the
+  stencils of the same function, which stay complete.
+- **One rule connects the two.** The back edge (and an OSR entry) of such
+  a loop goes to its register code. Every way out writes the changed
+  slots back to the frame, reloads the pins and jumps to the stencil of
+  the pc where it goes on. An operand of another kind, an overflow, an
+  error or a pending poll are such ways out too, to the stencil of the
+  *same* instruction: checks come before effects, so it runs again from
+  its start, and the slow path exists once. The next back edge enters
+  again. Nothing else in the system knows about this code: no stack maps,
+  no safepoints, no return addresses in it.
+- **Webs.** The definitions of a slot that reach a common use are one
+  value and get one register, inner loops first, or stay in the frame.
+  Raw doubles live in float registers. A web that only ever holds flonums
+  is a raw double too, and becomes a tagged value when it leaves.
+- **Facts.** A forward pass knows which slots hold fixnums or flonums at
+  each instruction, from constants and results. A fact about a value from
+  before the loop is checked once, at the entry; if it fails, the
+  stencils run the loop.
+- **Held objects.** A vector, string, bytevector or structure that the
+  loop indexes and never replaces is checked at the entry. Its data
+  address and length stay in registers (objects never move), so an access
+  is a bounds check and a load.
+- **Two machines:** `x86_64.rs` and `aarch64.rs` are encoders of about 40
+  operations each. AArch64 publishes with `stlr`, as `PUBLISH` does.
+- **Tests:** `tests/diff/loops.scm` (every operation on every kind of
+  operand, changes of kind in a hot loop) and half of the programs of
+  `tests/fuzz/tiers.py`.
+- **Limits:** a loop with a call, an allocation or a primitive without an
+  instruction runs on stencils as before. Functions over 4,000
+  instructions are not looked at.
+
+**Specs and packed vectors** (`runtime/lib/teramim/spec.scm`, 2026-12-23)
+- **No new analysis.** A spec expands to plain tests before the body.
+  Guile's type inference reads them, on one condition: the branch that
+  fails must be a `throw`, which it knows not to return (`error` is a
+  call like any other).
+- **A failing test must be one instruction.** Guile peels a loop, and so
+  moves checks out of it, only if the loop has one exit besides single
+  `throw/value` terms. The tests throw one value and a constant message
+  for that reason.
+- **Records that are not made.** An accessor right after a constructor
+  is folded by CSE: the vtable read gives the vtable the structure was
+  made with, `(eq? x x)` is true, the field read gives the stored value
+  (`language/cps/cse.scm`, `rvm/lower-effects.scm`). The structure is
+  then unused and goes. A packed vector is a bytevector whose
+  `NAME-ref` makes a record this way.
+- **Measured** (x86-64, 1M points of two numbers, against a vector of
+  SRFI 9 records): sum 10 to 3 ms, update of a field 35 to 4 ms, 8
+  bytes a point instead of 40.
 
 **Tier 2: speculative inlining** (`rvm/src/jit/spec.rs`, P3 of the
 speculative-compilation plan, 2026-12-21)
@@ -915,9 +974,8 @@ speculative-compilation plan, 2026-12-21)
   says why a call was not inlined and reports each deoptimization.
 
 **Costs and unknowns**
-- No optimization across instructions (scheduling, global register
-  allocation, compare-and-branch fusion): tight scalar loops lose to an
-  optimizing compiler. Known gaps: return value and count through memory,
+- No optimization across instructions outside register loops (scheduling,
+  global register allocation, compare-and-branch fusion). Known gaps: return value and count through memory,
   the thread pointer saved at every call, write-through stores, cold paths
   inline between hot ones, only 4 pinned slots (6 on AArch64).
 - Emitted code is larger than an optimizing compiler's (slow paths inline

@@ -78,10 +78,10 @@
 ;; A range is made of integers and infinities: `constant-type' rounds
 ;; those of a fraction or a flonum outwards, and the inferrers of `ash',
 ;; `logand' and the like compute on them as integers.  Guile takes the
-;; constant itself in these three (docs/guile-bugs.md, G45); take its
-;; range, as `add' and `sub' do.
+;; constant itself in the first three (docs/guile-bugs.md, G45); take its
+;; range, as `add' and `sub' do.  Its `fneg' makes the range inexact.
 (for-each (lambda (op) (hashq-remove! *type-inferrers* op))
-          '(add/immediate sub/immediate load-f64))
+          '(add/immediate sub/immediate load-f64 fneg))
 (define-type-inferrer/param (add/immediate param a result)
   (let ((b (constant-type-entry param)))
     (define-binary-result! (&type a) (type-entry-type b) result #t
@@ -95,3 +95,5 @@
 (define-type-inferrer/param (load-f64 param result)
   (let ((b (constant-type-entry param)))
     (define! result &f64 (type-entry-min b) (type-entry-max b))))
+(define-type-inferrer (fneg a result)
+  (define! result &f64 (- (&max a)) (- (&min a))))
