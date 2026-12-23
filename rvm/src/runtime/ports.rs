@@ -2509,14 +2509,23 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "port-read-wait-fd", 1, 1, PURE, |_c, a| {
         let p = in_arg(a[0], "port-read-wait-fd", 1)?;
-        Ok(if kind(p) == K_FILE { o::get(p, STREAM) } else { FALSE })
+        match kind(p) {
+            K_FILE => Ok(o::get(p, STREAM)),
+            K_SCHEME => Err(redirect(p, 0, "%rvm-port-read-wait-fd")),
+            _ => Ok(FALSE),
+        }
     });
     prim!(b, "port-write-wait-fd", 1, 1, PURE, |_c, a| {
         let p = out_arg(a[0], "port-write-wait-fd", 1)?;
-        Ok(if kind(p) == K_FILE { o::get(p, STREAM) } else { FALSE })
+        match kind(p) {
+            K_FILE => Ok(o::get(p, STREAM)),
+            K_SCHEME => Err(redirect(p, 0, "%rvm-port-write-wait-fd")),
+            _ => Ok(FALSE),
+        }
     });
-    // (port-poll port events [timeout]): events is a string of r and w.
-    prim!(b, "port-poll", 2, 3, BLOCKS, |_c, a| {
+    // (port-poll port events [timeout [fd]]): events is a string of r and
+    // w. The kernel gives the descriptor that a Scheme port waits on.
+    prim!(b, "port-poll", 2, 4, BLOCKS, |_c, a| {
         let p = open_port_arg(a[0], "port-poll", 1)?;
         let ev = o::string_or_symbol(a[1]).unwrap_or_default();
         let mut events = 0;
@@ -2530,7 +2539,13 @@ pub fn register(b: &mut Builder) {
             Some(v) => super::c_int(v)?,
             None => -1,
         };
-        if kind(p) != K_FILE {
+        let fd = match (opt(a, 3), kind(p)) {
+            (Some(fd), _) => fd,
+            (None, K_FILE) => o::get(p, STREAM),
+            (None, K_SCHEME) => return Err(redirect(p, 0, "%rvm-port-poll")),
+            _ => FALSE,
+        };
+        if fd == FALSE {
             // Nothing to wait for: the port is ready.
             return Ok(Value::fix(events as i64));
         }
@@ -2541,7 +2556,7 @@ pub fn register(b: &mut Builder) {
         if unsafe { super::sys::pipe2(wake.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
             return Err(sys_err("port-poll", p));
         }
-        let mut pfds = [libc::pollfd { fd: fd_of(p), events, revents: 0 }, libc::pollfd { fd: wake[0], events: libc::POLLIN, revents: 0 }];
+        let mut pfds = [libc::pollfd { fd: super::c_int(fd)?, events, revents: 0 }, libc::pollfd { fd: wake[0], events: libc::POLLIN, revents: 0 }];
         let r = {
             let w = wake[1];
             let _s = super::asyncs::sleeping(Box::new(move || {

@@ -61,7 +61,7 @@ jobs:
         with:
           path: /tmp/tera-ecosystem
           key: ecosystem-${{ hashFiles('tests/ecosystem/**') }}
-      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt)
+      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt, Guile-GnuTLS)
         run: tests/ecosystem/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
@@ -260,7 +260,7 @@ jobs:
       - name: Locales of the recorded outputs, tools of the test scripts
         run: |
           tests/guile-suite/setup-locales.sh
-          apt-get install -y -qq curl patch xz-utils >/dev/null
+          apt-get install -y -qq curl patch xz-utils ca-certificates libgnutls30 >/dev/null
       - name: Unpack
         run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
       - name: Script, REPL, moved tree, differential tests
@@ -324,6 +324,8 @@ jobs:
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
+      - name: Guile-GnuTLS runs its own tests
+        run: RVM=/tmp/tera/bin/tera tests/ecosystem/run.sh gnutls
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet
@@ -350,9 +352,9 @@ jobs:
           name: bootstrap-image
           path: /tmp/image
       # Stock Guile only because popen.test runs a program named `guile'.
-      - name: libunistring, GNU coreutils (the test scripts use timeout), Guile
+      - name: libunistring, GnuTLS, GNU coreutils (the test scripts use timeout), Guile
         run: |
-          brew install libunistring coreutils guile
+          brew install libunistring gnutls coreutils guile
           ls -l /opt/homebrew/lib/libunistring* /opt/homebrew/opt/libunistring/lib/ || true
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
@@ -382,6 +384,8 @@ jobs:
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
+      - name: Guile-GnuTLS runs its own tests
+        run: RVM=/tmp/tera/bin/tera tests/ecosystem/run.sh gnutls
       - name: Differential tests with every function compiled on first call
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Test-suite ratchet

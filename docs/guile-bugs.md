@@ -447,6 +447,23 @@ Status values:
 - **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
   that may come before the init (`tests/diff/define-order.scm`).
 
+## G48. On macOS `(web client)` trusts nobody (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** on macOS, with Guile-GnuTLS: `(http-get "https://www.gnu.org/")`.
+- **Result:** "X.509 certificate of 'www.gnu.org' could not be verified".
+- **Cause:** `x509-certificate-directory` is `/etc/ssl/certs`, which is
+  empty there. Apple's authorities are in `/etc/ssl/cert.pem`.
+- **rvm:** the default on macOS is `/etc/ssl` (`runtime/lib/web/client.scm`).
+
+## G49. `tls-wrap` takes every socket for a non-blocking one (read in the source)
+
+- **Guile version:** 3.0.12 (`web/client.scm`).
+- **Cause:** `(if (logand O_NONBLOCK flags) ...)`: 0 is true in Scheme, so
+  `connection-flag/nonblock` is always set.
+- **Effect:** none seen: a blocking socket never answers "try again".
+- **rvm:** the same.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

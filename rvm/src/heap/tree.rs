@@ -800,6 +800,10 @@ fn hs() -> &'static Handshake {
     HS.get_or_init(Handshake::new)
 }
 
+pub fn after_fork() {
+    hs().after_fork();
+}
+
 pub fn init() {
     let p = unsafe {
         libc::mmap(
