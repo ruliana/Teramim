@@ -41,7 +41,23 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.1
+## What's new in 1.1.2
+
+- **First run in about 2 s instead of 12.** The bundled image now holds
+  the whole library compiled. After that, the first use of a module such
+  as `(web server)` or `(fibers)` takes under a second. It used to
+  compile the module and all it needs, up to 23 s. The download grows
+  from 11 to 17 MB.
+- **Compiling long files** takes memory in proportion to their length,
+  not to its square.
+- **Missing names:** `(system foreign-object)` and some core procedures
+  did not exist. CI now compares the exports of all 347 modules with
+  Guile's ([the gaps that are left](tests/exports/left-out.txt)).
+- **Range checks:** `integer->char` cut its argument to 32 bits, and
+  `string-count`, `string-fold` and others did not check their range.
+  They answer as Guile does now.
+
+## What changed in 1.1.1
 
 - **Crash and memory-corruption fixes.** Ordinary Scheme code could
   write outside an object (a negative offset in `string-copy!`,
@@ -92,17 +108,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.1/tera-1.1.1-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.1-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.1-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.2-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.2-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.1/tera-1.1.1-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.1-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.1-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.2/tera-1.1.2-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.2-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.2-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -112,12 +128,11 @@ export PATH="$PWD/tera-1.1.1-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.1-aarch64-apple-darwin`.
-- **First run:** takes longer (about 12 s on a 4-core VM): the
-  compiler is unpacked from the bundled image into `~/.cache/rvm`. The
-  first use of a large module that is not in the image (Fibers, for
-  example) compiles it once, which can take tens of seconds. Later runs
-  load from the cache.
+  `xattr -dr com.apple.quarantine tera-1.1.2-aarch64-apple-darwin`.
+- **First run:** takes about 2 s on a 4-core VM: the compiler and the
+  library are unpacked from the bundled image into `~/.cache/rvm`
+  (100 MB). Your own files are compiled the first time they run. Later
+  runs load from the cache.
 - Libraries installed for Guile under the same prefix
   (`PREFIX/share/guile/site/3.0`) are found. `GUILE_LOAD_PATH` and `-L`
   work as in Guile.
@@ -184,7 +199,8 @@ works the same way, except what is listed under
 
 Measured on a 4-vCPU cloud VM against Guile 3.0.12 with its JIT
 (`compile-file -O3`), on 2026-12-22. Wall time including start-up, warm
-caches, median of 3 runs per program. Raw data:
+caches, median of 3 runs per program. Measured on 1.1.1; 12 programs
+run again on 1.1.2 took the same time. Raw data:
 [bench/baselines/2026-12-22-cloud-vm-4.json](bench/baselines/2026-12-22-cloud-vm-4.json).
 
 | | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
@@ -280,7 +296,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 134 programs whose output must equal what
+- **Differential tests:** 135 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
