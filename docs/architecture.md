@@ -321,7 +321,7 @@ Guile semantics: native threads sharing one mutable heap, mutexes, atomic
 boxes, per-thread fluids and parameters, futures and `par-map`. Data races
 are the programmer's problem, as in Guile. The VM's rule is that a race must
 never corrupt VM memory. So every store of a pointer into the heap has
-release order (`object::set`, `PUBLISH` in `stencils.c`): a thread that
+release order (`object::set`, `publish` in `stencils.rs`): a thread that
 finds a new object finds it filled in, also on AArch64, which reorders
 plain stores. `object::init` is for objects no other thread can reach yet.
 
@@ -767,34 +767,39 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   deoptimization.
 
 **Stencils** (`rvm/stencils/`, `rvm/src/jit/stencil/`)
-- **Templates in C, cut at build time.** `stencils.c` holds one C function
-  per operation shape, compiled by clang 19 with the `preserve_none`
-  convention; each ends in a `musttail` jump to the next piece. Constants
+- **Templates in Rust, compiled ahead of time.** `stencils.rs` holds one
+  function per operation shape, compiled by a pinned nightly rustc with the
+  `rust-preserve-none` convention; each ends in a guaranteed tail call
+  (`become`) to the next piece. Constants
   are holes. x86-64: the address of an `extern` symbol (32-bit) or a
   `movabs` (64-bit, `BIG`). AArch64: every value is an `ldr Xd, literal`
   that the JIT turns into one movz/movn or keeps as a load from the
   function's literal pool; frame and thread fields are the 12-bit offset
   of one ldr/str; helpers are `bl`, through a 16-byte veneer when out of
-  reach. `gen.py` compiles the file for both machines (ELF objects, also
-  for macOS), cuts each function out, records its holes and writes
-  `stencils_ARCH.bin` and `tables_ARCH.rs`. All are committed: clang is
-  needed only to change a stencil, and no C runs at run time.
+  reach. The generator (`rvm/stencils/src/main.rs`) compiles the file for
+  both machines (ELF objects, also for macOS), cuts each function out,
+  records its holes and writes `stencils_ARCH.bin` and `tables_ARCH.rs`.
+  All are committed: nightly is needed only to change a stencil, and
+  Teramim itself builds with stable. The CI job `stencils` compiles them
+  again and fails when the committed files differ.
 - **Compiling** a function is one pass over its bytecode: pick a stencil
   per instruction, copy its bytes into an executable arena, patch the
-  holes, drop a trailing jump to the next piece. No IR, and register
-  allocation only for loops (below); memory is the machine code plus one small vector.
+  holes, drop a trailing jump to the next piece (a two-way branch is
+  inverted when that makes its last jump the droppable one). No IR, and
+  register allocation only for loops (below); memory is the machine code
+  plus one small vector.
 - **Literal pool (AArch64)** after the body; a body over 1 MiB (out of
   `ldr literal` reach) gets a second copy before it.
 - **Pinned slots.** The hottest body slots of a function (static read
   counts, times 8 per loop depth) live in registers as well as in the
   frame (written through, read again after a helper that may write the
   frame). x86-64: 4 pins; each stencil has a variant per location of its
-  operands (frame or register), 6,047 variants. AArch64: 6 pins in
+  operands (frame or register), 6,049 variants. AArch64: 6 pins in
   x22..x27, registers C helpers keep; a stencil has a variant per alias
-  pattern of its operands (at most 15, 936 in all) and the JIT renames
-  the pin registers in the instruction fields (gen.py checks, by
+  pattern of its operands (at most 15, 938 in all) and the JIT renames
+  the pin registers in the instruction fields (the generator checks, by
   compiling with the pins rotated, that only register fields change).
-  Six, not seven: a seventh pin makes clang use x29 in slow paths and
+  Six, not seven: a seventh pin makes LLVM use x29 in slow paths and
   save x29/x30 at entry in every stencil. `RVM_STENCIL_PINS` (0 to the
   machine's count, default all).
 - **Fast paths inline, the rest through helpers.** Fixnum and flonum
@@ -815,14 +820,17 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   primitive object called as an unknown callee or tail callee
   (`(filter even? l)`, a reducer `+`); 0 from a short form means the
   primitive runs.
-- **Writing a stencil:** see "Extending" in `rvm/stencils/stencils.c`.
+- **Writing a stencil:** see "Extending" in `rvm/stencils/stencils.rs`, then
+  `cd rvm/stencils && cargo run --release` and commit the tables.
   Pitfalls: a 32-bit hole is zero-extended (a negative immediate needs
-  `SI`/hole `IS1` or `BIG`); clang assumes a hole's address is not 0, so a
+  `SI`/hole `IS1` or `BIG`); the compiler assumes a hole's address is not 0, so a
   hole that can be 0 goes through `SMV`. AArch64: any asm that says it
-  touches memory, after a helper call, stops clang's shrink-wrapping and
+  touches memory, after a helper call, stops LLVM's shrink-wrapping and
   puts an x30 save at entry, on the fast path (error exits use
-  `EXIT_ST`, pin reloads volatile asm); a slow path that joins the fast
-  path again does the same (allocation is `ALLOC_THEN`).
+  `EXIT_ST`, pin reloads `nomem` asm); so do an asm operand that is a
+  symbol (`sym`; the hole's name is in the asm's text instead) and a slow
+  path that joins the fast path again (allocation is `alloc_then!`). The
+  generator refuses a stencil that does it.
 - **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
   `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
 

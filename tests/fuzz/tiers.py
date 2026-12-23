@@ -301,7 +301,11 @@ def main():
             file = f"{work}/{seed}.scm"
             with open(file, "w") as f:
                 f.write(Program(seed).text())
-            found = {way: run(file, settings) for way, settings in WAYS.items()}
+            found = {}
+            for way, settings in WAYS.items():
+                found[way] = run(file, settings)
+                if not found["interpreter"]:
+                    break  # nothing to compare with: 60 s lost, not 7 times 60
             done = {way: x for way, x in found.items() if x}
             want = done.get("interpreter")
             wrong = [way for way, x in done.items() if x[0] != 0 or (want and x[:2] != want[:2])]

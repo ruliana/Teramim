@@ -2,7 +2,7 @@
 
 use super::{Asm, Cc, FOp, Fr, Lab, Op, R, Sh};
 
-/// The thread and the frame (stencils.c, ARGS).
+/// The thread and the frame (rvm/stencils/stencils.rs).
 pub const T: R = 20;
 pub const FP: R = 21;
 pub const X: [R; 4] = [9, 10, 11, 12];

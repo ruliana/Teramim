@@ -2,10 +2,11 @@
 //! generation with no IR.
 //!
 //! Each bytecode instruction becomes one or a few precompiled stencils
-//! (`rvm/stencils/stencils.c`, cut out by `rvm/stencils/gen.py` into
-//! `tables.rs`). Compiling a function is: pick the stencils, lay them out,
-//! copy their bytes and patch their holes. No IR, no register allocator:
-//! memory use is the machine code itself plus one small vector.
+//! (`rvm/stencils/stencils.rs`, compiled and cut out ahead of time by the
+//! generator beside it into `tables_ARCH.rs`). Compiling a function is: pick
+//! the stencils, lay them out, copy their bytes and patch their holes. No
+//! IR, no register allocator: memory use is the machine code itself plus
+//! one small vector.
 //!
 //! The code runs on the VM's frames and follows the protocol in
 //! `jit/mod.rs`: the host entry has the `Entry`
@@ -14,7 +15,7 @@
 //! first value is in slot 0 and the count in `Thread::nret`. Slow paths
 //! are the same helpers (`jit/helpers.rs`).
 //!
-//! Pinned slots (`RVM_STENCIL_PINS`, default and most `tables::NPINS`: 4 on x86-64, 7 on AArch64): the hottest body slots of
+//! Pinned slots (`RVM_STENCIL_PINS`, default and most `tables::NPINS`: 4 on x86-64, 6 on AArch64): the hottest body slots of
 //! a function are kept in registers c0.. as well as in the frame
 //! (write-through), so reads of them need no load. After anything that
 //! may move objects they are read again from the frame.
@@ -32,7 +33,7 @@ use std::collections::HashMap;
 use std::mem::offset_of;
 use std::sync::Mutex;
 
-/// How a hole is filled (gen.py's KINDS, in order).
+/// How a hole is filled (the generator's KINDS, in order).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     // x86-64
@@ -78,6 +79,9 @@ pub struct Stencil {
     /// Ends with a jump to CONT (1) or TARGET (2), `tables::TAIL_LEN`
     /// bytes, dropped when that label is the next piece; 0: neither.
     pub tail: u8,
+    /// Ends with a branch to one of CONT and TARGET and a jump to the
+    /// other: how far before the end the branch is (else 0). See `flip`.
+    pub flip: u8,
 }
 
 fn u16_at(b: &[u8], i: usize) -> u16 {
@@ -102,8 +106,9 @@ impl Stencil {
     }
 }
 
-/// Stencil `k` of the generated blob (`tables::BLOB`, layout in gen.py):
-/// the base ones in `St` order, then the pinned variants.
+/// Stencil `k` of the generated blob (`tables::BLOB`, layout in the
+/// generator, `rvm/stencils/src/main.rs`): the base ones in `St` order,
+/// then the pinned variants.
 fn stencil(k: usize) -> Stencil {
     let b = tables::BLOB;
     let (n, nh) = (u32_at(b, 0) as usize, u32_at(b, 4) as usize);
@@ -117,6 +122,7 @@ fn stencil(k: usize) -> Stencil {
         code: &b[code0 + co..code0 + co + cl],
         holes: &b[holes0 + 8 * ho..holes0 + 8 * (ho + hn)],
         tail: b[r + 14],
+        flip: b[r + 15],
     }
 }
 
@@ -1264,7 +1270,7 @@ fn pick(b: &Builder, p: &Piece) -> (Stencil, Sigma) {
         return (stencil(NBASE + first as usize + k), IDENTITY);
     }
     // A variant per alias pattern: pinned operands in canonical pins 0..,
-    // one per distinct pin, in order of first use (gen.py's PATTERNS);
+    // one per distinct pin, in order of first use (the generator's `canonical`);
     // the other pins follow in order.
     let mut classes: Vec<u8> = Vec::with_capacity(3);
     let mut pat = [0u8; 3];
@@ -1313,16 +1319,21 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
             Lbl::None => None,
         }
     };
-    // Sizes: a trailing jump to the piece that follows is dropped.
+    // Sizes: a trailing jump to the piece that follows is dropped. When it
+    // is the branch before that jump that goes there, the two change
+    // places (`flip`) and the jump is dropped all the same.
     let mut size = Vec::with_capacity(np);
+    let mut flipped = vec![false; np];
     for (i, p) in b.pieces.iter().enumerate() {
         let s = pick(b, p).0;
-        let strip = match s.tail {
-            1 => label(p.cont, i) == Some(i + 1),
-            2 => label(p.target, i) == Some(i + 1),
-            _ => false,
+        let next = [p.cont, p.target].map(|l| label(l, i) == Some(i + 1));
+        let (last, other) = match s.tail {
+            1 => (next[0], next[1]),
+            2 => (next[1], next[0]),
+            _ => (false, false),
         };
-        size.push(s.code.len() - if strip { tables::TAIL_LEN } else { 0 });
+        flipped[i] = !last && other && s.flip > 0;
+        size.push(s.code.len() - if last || flipped[i] { tables::TAIL_LEN } else { 0 });
     }
     let code = b.src.code;
     let ins_ptr = |pc: usize| -> i64 { if pc < code.len() { &code[pc] as *const I as i64 } else { 0 } };
@@ -1402,7 +1413,7 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                     (a as *mut i64).add(k).write(v);
                 }
             }
-            cx.patch(entry_st, entry as *mut u8, entry_st.code.len(), |sym| match sym {
+            cx.patch(entry_st, entry as *mut u8, entry_st.code.len(), false, |sym| match sym {
                 Sym::BODY => Some(body as i64),
                 s => fixed(&entry_piece, &IDENTITY, s),
             })?;
@@ -1416,7 +1427,7 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                 }
                 let cont = goes(p.cont, i);
                 let target = goes(p.target, i);
-                cx.patch(s, addr[i] as *mut u8, size[i], |sym| match sym {
+                cx.patch(s, addr[i] as *mut u8, size[i], flipped[i], |sym| match sym {
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
                     Sym::BODY => Some(body as i64),
@@ -1463,6 +1474,22 @@ fn one_insn(v: i64, rd: u32) -> Option<u32> {
     None
 }
 
+/// Invert the condition of the conditional branch at `p`.
+#[cfg(target_arch = "x86_64")]
+unsafe fn invert(p: *mut u8) {
+    // 0f 8c rel32: the low bit of the condition c.
+    unsafe { *p.add(1) ^= 1 }
+}
+#[cfg(target_arch = "aarch64")]
+unsafe fn invert(p: *mut u8) {
+    // b.cond: the low bit of the condition; cbz/cbnz, tbz/tbnz: bit 24.
+    let p = p as *mut u32;
+    unsafe {
+        let ins = p.read();
+        p.write(ins ^ if ins >> 24 == 0x54 { 1 } else { 1 << 24 })
+    }
+}
+
 /// Filling the holes of one function's stencils.
 struct Patch<'a> {
     #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
@@ -1478,9 +1505,22 @@ struct Patch<'a> {
 
 impl Patch<'_> {
     /// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
-    unsafe fn patch(&mut self, s: Stencil, at: *mut u8, len: usize, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
+    /// `flipped`: with its last branch inverted, and CONT and TARGET
+    /// exchanged from there on.
+    unsafe fn patch(&mut self, s: Stencil, at: *mut u8, len: usize, flipped: bool, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
         unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
-        for h in s.holes() {
+        let branch_at = if flipped { s.code.len() - s.flip as usize } else { usize::MAX };
+        if flipped {
+            unsafe { invert(at.add(branch_at)) };
+        }
+        for mut h in s.holes() {
+            if h.off as usize >= branch_at {
+                h.sym = match h.sym {
+                    Sym::CONT => Sym::TARGET,
+                    Sym::TARGET => Sym::CONT,
+                    sym => sym,
+                };
+            }
             let off = h.off as usize;
             if off + 4 > len {
                 continue; // in the dropped trailing jump

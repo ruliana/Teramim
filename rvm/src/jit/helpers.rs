@@ -119,7 +119,7 @@ fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
 /// primitive) goes to `dispatch`.
 /// A GOOPS dispatcher called from JIT code: what to call instead, for
 /// the `nargs` arguments at `args` (`runtime::goops::dispatch_target`).
-/// A GOOPS dispatcher `d` at a call site (stencils.c, `unwrap_struct`;
+/// A GOOPS dispatcher `d` at a call site (stencils.rs, `unwrap_struct`;
 /// `g`: the applicable struct whose procedure it is, or 0): what to call
 /// for the `nargs` arguments at `args`; refills the site's cache.
 pub unsafe extern "C" fn goops_dispatch(g: u64, d: u64, args: *const u64, nargs: u64, site: *const u64) -> u64 {

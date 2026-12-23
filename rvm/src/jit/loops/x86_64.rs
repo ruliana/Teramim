@@ -3,7 +3,7 @@
 
 use super::{Asm, Cc, FOp, Fr, Lab, Op, R, Sh};
 
-/// The thread and the frame (stencils.c, ARGS).
+/// The thread and the frame (rvm/stencils/stencils.rs).
 pub const T: R = 12;
 pub const FP: R = 13;
 /// Scratch registers. rax and rdx take part in division, rcx in shifts.

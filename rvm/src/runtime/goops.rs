@@ -691,7 +691,7 @@ pub fn dispatch_target(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) ->
 
 // ------------------------------------------------------ call-site caches
 
-/// A JIT call site's cache (stencils.c, `site_method`): word 0 is an
+/// A JIT call site's cache (stencils.rs, `site_method`): word 0 is an
 /// entry #(generic dispatcher row*4), a row being `method class` (#f in
 /// rows not used yet), word 1 the number of entries stored (a fixnum).
 /// The site calls a row's method when the callee is the entry's generic

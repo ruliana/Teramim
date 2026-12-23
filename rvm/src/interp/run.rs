@@ -732,8 +732,9 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             crate::jit::tier_up(func, unsafe { st.add(fp) }, pc as u32 - 1);
                         }
                         #[cfg(feature = "check")]
-                        if fp > t.max_sp {
-                            t.max_sp = fp;
+                        {
+                            t.max_sp = t.max_sp.max(fp);
+                            t.fresh.retain(|x| x.0 < fp);
                         }
                         if t.poll.load(Relaxed) != 0 {
                             t.fp = fp;
@@ -1047,6 +1048,10 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     I::Op2 { op, d, a, b } => {
                         let r = tryv!(ops::op2(op, get!(a), get!(b)));
+                        #[cfg(feature = "check")]
+                        if op == O2::Cons {
+                            t.fresh.push((fp, Value(r)));
+                        }
                         setraw!(d, r);
                     }
                     I::OpI { op, d, a, imm } => {
@@ -1055,7 +1060,9 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     I::Set2 { op, a, b } => {
                         #[cfg(feature = "check")]
-                        if op != O2Set::CacheSet {
+                        // A write to a pair this call made is no effect of
+                        // the function (`passes::effects`, WRITE).
+                        if op != O2Set::CacheSet && !t.fresh.contains(&(fp, get!(a))) {
                             fun.observed.fetch_or(crate::passes::effects::WRITE, Relaxed);
                         }
                         tryv!(ops::set2(op, get!(a), get!(b)))
