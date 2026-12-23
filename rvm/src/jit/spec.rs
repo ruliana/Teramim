@@ -1268,6 +1268,7 @@ impl Out {
                 | I::Unwind
                 | I::Wind { .. }
                 | I::PushFluid { .. }
+                | I::PushState { .. }
                 | I::PopFluid
                 | I::BailCount => {
                     why!(g, pc, "{:?}", ins);

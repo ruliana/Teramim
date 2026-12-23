@@ -153,11 +153,11 @@ pub fn register(b: &mut Builder) {
     // installed the newest prompt with TAG, or #f.
     prim!(b, "%stack-prompt-fp", 2, 2, 0, |c, a| {
         let w = slice("%stack-prompt-fp", a[0])?;
-        let found = |e: &Entry| e.kind == DS_PROMPT && e.a == a[1] && (e.b as usize) < w.len();
+        let found = |e: &Entry| e.kind == DS_PROMPT && e.a == a[1] && e.fp < w.len();
         Ok(if a[0].is_fix() {
-            me().cx.dynstack.iter().rev().find(|e| found(e)).map_or(FALSE, |e| fix(e.b as usize))
+            me().cx.dynstack.iter().rev().find(|e| found(e)).map_or(FALSE, |e| fix(e.fp))
         } else {
-            (0..cont_m(a[0])).rev().map(|i| cont_entry(a[0], i)).find(found).map_or(FALSE, |e| fix(e.b as usize))
+            (0..cont_m(a[0])).rev().map(|i| cont_entry(a[0], i)).find(found).map_or(FALSE, |e| fix(e.fp))
         })
     });
     // VM hooks (vm.c).  (%vm-trace-level), (%vm-set-trace-level! n):

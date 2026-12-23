@@ -7,7 +7,7 @@
 //! Scheme the way a C callback does (`run::call_from_native`).
 
 use super::{ALLOCATES, BLOCKS, Builder, Error, highlight};
-use crate::object::{self as o, FALSE, Value};
+use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
 use rustyline::completion::Completer;
 use rustyline::error::ReadlineError;
@@ -145,13 +145,14 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&highlight::highlight(&text, None)))
     });
     // (%readline-notice text): print TEXT, whole lines, above the line
-    // being edited.  Without an editor on a terminal it goes nowhere.
+    // being edited.  Without an editor on a terminal it goes nowhere,
+    // and the result is #f.
     prim!(b, "%readline-notice", 1, 1, BLOCKS, |c, a| {
         let text = super::system::str_arg(a[0], "%readline-notice", 1)?;
-        if let Some(p) = NOTICES.lock().unwrap().as_mut() {
-            crate::interp::thread::blocking(|| p.print(text)).map_err(|e| io_error("%readline-notice", e))?;
-        }
-        Ok(o::UNSPECIFIED)
+        let mut notices = NOTICES.lock().unwrap();
+        let Some(p) = notices.as_mut() else { return Ok(FALSE) };
+        crate::interp::thread::blocking(|| p.print(text)).map_err(|e| io_error("%readline-notice", e))?;
+        Ok(TRUE)
     });
     // (%readline-set-completer! proc): PROC maps the word before the
     // cursor to a list of strings; #f completes nothing.

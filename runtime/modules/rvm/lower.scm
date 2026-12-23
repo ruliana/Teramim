@@ -197,10 +197,13 @@
    cps #f)
   shared)
 
-(define* (emit-program cps #:optional (port (current-output-port)))
+;; KEEP-ARGUMENTS?: the functions keep their arguments until they return
+;; (rvm/src/passes/liveness.rs), for the frames of an error to show.
+(define* (emit-program cps #:optional (port (current-output-port)) keep-arguments?)
   (define shared (shared-constants cps))
   (define written (make-hash-table))
   (display "(program\n" port)
+  (when keep-arguments? (display "(keep-arguments)\n" port))
   (intmap-fold (lambda (k v _)
                  (write (cons k (encode (unparse-cps v) shared written)) port)
                  (newline port))

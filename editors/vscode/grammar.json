@@ -1,0 +1,41 @@
+{
+  "scopeName": "source.scheme",
+  "patterns": [{ "include": "#form" }],
+  "repository": {
+    "form": {
+      "patterns": [
+        { "name": "comment.line.semicolon.scheme", "match": ";.*$" },
+        { "include": "#block" },
+        { "name": "comment.block.scheme", "begin": "\\A#!", "end": "!#" },
+        { "name": "keyword.control.scheme", "match": "#;" },
+        {
+          "name": "string.quoted.double.scheme", "begin": "\"", "end": "\"",
+          "patterns": [{ "name": "constant.character.escape.scheme", "match": "\\\\." }]
+        },
+        { "name": "constant.character.scheme", "match": "#\\\\(?:[^\\s()\\[\\]\"';]+|.)" },
+        { "name": "constant.language.scheme", "match": "#(?:true|false|nil|t|f)(?=[\\s()\\[\\]\"';]|$)|#<[a-z]+>" },
+        { "name": "constant.other.keyword.scheme", "match": "#:[^\\s()\\[\\]\"';]+" },
+        {
+          "match": "(?<=[(\\[])(define[^\\s()\\[\\]\"';]*)\\s+\\(*([^\\s()\\[\\]\"';]+)",
+          "captures": {
+            "1": { "name": "keyword.control.scheme" },
+            "2": { "name": "entity.name.function.scheme" }
+          }
+        },
+        {
+          "name": "keyword.control.scheme",
+          "match": "(?<=[(\\[])(?:define[^\\s()\\[\\]\"';]*|lambda\\*?|case-lambda\\*?|let(?:\\*|rec\\*?)?(?:-values|\\*-values|-syntax)?|if|cond|case|when|unless|and|or|begin|do|set!|quote|quasiquote|unquote|unquote-splicing|delay|parameterize|with-fluids|guard|match(?:-lambda\\*?|-let\\*?)?|syntax-rules|syntax-case|with-syntax|use-modules|import|export|library|cond-expand|receive|while|and-let\\*)(?=[\\s()\\[\\]\"';]|$)"
+        },
+        {
+          "name": "constant.numeric.scheme",
+          "match": "(?<![^\\s()\\[\\]\"'`,])(?:#[xXbBoOdDeEiI][^\\s()\\[\\]\"';]+|[+-]?(?:\\d+(?:/\\d+|\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)(?=[\\s()\\[\\]\"';]|$)"
+        },
+        { "match": "[^\\s()\\[\\]\"';`,#]+" }
+      ]
+    },
+    "block": {
+      "name": "comment.block.scheme", "begin": "#\\|", "end": "\\|#",
+      "patterns": [{ "include": "#block" }]
+    }
+  }
+}

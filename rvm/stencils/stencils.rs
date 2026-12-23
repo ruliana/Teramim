@@ -194,7 +194,7 @@ holes! {
     A B C D F N I1 I2 I3 PC FID FLEN PID IS1 K K2 K3 K4 KI INS SITE KF P0 P1 P2 P3 P4 P5
     T_POLL T_STACK T_FP T_FUNC T_PC T_NRET T_NARGS T_TAIL_FUNC T_NATIVE_LIMIT T_LIMIT_PTR T_ALLOC
     H_SLOW H_POLL H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RECV H_RET_LIST
-    H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB
+    H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PUSH_STATE H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB
 }
 
 // Hole forms, per machine:
@@ -929,8 +929,9 @@ st!(S_make_pair_env, s, { alloc_then!(s, p, 2, { *p = BIG!(K); *p.add(1) = BIG!(
 // Dynamic stack.
 st!(S_prompt, s, { H!(H_PROMPT(s.t => T, FPI!(s) => u64, SM!(FID) => u32, RD!(s, A) => u64, SM!(I1) => u32, SM!(I2) => u32) -> ()); RELOAD!(s); next!(s) });
 st!(S_unwind, s, { H!(H_UNWIND(s.t => T) -> ()); RELOAD!(s); next!(s) });
-st!(S_wind, s, { H!(H_WIND(s.t => T, RD!(s, A) => u64, RD!(s, B) => u64) -> ()); RELOAD!(s); next!(s) });
-st!(S_push_fluid, s, { if unlikely(H!(H_PUSH_FLUID(s.t => T, RD!(s, A) => u64, RD!(s, B) => u64) -> u32) != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_wind, s, { H!(H_WIND(s.t => T, FPI!(s) => u64, RD!(s, A) => u64, RD!(s, B) => u64) -> ()); RELOAD!(s); next!(s) });
+st!(S_push_fluid, s, { if unlikely(H!(H_PUSH_FLUID(s.t => T, FPI!(s) => u64, RD!(s, A) => u64, RD!(s, B) => u64) -> u32) != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_push_state, s, { if unlikely(H!(H_PUSH_STATE(s.t => T, FPI!(s) => u64, RD!(s, A) => u64) -> u32) != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
 
 // ---- inline operations -----------------------------------------------------
 const T_VECTOR: u16 = 5;

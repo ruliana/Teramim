@@ -46,6 +46,15 @@
 
 (define* (frame-bindings frame #:optional top-frame?)
   "The variables of @var{frame} that have a value where it stopped."
+  (filter (lambda (b) (given? (binding-ref b))) (slot-bindings frame)))
+
+;; Whether V is a value: the slot of an optional argument that the call
+;; left out holds none.
+(define given?
+  (let ((none (list #f)))
+    (lambda* (#:optional (v none)) (not (eq? v none)))))
+
+(define (slot-bindings frame)
   (let ((live (live-slots frame)))
     (let lp ((l (find-program-bindings (%frame-code-address frame)))
              (i 0))
@@ -83,7 +92,7 @@ its arguments.  An argument whose slot holds something else by now is
      (arity
       ;; Parameters are bound to slots 1, 2, ... in order; a keyword
       ;; parameter to the slot its arity says.
-      (let ((bindings (frame-bindings frame)))
+      (let ((bindings (slot-bindings frame)))
         (define (arg name slot)
           (let lp ((l bindings))
             (cond ((null? l) '_)

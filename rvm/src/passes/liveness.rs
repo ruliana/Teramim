@@ -100,7 +100,8 @@ pub struct FnInfo {
     /// Per label: vars used by the label's term.
     pub uses: Vec<BitSet>,
     /// Per label: vars kept live because a prompt handler may resume the
-    /// frame (prompt bodies).
+    /// frame (prompt bodies), or for a debugger to see (the arguments, in
+    /// a program that keeps them).
     pub extra: Vec<BitSet>,
     /// Per var: holds an unboxed word, not a value.
     pub raw: Vec<bool>,
@@ -223,6 +224,26 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
         }
     }
 
+    if prog.keep_arguments {
+        // The procedure itself too: `,retry' calls it again.
+        if let Cont::Kfun { self_var: Some(v), .. } = cont(kfun) {
+            for (_, e) in labels.iter().zip(&mut extra).filter(|(l, _)| **l != kfun) {
+                e.insert(var_index[v]);
+            }
+        }
+        for &l in &labels {
+            // (A function called only by its label has no clause.)
+            if let Cont::Kclause { kbody, .. } | Cont::Kfun { kentry: Some(kbody), .. } = cont(l) {
+                let Cont::Kargs { vars: args, .. } = cont(*kbody) else { continue };
+                for i in body_of_clause(prog, kfun, *kbody).iter().filter_map(|b| index.get(b)) {
+                    for v in args {
+                        extra[*i].insert(var_index[v]);
+                    }
+                }
+            }
+        }
+    }
+
     // Unboxed variables.
     let mut raw = vec![false; nv];
     loop {
@@ -282,6 +303,26 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
         extra,
         raw,
     }
+}
+
+/// Labels that run only after `kbody` bound the arguments of its clause:
+/// those another clause reaches too have no arguments to keep.
+fn body_of_clause(prog: &Program, kfun: Label, kbody: Label) -> Vec<Label> {
+    let reach = |from: Label, stop: Label| {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut stack = vec![from];
+        let mut s = Vec::new();
+        while let Some(l) = stack.pop() {
+            if l != stop && seen.insert(l) {
+                s.clear();
+                prog.conts[l as usize].succs(&mut s);
+                stack.extend(s.iter().copied());
+            }
+        }
+        seen
+    };
+    let other = reach(kfun, kbody);
+    reach(kbody, Label::MAX).into_iter().filter(|l| !other.contains(l)).collect()
 }
 
 /// Labels in the body of a prompt whose body starts at `k`: reachable from

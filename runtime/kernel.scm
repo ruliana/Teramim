@@ -252,9 +252,26 @@
 ;; The thunk of the file compiled.  A read or syntax error in the file
 ;; comes back from the compiler written, as `(KEY . ARGS)' (export.scm),
 ;; and is raised here, in the program that loads the file.
+;; With the debug engine, which Guile's command line picks for a REPL and
+;; for `--debug', the program's own files compile to code that can be
+;; changed and inspected while it runs ("live", export.scm).
+(define %vm-engine 'regular)
 (define (%compile-file path env)
-  (let ((r (%rvm-compile-file path env)))
+  (let ((r (%rvm-compile-file path env (eq? %vm-engine 'debug))))
     (if (string? r) (%rvm-raise-written r) r)))
+;; The files of the program that this process loaded for a REPL, as
+;; ((PATH SECONDS NANOSECONDS) . MODULE), newest first, until the REPL
+;; takes them to follow their changes ((teramim definitions)).
+(define %live-files '())
+(define (%note-live-file! path)
+  (if (eq? %vm-engine 'debug)
+      (let ((file (%rvm-live-file path)))
+        (if file
+            (set! %live-files (cons (cons file (current-module)) %live-files))))))
+(define (%take-live-files!)
+  (let ((files %live-files))
+    (set! %live-files '())
+    files))
 (define (%rvm-raise-written s)
   (apply throw (read (open-input-string s))))
 ;; A read or syntax error in the program itself (main.rs): reported as an
@@ -271,6 +288,7 @@
 (define (primitive-load path)
   (let ((hook (and (defined? '%load-hook) %load-hook)))
     (if hook (hook path)))
+  (%note-live-file! path)
   ;; Guile's compiler resolves the names of a file that defines more
   ;; than one module in the wrong one (docs/guile-bugs.md, G20).
   (let ((env (and %rvm-auto-compile?
@@ -300,12 +318,23 @@
              (tree-il (resolve-interface '(language tree-il)))
              (const? (module-ref tree-il 'const?))
              (const-exp (module-ref tree-il 'const-exp))
+             (make-const (module-ref tree-il 'make-const))
+             (make-seq (module-ref tree-il 'make-seq))
+             (make-call (module-ref tree-il 'make-call))
+             (make-module-ref (module-ref tree-il 'make-module-ref))
              (expand (hashq-ref table 'error)))
         (hashq-set! table 'error
                     (lambda (src . args)
-                      (if (and (pair? args) (const? (car args)) (string? (const-exp (car args))))
-                          #f
-                          (apply expand src args))))))
+                      (cond
+                       ;; Not a tail call in a program at a REPL: the frame
+                       ;; stays, to look at and to restart.
+                       ((eq? %vm-engine 'debug)
+                        (make-seq src
+                                  (make-call src (make-module-ref src '(guile) 'error #f) args)
+                                  (make-const src #f)))
+                       ((and (pair? args) (const? (car args)) (string? (const-exp (car args))))
+                        #f)
+                       (else (apply expand src args)))))))
   ;; G13: Guile's `join-thread' returns when the thunk's values are
   ;; stored, which is before the thread has exited.  Wait for the exit.
   (if (string=? name "ice-9/threads")
@@ -349,6 +378,7 @@
      (path
       (let ((hook (and (defined? '%load-hook) %load-hook)))
         (if hook (hook path)))
+      (%note-live-file! path)
       (if (getenv "RVM_TRACE_LOAD")
           (begin (%write-error "[load] ") (%write-error path) (%write-error "\n")))
       (let* ((t0 (get-internal-real-time))
@@ -460,6 +490,19 @@
   (let ((common (%cont-common k)))
     (if common (%unwind-to-depth common))
     (%resume k (%make-resumed vals k (or common 0)))))
+
+;; Calls THUNK in the place of FRAME, a frame of a stack that make-stack
+;; copied: what THUNK returns goes to the frame's caller, and so on up to
+;; the prompt with TAG, and then to the caller of `%call-in-frame'.  Can be
+;; done any number of times, on any thread.
+(define (%call-in-frame frame tag thunk)
+  (let ((here (%capture-full)))
+    (if (%resumed? here)
+        ((%finish-resume here))
+        (%continuation-apply
+         (or (%frame-continuation (struct-ref frame 0) (struct-ref frame 1) tag here)
+             (scm-error 'misc-error #f "the frame is not in an evaluation that can continue" '() #f))
+         thunk))))
 
 (define (dynamic-wind in thunk out)
   (in)
@@ -1943,7 +1986,6 @@
               (for-each (lambda (f) (f frame)) (vector-ref v i))))
         (run 8 3) (run 1 0) (run 4 2) (run 2 1)))
   (%rvm-run-asyncs))
-(define %vm-engine 'regular)
 (%register-extension!
  "scm_init_vm"
  (list (cons 'call-with-vm (lambda (proc . args) (apply proc args)))
@@ -2106,6 +2148,15 @@
     (if (%frame-primitive? f)
         (%procedure-address fn)
         (%function-address fn (or (%frame-field "frame-instruction-pointer" f 2) 0)))))
+;; What FRAME runs: a function id, or a primitive.
+(define (%frame-function f) (%frame-field "frame-function" f 1))
+;; The procedure that FRAME is a call of, or #f when nothing kept it.
+(define (%frame-procedure f)
+  (cond ((%frame-primitive? f) (%frame-function f))
+        ((memv 0 (%frame-live-slots (struct-ref f 0) (struct-ref f 1)))
+         (let ((p (%frame-local (struct-ref f 0) (struct-ref f 1) 0)))
+           (and (eqv? (%procedure-function p) (%frame-function f)) p)))
+        (else #f)))
 (define (frame-instruction-pointer f)
   (if (eq? (%frame-field "frame-instruction-pointer" f 0) 'entry)
       (%function-address (%frame-field "frame-instruction-pointer" f 1) 0)
