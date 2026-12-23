@@ -1,6 +1,6 @@
 # Strings: UTF-8 with a sampled index
 
-Decided by Ronie on 2026-12-14, after M9 measured the `string`
+Decided by the project owner on 2026-12-14, after M9 measured the `string`
 benchmark at 0.75x of Guile with 35% of its time in `memmove` (strings
 were UTF-32).
 

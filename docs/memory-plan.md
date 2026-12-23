@@ -1,7 +1,7 @@
 # Memory: causes and options
 
 Status: research, 2026-12-15, at `4f8830e` (after M12). Nothing here is
-built or scheduled. Ronie decides what to build.
+built or scheduled. The project owner decides what to build.
 
 Target from M9: peak RSS at 1.25x Guile by geometric mean. Result at
 M12: set A 4.0x, set B 2.5x (bench/baselines/m12-cloud-vm-4.json).
@@ -329,7 +329,7 @@ builtins (9% median heap cut), SBCL cores.
 - Gain (est.): 5 to 7 MB of anon become file pages, and only pages that
   run are touched. hello about 14 MB. Start-up about 5 ms faster (M9
   miss).
-- **Take: yes, after H1.** It is the image Ronie wanted at the start
+- **Take: yes, after H1.** It is the image the project owner wanted at the start
   (Factor's model). It also fixes start-up.
 
 **B2. Decode lazily** (decode a function on first call; V8's lazy

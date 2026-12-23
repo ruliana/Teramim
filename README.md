@@ -58,6 +58,8 @@ tera -c '(display 42)'  # evaluate an expression
   integer operations on a sum with a fraction, such as `(ash (+ 1/3 n) 2)`
   (Guile's own compiler fails there too: G45). A rare "not found" error
   in the compiler is gone.
+- **Fix: a variable read before its `define`** was `#<unspecified>` in
+  compiled code. It is an "unbound variable" error now.
 - **The JIT's templates are written in Rust**, not C. Same speed, and
   Teramim still builds with stable Rust.
 
@@ -325,8 +327,8 @@ Rules every change follows: [docs/principles.md](docs/principles.md).
 
 ## How Teramim was built
 
-Teramim was written by AI agents (Claude), directed by me, Ronie
-Uliana, with no human code review. I had two questions.
+Teramim was written by AI agents (Claude), directed by me,
+with no human code review. I had two questions.
 
 ### 1. Is rewriting software cheap now, if the tests are good?
 
@@ -335,7 +337,7 @@ without a person. Teramim had four kinds of checks:
 
 - **Guile's own test suite** as a ratchet: 45,141 result lines that
   pass on Guile. CI fails on any line that stops matching.
-- **Differential tests:** 140 programs whose output must equal what
+- **Differential tests:** 141 programs whose output must equal what
   Guile printed.
 - **Property tests:** the computer generates thousands of random
   programs and checks that Teramim gives the same answer as Guile, or as
@@ -468,8 +470,8 @@ Working on Teramim itself: [CLAUDE.md](CLAUDE.md) has the test loop.
 Teramim is free software under the GNU Lesser General Public License,
 version 3 or (at your option) any later version, the same terms as
 Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
-General Public License in [COPYING](COPYING). Copyright (C) 2026 Ronie
-Uliana. Before 2026-12-08 the repository was MIT-licensed.
+General Public License in [COPYING](COPYING). Copyright (C) 2026 the
+Teramim authors. Before 2026-12-08 the repository was MIT-licensed.
 
 Files copied or adapted from Guile keep their original copyright
 notices. Guile's own test suite (GPL) is downloaded by

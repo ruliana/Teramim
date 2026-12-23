@@ -434,6 +434,19 @@ Status values:
 - **Repro:** `(logtest 12345678901234567892 5)`; `(logand 12345678901234567892 5)` is 4.
 - **Result:** `#f`. **Expected:** `#t`. **rvm:** `#t`.
 
+## G47. A variable read before its definition is `#<unspecified>` at -O2 (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(write (+ 1 later)) (define later 1)`, compiled at -O2.
+- **Result:** "In procedure +: Wrong type argument in position 1:
+  #<unspecified>". `letrec*` and inner definitions do it at -O1 too.
+- **Expected:** "Unbound variable: later", as the evaluator and -O1 say
+  (R7RS: it is an error; R6RS: an exception).
+- **Cause:** a declarative file becomes one `letrec*`, and `fix-letrec`
+  binds a variable whose init has not run to a void.
+- **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
+  that may come before the init (`tests/diff/define-order.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
