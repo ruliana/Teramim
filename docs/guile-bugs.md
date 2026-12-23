@@ -483,6 +483,7 @@ Status values:
   `getaddrinfo` as the name of a service.
 - **rvm:** ports 80 and 443 are known (`runtime/lib/web/client.scm`).
 
+<<<<<<< HEAD
 ## G53. `(system xref)` finds no callers and no callees (confirmed)
 
 - **Guile version:** 3.0.12.
@@ -493,6 +494,8 @@ Status values:
   instruction, which the compiler no longer makes (its own FIXME says so).
 - **rvm:** answers (`tests/diff/xref.scm`), also for code that has not run.
 
+=======
+>>>>>>> origin/main
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
