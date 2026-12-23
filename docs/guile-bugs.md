@@ -4,13 +4,18 @@ A running log of the Guile bugs, spec deviations and surprises that we hit while
 building rvm. Each entry gives the Guile version, a repro, its status, and how we
 work around it. Every milestone thread adds to this file.
 
-`tools/guile-bug-report.sh G30` prints an entry as a report for bug-guile@gnu.org
-(no argument: the list of confirmed entries). None has been sent.
+`tools/guile-bug-report.sh G30` prints an entry (no argument: the list of
+confirmed entries). None has been sent. Guile takes no contribution written by
+or based on the code of an LLM, so a person writes and sends each report, and
+our fixes stay out of it.
 
-Rechecked against Guile 3.0.12 on 2026-12-19, with each repro below:
-fixed there are G5, G12, G18, G23, G26, G28 and G30; still present are
-G1, G2, G4, G6, G10, G14, G16, G19, G24, G25, G27, G31, G32, G33, G34 and G38.
-The others (threads, timing, whole test files) were not rechecked.
+Rechecked against Guile 3.0.12 on 2026-12-23, evaluated and compiled in
+separate caches:
+fixed or not reproduced there are G3, G5, G20, G23, G26, G28, G30 and G35;
+partly fixed are G12 and G25; the other Guile entries are still present, except
+G7, G11, G15, G17 and G40, which were not rerun. G29 and G37 (Fibers) were not rerun.
+Already reported to Guile: G16 (bugs 30426 and 31593), G34 (19236 and 41404),
+G36 (32671) and G43 (39947).
 
 Status values:
 - **confirmed**: reproduced with the repro below.
@@ -133,9 +138,9 @@ Status values:
 - **Expected:** the test should import SRFI-18 in `define-module` (or `eval-when`) so it means the same compiled and interpreted.
 - **rvm:** srfi-18.test passes compiled: asyncs are delivered as in the evaluator (M8).
 
-## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed; fixed in 3.0.12)
+## G12. `(* x -1)` on a flonum zero gives `0.0` when compiled at -O2/-O3 (confirmed; partly fixed in 3.0.12)
 
-- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
+- **Guile version:** 3.0.9. In 3.0.12 the repro gives `-0.0` with `compile-file` and `load-compiled`, but still `0.0` when `guile FILE` compiles it (rechecked 2026-12-23).
 - **Repro:** `(define (id x) x) (write (* (exact->inexact (if (id #f) 1 0)) -1))`, compiled with `compile-file` at `#:optimization-level 2` or 3.
 - **Result:** `0.0`. The type-fold pass (module/language/cps/type-fold.scm, `mul/immediate` reducer) rewrites `(* arg -1)` to `(- 0 arg)` for any number. For a flonum `+0.0`, `0 - 0.0` is `0.0`, but `0.0 * -1` is `-0.0`. The evaluator and -O1 print `-0.0`, so the result depends on the optimization level and on how much the compiler knows about the argument's type.
 - **Expected:** `-0.0` (IEEE 754 sign rules; the evaluator agrees).
@@ -180,9 +185,9 @@ Status values:
 - **Result:** nothing in Guile: `eq?` between a flonum and a constant is never true there (flonums are heap objects), and the `eqv?` code that follows compares the values. With immediate flonums the branch decides: rvm answered `#t` for `(eqv? -0.0 0.0)` and `#f` for `(eqv? -0.0 -0.0)`.
 - **rvm:** the range [0, 0] of a flonum names no constant (runtime/modules/language/cps/type-fold.scm, `materialize-constant`).
 
-## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed; fixed in 3.0.12)
+## G18. `string->symbol` of a shared substring reads the wrong characters (confirmed)
 
-- **Guile version:** 3.0.9. Fixed in 3.0.12 (rechecked 2026-12-19).
+- **Guile version:** 3.0.9 and 3.0.12 (rechecked 2026-12-23; an earlier recheck wrongly said fixed). The result is right when the symbol already exists, as `world` does if the program mentions it.
 - **Repro:** `(string->symbol (substring/shared (string-copy "hello world") 6 11))`
 - **Result:** `hello`. The symbol is made from the start of the string that owns the characters, with the substring's length; the substring's offset is ignored. `(string->symbol (substring "hello world" 6 11))` is right.
 - **Expected:** `world`.
@@ -196,9 +201,9 @@ Status values:
 - **Expected:** `out-of-range`, as for sizes up to 8 bytes: the largest signed 160-bit value is `(- (expt 2 159) 1)`.
 - **rvm:** `out-of-range`. Test: tests/diff/guile-bugs.scm.
 
-## G20. Compiled file with two modules resolves names in the wrong one (confirmed)
+## G20. Compiled file with two modules resolves names in the wrong one (confirmed; not reproduced in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. On 3.0.12 every test of the compiled syncase.test passes (2026-12-23).
 - **Repro:** `test-suite/tests/syncase.test` up to "identifier-syntax", compiled with `compile-file` (the test-suite itself runs in the evaluator). The file defines a procedure in a second module, switches back with `(define-module (test-suite test-syncase))`, then `(define qux 30)` and tests that read `qux`.
 - **Result:** `Unbound variable: qux` in six tests, `Unbound variable: string-match` in three. A declarative file is one `letrec*`; the compiler captures the current module once, where the first group of procedure definitions is bound, and every top-level reference in the rest of the file (the body of that `fix`) is looked up in that module. Compiled with `(user-modules-declarative? #f)` those pass and "macro-generating macro: module hygiene" fails instead (`Unbound variable: hello`): a macro of the first module expands, in the second, to a name the first module defines later in the same file; the expander emits a plain top-level reference when the name is not defined yet at expansion time, and the compiler ignores the module the reference carries.
 - **Expected:** the evaluator's answer: a name is looked up in the module that is current when its top-level form runs.
@@ -232,6 +237,7 @@ Status values:
 
 - **Guile version:** 3.0.9
 - **Repro:** `(bytevector-s64-native-set! (make-bytevector 8 0) 0 9223372036854775808)` under `--no-auto-compile`.
+- **Also (3.0.12):** `bytevector-s64-set!` with an explicit endianness takes any 64-bit pattern, compiled too: `(- (expt 2 64) 1)` is stored and reads back as -1.
 - **Result:** stores `#x8000000000000000` (the value read back is -2^63). Compiled code raises `out-of-range`. Same family as G19.
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
@@ -316,9 +322,9 @@ Status values:
 - **Expected:** the loop ends; unused compiled code is collected.
 - **rvm:** the loop ends. Compiled code is never freed either (about 4 KiB per iteration; docs/manual.md).
 
-## G35. Reading an array literal of a huge rank allocates without bound (confirmed)
+## G35. Reading an array literal of a huge rank allocates without bound (confirmed; not reproduced in 3.0.12)
 
-- **Guile version:** 3.0.9
+- **Guile version:** 3.0.9. On 3.0.12 the repro ends in 2 s with a heap of 0.9 GB (2026-12-23).
 - **Repro:** `(call-with-input-string "#23456789()" read)`
 - **Result:** no answer; memory grows until the process is killed (14 GiB seen). The shape of an empty literal is built one dimension at a time, rank times. A program that reads untrusted text can be killed by 11 characters.
 - **Expected:** an error for an absurd rank, or the array.
@@ -362,6 +368,7 @@ Status values:
       p))
   ```
   with `compile-file` at the default optimization level.
+  Shorter: `(lambda (k) (let ((p (if k car (letrec ((f (lambda () f))) f)))) (list p p)))`.
 - **Result:** `$rec continuation has multiple predecessors??` from language/cps/closure-conversion.scm.
 - **Expected:** the file compiles; the evaluator runs it.
 - **rvm:** not fixed (the compiler is Guile's). The kernel's `pointer->procedure` names each branch's procedure in that branch instead of after the join (runtime/kernel.scm).
@@ -417,6 +424,7 @@ Status values:
 
 - **Guile version:** 3.0.12.
 - **Repro:** `(compile '(lambda (b) (ash (+ 49/3 (if (eq? b 1) 1 0)) 60)))`.
+  A correct program is refused too: `(lambda (b) (ash (+ 1/2 (if b 1/2 3/2)) 1))`.
 - **Result:** the compiler fails: "In procedure ash: Wrong type argument in
   position 1: 49/3". `logand`, `logior`, `logxor`, `lognot`, `modulo` and
   `remainder` too, and with a flonum such as 1.5.
@@ -432,6 +440,7 @@ Status values:
 
 - **Guile version:** 3.0.12.
 - **Repro:** `(logtest 12345678901234567892 5)`; `(logand 12345678901234567892 5)` is 4.
+- **Where:** the evaluator, and `logtest` passed as a procedure: `(map logtest (list (expt 2 64)) '(1))` gives `(#t)`. The answer is the opposite of the right one whenever an argument is a bignum. The compiler folds or inlines a direct call and gets it right, so the repro looks fine at the REPL.
 - **Result:** `#f`. **Expected:** `#t`. **rvm:** `#t`.
 
 ## G47. A variable read before its definition is `#<unspecified>` at -O2 (confirmed)
@@ -447,9 +456,36 @@ Status values:
 - **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
   that may come before the init (`tests/diff/define-order.scm`).
 
-## G48. `(system xref)` finds no callers and no callees (confirmed)
+## G48. On macOS `(web client)` trusts nobody (confirmed)
 
-- **Guile version:** 3.0.9.
+- **Guile version:** 3.0.12.
+- **Repro:** on macOS, with Guile-GnuTLS: `(http-get "https://www.gnu.org/")`.
+- **Result:** "X.509 certificate of 'www.gnu.org' could not be verified".
+- **Cause:** `x509-certificate-directory` is `/etc/ssl/certs`, which is
+  empty there. Apple's authorities are in `/etc/ssl/cert.pem`.
+- **rvm:** the default on macOS is `/etc/ssl` (`runtime/lib/web/client.scm`).
+
+## G49. `tls-wrap` takes every socket for a non-blocking one (read in the source)
+
+- **Guile version:** 3.0.12 (`web/client.scm`).
+- **Cause:** `(if (logand O_NONBLOCK flags) ...)`: 0 is true in Scheme, so
+  `connection-flag/nonblock` is always set.
+- **Effect:** none seen: a blocking socket never answers "try again".
+- **rvm:** the same.
+
+## G50. `(web client)` needs /etc/services (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(http-get "http://localhost/")` on a machine without
+  `/etc/services`, such as the `ubuntu:24.04` container.
+- **Result:** "Servname not supported for ai_socktype" from `getaddrinfo`.
+- **Cause:** without a port in the address, the scheme goes to
+  `getaddrinfo` as the name of a service.
+- **rvm:** ports 80 and 443 are known (`runtime/lib/web/client.scm`).
+
+## G53. `(system xref)` finds no callers and no callees (confirmed)
+
+- **Guile version:** 3.0.12.
 - **Repro:** `(use-modules (system xref)) (define (f) (g)) (define (g) 1)
   (procedure-callees f)`, or Geiser's "callers" and "callees" commands.
 - **Result:** `()`. **Expected:** `g`.

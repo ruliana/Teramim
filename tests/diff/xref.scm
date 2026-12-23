@@ -1,4 +1,4 @@
-;; Who calls whom (docs/guile-bugs.md, G48: Guile answers with nothing).
+;; Who calls whom (docs/guile-bugs.md, G53: Guile answers with nothing).
 (define-module (xref-test) #:declarative? #f
   #:use-module (system xref) #:use-module (srfi srfi-1))
 (define (show x) (write x) (newline))

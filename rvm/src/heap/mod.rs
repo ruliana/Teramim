@@ -194,6 +194,11 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     backend::world_stopped(parked, f)
 }
 
+/// In a forked child: the threads that the fork stopped never resume.
+pub fn after_fork() {
+    backend::after_fork();
+}
+
 /// Bytes outside the heap owned by a heap object (`tree::external`).
 pub fn external(bytes: usize, grow: bool) {
     backend::external(bytes, grow);

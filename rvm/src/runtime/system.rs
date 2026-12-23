@@ -816,9 +816,11 @@ pub fn register(b: &mut Builder) {
         Ok(Value::fix(t as i64))
     });
     prim!(b, "get-internal-run-time", 0, 0, PURE, |c, a| {
-        Ok(Value::fix(START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64))
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: fills `ts`; the clock exists on every platform we run on.
+        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        Ok(Value::fix(ts.tv_sec as i64 * 1_000_000_000 + ts.tv_nsec as i64))
     });
-    START.get_or_init(std::time::Instant::now);
     super::define_value("internal-time-units-per-second", Value::fix(1_000_000_000));
     prim!(b, "self-evaluating?", 1, 1, PURE, |c, a| {
         let v = a[0];
@@ -860,7 +862,6 @@ pub fn register(b: &mut Builder) {
 
 }
 
-static START: OnceLock<std::time::Instant> = OnceLock::new();
 
 fn exit_code(v: Option<Value>) -> i32 {
     match v {

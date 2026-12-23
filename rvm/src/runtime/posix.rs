@@ -1341,6 +1341,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
         Some(0) => {
             super::threads::after_fork();
             super::asyncs::after_fork();
+            crate::heap::after_fork();
             Ok(fix(0))
         }
         Some(pid) => Ok(fix(pid as i64)),

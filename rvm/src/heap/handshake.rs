@@ -7,9 +7,9 @@
 //! below run this exact code under a randomized deterministic scheduler.
 
 #[cfg(test)]
-use shuttle::sync::{Condvar, Mutex};
+use shuttle::sync::{Condvar, Mutex, MutexGuard};
 #[cfg(not(test))]
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Phase {
@@ -22,6 +22,10 @@ struct State {
     phase: Phase,
     /// Threads parked: stopped at a poll, blocked for a GC, or in native.
     parked: usize,
+    /// Threads held by a pause that do not run again yet. The next pause
+    /// starts after they do: a thread that asks for one collection after
+    /// the other would otherwise find them still parked, every time.
+    held: usize,
 }
 
 pub struct Handshake {
@@ -41,17 +45,42 @@ impl Handshake {
             m: Mutex::new(State {
                 phase: Phase::Idle,
                 parked: 0,
+                held: 0,
             }),
             cv: Condvar::new(),
         }
     }
 
-    /// Collector (`Request` then `StartCollect`): ask every thread to stop,
-    /// then wait until all `n` are parked.
+    /// Wait out a pause under way.
+    fn wait_idle<'a>(&'a self, mut g: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        if g.phase != Phase::Idle {
+            g.held += 1;
+            while g.phase != Phase::Idle {
+                g = self.cv.wait(g).unwrap();
+            }
+            g.held -= 1;
+            if g.held == 0 {
+                self.cv.notify_all();
+            }
+        }
+        g
+    }
+
+    /// In a forked child the threads that the fork held are gone.
+    pub fn after_fork(&self) {
+        self.m.lock().unwrap().held = 0;
+    }
+
+    /// Collector (`Request` then `StartCollect`): once every thread that
+    /// the last pause held runs again, ask them all to stop, then wait
+    /// until all `n` are parked.
     /// `n` is read under the mutex, so threads registering or exiting
     /// (which also hold it) cannot skew the count.
     pub fn stop_all(&self, n: impl Fn() -> usize, set_polls: impl Fn()) {
         let mut g = self.m.lock().unwrap();
+        while g.held > 0 {
+            g = self.cv.wait(g).unwrap();
+        }
         g.phase = Phase::Stopping;
         set_polls();
         while g.parked < n() {
@@ -65,10 +94,7 @@ impl Handshake {
     /// the first thread; `add` runs under the mutex once no pause is under
     /// way, so a collection never sees a half-registered thread.
     pub fn register(&self, parked: bool, add: impl FnOnce()) {
-        let mut g = self.m.lock().unwrap();
-        while g.phase != Phase::Idle {
-            g = self.cv.wait(g).unwrap();
-        }
+        let mut g = self.wait_idle(self.m.lock().unwrap());
         if parked {
             g.parked += 1;
         }
@@ -79,10 +105,7 @@ impl Handshake {
     /// `Exit`: the thread is in native code; deregister once no pause is
     /// under way.
     pub fn unregister(&self, remove: impl FnOnce()) {
-        let mut g = self.m.lock().unwrap();
-        while g.phase != Phase::Idle {
-            g = self.cv.wait(g).unwrap();
-        }
+        let mut g = self.wait_idle(self.m.lock().unwrap());
         g.parked -= 1;
         remove();
         self.cv.notify_all();
@@ -103,9 +126,7 @@ impl Handshake {
         }
         g.parked += 1;
         self.cv.notify_all();
-        while g.phase != Phase::Idle {
-            g = self.cv.wait(g).unwrap();
-        }
+        g = self.wait_idle(g);
         g.parked -= 1;
     }
 
@@ -124,10 +145,7 @@ impl Handshake {
 
     /// `LeaveNative1` and `LeaveNative2`: wait out a pause under way.
     pub fn leave_native(&self) {
-        let mut g = self.m.lock().unwrap();
-        while g.phase != Phase::Idle {
-            g = self.cv.wait(g).unwrap();
-        }
+        let mut g = self.wait_idle(self.m.lock().unwrap());
         g.parked -= 1;
     }
 
@@ -193,6 +211,36 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(hs.phase(), Phase::Idle);
+    }
+
+    /// A thread that a pause held runs before the next pause, however
+    /// soon that one is asked for.
+    fn held_thread_runs() {
+        let hs = Arc::new(Handshake::new());
+        let ran = Arc::new(AtomicUsize::new(0));
+        let mutator = {
+            let (hs, ran) = (hs.clone(), ran.clone());
+            thread::spawn(move || {
+                while ran.fetch_add(1, SeqCst) < 3 {
+                    hs.park_at_poll();
+                    thread::yield_now();
+                }
+                hs.enter_native();
+            })
+        };
+        let mut pauses = 0;
+        while ran.load(SeqCst) < 3 {
+            hs.stop_all(|| 1, || ());
+            hs.resume();
+            pauses += 1;
+        }
+        mutator.join().unwrap();
+        assert!(pauses <= 4, "{pauses} pauses");
+    }
+
+    #[test]
+    fn safepoint_held_thread_runs() {
+        shuttle::check_random(held_thread_runs, 20_000);
     }
 
     #[test]

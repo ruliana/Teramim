@@ -64,7 +64,7 @@
 (check "definition in the library"
        (ask '(:eval (:ge symbol-location 'par-map) (:module (ice-9 threads))))
        "threads\\.scm.*line[^0-9]*[0-9]")
-;; Guile itself answers these three with nothing (docs/guile-bugs.md, G48).
+;; Guile itself answers these three with nothing (docs/guile-bugs.md, G53).
 (check "callers" (ask '(:eval (:ge callers 'area))) "signature.*total")
 (check "callers of code that has not run" (ask '(:eval (:ge callers 'total)))
        "signature.*never-called")

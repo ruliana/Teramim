@@ -1923,6 +1923,16 @@ and 66.
   its event); kernel procedures are invisible, as the C functions they
   stand for are in Guile; a hook that leaves non-locally gets the trace
   level it had restored.
+- **`(gnutls)`** is our module (`runtime/lib/gnutls.scm`): the interface
+  of Guile-GnuTLS 5.0.3 over `(system foreign)`, no C of ours. Guile's
+  binding is a C extension against libguile, which cannot load here. The
+  library is opened when the module loads, so the binary does not depend
+  on it. Each C function is one table entry: its result and the kinds of
+  its arguments. A blocking call waits in native code, so the collector
+  and the other threads go on; the record port is a custom port whose
+  `read-wait-fd` is the socket, so fibers wait on it as on any port.
+  Rejected: a TLS library in the binary (rustls), which would serve
+  `(web client)` but only imitate parts of `(gnutls)`.
 - **`(ice-9 readline)`** is our module (`runtime/lib/ice-9/readline.scm`)
   with the interface of the Guile manual, over the rustyline crate
   (MIT): line editing, history, completion through
