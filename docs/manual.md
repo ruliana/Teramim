@@ -110,6 +110,28 @@ fails, the error is printed as Guile prints it.
   passes and returns structs of up to 16 bytes that hold an integer or
   pointer; larger structs and all-float structs raise an error.
 
+## The prompt
+
+`tera` without a file starts Guile's REPL, with Guile's commands
+(`,help` lists them). On a terminal it also has:
+
+- **Editing.** The arrow keys, Ctrl-R to search the history, and Tab to
+  complete a name. Enter inside an unfinished expression starts a new
+  line of it, and the up arrow brings the whole expression back. The
+  history is in `~/.guile_history`, shared with Guile, or in the file
+  that `GUILE_HISTORY` names. Ctrl-C drops what you typed.
+- **Colors** for what you type and for results. Set `NO_COLOR` to turn
+  them off.
+- **Short results.** A list or a vector shows its first 50 elements and
+  how many are left: `$1 = (0 1 2 ... 250 more)`. The value itself is
+  whole, and `,pp $1` prints all of it. Input or output that is not a
+  terminal is never cut or colored.
+
+An error prints as an error report, with the line you typed or the line
+of the file, and opens a new prompt inside the error. `,bt` and
+`,locals` look around there, and `,q` leaves it. With `TERM=dumb`, as
+inside Emacs, there is no line editing.
+
 ## Settings
 
 Environment variables. Guile's own (`GUILE_LOAD_PATH`,

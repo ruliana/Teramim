@@ -63,9 +63,12 @@
              ((file-exists? file) file)
              (else (%search-load-path file)))))
 
+;; The texts read for this report.  The code typed at the REPL is in a
+;; file of its own, which only the cache has.
 (define text-cache '())
+(define typed-file "<prompt>")
 (define (file-text file)
-  (let ((f (resolve-file file)))
+  (let ((f (if (equal? file typed-file) file (resolve-file file))))
     (and f
          (or (assoc-ref text-cache f)
              (let ((t (false-if-exception
@@ -500,9 +503,9 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
            (and p (string-append (dirname (dirname (dirname p))) "/")))))
 
 (define (library-file? file)
-  (let ((f (false-if-exception (canonicalize-path (resolve-file file)))))
+  (let ((f (or (assoc-ref text-cache file)
+               (false-if-exception (canonicalize-path (resolve-file file))))))
     (or (not f)
-        (and (not (absolute-file-name? file)) (%search-load-path file) #t)
         (any (lambda (d) (string-prefix? d f))
              (let ((r (force runtime-dir))) (if r (cons r (force library-dirs)) (force library-dirs)))))))
 
@@ -1561,8 +1564,10 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
 ;;; ------------------------------------------------------------------
 ;;; Entry point
 
-;; Print the error KEY ARGS, raised where STACK (or #f) was made.
-(define (report-error port key args stack)
+;; Print the error KEY ARGS, raised where STACK (or #f) was made.  TYPED
+;; is the source of the code typed at the REPL.
+(define (report-error port key args stack typed)
+  (set! text-cache (list (cons typed-file typed)))
   (parameterize ((*color* (color? port)))
     (let ((frames (stack-frames stack)))
       (case key

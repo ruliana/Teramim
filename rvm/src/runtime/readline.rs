@@ -6,15 +6,15 @@
 //! collections and other threads go on. Completion calls back into
 //! Scheme the way a C callback does (`run::call_from_native`).
 
-use super::{ALLOCATES, BLOCKS, Builder, Error};
+use super::{ALLOCATES, BLOCKS, Builder, Error, highlight};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
 use rustyline::completion::Completer;
 use rustyline::error::ReadlineError;
-use rustyline::highlight::{CmdKind, Highlighter, MatchingBracketHighlighter};
+use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
 use rustyline::history::{History, MemHistory, SearchDirection};
-use rustyline::validate::Validator;
+use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Config, Context, Editor, Helper};
 use std::borrow::Cow;
 use std::sync::{Mutex, OnceLock};
@@ -26,8 +26,9 @@ fn completer() -> &'static o::Root {
 }
 
 struct Help {
-    brackets: MatchingBracketHighlighter,
     bounce: bool,
+    /// Enter inside an expression starts a new line of it.
+    expression: bool,
 }
 
 /// Where the word under the cursor starts: after the last delimiter of
@@ -80,14 +81,24 @@ impl Hinter for Help {
 
 impl Highlighter for Help {
     fn highlight<'l>(&self, line: &'l str, pos: usize) -> Cow<'l, str> {
-        if self.bounce { self.brackets.highlight(line, pos) } else { Cow::Borrowed(line) }
+        highlight::highlight(line, self.bounce.then_some(pos))
     }
-    fn highlight_char(&self, line: &str, pos: usize, kind: CmdKind) -> bool {
-        self.bounce && self.brackets.highlight_char(line, pos, kind)
+    fn highlight_prompt<'b, 's: 'b, 'p: 'b>(&'s self, prompt: &'p str, _: bool) -> Cow<'b, str> {
+        Cow::Owned(format!("\x1b[1m{prompt}\x1b[0m"))
+    }
+    fn highlight_char(&self, _: &str, _: usize, _: CmdKind) -> bool {
+        true
     }
 }
 
-impl Validator for Help {}
+impl Validator for Help {
+    fn validate(&self, c: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
+        Ok(match self.expression && highlight::incomplete(c.input()) {
+            true => ValidationResult::Incomplete,
+            false => ValidationResult::Valid(None),
+        })
+    }
+}
 impl Helper for Help {}
 
 type Ed = Editor<Help, MemHistory>;
@@ -97,7 +108,7 @@ fn editor() -> &'static Mutex<Ed> {
     E.get_or_init(|| {
         let config = Config::builder().auto_add_history(false).build();
         let mut e: Ed = Editor::with_config(config).expect("line editor");
-        e.set_helper(Some(Help { brackets: MatchingBracketHighlighter::default(), bounce: true }));
+        e.set_helper(Some(Help { bounce: true, expression: false }));
         Mutex::new(e)
     })
 }
@@ -107,12 +118,16 @@ fn io_error(who: &str, e: ReadlineError) -> Error {
 }
 
 pub fn register(b: &mut Builder) {
-    // (%readline prompt): the next line without its newline, the eof
-    // object at the end of input, or #f when the user interrupted (the
-    // interrupt signal is raised for the thread's handler).
-    prim!(b, "%readline", 1, 1, ALLOCATES | BLOCKS, |c, a| {
+    // (%readline prompt expression?): the next line (or the lines of an
+    // expression) without its newline, the eof object at the end of
+    // input, or #f when the user interrupted (the interrupt signal is
+    // raised for the thread's handler).
+    prim!(b, "%readline", 2, 2, ALLOCATES | BLOCKS, |c, a| {
         let prompt = super::system::str_arg(a[0], "readline", 1)?;
         let mut e = editor().lock().unwrap();
+        if let Some(h) = e.helper_mut() {
+            h.expression = a[1].is_true();
+        }
         match crate::interp::thread::blocking(|| e.readline(&prompt)) {
             Ok(line) => Ok(o::string(&line)),
             Err(ReadlineError::Eof) => Ok(o::EOF),
@@ -122,6 +137,11 @@ pub fn register(b: &mut Builder) {
             }
             Err(e) => Err(io_error("readline", e)),
         }
+    });
+    // (%highlight text): TEXT, Scheme data or code, with ANSI colors.
+    prim!(b, "%highlight", 1, 1, ALLOCATES, |c, a| {
+        let text = super::system::str_arg(a[0], "%highlight", 1)?;
+        Ok(o::string(&highlight::highlight(&text, None)))
     });
     // (%readline-set-completer! proc): PROC maps the word before the
     // cursor to a list of strings; #f completes nothing.
@@ -161,7 +181,7 @@ pub fn register(b: &mut Builder) {
         let h = e.history();
         for i in 0..h.len() {
             if let Ok(Some(r)) = h.get(i, SearchDirection::Forward) {
-                text.push_str(&r.entry);
+                text.push_str(&highlight::one_line(&r.entry));
                 text.push('\n');
             }
         }

@@ -1919,6 +1919,11 @@ and 66.
   `*readline-completion-function*`, matching parentheses, the readline
   port, `activate-readline`. The history file is plain lines at
   `$GUILE_HISTORY` or `~/.guile_history`, so Guile and tera share it.
+  Since the REPL work (2026-12-23) `top-repl` activates it by itself on
+  a terminal; an expression over several lines is one input (one line
+  in the history file), with colors from `runtime/highlight.rs`, which
+  also color the results. What was typed is the source text of the file
+  `<prompt>`, so error reports at the prompt show it.
   `rvm/tests/readline.rs` drives a REPL on a pseudo-terminal.
 - **Assembler and friends** (plan step 6) needed no work:
   `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,

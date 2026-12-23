@@ -76,7 +76,7 @@ struct Session {
 }
 
 impl Session {
-    fn start(history: &std::path::Path) -> Session {
+    fn start(history: &std::path::Path, color: bool) -> Session {
         let (mut m, mut s) = (0, 0);
         // SAFETY: openpty fills the two descriptors; they are owned below.
         let r = unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) };
@@ -84,7 +84,11 @@ impl Session {
         // SAFETY: fresh descriptors from openpty, owned once each.
         let (master, slave) = unsafe { (File::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         let end = || Stdio::from(slave.try_clone().unwrap());
-        let child = Command::new(env!("CARGO_BIN_EXE_tera"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tera"));
+        if !color {
+            command.env("NO_COLOR", "1");
+        }
+        let child = command
             .env("TERM", "xterm")
             .env("GUILE_HISTORY", history)
             .stdin(end())
@@ -139,41 +143,82 @@ fn repl_on_a_terminal() {
     let d = dir("pty");
     let hist = d.join("history");
 
-    let mut s = Session::start(&hist);
-    s.expect("scheme@(guile-user)> ");
-    s.send("(use-modules (ice-9 readline))\r");
-    s.expect("scheme@(guile-user)> ");
-    s.send("(activate-readline)\r");
+    // Line editing is on from the start.
+    let mut s = Session::start(&hist, false);
     s.expect("scheme@(guile-user)> ");
     s.send("(+ 1 2)\r");
     s.expect("$1 = 3");
-    // A datum over two lines: the second has the continuation prompt.
-    s.send("(list 1\r");
-    s.expect("... ");
+    // An expression over two lines is one input, and one line of history.
+    s.send("(list 1 ; one\r");
     s.send("2)\r");
     s.expect("$2 = (1 2)");
-    // History: three lines back is the first expression.
+    // (Up in its second line goes to its first.)
     s.send(&format!("{UP}{UP}{UP}\r"));
     s.expect("$3 = 3");
     // Completion over the names bound in the current module.
     s.send("(procedure? call-with-output-f\t)\r");
     s.expect("call-with-output-file");
     s.expect("$4 = #t");
+    // Ctrl-C drops the line.
+    s.send("(car '\x03");
+    s.send("(iota 60)\r");
+    s.expect("48 49 ... 10 more)");
+    // Lines typed while an expression runs are kept.
+    s.send("(begin (sleep 1) 'slow)\r'next\r'last\r");
+    s.expect("$6 = slow");
+    s.expect("$7 = next");
+    s.expect("$8 = last");
     s.quit();
     assert_eq!(
         std::fs::read_to_string(&hist).unwrap(),
-        "(+ 1 2)\n(list 1\n2)\n(+ 1 2)\n(procedure? call-with-output-file)\n,q\n"
+        "(+ 1 2)\n(list 1 2)\n(+ 1 2)\n(procedure? call-with-output-file)\n(iota 60)\n(begin (sleep 1) 'slow)\n'next\n'last\n,q\n"
     );
 
     // A new session starts with the history of the last one.
-    let mut s = Session::start(&hist);
-    s.expect("scheme@(guile-user)> ");
-    s.send("(use-modules (ice-9 readline))\r");
-    s.expect("scheme@(guile-user)> ");
-    s.send("(activate-readline)\r");
+    let mut s = Session::start(&hist, false);
     s.expect("scheme@(guile-user)> ");
     s.send(&format!("{UP}{UP}\r"));
-    s.expect("$1 = #t");
+    s.expect("$1 = last");
+    s.quit();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn repl_colors() {
+    let d = dir("colors");
+    let mut s = Session::start(&d.join("history"), true);
+    s.expect("scheme@(guile-user)> ");
+    s.send("(list \"a\" 1.5 #t #:k)\r");
+    s.expect("$1 = (\x1b[32m\"a\"\x1b[0m \x1b[33m1.5\x1b[0m \x1b[35m#t\x1b[0m \x1b[36m#:k\x1b[0m)");
+    s.quit();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Errors at the prompt are Teramim's reports, and show what was typed.
+#[test]
+fn repl_errors() {
+    let d = dir("errors");
+    let mut s = Session::start(&d.join("history"), false);
+    s.expect("scheme@(guile-user)> ");
+    s.send("(define (pick y)\r(vector-ref (vector 1 2) y))\r");
+    s.expect("scheme@(guile-user)> ");
+    s.send("(list (pick 9))\r");
+    s.expect("error: argument 2 of `vector-ref` is out of range: 9");
+    s.expect(" --> <prompt>:2:1, in `pick`");
+    s.expect("this is 9");
+    // The selected frame is the one that failed.
+    s.expect("[1]> ");
+    s.send(",frame\r");
+    s.expect("(pick 9)");
+    s.send(",q\r");
+    s.expect("scheme@(guile-user)> ");
+    s.send("(+ 1 1))\r");
+    s.expect("= 2");
+    s.expect("error: a `)` with nothing to close");
+    // The bad line does not confuse the report of a later one.
+    s.send("(let ((a 1) a) a)\r");
+    s.expect("error: this `let` form has the wrong shape");
+    s.expect(" --> <prompt>:7:1");
     s.quit();
     let _ = std::fs::remove_dir_all(&d);
 }

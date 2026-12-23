@@ -30,8 +30,9 @@ dashu-ratio = "0.4"
 dashu-base = "0.4"
 libc = "0.2"
 flate2 = "1"
-# The line editor of (ice-9 readline).
-rustyline = { version = "19.0.0", default-features = false }
+# The line editor of (ice-9 readline).  buffer-redux: lines typed while
+# the last expression still runs are kept.
+rustyline = { version = "19.0.0", default-features = false, features = ["buffer-redux"] }
 
 [build-dependencies]
 cc = "1"

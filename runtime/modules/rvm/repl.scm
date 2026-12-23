@@ -1,9 +1,11 @@
-;;; repl.scm -- Guile's REPL on rvm.  Loaded when (system repl common)
+;;; repl.scm -- Guile's REPL on rvm: how it compiles, and what a terminal
+;;; shows of the results.  Loaded when (system repl common)
 ;;; is (kernel.scm, %after-load).
 (define-module (rvm repl)
   #:use-module (system base language)
   #:use-module (system repl common)
-  #:use-module (rvm compile))
+  #:use-module (rvm compile)
+  #:use-module ((srfi srfi-1) #:select (length+)))
 
 ;; Guile's REPL compiles to bytecode and loads that; on rvm it compiles to
 ;; a thunk through (rvm compile).
@@ -22,4 +24,83 @@
                           #:opts ((private 'repl-compile-options) repl)
                           #:optimization-level ((private 'repl-optimization-level) repl)
                           #:warning-level ((private 'repl-warning-level) repl)
-                          #:env (current-module)))))))
+                          #:env (current-module))))))
+  (module-set! common 'repl-print
+               (lambda (repl val)
+                 (if (not (unspecified? val))
+                     (begin
+                       (run-hook before-print-hook val)
+                       (cond
+                        ((repl-option-ref repl 'print)
+                         => (lambda (print) (print repl val)))
+                        ((isatty? (current-output-port))
+                         (display (if (getenv "NO_COLOR")
+                                      (cut-text val)
+                                      (%highlight (cut-text val))))
+                         (newline))
+                        (else
+                         (write val)
+                         (newline))))))))
+
+;;; What a terminal shows of a value: what `write' prints, but at most
+;;; ITEMS elements of a list or vector, TOTAL values in all, and CHARS
+;;; characters of anything else.  `,pp $1' prints all of it.
+(define items 50)
+(define total 1000)
+(define chars 2000)
+
+(define (cut-text val)
+  (define left total)
+  (define (more n) (string-append "... " (number->string n) " more"))
+  (define (cut-string s)
+    (let ((n (string-length s)))
+      (if (> n chars)
+          (string-append (substring s 0 chars) (more (- n chars)))
+          s)))
+  (define (whole v) (call-with-output-string (lambda (port) (write v port))))
+  ;; Whether V is small enough to print as it is; a cycle is not.
+  (define (small? v)
+    (set! left (- left 1))
+    (and (> left 0)
+         (cond ((pair? v)
+                (let lp ((v v) (n 0))
+                  (cond ((pair? v) (and (< n items) (small? (car v)) (lp (cdr v) (+ n 1))))
+                        ((null? v) #t)
+                        (else (small? v)))))
+               ((vector? v)
+                (and (<= (vector-length v) items)
+                     (let lp ((i 0))
+                       (or (= i (vector-length v))
+                           (and (small? (vector-ref v i)) (lp (+ i 1)))))))
+               (else #t))))
+  (define (print v port)
+    (define (put s) (display s port))
+    (set! left (- left 1))
+    (cond ((<= left 0) (put "..."))
+          ((pair? v)
+           (put "(")
+           (let lp ((v v) (n 0))
+             (if (or (= n items) (<= left 0))
+                 (put (let ((len (length+ v))) (if len (more len) "...")))
+                 (begin
+                   (print (car v) port)
+                   (cond ((pair? (cdr v)) (put " ") (lp (cdr v) (+ n 1)))
+                         ((not (null? (cdr v))) (put " . ") (print (cdr v) port))))))
+           (put ")"))
+          ((vector? v)
+           (put "#(")
+           (let ((len (vector-length v)))
+             (let lp ((i 0))
+               (if (< i len)
+                   (begin
+                     (if (> i 0) (put " "))
+                     (if (or (= i items) (<= left 0))
+                         (put (more (- len i)))
+                         (begin (print (vector-ref v i) port) (lp (+ i 1))))))))
+           (put ")"))
+          (else (put (cut-string (whole v))))))
+  (if (small? val)
+      (cut-string (whole val))
+      (begin
+        (set! left total)
+        (call-with-output-string (lambda (port) (print val port))))))

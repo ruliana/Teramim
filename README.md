@@ -174,21 +174,27 @@ Fibers and channels, with no installation step:
       (display (get-message ch)))))
 ```
 
-Errors print Guile's backtrace, and the REPL has Guile's debugger:
+The REPL has line editing, colors and Guile's debugger. An error shows
+where it is in what you typed, or in the file:
 
 ```console
 $ tera
 scheme@(guile-user)> (define (f x) (car x))
-scheme@(guile-user)> (f 5)
-ice-9/boot-9.scm:1685:16: In procedure raise-exception:
-In procedure car: Wrong type argument in position 1 (expecting pair): 5
+scheme@(guile-user)> (list (f 5))
+called from (outermost first):
+  <prompt>:2:7
+      (f 5)
+
+error: `car` needs a pair as argument 1, but got 5
+ --> <prompt>:1:15, in `f`
+
+1 | (define (f x) (car x))
+  |                    ^ this is 5
+
+note: `x` is 5
 
 Entering a new prompt.  Type `,bt' for a backtrace or `,q' to continue.
-scheme@(guile-user) [1]> ,bt
-In current input:
-     1:14  1 (f 5)
-In ice-9/boot-9.scm:
-  1685:16  0 (raise-exception _ #:continuable? _)
+scheme@(guile-user) [1]>
 ```
 
 Anything in the [Guile manual](https://www.gnu.org/software/guile/manual/)
