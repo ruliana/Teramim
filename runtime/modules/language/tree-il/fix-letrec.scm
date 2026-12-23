@@ -258,6 +258,13 @@ code to sort letrec* bindings by identifier value."
                            (make-const src #f)))
       ref))))
 
+;; Those of SYMS that something may read before all INITS have run, and
+;; what they hold until then.  No init that is a procedure runs any code.
+(define (readable-early syms inits)
+  (if (and-map lambda? inits) '() syms))
+(define (placeholder src early)
+  (if (null? early) (make-void src) (make-const src unset)))
+
 ;; Check the references to SYMS in EXP: inside a procedure, which may be
 ;; called at any time, all; outside, those that are not in DONE.
 (define (check-references exp syms done)
@@ -286,12 +293,13 @@ code to sort letrec* bindings by identifier value."
       ((and (lambda? init) (unassigned? sym))
        (make-fix src (list name) (list sym) (list init) body))
       ((recursive? init sym)
-       (make-let src (list name) (list sym) (list (make-const src unset))
-                 (make-seq src
-                           (make-lexical-set
-                            src name sym
-                            (check-references init (list sym) '()))
-                           body)))
+       (let ((early (readable-early (list sym) (list init))))
+         (make-let src (list name) (list sym) (list (placeholder src early))
+                   (make-seq src
+                             (make-lexical-set
+                              src name sym
+                              (check-references init early '()))
+                             body))))
       (else
        (make-let src (list name) (list sym) (list init)
                  body))))
@@ -304,12 +312,12 @@ code to sort letrec* bindings by identifier value."
                                (and (lambda? init) (unassigned? sym)))))
                           binds))
        (lambda (l c)
-         (define complex-syms (map cadr c))
+         (define early (readable-early (map cadr c) (map caddr c)))
          (define (bind-complex-vars body)
            (match c
              (() body)
              (((names syms inits) ...)
-              (let ((inits (map (lambda (x) (make-const #f unset)) inits)))
+              (let ((inits (map (lambda (x) (placeholder #f early)) inits)))
                 (make-let src names syms inits body)))))
          (define (bind-lambdas body)
            (match l
@@ -317,7 +325,7 @@ code to sort letrec* bindings by identifier value."
              (((names syms inits) ...)
               (make-fix src names syms
                         (map (lambda (init)
-                               (check-references init complex-syms '()))
+                               (check-references init early '()))
                              inits)
                         body))))
          (define (initialize-complex body)
@@ -328,7 +336,7 @@ code to sort letrec* bindings by identifier value."
                 (make-seq src
                           (make-lexical-set
                            src name sym
-                           (check-references init complex-syms done))
+                           (check-references init early done))
                           (lp c (cons sym done)))))))
          (bind-complex-vars
           (bind-lambdas
