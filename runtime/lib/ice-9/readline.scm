@@ -119,8 +119,19 @@ The result is the line without its newline, or the end-of-file object."
   (force-output %output-port)
   (let ((line (%readline (if (string? prompt) prompt (object->string prompt display))
                           expression?)))
-    ;; #f: the user interrupted; the signal's handler runs first.
-    (or line (read-input prompt expression?))))
+    ;; #f: the user interrupted.
+    (or line
+        (begin
+          (interrupt!)
+          (read-input prompt expression?)))))
+
+;; Ctrl-C at the editor, which reads it as a key.  The handler runs here,
+;; not as an async: that would interrupt the next line instead.
+(define (interrupt!)
+  (let ((handler (car (sigaction SIGINT))))
+    (if (procedure? handler)
+        (handler SIGINT)
+        (kill (getpid) SIGINT))))
 
 ;;; The readline port: characters come from lines the editor reads.
 ;;; The first line of a datum is read with the prompt, the lines after

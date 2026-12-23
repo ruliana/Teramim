@@ -125,8 +125,7 @@ fn io_error(who: &str, e: ReadlineError) -> Error {
 pub fn register(b: &mut Builder) {
     // (%readline prompt expression?): the next line (or the lines of an
     // expression) without its newline, the eof object at the end of
-    // input, or #f when the user interrupted (the interrupt signal is
-    // raised for the thread's handler).
+    // input, or #f when the user interrupted.
     prim!(b, "%readline", 2, 2, ALLOCATES | BLOCKS, |c, a| {
         let prompt = super::system::str_arg(a[0], "readline", 1)?;
         let mut e = editor().lock().unwrap();
@@ -136,10 +135,7 @@ pub fn register(b: &mut Builder) {
         match crate::interp::thread::blocking(|| e.readline(&prompt)) {
             Ok(line) => Ok(o::string(&line)),
             Err(ReadlineError::Eof) => Ok(o::EOF),
-            Err(ReadlineError::Interrupted) => {
-                unsafe { libc::raise(libc::SIGINT) };
-                Ok(FALSE)
-            }
+            Err(ReadlineError::Interrupted) => Ok(FALSE),
             Err(e) => Err(io_error("readline", e)),
         }
     });

@@ -162,6 +162,7 @@ fn repl_on_a_terminal() {
     s.expect("$4 = #t");
     // Ctrl-C drops the line.
     s.send("(car '\x03");
+    s.expect("scheme@(guile-user)> ");
     s.send("(iota 60)\r");
     s.expect("48 49 ... 10 more)");
     // Lines typed while an expression runs are kept.
