@@ -16,14 +16,15 @@
 ;;;; License along with this library; if not, write to the Free Software
 ;;;; Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
-;;; rvm: copy of Guile 3.0.12's module with four changes: equal constants
+;;; rvm: copy of Guile 3.0.12's module with five changes: equal constants
 ;;; that are distinct heap objects are not one expression (see
 ;;; `compute-expr-key'), the high-level stores and constructors rvm keeps
 ;;; (cons, vector-init!, set-car!, struct-init!, ...) define what a later
 ;;; read of the same place returns, as Guile's scm-set! does (see
 ;;; `add-auxiliary-definitions!'), and a value is `eq?' to itself (see
 ;;; `fold-constant-comparison'): with these an accessor needs neither the
-;;; structure nor its type check when the constructor is in sight.
+;;; structure nor its type check when the constructor is in sight.  The
+;;; fifth is a bug of Guile's (see `visit-branch').
 
 ;;; Commentary:
 ;;;
@@ -677,7 +678,9 @@ for a label, it isn't known to be constant at that label."
                                 consts)
               (#(taken not-taken)
                (values (build-term ($continue taken src ($values ())))
-                       (prune-branch analysis label not-taken)))
+                       ;; rvm: not only pruned: both ways may go to one
+                       ;; label (docs/guile-bugs.md, G47).
+                       (forward-branch analysis label not-taken taken)))
               (#f
                (values term analysis)))))))))
 

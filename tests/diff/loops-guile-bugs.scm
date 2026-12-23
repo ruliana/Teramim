@@ -1,5 +1,6 @@
-;; Loops that Guile 3.0.9 compiles wrong or not at all (docs/guile-bugs.md: G28, G45, G46),
+;; Loops that Guile 3.0.9 compiles wrong or not at all (docs/guile-bugs.md: G28, G45 to G47),
 ;; so with an expected output of their own.
+(use-modules (rnrs bytevectors))
 (define n 5000)
 (define (swap a b) (let loop ((i 0) (a a) (b b) (old #f)) (if (< i n) (loop (+ i 1) b a a) (list a b old))))
 (set! swap swap)
@@ -19,3 +20,14 @@
 (define (negated n) (let loop ((j 0) (y 0) (s 0)) (if (< j n) (loop (+ j 1) (- (* j 0.5)) (+ s (if (exact-integer? y) (logior y j) 1))) (list y s))))
 (set! negated negated)
 (write (list (quarter 3) (halves 5000) (negated 5000))) (newline)
+;; A type test whose answer the store before it has shown, and whose two ways are one.
+(define (known b p q)
+  (if (not (and (exact-integer? q) (<= 0 q 9))) (throw 'wrong q))
+  (let ((i 0) (x p) (y q))
+    (let inner ((j i) (x x) (y y))
+      (if (< j 3)
+          (begin
+            (if (and (exact-integer? j) (<= -100 j 100)) (bytevector-u8-set! b (logand i 15) (logand j 255)))
+            (inner (+ j 1) (if (bytevector? b) (bytevector-length b) 0) x))))))
+(set! known known)
+(write (let ((b (make-bytevector 4 7))) (known b 1 2) b)) (newline)

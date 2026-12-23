@@ -427,6 +427,14 @@ Status values:
 - **Result:** `(b b b)`, from the third step on. The evaluator gives `(a b b)`.
 - **Expected:** `(a b b)`. **rvm:** does (`tests/diff/loops-guile-bugs.scm`).
 
+## G47. A type test with a known answer and one way out stops the compiler (confirmed)
+
+- **Guile version:** 3.0.9; the code is the same in 3.0.12.
+- **Repro:** the procedure `known` at the end of `tests/diff/loops-guile-bugs.scm`, compiled with `-O2`.
+- **Result:** the compiler raises `not found 72` (a label number).
+- **Expected:** it compiles. **rvm:** does.
+- **Cause:** `visit-branch` of `(language cps cse)` replaces a branch whose answer is known by a jump and notes that the other way lost a predecessor. When both ways go to one label, that label then counts as unreachable and is left out, but the jump still goes there.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
