@@ -48,6 +48,8 @@ pub struct Ids {
     resumed_start: u16,
     cont_push: u16,
     push_barrier: u16,
+    push_dynamic_state: u16,
+    frame_continuation: u16,
     make_resumed: u16,
     fluid_ref: u16,
     fluid_set: u16,
@@ -100,6 +102,18 @@ pub fn register(b: &mut Builder) {
         resumed_start: b.add("%resumed-start", 1, 1, 0, |_, a| Ok(o::get(a[0], 3))),
         cont_push: b.add("%cont-push!", 2, 2, c, never),
         push_barrier: b.add("%push-barrier!", 0, 0, c, never),
+        push_dynamic_state: b.add("%push-dynamic-state", 1, 1, c, never),
+        // (%frame-continuation k h tag top): see `continuation_of_frame`;
+        // #f when the prompt is not around the frame.
+        frame_continuation: b.add("%frame-continuation", 4, 4, runtime::ALLOCATES, |_, a| {
+            for i in [0, 3] {
+                if !o::is(a[i], o::T_CONT) {
+                    return Err(Error::wrong_type("%frame-continuation", i + 1, "continuation", a[i]));
+                }
+            }
+            let h = if a[1].is_fix() { a[1].fix_val() as usize } else { 0 };
+            Ok(continuation_of_frame(a[0], h, a[2], a[3]).unwrap_or(FALSE))
+        }),
         // (The inline instruction itself.)
         fluid_ref: b.add("fluid-ref", 1, 1, 0, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
         fluid_set: b.add("fluid-set!", 2, 2, 0, |_, a| {
@@ -132,7 +146,7 @@ pub fn register(b: &mut Builder) {
         crate::heap::enable();
         Ok(o::UNSPECIFIED)
     });
-    let _ = (ids.resumed_cont, ids.resumed_start, ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
+    let _ = (ids.frame_continuation, ids.resumed_cont, ids.resumed_start, ids.resumed, ids.resumed_vals, ids.make_resumed, ids.fluid_ref, ids.fluid_set, ids.make_fluid, ids.make_prompt_tag);
     IDS.set(ids).ok();
 }
 
@@ -226,12 +240,13 @@ pub fn unwind_one(t: &mut Thread) -> Option<Entry> {
 //   [2] number of dynamic-stack entries (m)
 //   [3] absolute base of the slice when captured (fixnum)
 //   [4 .. 4+n)          the stack words (frames with relative links)
-//   [4+n .. 4+n+5m)     entries: kind|escape<<8, id, a, b, c
+//   [4+n .. 4+n+6m)     entries: kind|escape<<8, id, fp, a, b, c, with fp
+//                       counted from the base
 // The slice ends with the header (delta, return address) of the capture
 // call; the frames in it are walked with stack maps to find values.
 
 const CONT_HDR: usize = 4;
-const ENT_W: usize = 5;
+const ENT_W: usize = 6;
 
 fn cont_n(k: Value) -> usize {
     o::get_raw(k, 1) as usize
@@ -254,9 +269,10 @@ pub(super) fn cont_entry(k: Value, i: usize) -> Entry {
         kind: ke as u8,
         escape: (ke >> 8) & 1 != 0,
         id: o::get_raw(k, at + 1),
-        a: Value(o::get_raw(k, at + 2)),
-        b: o::get_raw(k, at + 3),
-        c: o::get_raw(k, at + 4),
+        fp: o::get_raw(k, at + 2) as usize,
+        a: Value(o::get_raw(k, at + 3)),
+        b: o::get_raw(k, at + 4),
+        c: o::get_raw(k, at + 5),
     }
 }
 
@@ -278,33 +294,95 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
         true => crate::runtime::tasks::current_dynamic_state().0,
         false => 0,
     };
-    let k = o::alloc_object(o::T_CONT, CONT_HDR + n + m * ENT_W, Value::fix(0));
-    o::set_raw(k, 0, delimited as u64);
-    o::set_raw(k, 1, n as u64);
-    o::set_raw(k, 2, m as u64);
-    o::set_raw(k, 3, lo as u64);
+    let k = alloc_cont(delimited, n, m, lo);
     for i in 0..n {
         o::set_raw(k, CONT_HDR + i, t.word(lo + i));
     }
     for (j, e) in t.cx.dynstack[from..].iter_mut().enumerate() {
-        let at = CONT_HDR + n + j * ENT_W;
         // A fluid binding shares a box with its copies: the value inside
         // the extent when it is left, restored on rewind.
         if e.kind == DS_FLUID && e.c == 0 {
             e.c = o::cons(Value(o::fluid_raw(e.a)), NIL).0;
         }
         let b = match e.kind {
-            DS_PROMPT => e.b - lo as u64,
             DS_DYNSTATE => inner,
             _ => e.b,
         };
-        o::set_raw(k, at, e.kind as u64 | (e.escape as u64) << 8);
-        o::set_raw(k, at + 1, e.id);
-        o::set_raw(k, at + 2, e.a.0);
-        o::set_raw(k, at + 3, b);
-        o::set_raw(k, at + 4, e.c);
+        set_cont_entry(k, j, Entry { fp: e.fp - lo, b, ..*e });
     }
     k
+}
+
+fn alloc_cont(delimited: bool, n: usize, m: usize, base: usize) -> Value {
+    let k = o::alloc_object(o::T_CONT, CONT_HDR + n + m * ENT_W, Value::fix(0));
+    o::set_raw(k, 0, delimited as u64);
+    o::set_raw(k, 1, n as u64);
+    o::set_raw(k, 2, m as u64);
+    o::set_raw(k, 3, base as u64);
+    k
+}
+
+fn set_cont_entry(k: Value, i: usize, e: Entry) {
+    let at = CONT_HDR + cont_n(k) + i * ENT_W;
+    o::set_raw(k, at, e.kind as u64 | (e.escape as u64) << 8);
+    o::set_raw(k, at + 1, e.id);
+    o::set_raw(k, at + 2, e.fp as u64);
+    o::set_raw(k, at + 3, e.a.0);
+    o::set_raw(k, at + 4, e.b);
+    o::set_raw(k, at + 5, e.c);
+}
+
+/// The frame that called the header at `h`: its frame pointer.
+fn caller(w: &[u64], h: usize) -> Option<usize> {
+    let delta = *w.get(h.checked_sub(2)?)? as usize;
+    if delta == 0 { None } else { h.checked_sub(delta) }
+}
+
+/// What is left to do, up to the prompt with `tag`, once a frame of a
+/// captured stack returns: a delimited continuation in which the newest
+/// frame of `top` stands in for that frame. The frame is the one under
+/// header `h` of the full continuation `k`; `top` was captured by the
+/// procedure that will run in its place (`%call-in-frame`, kernel.scm).
+fn continuation_of_frame(k: Value, h: usize, tag: Value, top: Value) -> Option<Value> {
+    let (w, tw) = (cont_slice(k), cont_slice(top));
+    let fp = caller(w, h)?;
+    let new = &tw[caller(tw, tw.len())?..];
+    // The entries that the frame and those it called made are left out.
+    let entries: Vec<Entry> = (0..cont_m(k)).map(|i| cont_entry(k, i)).collect();
+    let kept = entries.partition_point(|e| e.fp < fp);
+    let from = entries[..kept].iter().rposition(|e| e.kind == DS_PROMPT && e.a == tag)?;
+    // As `%capture-delimited`: from the frame that the prompt's called.
+    let mut lo = fp;
+    while caller(w, lo)? != entries[from].fp {
+        lo = caller(w, lo)?;
+    }
+    let lo = lo - 2;
+    let old = &w[lo..fp];
+    let c = alloc_cont(true, old.len() + new.len(), kept - from - 1, 0);
+    for (i, &x) in old.iter().chain(new).enumerate() {
+        o::set_raw(c, CONT_HDR + i, x);
+    }
+    for i in from + 1..kept {
+        let mut e = entries[i];
+        e.fp -= lo;
+        // The value inside the extent of a binding (of a dynamic state) is
+        // what the next one of that fluid (the next state) replaced.
+        match e.kind {
+            DS_FLUID => {
+                let inner = entries[i + 1..].iter().find(|x| x.kind == DS_FLUID && x.a == e.a);
+                let inner = inner.map_or(o::get(Value(e.c), 0), |x| Value(x.b));
+                e.c = o::cons(inner, NIL).0;
+            }
+            DS_DYNSTATE => {
+                if let Some(x) = entries[i + 1..].iter().find(|x| x.kind == DS_DYNSTATE) {
+                    e.b = x.a.0;
+                }
+            }
+            _ => {}
+        }
+        set_cont_entry(c, i - from - 1, e);
+    }
+    Some(c)
 }
 
 /// GC scan of a continuation: the stack words that hold values, by the
@@ -318,10 +396,10 @@ fn scan_cont(k: Value, f: &mut dyn FnMut(*mut u64)) {
     for j in 0..m {
         let at = CONT_HDR + n + j * ENT_W;
         let kind = o::get_raw(k, at) as u8;
-        f(unsafe { o::ptr(k).add(1 + at + 2) });
+        f(unsafe { o::ptr(k).add(1 + at + 3) });
         if kind != DS_PROMPT {
-            f(unsafe { o::ptr(k).add(1 + at + 3) });
             f(unsafe { o::ptr(k).add(1 + at + 4) });
+            f(unsafe { o::ptr(k).add(1 + at + 5) });
         }
     }
 }
@@ -356,7 +434,7 @@ pub fn spread(t: &mut Thread, nfp: usize, nargs: usize) -> Result<usize, Error> 
 /// Run control primitive `id`, called at `nfp` with `nargs` arguments from
 /// the frame at `fp` (`t.fp`, `t.func` describe that frame). For a tail
 /// call `nfp == fp`.
-pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ctl {
+pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl {
     if let Some(c) = super::fiber::call(t, id, nfp, nargs) {
         return c;
     }
@@ -382,7 +460,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.capture_delimited {
         let idx = arg(t, 0).fix_val() as usize;
-        let pfp = t.cx.dynstack[idx].b as usize;
+        let pfp = t.cx.dynstack[idx].fp;
         // The bottom frame of the slice is the one called by the prompt's frame.
         let mut h = nfp;
         loop {
@@ -432,7 +510,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         let e = t.cx.dynstack[idx];
         t.cx.dynstack.truncate(idx);
         let vals: Vec<Value> = (1..nargs).map(|i| arg(t, i)).collect();
-        let hfp = e.b as usize;
+        let hfp = e.fp;
         let func = (e.c >> 32) as u32;
         let f = code::get(func);
         let out = hfp + f.out() as usize;
@@ -508,8 +586,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
         // again (its winder has run).
         let (r, i) = (arg(t, 0), arg(t, 1).fix_val() as usize);
         let mut e = cont_entry(o::get(r, R_CONT), i);
+        e.fp += o::get(r, R_BASE).fix_val() as usize;
         match e.kind {
-            DS_PROMPT => e.b += o::get(r, R_BASE).fix_val() as u64,
             DS_FLUID => {
                 let inner = o::get_raw(Value(e.c), 0);
                 e.b = o::fluid_raw(e.a);
@@ -526,8 +604,14 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, _fp: usize) -> Ct
     }
     if id == ids.push_barrier {
         let id = t.fresh_id();
-        t.cx.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, a: FALSE, b: 0, c: 0 });
+        t.cx.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, fp, a: FALSE, b: 0, c: 0 });
         return Ctl::Value(o::UNSPECIFIED);
+    }
+    if id == ids.push_dynamic_state {
+        return match crate::runtime::tasks::push_dynamic_state(t, arg(t, 0), fp) {
+            Ok(()) => Ctl::Value(o::UNSPECIFIED),
+            Err(e) => Ctl::Err(e),
+        };
     }
     if id == ids.cont_count {
         return Ctl::Value(Value::fix(cont_m(arg(t, 0)) as i64));

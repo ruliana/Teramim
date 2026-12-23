@@ -99,6 +99,18 @@ pub fn default_load_path() -> Vec<String> {
     v
 }
 
+/// Whether `file` comes with Teramim: one of ours or of Guile's modules.
+fn library_file(file: &Path) -> bool {
+    static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let dirs = DIRS.get_or_init(|| {
+        [format!("{}/runtime", home()), format!("{}/3.0", layout().guile_data)]
+            .iter()
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .collect()
+    });
+    std::fs::canonicalize(file).is_ok_and(|f| dirs.iter().any(|d| f.starts_with(d)))
+}
+
 fn string_list(v: Value) -> Vec<String> {
     o::list_to_vec(v)
         .unwrap_or_default()
@@ -1317,13 +1329,31 @@ pub fn register(b: &mut Builder) {
                 && ["guile", "guile-user"].iter().all(|env| cached_cps_body(Path::new(&path), env).is_none()),
         ))
     });
-    // (%rvm-compile-file path env) => the thunk, or the written
+    // (%rvm-live-file path) => (ABSOLUTE-PATH SECONDS NANOSECONDS), the
+    // file and its modification time, or #f for a file of the library.
+    prim!(b, "%rvm-live-file", 1, 1, crate::runtime::ALLOCATES, |_c, a| {
+        use std::os::unix::fs::MetadataExt;
+        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-live-file", 1, "string", a[0]))?;
+        let Ok(path) = std::fs::canonicalize(&path) else { return Ok(o::FALSE) };
+        match std::fs::metadata(&path) {
+            Ok(m) if !library_file(&path) => Ok(o::list(&[
+                o::string(&path.to_string_lossy()),
+                Value::fix(m.mtime()),
+                Value::fix(m.mtime_nsec()),
+            ])),
+            _ => Ok(o::FALSE),
+        }
+    });
+    // (%rvm-compile-file path env live?) => the thunk, or the written
     // `(KEY . ARGS)` of a read or syntax error in the file, which
     // kernel.scm's `%compile-file` raises. ENV is the starting module's
-    // name as a string ("guile" or "guile-user").
-    prim!(b, "%rvm-compile-file", 2, 2, 0, |_c, a| {
+    // name as a string ("guile" or "guile-user"). LIVE? compiles a file of
+    // the program so that its functions can be replaced and keep their
+    // arguments (export.scm); the library is always compiled for speed.
+    prim!(b, "%rvm-compile-file", 3, 3, 0, |_c, a| {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
+        let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
         let defaults = default_load_path();
         let added: Vec<String> = globals()
             .lookup("%load-path")

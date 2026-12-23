@@ -1,0 +1,61 @@
+{
+  "name": "teramim",
+  "displayName": "Teramim",
+  "description": "Scheme with Teramim: problems as you type, completion, definitions, and running code in your REPL",
+  "version": "0.0.0",
+  "publisher": "teramim",
+  "license": "LGPL-3.0-or-later",
+  "repository": { "type": "git", "url": "https://github.com/ruliana/Teramim.git", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "Checking a file runs its macros." }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "scheme",
+        "aliases": ["Scheme"],
+        "extensions": [".scm", ".sld", ".sls", ".ss"],
+        "firstLine": "^#!.*\\b(tera|guile)\\b",
+        "configuration": "./language.json"
+      }
+    ],
+    "grammars": [
+      { "language": "scheme", "scopeName": "source.scheme", "path": "./grammar.json" }
+    ],
+    "commands": [
+      { "command": "teramim.run", "title": "Run this form", "category": "Teramim" },
+      { "command": "teramim.load", "title": "Run the file", "category": "Teramim" },
+      { "command": "teramim.stop", "title": "Stop what runs", "category": "Teramim" }
+    ],
+    "keybindings": [
+      { "command": "teramim.run", "key": "ctrl+enter", "mac": "cmd+enter", "when": "editorTextFocus && editorLangId == scheme" }
+    ],
+    "configuration": {
+      "title": "Teramim",
+      "properties": {
+        "teramim.command": {
+          "type": "string",
+          "default": "tera-repl",
+          "scope": "machine-overridable",
+          "description": "The tera-repl program, a path or a name on PATH."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild extension.js --bundle --platform=node --external:vscode --minify --outfile=out/extension.js",
+    "vscode:prepublish": "npm run build",
+    "package": "cp ../../COPYING.LESSER LICENSE.txt && vsce package $(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' ../../rvm/Cargo.toml) --no-git-tag-version --no-update-package-json --out teramim-vscode.vsix",
+    "test": "sh test/run.sh"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

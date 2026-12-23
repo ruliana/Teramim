@@ -36,13 +36,14 @@
 (lazy opts-for-level (rvm lower))
 (lazy lower (rvm lower))
 (lazy emit-program (rvm lower))
+(lazy vm-engine (system vm vm))
 
 (define (tree-il->cps-text exp env level)
   (let ((opts (opts-for-level (cps-level level))))
     (call-with-values (lambda () (compile-cps exp env opts))
       (lambda (cps . _)
         (call-with-output-string
-          (lambda (port) (emit-program (lower cps opts) port)))))))
+          (lambda (port) (emit-program (lower cps opts) port (eq? (vm-engine) 'debug))))))))
 
 ;; The thunk that computes the value of X (what Guile's REPL runs).
 (define (compile-thunk x . options)

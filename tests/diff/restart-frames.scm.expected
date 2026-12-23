@@ -1,0 +1,21 @@
+failed
+((in bad) (out bad))
+(top outer (mid (inner good inner)) (ok middle) (1 2))
+((in bad) (out bad))
+outer
+(top outer (mid (inner returned)) (ok middle) (1 2))
+((in bad) (out bad))
+outer
+(top outer (mid (inner good inner)) (ok middle) (1 2))
+((in bad) (out bad))
+outer
+(top outer (mid (inner good inner)) (ok middle) (1 2))
+((in good) (out good))
+outer
+(top outer (mid (inner good inner)) (ok middle) (1 2))
+((in good) (out good))
+outer
+6
+((top outer (mid (inner good inner)) (ok middle) (1 2)) (top outer (mid (inner good inner)) (ok middle) (1 2)) inner)
+(top outer (mid (inner thread inner)) (ok middle) (1 2))
+misc-error

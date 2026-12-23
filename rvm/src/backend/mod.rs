@@ -1356,7 +1356,7 @@ impl<'a> FnC<'a> {
                 self.emit(I::Set3 { op, a: arg(0)?, b: arg(2)?, c: arg(3)? });
                 return Ok(false);
             }
-            "push-dynamic-state" => return self.emit_primcall("%push-dynamic-state", param, args, d),
+            "push-dynamic-state" => self.emit(I::PushState { a: arg(0)? }),
             "pop-dynamic-state" => return self.emit_primcall("%pop-dynamic-state", param, args, d),
             // --- top level ---
             "current-module" => {
