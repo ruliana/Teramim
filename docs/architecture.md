@@ -1120,27 +1120,46 @@ when pairs lost their header).
   procedures have no effect is undecidable, so some `#f` are needless.)
 - **A summary per clause of each function** (`passes/effects.rs`), made
   when the unit is compiled and stored with its code: the objects it
-  writes to and the calls it makes, in terms of its parameters, captured
-  variables, top-level bindings and the objects it allocates. Writing to
+  writes to, the calls it makes and what it returns, in terms of its
+  parameters, captured variables, top-level bindings, the objects it
+  allocates, what other calls return and what objects hold. Writing to
   an object of its own is no effect. Whatever is not listed as harmless
-  is an effect: a new operation, a primitive without flags.
+  is an effect: a new operation, a primitive without flags. A clause that
+  tests a parameter for `#f`, `'()`, a string or a character has a summary
+  more for arguments that decide the test, so `(f x #f)` is not blamed for
+  what `f` does with a procedure there.
 - **The answer is computed when asked:** the walk over the calls starts
-  from the procedure and reads what each captured variable and top-level
-  binding holds at that moment, so `(lambda (l) (map g l))` is pure when
-  `g` is. No answer is kept, so a redefinition, `module-define!` or a new
+  from the procedure and reads what each captured variable, top-level
+  binding and object it can reach (a record, pair, vector or variable box)
+  holds at that moment, so `(lambda (l) (map g l))` is pure when `g` is,
+  and `((step-run s) x)` when the procedure in the record `s` is. Calling
+  the result of a call follows what the called function returns:
+  `((compose f g) x)`. No answer is kept, so a redefinition, `module-define!` or a new
   method leaves nothing stale. A name that is not resolved yet is looked
   up in the module tables without running Scheme; where only running code
   can tell (a module binder, an unbound name) the answer is `#f`. The walk
-  gives up after 500 functions.
+  gives up after 500 functions; `(%pure? f n)` after `n`.
+- **`(%effect-of f)` says why not:** the calls that lead to the effect,
+  `f` first (procedures, or the names of ones that do not exist yet, `#f`
+  for one without a name), then the operation, a symbol, or what stopped
+  the proof, a string. It is `#f` for a pure procedure.
+- **Text:** output is a write to the port, so output to a string port of
+  its own is no effect, except for what prints the objects: any object may
+  hold a record or a GOOPS instance, so every printer there is in the
+  program must be pure. `format` to a string is pure in most programs, and
+  not where a record type's printer writes elsewhere or where GOOPS is
+  loaded (its methods for `write` read slots, which may run any code).
+  Two things do not count: printing a module without a name gives it one,
+  and `(ice-9 format)` prints a report about a bad format string before it
+  raises the error.
 - **GOOPS:** a generic function is as pure as its methods; a primitive
   that methods extend (`+`, `equal?`) counts as pure if they are.
-  Generics of user-defined generic classes, and methods that call
-  `next-method`, are not looked into.
-- **By declaration:** `(%calls-only! f i)` states that `f` has no effect
-  but those of calling its argument `i`. It is for procedures of the
-  runtime that relink or fill objects of their own in ways the analysis
-  cannot follow: the merge of `sort`, the parallel `vector-map`, the
-  string searches with a predicate.
+  Generics of user-defined generic classes are not looked into.
+- **By declaration:** `(%stand-in! f model)` makes the analysis look at
+  `model` where `f` is called. It is for procedures of the runtime and of
+  Guile's library that relink or fill objects of their own in ways the
+  analysis cannot follow: the merge of `sort`, the parallel `vector-map`,
+  `string-trim`, `delete-duplicates`, `format`.
 - **Primitives** answer by their flags (`PURE`, `ALLOCATES`), which
   `tests/diff/pure-primitives.scm` checks against what they do.
 - **Use:** `vector-map` and array kernels over a pure function, and the

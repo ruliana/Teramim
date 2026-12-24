@@ -32,7 +32,7 @@ use super::bytecode::*;
 use super::{EffInfo, Func, KwSpec, StackMaps};
 use crate::ir::sexp::Sexp;
 use crate::object::{self, Value};
-use crate::passes::effects::{Abs, Act, Clause, Scope, Summary, Top};
+use crate::passes::effects::{Abs, Act, Clause, Kind, Place, Scope, Summary, Top, static_name};
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Mutex;
 use std::cell::RefCell;
@@ -337,7 +337,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode6";
+const MAGIC: &[u8; 8] = b"rvmcode7";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -631,7 +631,36 @@ fn put_abs(u: &UnitW, w: &mut W, a: &Abs) -> Option<()> {
         }
         Abs::Code(f) => at(6, u.rel(*f)?),
         Abs::Top(i) => at(7, *i),
-        Abs::Result(i) => at(8, *i),
+        Abs::False => w.u8(8),
+        Abs::Int(i) => at(23, *i as u32),
+        Abs::Either(xs) => {
+            w.u8(24);
+            put_all(u, w, xs)?;
+        }
+        Abs::Optional(i, default) => {
+            at(15, *i);
+            put_abs(u, w, default)?;
+        }
+        Abs::Returned(p, args) => {
+            w.u8(16);
+            put_abs(u, w, p)?;
+            put_all(u, w, args)?;
+        }
+        Abs::ReturnedK(f, me, args) => {
+            at(17, u.rel(*f)?);
+            put_abs(u, w, me)?;
+            put_all(u, w, args)?;
+        }
+        Abs::Held(x, p) => {
+            match p {
+                Place::Car => w.u8(18),
+                Place::Cdr => w.u8(19),
+                Place::Box => w.u8(20),
+                Place::Vector(i) => at(21, *i),
+                Place::Struct(i) => at(22, *i),
+            }
+            put_abs(u, w, x)?;
+        }
         Abs::Param(i) => at(9, *i),
         Abs::Slot(i) => at(10, *i),
         Abs::Made(f, slots) => {
@@ -655,15 +684,20 @@ fn put_summary(u: &UnitW, w: &mut W, s: &Summary) -> Option<()> {
     for c in &s.clauses {
         w.uv(c.req as u64);
         w.uv(c.opt as u64);
-        w.u8(c.rest as u8 | (c.kw as u8) << 1);
-        w.u8(c.local);
+        w.u8(c.rest as u8 | (c.kw as u8) << 1 | (c.when.is_some() as u8) << 2 | (c.local.is_some() as u8) << 3);
+        if let Some((kind, i)) = c.when {
+            w.u8(kind as u8);
+            w.uv(i as u64);
+        }
+        c.local.iter().for_each(|op| w.str(op));
         w.uv(c.generics as u64);
         w.uv((c.generics >> 64) as u64);
         w.uv(c.acts.len() as u64);
         for a in &c.acts {
             match a {
-                Act::Write(t) => {
+                Act::Write(op, t) => {
                     w.u8(0);
+                    w.str(op);
                     put_abs(u, w, t)?;
                 }
                 Act::SetCdr(t, v) => {
@@ -684,6 +718,7 @@ fn put_summary(u: &UnitW, w: &mut W, s: &Summary) -> Option<()> {
                 }
             }
         }
+        put_all(u, w, &c.returns)?;
     }
     w.uv(s.tops.len() as u64);
     for t in &s.tops {
@@ -746,22 +781,38 @@ fn get_abs(r: &mut Rd, nfuns: u32, depth: usize) -> R<Abs> {
     if depth > 16 {
         return Err("effects too deep");
     }
+    let inner = |r: &mut Rd| get_abs(r, nfuns, depth + 1).map(Box::new);
     Ok(match r.u8()? {
         0 => Abs::Unknown,
         1 => Abs::Data,
         2 => Abs::Fresh,
         3 => Abs::FreshList,
         4 => Abs::Myself,
-        5 => Abs::Prim(crate::passes::effects::static_name(&r.str()?)),
+        5 => Abs::Prim(static_name(&r.str()?)),
         6 => Abs::Code(get_function(r, nfuns)?),
         7 => Abs::Top(r.u32()?),
-        8 => Abs::Result(r.u32()?),
+        8 => Abs::False,
+        24 => Abs::Either(get_all(r, nfuns, depth)?),
+        23 => Abs::Int(r.u32()? as i32),
         9 => Abs::Param(r.u32()?),
         10 => Abs::Slot(r.u32()?),
         11 => Abs::Made(Some(get_function(r, nfuns)?), get_all(r, nfuns, depth)?),
         12 => Abs::Made(None, get_all(r, nfuns, depth)?),
         13 => Abs::Nil,
         14 => Abs::Box(r.u32()?),
+        15 => Abs::Optional(r.u32()?, inner(r)?),
+        16 => Abs::Returned(inner(r)?, get_all(r, nfuns, depth)?),
+        17 => Abs::ReturnedK(get_function(r, nfuns)?, inner(r)?, get_all(r, nfuns, depth)?),
+        t @ 18..=22 => {
+            let p = match t {
+                18 => Place::Car,
+                19 => Place::Cdr,
+                20 => Place::Box,
+                21 => Place::Vector(r.u32()?),
+                _ => Place::Struct(r.u32()?),
+            };
+            Abs::Held(inner(r)?, p)
+        }
         _ => return Err("bad effects"),
     })
 }
@@ -778,19 +829,29 @@ fn get_all(r: &mut Rd, nfuns: u32, depth: usize) -> R<Vec<Abs>> {
 fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
     let mut clauses = Vec::new();
     for _ in 0..r.len()? {
-        let (req, opt, flags, local) = (r.u32()?, r.u32()?, r.u8()?, r.u8()?);
+        let (req, opt, flags) = (r.u32()?, r.u32()?, r.u8()?);
+        let when = match flags & 4 {
+            0 => None,
+            _ => {
+                let kinds = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil];
+                Some((*kinds.get(r.u8()? as usize).ok_or("bad effects")?, r.u32()?))
+            },
+        };
+        let local = if flags & 8 != 0 { Some(static_name(&r.str()?)) } else { None };
         let generics = r.uv()? as u128 | (r.uv()? as u128) << 64;
         let mut acts = Vec::new();
         for _ in 0..r.len()? {
             acts.push(match r.u8()? {
-                0 => Act::Write(get_abs(r, nfuns, 0)?),
+                0 => Act::Write(static_name(&r.str()?), get_abs(r, nfuns, 0)?),
                 1 => Act::SetCdr(get_abs(r, nfuns, 0)?, get_abs(r, nfuns, 0)?),
                 2 => Act::Call(get_abs(r, nfuns, 0)?, get_all(r, nfuns, 0)?),
                 3 => Act::CallK(get_function(r, nfuns)?, get_abs(r, nfuns, 0)?, get_all(r, nfuns, 0)?),
                 _ => return Err("bad effects"),
             });
         }
-        clauses.push(Clause { req, opt, rest: flags & 1 != 0, kw: flags & 2 != 0, local, generics, acts });
+        let returns = get_all(r, nfuns, 0)?;
+        let (rest, kw) = (flags & 1 != 0, flags & 2 != 0);
+        clauses.push(Clause { req, opt, rest, kw, when, local, generics, acts, returns });
     }
     let mut tops = Vec::new();
     for _ in 0..r.len()? {
@@ -801,12 +862,8 @@ fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
         };
         tops.push(Top { key, scope, name });
     }
-    let known = |a: &Abs| !matches!(a, Abs::Top(i) | Abs::Result(i) | Abs::Box(i) if *i as usize >= tops.len());
-    let ok = clauses.iter().flat_map(|c| &c.acts).all(|a| match a {
-        Act::Write(t) => t.all(&known),
-        Act::SetCdr(t, v) => t.all(&known) && v.all(&known),
-        Act::Call(p, args) | Act::CallK(_, p, args) => p.all(&known) && args.iter().all(|x| x.all(&known)),
-    });
+    let known = |a: &Abs| !matches!(a, Abs::Top(i) | Abs::Box(i) if *i as usize >= tops.len());
+    let ok = clauses.iter().all(|c| c.acts.iter().all(|a| a.all(&known)) && c.returns.iter().all(|x| x.all(&known)));
     if ok { Ok(Summary { clauses, tops }) } else { Err("bad binding") }
 }
 

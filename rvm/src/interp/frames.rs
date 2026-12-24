@@ -256,7 +256,7 @@ pub fn register(b: &mut Builder) {
         Ok(if o::is_closure(a[0]) { fix(o::closure_code(a[0]) as usize) } else { FALSE })
     });
     prim!(b, "%function-count", 0, 0, 0, |c, a| Ok(fix(code::table().len())));
-    prim!(b, "%function-name", 1, 1, 0, |c, a| {
+    prim!(b, "%function-name", 1, 1, ALLOCATES, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
         Ok(u32::try_from(id).ok().and_then(code::try_full).map_or(FALSE, |f| f.name))
     });
@@ -265,9 +265,9 @@ pub fn register(b: &mut Builder) {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
         Ok(o::list(&u32::try_from(id).map(references).unwrap_or_default()))
     });
-    prim!(b, "%continuation?", 1, 1, 0, |c, a| Ok(Value::bool(o::is(a[0], o::T_CONT))));
+    prim!(b, "%continuation?", 1, 1, ALLOCATES, |c, a| Ok(Value::bool(o::is(a[0], o::T_CONT))));
     // A primitive's index in the registry, and back.
-    prim!(b, "%primitive-index", 1, 1, 0, |c, a| {
+    prim!(b, "%primitive-index", 1, 1, ALLOCATES, |c, a| {
         Ok(if o::is(a[0], o::T_PRIM) { fix(o::prim_id(a[0]) as usize) } else { FALSE })
     });
     prim!(b, "%primitive-ref", 1, 1, 0, |c, a| {

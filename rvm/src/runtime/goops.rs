@@ -318,8 +318,9 @@ pub fn register(b: &mut Builder) {
     b.begin_extension("scm_init_goops_builtins");
     register_dispatch(b);
     prim!(b, "%class-of", 1, 1, PURE, |c, a| Ok(class_of(a[0])));
-    // class-of: the slow cases redirect to Scheme (called as (prim #f x)).
-    prim!(b, "class-of", 1, 1, 0, |c, a| {
+    // class-of: the slow cases redirect to Scheme (called as (prim #f x)),
+    // which makes the class of a struct type the first time.
+    prim!(b, "class-of", 1, 1, ALLOCATES, |c, a| {
         let r = class_of(a[0]);
         if r != FALSE {
             return Ok(r);
