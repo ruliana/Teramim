@@ -1744,10 +1744,11 @@ principle). Measured on the 4-vCPU cloud VM.
     recorded outputs and check-guile.
 - **Code cache:**
   - The key covers the macros and modules a file was expanded against,
-    so editing a macro recompiles its users (`tests/cache.sh`). It also
-    covers a hash of rvm's primitives: the compiler folds constants
-    with them, so a changed primitive means a cold cache (about 3 min of
-    4-core time).
+    so editing a macro recompiles its users (`tests/cache.sh`). A file
+    is its content: a changed modification time only makes tera read the
+    file to compare. The key also covers a hash of rvm's primitives: the
+    compiler folds constants with them, so a changed primitive means a
+    cold cache (about 3 min of 4-core time).
   - `RVM_CACHE_LIMIT` evicts the least recently used entries, but never
     the compiler's own. `rvm --cache show|clear`.
   - Cold starts in parallel processes serialize on a lock file.

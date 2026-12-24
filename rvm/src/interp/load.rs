@@ -207,7 +207,7 @@ fn exporter() -> PathBuf {
 fn cps_cached(file: &Path, env: &str) -> bool {
     let Ok((_, st)) = stamp(file, env) else { return false };
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    read_entry(&cached).is_some_and(|text| text.starts_with(&st.stamp))
+    read_entry(&cached).is_some_and(|text| st.strip_str(&text).is_some())
 }
 
 /// The boot manifest and the exporter's program manifest: the files
@@ -236,7 +236,7 @@ pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
     let text = read_entry(&cached)?;
-    let rest = text.strip_prefix(st.stamp.as_str())?;
+    let rest = st.strip_str(&text)?;
     if !deps_valid(rest) {
         return None;
     }
@@ -250,7 +250,7 @@ pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
 pub fn install_cps(file: &Path, env: &str, body: &str) -> Result<(), String> {
     let (_, st) = stamp(file, env)?;
     let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    write_entry(&cached, format!("{}; rvm-deps\n{}", st.stamp, body).as_bytes());
+    write_entry(&cached, format!("{}; rvm-deps\n{}", st.line(), body).as_bytes());
     Ok(())
 }
 
@@ -446,10 +446,13 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-/// Cache identity of a source file: its canonical path, the stamp a
-/// valid cache entry starts with, the file-name key and the base name.
+/// Cache identity of a source file: what a valid cache entry starts with
+/// (the file's version and the hash of what else the export depends on),
+/// the file-name key and the base name.
 struct Stamp {
-    stamp: String,
+    file: PathBuf,
+    /// Hash of the compiler, the optimization level and the start module.
+    how: u64,
     key: u64,
     /// Hash of the path and start module only.
     path_key: u64,
@@ -458,13 +461,6 @@ struct Stamp {
 
 fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {}", file.display(), e))?;
-    let meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
     static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     // The exporter and the pipeline module it shares with (rvm compile).
     let exp = *EXP.get_or_init(|| {
@@ -479,11 +475,88 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let mut h = exp;
     h = fnv(level.as_bytes(), h);
     h = fnv(env.as_bytes(), h);
-    let stamp = format!("; rvm-cps {} {} {:016x}\n", mtime, meta.len(), h);
     let key = fnv(file.to_string_lossy().as_bytes(), h);
     let path_key = fnv(env.as_bytes(), fnv(file.to_string_lossy().as_bytes(), 0xcbf29ce484222325));
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok((file, Stamp { stamp, key, path_key, name }))
+    Ok((file.clone(), Stamp { file, how: h, key, path_key, name }))
+}
+
+impl Stamp {
+    /// The first line of an entry made from the file as it is now.
+    fn line(&self) -> String {
+        format!("; rvm-cps\t{:016x}\t{}\n", self.how, Version::of(&self.file))
+    }
+
+    /// What follows the first line of `entry`, if that line describes the
+    /// file on disk.
+    fn strip<'a>(&self, entry: &'a [u8]) -> Option<&'a [u8]> {
+        let rest = entry.strip_prefix(b"; rvm-cps\t")?;
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let (how, version) = std::str::from_utf8(&rest[..end]).ok()?.split_once('\t')?;
+        (how == format!("{:016x}", self.how) && version.parse::<Version>().ok()?.holds(&self.file)).then(|| &rest[end + 1..])
+    }
+
+    fn strip_str<'a>(&self, entry: &'a str) -> Option<&'a str> {
+        self.strip(entry.as_bytes()).map(|rest| &entry[entry.len() - rest.len()..])
+    }
+}
+
+/// The version of a source file in the cache: its content, and the
+/// modification time at which that content was read, which saves reading
+/// the file again while it has not been written. Written
+/// `MTIME SIZE CHECKSUM`; a missing file is a version too.
+#[derive(PartialEq, Clone, Copy)]
+struct Version {
+    mtime: u128,
+    len: u64,
+    content: u64,
+}
+
+impl Version {
+    /// Modification time and size.
+    fn meta(f: &Path) -> (u128, u64) {
+        let Ok(m) = std::fs::metadata(f) else { return (0, u64::MAX) };
+        let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        (mtime.map_or(0, |d| d.as_nanos()), m.len())
+    }
+
+    /// The file as it is now. Remembered: a file is a dependency of many.
+    fn of(f: &Path) -> Version {
+        type Seen = std::collections::HashMap<PathBuf, Version>;
+        static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+        let (mtime, len) = Version::meta(f);
+        if let Some(v) = SEEN.lock().unwrap().get(f).filter(|v| (v.mtime, v.len) == (mtime, len)) {
+            return *v;
+        }
+        let v = Version { mtime, len, content: std::fs::read(f).map_or(0, |b| checksum(&b)) };
+        SEEN.lock().unwrap().insert(f.to_path_buf(), v);
+        v
+    }
+
+    /// Whether `f` still has this content.
+    fn holds(&self, f: &Path) -> bool {
+        let (mtime, len) = Version::meta(f);
+        len == self.len && (mtime == self.mtime || Version::of(f).content == self.content)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} {} {:016x}", self.mtime, self.len, self.content)
+    }
+}
+
+impl std::str::FromStr for Version {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Version, ()> {
+        let mut w = s.split(' ');
+        let mut next = || w.next().ok_or(());
+        Ok(Version {
+            mtime: next()?.parse().map_err(drop)?,
+            len: next()?.parse().map_err(drop)?,
+            content: u64::from_str_radix(next()?, 16).map_err(drop)?,
+        })
+    }
 }
 
 /// Exported CPS for `file`, from the cache or a fresh export.
@@ -494,7 +567,7 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     if std::env::var("RVM_NO_CACHE").is_err() {
         let look = || {
             let text = read_entry(&cached)?;
-            (text.starts_with(&st.stamp) && deps_valid(&text[st.stamp.len()..])).then(|| {
+            st.strip_str(&text).is_some_and(deps_valid).then(|| {
                 touch(&cached);
                 text
             })
@@ -504,6 +577,9 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
             return Ok(text);
         }
     }
+    // The version read here, or an older one, is what gets compiled: a
+    // file edited meanwhile does not match its entry.
+    let line = st.line();
     let body = export(&file, env)?;
     // The exporter's first line names the files the expansion loaded;
     // the cache records their version next to the stamp.
@@ -514,34 +590,19 @@ pub fn exported(file: &Path, env: &str) -> Result<String, String> {
         }
         None => (deps_line(std::iter::empty()), body),
     };
-    let text = format!("{}{}{}", st.stamp, deps, body);
+    let text = format!("{}{}{}", line, deps, body);
     write_entry(&cached, text.as_bytes());
     Ok(text)
 }
 
-/// `; rvm-deps` line of a cache entry: each file with its mtime and size.
+/// `; rvm-deps` line of a cache entry: each file with its version.
 fn deps_line<'a>(files: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::from("; rvm-deps");
     for f in files {
-        let (mtime, len) = file_version(Path::new(f));
-        out.push_str(&format!("\t{}\t{}\t{}", f, mtime, len));
+        out.push_str(&format!("\t{}\t{}", f, Version::of(Path::new(f))));
     }
     out.push('\n');
     out
-}
-
-fn file_version(f: &Path) -> (u128, u64) {
-    match std::fs::metadata(f) {
-        Ok(m) => (
-            m.modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-            m.len(),
-        ),
-        Err(_) => (0, u64::MAX),
-    }
 }
 
 /// Whether the dependency line at the start of `rest` (after the stamp)
@@ -550,22 +611,17 @@ fn deps_valid(rest: &str) -> bool {
     let Some(line) = rest.strip_prefix("; rvm-deps") else { return true };
     let line = line.split('\n').next().unwrap_or("");
     let fields: Vec<&str> = line.split('\t').skip(1).collect();
-    fields.chunks(3).all(|c| {
-        c.len() == 3 && {
-            let (m, l) = file_version(Path::new(c[0]));
-            c[1].parse::<u128>().ok() == Some(m) && c[2].parse::<u64>().ok() == Some(l)
-        }
-    })
+    fields.chunks(2).all(|c| c.len() == 2 && c[1].parse::<Version>().is_ok_and(|v| v.holds(Path::new(c[0]))))
 }
 
-/// The dependency line of `file`'s exported-CPS cache entry, if any.
-fn cached_deps(file: &Path, env: &str) -> Option<String> {
+/// The lines of `file`'s exported-CPS cache entry that say what it was
+/// made from (stamp and dependencies), if it is valid.
+fn cached_source(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
-    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    let text = read_entry(&cached)?;
-    let rest = text.strip_prefix(st.stamp.as_str())?;
-    let line = rest.lines().next()?;
-    line.starts_with("; rvm-deps").then(|| format!("{}\n", line))
+    let text = read_entry(&cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key)))?;
+    let rest = st.strip_str(&text)?;
+    let deps = rest.strip_prefix("; rvm-deps").map_or(0, |_| rest.find('\n').map_or(rest.len(), |n| n + 1));
+    Some(text[..text.len() - rest.len() + deps].to_string())
 }
 
 // --------------------------------------------------------- cache entries
@@ -836,9 +892,11 @@ fn build_id() -> u64 {
 
 /// Cache file of a source file's compiled code: `NAME-FILEKEY-VERSIONKEY.rvc`,
 /// where FILEKEY names the source (path, start module, kernel mode) and
-/// VERSIONKEY its version (stamp and rvm build).
+/// VERSIONKEY what compiled it (`Stamp::how` and the rvm build). The entry
+/// is the header returned, then the source's version and dependencies
+/// (`cached_source`), then the code.
 fn code_cache_path(st: &Stamp, kernel: bool) -> (PathBuf, Vec<u8>) {
-    let header = format!("{}; rvm-code {:016x} {}\n", st.stamp, build_id(), kernel as u8).into_bytes();
+    let header = format!("; rvm-code {:016x} {}\n", build_id(), kernel as u8).into_bytes();
     let k = fnv(&header, st.key);
     (cache_dir().join(format!("{}-{}-{:016x}.rvc", st.name, file_key(st, kernel), k)), header)
 }
@@ -899,7 +957,7 @@ fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Units> {
     let (_, st) = stamp(file, env).ok()?;
     let (path, header) = code_cache_path(&st, kernel);
     let bytes = Mapped::open(&path)?;
-    let mut body = bytes.body()?.strip_prefix(header.as_slice())?;
+    let mut body = st.strip(bytes.body()?.strip_prefix(header.as_slice())?)?;
     // The files the expansion depended on (copied from the CPS entry).
     if let Some(rest) = body.strip_prefix(b"; rvm-deps") {
         let end = rest.iter().position(|&b| b == b'\n')?;
@@ -937,13 +995,12 @@ fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Write
     }
     let Ok((_, st)) = stamp(file, env) else { return };
     let (path, mut bytes) = code_cache_path(&st, kernel);
-    if let Some(d) = cached_deps(file, env) {
-        bytes.extend_from_slice(d.as_bytes());
-    }
+    // Compiled from that entry; without it, nothing says from what.
+    let Some(source) = cached_source(file, env) else { return };
+    bytes.extend_from_slice(source.as_bytes());
     bytes.extend_from_slice(&w.finish());
     write_entry(&path, &bytes);
-    // Remove this file's entries for other versions (older sources or
-    // other rvm builds).
+    // Remove this file's entries by other rvm builds.
     let prefix = format!("{}-{}-", st.name, file_key(&st, kernel));
     if let Ok(rd) = std::fs::read_dir(cache_dir()) {
         for e in rd.flatten() {
