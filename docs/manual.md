@@ -156,7 +156,8 @@ is plain Scheme that also runs on Guile (without the speed).
 (check-spec clamp)   ; clamp: 100 inputs passed
 ```
 
-`-> SPEC`, `#:requires` and `#:ensures` may be left out.
+`-> SPEC`, `#:requires` and `#:ensures` may be left out. `#:pure`, on its
+own, promises that a call has no effects (see below).
 
 | Spec | Meets it |
 |---|---|
@@ -185,6 +186,18 @@ mean: failed after 2 inputs, simplest one found:
   (mean #())
   it raised Throw to key `numerical-overflow' ...
 ```
+
+A function with `#:pure` also fails its test if Teramim cannot prove that
+it has no effects. The message names the calls that lead to the effect:
+
+```
+total: not proven pure: total calls note!, which sets a variable
+```
+
+`#:pure` checks what automatic parallelism needs: a long `map` of such a
+function finishes on several cores. The proof is cautious: it cannot see
+which procedure an argument will be, so a function that calls one is not
+proven pure. On Guile nothing is checked.
 
 Inputs for a predicate of your own need a recipe:
 `(define-generator prime? (one-of 2 3 5 7 11))`, or

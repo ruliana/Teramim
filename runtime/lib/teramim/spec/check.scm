@@ -10,6 +10,7 @@
 
 (define-module (teramim spec check)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-26)
   #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
   #:use-module ((teramim spec) #:select (flonum? single?))
@@ -157,7 +158,7 @@
 ;; them, or #f, or `discard'.  DRAW decides the input.
 (define (try-once promise draw)
   (match promise
-    (#(proc specs requires requires-text gives? gives-text ensures ensures-text)
+    (#(proc specs requires requires-text gives? gives-text ensures ensures-text _)
      (catch 'discard
        (lambda ()
          (let* ((args (map-in-order (lambda (s) (generate (cdr s) draw)) specs))
@@ -234,14 +235,39 @@
                     (or (< (car a) (car b))
                         (and (= (car a) (car b)) (loop (cdr a) (cdr b))))))))))
 
+;; (Guile proves nothing.)
+(define effect-of
+  (if (defined? '%effect-of) (module-ref (resolve-module '(guile)) '%effect-of) (const #f)))
+
+;; What keeps PROC from being proven pure, as text: the calls that lead
+;; there; #f if it is.
+(define (impurity proc)
+  (define (name x) (if (procedure? x) (procedure-name x) x))
+  (let ((path (effect-of proc)))
+    (and path
+         (let* ((calls (cons (procedure-name proc) (filter-map name (cdr (drop-right path 1)))))
+                (end (last path))
+                (hidden? (and (symbol? end) (string-prefix? "%" (symbol->string end)))))
+           (string-append
+            (string-join (map (cut format #f "~S" <>) calls) " calls ")
+            (cond (hidden? "")
+                  ((eq? end 'box-set!)
+                   (if (null? (cdr calls)) " sets a variable" ", which sets a variable"))
+                  ((symbol? end) (format #f " calls ~S" end))
+                  ((equal? end "unknown procedure") " calls an unknown procedure")
+                  (else (string-append ": " end))))))))
+
 (define* (check-promise name promise #:key (count 100) (seed 1) (port (current-output-port)))
   (define state (seed->random-state seed))
+  (define effect (and (vector-ref promise 8) (impurity (vector-ref promise 0))))
+  (when effect
+    (format port "~A: not proven pure: ~A\n" name effect))
   (define (try draw) (try-once promise draw))
   (let loop ((done 0) (tried 0))
     (cond
      ((= done count)
       (format port "~A: ~A inputs passed\n" name count)
-      #t)
+      (not effect))
      ((= tried (* 20 count))
       (format port "~A: only ~A of ~A inputs met the requirements\n" name done tried)
       #f)
