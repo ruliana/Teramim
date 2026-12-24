@@ -209,6 +209,10 @@ pub fn request_collection() {
     backend::request_collection();
 }
 
+pub fn owed_to_others() -> Option<std::time::Duration> {
+    backend::owed_to_others()
+}
+
 pub fn request_full_collection() {
     backend::request_full_collection();
 }

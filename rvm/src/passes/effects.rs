@@ -401,10 +401,13 @@ const CONTROL_OPS: &[&str] = &[
     "call/cc",
 ];
 
-/// The primitive generic behind an operation, as a bit: GOOPS methods can
-/// extend it, and then it may run user code.
-fn generic_bit(op: &str) -> u128 {
+/// The primitive generics behind an operation, a bit each: GOOPS methods
+/// can extend them, and then it may run user code.
+fn generic_bits(op: &str) -> u128 {
     let name = match op {
+        // See `goops::order_generic`.
+        "<" => return goops::generic_bit("<") | goops::generic_bit(">"),
+        "<=" => return ["<", ">", "<=", ">="].into_iter().map(goops::generic_bit).sum(),
         "add" | "add/immediate" => "+",
         "sub" | "sub/immediate" | "neg" => "-",
         "mul" | "mul/immediate" => "*",
@@ -937,7 +940,7 @@ impl<'a> Unit<'a> {
             let vals = |vs: &[Var]| vs.iter().map(|&v| self.val(v)).collect::<Vec<_>>();
             match term {
                 Term::Prompt { .. } => c.local = Some("call-with-prompt"),
-                Term::Branch { op, .. } => c.generics |= generic_bit(op),
+                Term::Branch { op, .. } => c.generics |= generic_bits(op),
                 Term::Switch { .. } | Term::Throw { .. } => {}
                 Term::Continue { k, exp } => {
                     if matches!(self.prog.conts[*k as usize], Cont::Ktail) {
@@ -962,7 +965,7 @@ impl<'a> Unit<'a> {
                         }
                         Exp::Primcall { name, args, .. } => {
                             let n = name.as_str();
-                            c.generics |= generic_bit(n);
+                            c.generics |= generic_bits(n);
                             if n == "set-cdr!" {
                                 // A store that decided what the pair is
                                 // (`primcall`, `slots`) leaves that true.
@@ -1461,7 +1464,7 @@ impl Walk {
 
     fn prim(&mut self, id: u16, nargs: Option<usize>, args: Vec<Real>) {
         let p = &runtime::registry().prims[id as usize];
-        goops::extensions(generic_bit(p.name)).for_each(|g| self.generic(g, None, &[]));
+        goops::extensions(generic_bits(p.name)).for_each(|g| self.generic(g, None, &[]));
         match (p.name, nargs) {
             ("values", _) => {}
             ("apply", Some(n)) if n > 1 => {

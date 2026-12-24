@@ -1622,6 +1622,7 @@ static LOCAL_GCS: AtomicU64 = AtomicU64::new(0);
 static PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
+static LAST_PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ns() -> u64 {
     crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64)
@@ -1666,6 +1667,20 @@ pub fn enable() {
 
 pub fn request_full_collection() {
     request_collection();
+}
+
+/// How long `(gc)` waits for the other threads: they run at least as long
+/// as the last pause held them, or a thread that collects in a loop would
+/// leave them no time. None when no other thread runs.
+pub fn owed_to_others() -> Option<std::time::Duration> {
+    let until = LAST_GC_END.load(Relaxed) + LAST_PAUSE_NS.load(Relaxed);
+    let owed = until.saturating_sub(now_ns());
+    let run = || {
+        // The handshake's lock comes first where both are held.
+        let n = THREADS.lock().unwrap().len();
+        hs().running(n) > 1
+    };
+    (owed > 0 && run()).then(|| std::time::Duration::from_nanos(owed))
 }
 
 /// The calling thread wants a local collection at its next poll.
@@ -1825,6 +1840,7 @@ fn global_collect() {
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, SeqCst);
     PAUSE_NS.fetch_add(end - start, Relaxed);
+    LAST_PAUSE_NS.store(end - start, Relaxed);
     // `after-gc-hook` runs as an async of the collecting thread.
     crate::runtime::asyncs::after_gc();
     if std::env::var_os("RVM_GC_TRACE").is_some() {

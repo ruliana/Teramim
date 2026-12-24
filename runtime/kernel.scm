@@ -2554,7 +2554,14 @@
                   "Wrong type argument in position ~A: ~S" (list 2 generic) (list generic)))
      (%set-primitive-generic! subr generic (trampoline subr generic))
      (cond ((eq? subr write) (vector-set! %goops-print-generics 0 generic))
-           ((eq? subr display) (vector-set! %goops-print-generics 1 generic))))
+           ((eq? subr display) (vector-set! %goops-print-generics 1 generic))
+           ;; The primitive of a two-valued division answers a pair.
+           ((assq subr (list (cons floor/ %floor/) (cons ceiling/ %ceiling/) (cons truncate/ %truncate/)
+                             (cons round/ %round/) (cons centered/ %centered/)))
+            => (lambda (division)
+                 (let ((answer (lambda (x y) (call-with-values (lambda () (generic x y)) cons)))
+                       (prim (cdr division)))
+                   (%set-primitive-generic! prim answer (trampoline prim answer)))))))
    (define (enable-primitive-generic! . subrs)
      (for-each (lambda (subr)
                  (unless ((lookup 'generic-capability?) subr)
@@ -2973,6 +2980,30 @@
       #f)))
 
 ;;; ------------------------------------------------------------------
+;;; A comparison instruction met values that are no numbers, and one of
+;;; `<', `>', `<=' and `>=' has methods (runtime/goops.rs, order_generic).
+;;; Guile's compiled code asks `<' alone, also for the other three.
+
+(define %order-primitives (vector < <=))
+(%set-order-by-generic!
+ (lambda (strict? x y)
+   (define (ask subr x y)
+     (let ((generic (%primitive-generic-ref subr)))
+       (and generic
+            ((module-ref (resolve-interface '(oop goops)) 'compute-applicable-methods) generic (list x y))
+            (lambda () (generic x y)))))
+   (define (ask-not subr x y)
+     (let ((answer (ask subr x y)))
+       (and answer (lambda () (not (answer))))))
+   (let ((answer (if strict?
+                     (or (ask < x y) (ask > y x))
+                     (or (ask <= x y) (ask >= y x) (ask-not < y x) (ask-not > x y)))))
+     ;; Without a method the primitive raises.
+     (if answer
+         (answer)
+         ((vector-ref %order-primitives (if strict? 0 1)) x y)))))
+
+;;; ------------------------------------------------------------------
 ;;; Two-valued integer division (libguile/numbers.c).
 
 (define (floor/ x y) (let ((p (%floor/ x y))) (values (car p) (cdr p))))
@@ -2981,6 +3012,11 @@
 (define (round/ x y) (let ((p (%round/ x y))) (values (car p) (cdr p))))
 (define (euclidean/ x y) (let ((p (%euclidean/ x y))) (values (car p) (cdr p))))
 (define (centered/ x y) (let ((p (%centered/ x y))) (values (car p) (cdr p))))
+(%add-generic-capable! floor/)
+(%add-generic-capable! ceiling/)
+(%add-generic-capable! truncate/)
+(%add-generic-capable! round/)
+(%add-generic-capable! centered/)
 (define (exact-integer-sqrt k)
   (let ((p (%exact-integer-sqrt k))) (values (car p) (cdr p))))
 

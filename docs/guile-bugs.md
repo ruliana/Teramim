@@ -529,6 +529,31 @@ Status values:
 - **rvm:** the directories that a program adds are a part of its files' names
   in the cache (`load.rs`, `env_on_path`; `tests/cli/run.py`).
 
+## G56. Compiled code asks the methods of `<` for `>`, `<=` and `>=` (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** compile and run
+  `(use-modules (oop goops)) (define-class <a> ())
+  (define-method (> (x <a>) (y <a>)) 'mine) (> (make <a>) (make <a>))`.
+- **Result:** `Wrong type argument`. **Expected:** `mine`, as the evaluator
+  answers.
+- **Effect:** with a method of `<` also defined, that one runs, with the
+  arguments swapped for `>`, and its negation is the answer of `<=` and `>=`.
+- **Cause:** the compiler turns the three into `<` before the call.
+- **rvm:** each finds its own methods, then those of the operators it is a
+  form of (`goops.rs`, `order_generic`; `tests/diff/order-generics.scm`).
+
+## G57. Methods and classes defined by several threads get lost (confirmed)
+
+- **Guile version:** 3.0.12 (`oop/goops.scm`).
+- **Repro:** `tests/diff/goops-threads.scm`: eight threads, each adding
+  methods for its own classes to the same generics.
+- **Result:** `No applicable method`. **Expected:** every method is found.
+- **Cause:** `add-method!`, the cache of a generic and the list of a class's
+  subclasses read a list and store a longer one, without a lock; an entry of
+  the cache made from the old methods can also be stored after a new method.
+- **rvm:** one lock around these updates (`updating-links`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

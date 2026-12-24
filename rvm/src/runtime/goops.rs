@@ -48,12 +48,13 @@ const C_ARRAY: usize = 25;
 const C_BITVECTOR: usize = 26;
 
 const _: () = assert!(GENERIC_CAPABLE.len() <= 128);
-/// Guile's primitive generics (SCM_GPROC / SCM_PRIMITIVE_GENERIC).
+/// Guile's primitive generics (SCM_GPROC / SCM_PRIMITIVE_GENERIC). The
+/// primitives of the two-valued divisions answer a pair (kernel.scm).
 pub const GENERIC_CAPABLE: &[&str] = &[
     "equal?", "setter", "write", "display", "exact?", "inexact?", "odd?", "even?", "finite?", "inf?", "nan?",
-    "abs", "quotient", "remainder", "modulo", "floor-quotient", "floor-remainder", "floor/", "ceiling-quotient",
-    "ceiling-remainder", "ceiling/", "truncate-quotient", "truncate-remainder", "truncate/", "centered-quotient",
-    "centered-remainder", "centered/", "round-quotient", "round-remainder", "round/", "gcd", "lcm", "=", "<", ">",
+    "abs", "quotient", "remainder", "modulo", "floor-quotient", "floor-remainder", "%floor/", "ceiling-quotient",
+    "ceiling-remainder", "%ceiling/", "truncate-quotient", "truncate-remainder", "%truncate/", "centered-quotient",
+    "centered-remainder", "%centered/", "round-quotient", "round-remainder", "%round/", "gcd", "lcm", "=", "<", ">",
     "<=", ">=", "zero?", "positive?", "negative?", "max", "min", "+", "-", "*", "/", "truncate", "round", "floor",
     "ceiling", "expt", "sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos", "atan", "asinh", "acosh",
     "atanh", "real-part", "imag-part", "numerator", "denominator", "magnitude", "angle", "exact->inexact",
@@ -120,6 +121,29 @@ impl From<o::NoAnswer> for Error {
             o::NoAnswer::TooDeep => Error::stack_overflow(),
         }
     }
+}
+
+/// What asks the generics of `<`, `>`, `<=` and `>=` (kernel.scm,
+/// `%order-by-generic`).
+static ORDER_BY_GENERIC: OnceLock<&'static o::Root> = OnceLock::new();
+
+/// The compiler has `<` and `<=` only: `(> x y)` is `(< y x)` to it. So
+/// the methods to look for are those of both names. The answer is a
+/// procedure and its arguments: the first generic that has met these
+/// arguments, or what finds out which one has a method for them.
+fn order_generic(strict: bool, x: Value, y: Value) -> Option<(Value, Vec<Value>)> {
+    let names = if strict { ["<", ">"] } else { ["<=", ">="] };
+    for (name, args) in names.into_iter().zip([[x, y], [y, x]]) {
+        let met = |g: &Value| {
+            let d = st::field(*g, 0);
+            o::is_struct(d) && o::header(d) & o::F_DISPATCH != 0 && dispatch_entry(d, 2, &|i| args[i]).is_some()
+        };
+        if let Some(g) = generic_named(name).filter(met) {
+            return Some((g, args.to_vec()));
+        }
+    }
+    let any = ["<", ">", "<=", ">="].into_iter().any(|name| generic_named(name).is_some());
+    any.then(|| (ORDER_BY_GENERIC.get().expect("the kernel is loaded").get(), vec![Value::bool(strict), x, y]))
 }
 
 static SLOW: Mutex<Option<&'static o::Root>> = Mutex::new(None);
@@ -279,6 +303,10 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%set-equal-by-generic!", 1, 1, 0, |c, a| {
         EQUAL_BY_GENERIC.get_or_init(|| o::root(a[0]));
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "%set-order-by-generic!", 1, 1, 0, |c, a| {
+        ORDER_BY_GENERIC.get_or_init(|| o::root(a[0]));
         Ok(UNSPECIFIED)
     });
     // (%equal-parts x y): #t or #f when that is the answer of `equal?`,
@@ -454,11 +482,11 @@ fn generic_named(name: &str) -> Option<Value> {
     g.iter().find(|e| prim_name(e.0) == Some(name)).map(|e| e.1.get())
 }
 
-/// An inline arithmetic or comparison instruction raised `e` on operands
+/// An instruction that stands for a primitive raised `e` on operands
 /// read with `get`: if its primitive has a generic (as Guile's
 /// scm_wta_dispatch), the generic and the arguments to call it with.
 pub fn op_generic(i: &crate::code::bytecode::I, e: &Error, get: &dyn Fn(u16) -> Value) -> Option<(Value, Vec<Value>)> {
-    use crate::code::bytecode::{CmpI, B2, I, O2, OI};
+    use crate::code::bytecode::{CmpI, B2, I, O1, O2, OI};
     let (key, _) = e.to_key_args();
     if o::symbol_name(key).as_deref() != Some("wrong-type-arg") {
         return None;
@@ -472,18 +500,27 @@ pub fn op_generic(i: &crate::code::bytecode::I, e: &Error, get: &dyn Fn(u16) -> 
         I::Op2 { op: O2::Mul, a, b, .. } => ("*", vec![get(a), get(b)]),
         I::OpI { op: OI::MulImm, a, imm, .. } => ("*", vec![get(a), fx(imm)]),
         I::Op2 { op: O2::Div, a, b, .. } => ("/", vec![get(a), get(b)]),
-        I::BrLt { a, b, .. } => ("<", vec![get(a), get(b)]),
+        I::Op2 { op: O2::Quo, a, b, .. } => ("quotient", vec![get(a), get(b)]),
+        I::Op2 { op: O2::Rem, a, b, .. } => ("remainder", vec![get(a), get(b)]),
+        I::Op2 { op: O2::Mod, a, b, .. } => ("modulo", vec![get(a), get(b)]),
+        I::Op1 { op: O1::Sqrt, a, .. } => ("sqrt", vec![get(a)]),
+        I::Op1 { op: O1::Abs, a, .. } => ("abs", vec![get(a)]),
+        I::Op1 { op: O1::Inexact, a, .. } => ("exact->inexact", vec![get(a)]),
+        I::PrimCall { id, f, nargs, .. } => {
+            (super::registry().prims[id as usize].name, (1..=nargs).map(|k| get(f + k)).collect())
+        }
+        I::BrLt { a, b, .. } => return order_generic(true, get(a), get(b)),
         I::BrNumEq { a, b, .. } => ("=", vec![get(a), get(b)]),
-        I::Br2 { op: B2::Le, a, b, .. } => ("<=", vec![get(a), get(b)]),
+        I::Br2 { op: B2::Le, a, b, .. } => return order_generic(false, get(a), get(b)),
         I::BrCmpI { op, a, imm, .. } => {
-            let n = match op {
-                CmpI::Lt => "<",
-                CmpI::Gt => ">",
-                CmpI::Le => "<=",
-                CmpI::Ge => ">=",
-                CmpI::Eq => "=",
-            };
-            (n, vec![get(a), fx(imm as i64)])
+            let (x, i) = (get(a), fx(imm as i64));
+            match op {
+                CmpI::Lt => return order_generic(true, x, i),
+                CmpI::Gt => return order_generic(true, i, x),
+                CmpI::Le => return order_generic(false, x, i),
+                CmpI::Ge => return order_generic(false, i, x),
+                CmpI::Eq => ("=", vec![x, i]),
+            }
         }
         _ => return None,
     };
@@ -494,7 +531,8 @@ pub fn op_generic(i: &crate::code::bytecode::I, e: &Error, get: &dyn Fn(u16) -> 
 pub fn op_generic_resume(i: &crate::code::bytecode::I, pc: usize, v: Value, set: &mut dyn FnMut(u16, Value)) -> usize {
     use crate::code::bytecode::I;
     match *i {
-        I::Add { d, .. } | I::Sub { d, .. } | I::AddImm { d, .. } | I::SubImm { d, .. } | I::Op2 { d, .. } | I::OpI { d, .. } => {
+        I::Add { d, .. } | I::Sub { d, .. } | I::AddImm { d, .. } | I::SubImm { d, .. } | I::Op1 { d, .. }
+        | I::Op2 { d, .. } | I::OpI { d, .. } | I::PrimCall { d, .. } => {
             set(d, v);
             pc + 1
         }

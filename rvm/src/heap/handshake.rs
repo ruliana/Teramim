@@ -153,6 +153,11 @@ impl Handshake {
         g.parked -= 1;
     }
 
+    /// How many of `n` threads are not parked.
+    pub fn running(&self, n: usize) -> usize {
+        n.saturating_sub(self.m.lock().unwrap().parked)
+    }
+
     #[cfg(test)]
     pub fn phase(&self) -> Phase {
         self.m.lock().unwrap().phase

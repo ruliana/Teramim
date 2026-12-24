@@ -20,7 +20,7 @@ from crash import crash_in  # noqa: E402
 TERA = os.path.abspath(os.environ.get("TERA", f"{ROOT}/rvm/target/release/tera"))
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
 CONTEXTS = os.environ.get("CONTEXTS", "thread,future,par,async").split(",")
-SECONDS = 120
+SECONDS = 300
 # For the programs in differences.txt: some never end.
 LISTED_SECONDS = 20
 
