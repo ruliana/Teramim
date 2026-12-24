@@ -1,0 +1,17 @@
+;;; A square root under a test that the first round of the loop fails:
+;;; Guile's compiler stops there (docs/guile-bugs.md, G58).
+(define (roots n)
+  (let loop ((j 0) (x '()))
+    (if (< j n)
+        (loop (+ j 1) (let ((t (- j 1))) (if (>= t 0) (cons (sqrt t) x) x)))
+        x)))
+(write (roots 10)) (newline)
+(define (floats n)
+  (let loop ((j 0) (x 0.5))
+    (if (< j n)
+        (loop (+ j 1)
+              (let ((t (- (exact->inexact j) 1.0))) (if (>= t 0.0) (sqrt t) x)))
+        x)))
+(write (floats 10)) (newline)
+(write (map (lambda (x) (sqrt x)) '(-1 -4.0 0 -0.0 2 16 1/4 +nan.0 +inf.0 -inf.0)))
+(newline)

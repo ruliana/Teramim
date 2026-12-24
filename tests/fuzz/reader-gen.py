@@ -74,11 +74,13 @@ def edit(rng, s):
 
 # Texts stock Guile reads wrongly (docs/guile-bugs.md): comparing them
 # with Guile proves nothing, so they are not generated.
+#   G24: an `#s64(...)` array takes integers of 64 bits that do not fit and
+#        stores others (here: any number of 19 or 20 digits).
 #   G31: a character array (`#1a(1 2)`) takes elements that are not
 #        characters and stores NUL.
 #   G32: `+ian.0` reads as +nan.0 (the pattern is wider than the bug).
 #   G35: an array of a huge rank (`#23456789()`) allocates without bound.
-GUILE_MISREADS = re.compile(r"#[0-9@:]*a|[in](an|nf)\.|#[0-9]{4}", re.I)
+GUILE_MISREADS = re.compile(r"s64[^)]*(?<![0-9])[0-9]{19,20}(?![0-9])|#[0-9@:]*a|[in](an|nf)\.|#[0-9]{4}", re.I)
 
 
 def main():
