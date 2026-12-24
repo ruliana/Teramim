@@ -277,6 +277,33 @@ fn save() {
     r.end();
 }
 
+/// Saving loses nothing else in the file: comments stay, and what cannot be
+/// read or written exactly is an error before the file is touched.
+#[test]
+fn save_keeps_the_rest() {
+    let r = Repl::start("keep");
+    r.ok(&["eval", "(add-to-load-path (getcwd))"]);
+    let cases: [(&str, &[u8], &str, Option<&[u8]>); 3] = [
+        ("note", b"(define-module (note))\n#| the tax |#\n(define tax 1)\n", "2", Some(b"(define-module (note))\n#| the tax |#\n(define tax 2)\n")),
+        // Neither UTF-8 nor declared as something else.
+        ("bytes", b"(define-module (bytes))\n; caf\xe9\n(define tax 1)\n", "2", None),
+        ("latin", b"; -*- coding: iso-8859-1 -*-\n(define-module (latin))\n; caf\xe9\n(define tax 1)\n", "\"\u{3bb}\"", None),
+    ];
+    for (name, before, value, after) in cases {
+        let file = r.dir.join(format!("{name}.scm"));
+        std::fs::write(&file, before).unwrap();
+        r.ok(&["eval", &format!("(use-modules ({name}))")]);
+        r.ok(&["eval", "--module", &format!("({name})"), &format!("(define tax {value})")]);
+        let (code, _, err) = r.run(&["save", "tax"]);
+        assert_eq!(code == 0, after.is_some(), "{name}: {err}");
+        assert!(after.is_some() || err.contains(&format!("{name}.scm")), "{name}: {err}");
+        assert_eq!(std::fs::read(&file).unwrap(), after.unwrap_or(before), "{name}");
+        // The change stays, with a name that the next file's does not have.
+        r.run(&["eval", "--module", &format!("({name})"), "(define tax 1)"]);
+    }
+    r.end();
+}
+
 /// A port of the machine, on request, speaks nREPL and nothing else.
 #[test]
 fn port() {

@@ -1,3 +1,6 @@
+;;; Copyright (C) 2026 the Teramim authors
+;;; SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
+;;;
 ;;; (teramim spec check) -- tries functions made with `define/spec' on
 ;;; generated inputs, and shrinks an input that breaks a promise.
 ;;;
@@ -93,7 +96,7 @@
   (pick draw (lambda () (any-integer draw)) (lambda () (any-flonum draw)) (lambda () (any-fraction draw))))
 
 (define-syntax-rule (define-known (predicate draw e) ...)
-  (begin (hashq-set! generators predicate (lambda () (lambda (draw) e))) ...))
+  (begin (hashq-set! generators predicate (lambda () (list 'drawn-by (lambda (draw) e)))) ...))
 (define-known
   (exact-integer? draw (any-integer draw))
   (integer? draw (pick draw (lambda () (any-integer draw)) (lambda () (exact->inexact (in-range draw -1000 1000)))))
@@ -102,6 +105,8 @@
   (number? draw (any-number draw))
   (exact? draw (pick draw (lambda () (any-integer draw)) (lambda () (any-fraction draw))))
   (inexact? draw (any-flonum draw))
+  (flonum? draw (any-flonum draw))
+  (single? draw (exact->inexact (/ (in-range draw -1000000 1000000) (expt 2 (draw 10)))))
   (positive? draw (abs (any-number draw)))
   (negative? draw (- (abs (any-number draw))))
   (zero? draw (pick draw (lambda () 0) (lambda () 0.0)))
@@ -118,9 +123,6 @@
   (vector? draw (list->vector (some draw (lambda () (any-datum draw)))))
   (bytevector? draw (u8-list->bytevector (some draw (lambda () (draw 255))))))
 ;; (`flonum?' is a macro where it is applied: the procedure is a value of its own.)
-(hashq-set! generators flonum? (lambda () any-flonum))
-(hashq-set! generators single?
-  (lambda () (lambda (draw) (exact->inexact (/ (in-range draw -1000000 1000000) (expt 2 (draw 10)))))))
 
 (define (nearly-meets? s x)
   "Whether X, made for the first of several specs, meets another one, S."
@@ -131,6 +133,7 @@
     (('one-of v ...) (and (memv x v) #t))
     (('list-of s) (and (list? x) (every (lambda (x) (nearly-meets? s x)) x)))
     (('vector-of s) (and (vector? x) (nearly-meets? (list 'list-of s) (vector->list x))))
+    (('pair-of a d) (and (pair? x) (nearly-meets? a (car x)) (nearly-meets? d (cdr x))))
     ((? procedure? p) (p x))))
 
 (define (generate s draw)
@@ -138,6 +141,7 @@
     (('between lo hi) (in-range draw lo hi))
     (('one-of v ...) (list-ref v (draw (1- (length v)))))
     (('or s ...) (generate (list-ref s (draw (1- (length s)))) draw))
+    (('and) (any-datum draw))
     (('and s . more)
      (let loop ((tries 20))
        (if (zero? tries) (give-up))
@@ -145,39 +149,74 @@
          (if (every (lambda (s) (false-if-exception (nearly-meets? s x))) more) x (loop (1- tries))))))
     (('list-of s) (some draw (lambda () (generate s draw))))
     (('vector-of s) (list->vector (some draw (lambda () (generate s draw)))))
+    (('pair-of a d) (let ((x (generate a draw))) (cons x (generate d draw))))
+    (('drawn-by generator) (generator draw))
     (('built-by make s ...) (apply make (map-in-order (lambda (s) (generate s draw)) s)))
     ((? procedure? p)
      (match (hashq-ref generators p)
        (#f (error "no generator for this predicate (define-generator makes one):" p))
-       (thunk (let ((g (thunk))) (if (procedure? g) (if (hashq-ref generators g) (generate g draw) (g draw)) (generate g draw))))))))
+       (thunk (generate (thunk) draw))))))
+
+;; Arguments for a call, by the kinds and specs of the parameters.
+(define (arguments specs draw)
+  (define (given? more?) (and more? (= 1 (draw 1))))
+  (let loop ((specs specs) (more? #t))  ; more by position
+    (match specs
+      (() '())
+      ((('required . s) . rest) (let ((x (generate s draw))) (cons x (loop rest #t))))
+      ((('optional . s) . rest)
+       (if (given? more?)
+           (let ((x (generate s draw))) (cons x (loop rest #t)))
+           (loop rest #f)))
+      ((('rest . s) . _) (if more? (generate s draw) '()))
+      (((key . s) . rest)
+       (if (given? #t)
+           (let ((x (generate s draw))) (cons* key x (loop rest #f)))
+           (loop rest #f))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Trying and shrinking
 
 ;; What came of one input: a pair of the arguments and what is wrong with
 ;; them, or #f, or `discard'.  DRAW decides the input.
-(define (try-once promise draw)
+;; After 1000 numbers all are 0, the simplest of everything: a spec with
+;; its own name within it comes to an end.
+(define (try-once promise draw-one)
+  (define left 1000)
+  (define (draw n)
+    (if (zero? left) 0 (begin (set! left (1- left)) (draw-one n))))
   (match promise
-    (#(proc specs requires requires-text gives? gives-text ensures ensures-text _)
+    (#(proc specs requires requires-text gives? gives-text ensures ensures-text raises _ _)
      (catch 'discard
        (lambda ()
-         (let* ((args (map-in-order (lambda (s) (generate (cdr s) draw)) specs))
+         (let* ((args (arguments specs draw))
                 (shown (map (lambda (x) (object->string x)) args)))
            (unless (false-if-exception (apply requires args)) (give-up))
            (let* ((failed #f)
-                  (result (catch #t
+                  (result (with-exception-handler
+                              (lambda (e) (set! failed e))
                             (lambda () (apply proc args))
-                            (lambda (key . rest)
-                              (set! failed (cons key rest))))))
+                            #:unwind? #t)))
              (define (wrong why) (cons shown why))
-             (cond
-              (failed
-               (wrong (string-append "it raised " (call-with-output-string (lambda (p) (print-exception p #f (car failed) (cdr failed)))))))
-              ((not (false-if-exception (gives? result)))
-               (wrong (format #f "it gave ~S, which is not ~S\n" result gives-text)))
-              ((not (false-if-exception ((apply ensures args) result)))
-               (wrong (format #f "it gave ~S, which breaks ~S\n" result ensures-text)))
-              (else #f)))))
+             (define (raised e)
+               (string-append "raised "
+                              (call-with-output-string
+                                (lambda (p) (print-exception p #f (exception-kind e) (exception-args e))))))
+             (define (expected? e)
+               (if (procedure? raises) (raises e) (eq? (exception-kind e) raises)))
+             ;; What is wrong with the result, if PROMISED does not hold.
+             (define (broken promised how text)
+               (with-exception-handler
+                   (lambda (e) (wrong (format #f "it gave ~S; ~S ~A" result text (raised e))))
+                 (lambda ()
+                   (and (not (promised result))
+                        (wrong (format #f "it gave ~S, which ~A ~S\n" result how text))))
+                 #:unwind? #t))
+             (if failed
+                 (and (not (expected? failed))
+                      (wrong (string-append "it " (raised failed))))
+                 (or (broken gives? "is not" gives-text)
+                     (broken (lambda (r) ((apply ensures args) r)) "breaks" ensures-text))))))
        (lambda _ 'discard)))))
 
 ;; TRY with numbers from LIST (0 when they end), each cut to its range.
@@ -235,19 +274,28 @@
                     (or (< (car a) (car b))
                         (and (= (car a) (car b)) (loop (cdr a) (cdr b))))))))))
 
-(define* (check-promise name promise #:key (count 100) (seed 1) (port (current-output-port)))
+;; Every clause of a function.
+(define (check-function name clauses . options)
+  (every identity
+         (map-in-order (lambda (clause number)
+                         (apply check-promise
+                                (if (null? (cdr clauses)) name (format #f "~a, clause ~a" name number))
+                                name clause options))
+                       clauses (iota (length clauses) 1))))
+
+(define* (check-promise label name promise #:key (count 100) (seed 1) (port (current-output-port)))
   (define state (seed->random-state seed))
-  (define effect (and (vector-ref promise 8) (impurity (vector-ref promise 0))))
+  (define effect (and (vector-ref promise 9) (impurity (vector-ref promise 10))))
   (when effect
-    (format port "~A: not proven pure: ~A\n" name effect))
+    (format port "~A: not proven pure: ~A\n" label effect))
   (define (try draw) (try-once promise draw))
   (let loop ((done 0) (tried 0))
     (cond
      ((= done count)
-      (format port "~A: ~A inputs passed\n" name count)
+      (format port "~A: ~A inputs passed\n" label count)
       (not effect))
      ((= tried (* 20 count))
-      (format port "~A: only ~A of ~A inputs met the requirements\n" name done tried)
+      (format port "~A: only ~A of ~A inputs met the requirements\n" label done tried)
       #f)
      (else
       (let* ((numbers '())
@@ -259,22 +307,33 @@
          ((pair? r)
           (let ((r (shrink try (reverse numbers) r)))
             (format port "~A: failed after ~A inputs, simplest one found:\n  (~A)\n  ~A"
-                    name (1+ done) (string-join (cons (symbol->string name) (car r))) (cdr r)))
+                    label (1+ done) (string-join (cons (symbol->string name) (car r))) (cdr r)))
           #f)
          (else (loop (if r done (1+ done)) (1+ tried)))))))))
 
 (define (promise-of name)
-  (or (assq-ref (promises) name)
+  (or (assoc-ref (promises) (cons (module-name (current-module)) name))
+      (any (match-lambda (((_ . n) . thunk) (and (eq? n name) thunk))) (promises))
       (error "no function of this name was made with define/spec:" name)))
 
 (define (check-named name . options)
   "Try the function NAME (a symbol), made with `define/spec', on
 generated inputs.  #:count is how many (100), #:seed picks others.
 Prints what came of it; #t if nothing broke a promise."
-  (apply check-promise name ((promise-of name)) options))
+  (apply check-function name ((promise-of name)) options))
 
-(define (check-specs . options)
-  "`check-named' for every function made with `define/spec'."
-  (and-map identity
-           (map-in-order (lambda (name) (apply check-named name options))
-                         (reverse (map car (promises))))))
+(define* (check-specs #:key module (count 100) (seed 1) (port (current-output-port)))
+  "`check-named' for every function made with `define/spec', or for those
+of the module named MODULE."
+  (define (wanted? promise)
+    (match promise
+      (((name . _) . _)
+       (if module
+           (equal? name module)
+           ;; The REPL's own modules are loaded too: not the program's.
+           (not (and (pair? name) (eq? (car name) 'teramim)))))))
+  (every identity
+         (map-in-order (match-lambda
+                         (((_ . name) . thunk)
+                          (check-function name (thunk) #:count count #:seed seed #:port port)))
+                       (filter wanted? (reverse (promises))))))

@@ -11,10 +11,13 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (ice-9 match)
+  #:use-module (ice-9 iconv)
   #:use-module (ice-9 textual-ports)
+  #:use-module (ice-9 binary-ports)
   #:use-module (ice-9 threads)
   #:use-module (system syntax)
   #:use-module (rvm compile)
+  #:use-module (teramim spec)
   #:use-module ((system repl error-handling) #:select (error-stack))
   #:use-module ((rvm repl) #:select (before-compile-hook))
   #:use-module ((teramim errors) #:select (text->lines col->index))
@@ -68,44 +71,57 @@
     (('begin (? (lambda (d) (car (key+name d)))) ..1) (cons datum #f))
     (_ '(#f . #f))))
 
-(define (text-forms text file)
+(define-spec program? string?)
+
+(define/spec (text-forms (text program?) (file (or string? (one-of #f)))) -> (list-of form?)
   "The top-level forms of TEXT.  A text that does not read is a
 read-error in FILE."
+  #:raises 'read-error
+  ;; Outside of the forms are only comments and space, and none of that
+  ;; is in the text of a form: no end of it reads the same.
+  #:ensures (lambda (forms)
+              (define (data text)
+                (call-with-input-string text
+                  (lambda (port)
+                    (let lp ((l '()))
+                      (match (read port)
+                        ((? eof-object?) (reverse l))
+                        (x (lp (cons x l))))))))
+              (let lp ((forms forms) (at 0))
+                (match forms
+                  (() (null? (data (substring text at))))
+                  ((f . rest)
+                   (and (null? (data (substring text at (form-start f))))
+                        (equal? (data (form-text f)) (list (form-datum f)))
+                        (not (any (lambda (k)
+                                    (equal? (false-if-exception (data (substring (form-text f) k)))
+                                            (list (form-datum f))))
+                                  (iota (- (string-length (form-text f)) 1) 1)))
+                        (equal? (form-text f) (substring text (form-start f) (form-end f)))
+                        (= (form-line f) (string-count text #\newline 0 (form-start f)))
+                        (lp rest (form-end f)))))))
   (define lines (text->lines text))
   (define starts                        ; the index of each line
     (list->vector
      (let lp ((l (vector->list lines)) (at 0))
        (if (null? l) '() (cons at (lp (cdr l) (+ at (string-length (car l)) 1)))))))
   (define (index line column)
-    (min (string-length text)
-         (if (< line (vector-length lines))
-             (+ (vector-ref starts line) (col->index (vector-ref lines line) column))
-             (string-length text))))
+    (+ (vector-ref starts line) (col->index (vector-ref lines line) column)))
   (let ((port (open-input-string text)))
     (set-port-filename! port file)
     (let lp ((acc '()))
-      (skip-blank! port)
-      (let* ((line (port-line port))
-             (start (index line (port-column port)))
-             (syntax (read-syntax port)))
+      (let ((syntax (read-syntax port)))
         (if (eof-object? syntax)
             (reverse acc)
-            (let* ((end (index (port-line port) (port-column port)))
+            (let* ((source (syntax-source syntax))
+                   (line (assq-ref source 'line))
+                   (start (index line (assq-ref source 'column)))
+                   (end (index (port-line port) (port-column port)))
                    (datum (syntax->datum syntax))
                    (key (key+name datum)))
               (lp (cons (make-form (car key) (cdr key) (substring text start end)
                                    syntax datum start end line)
                         acc))))))))
-
-;; To the start of the next form, past space and line comments.
-(define (skip-blank! port)
-  (let ((c (peek-char port)))
-    (cond ((eof-object? c) #f)
-          ((char-whitespace? c) (read-char port) (skip-blank! port))
-          ((char=? c #\;) (get-line* port) (skip-blank! port)))))
-(define (get-line* port)
-  (let ((c (read-char port)))
-    (unless (or (eof-object? c) (char=? c #\newline)) (get-line* port))))
 
 (define (find-form forms key)
   ;; The last one is the one in effect.
@@ -147,8 +163,12 @@ read-error in FILE."
 ;; One client at a time; the code that a reload runs may evaluate more.
 (define lock (make-recursive-mutex))
 
-(define (read-text path)
-  (call-with-input-file path get-string-all #:guess-encoding #t))
+(define* (read-text path #:optional (undecodable 'substitute))
+  (call-with-input-file path
+    (lambda (port)
+      (set-port-conversion-strategy! port undecodable)
+      (get-string-all port))
+    #:guess-encoding #t))
 
 ;; What tells one state of a file from the next; #f: it is not there.
 (define (stamp path)
@@ -513,18 +533,16 @@ Return lines of text that say where."
                               (file (file-path file))
                               (else (error (format #f "~a is in no file yet: name one" (change-label c))))))
                   (new? (not (file-exists? path)))
-                  (text (if new? "" (read-text path)))
+                  (text (if new? "" (unless-lossy path (lambda () (read-text path 'error)))))
                   (there (find-form (text-forms text path) (form-key (change-form c)))))
              (when (and form (not (equal? (and there (form-datum there)) (form-datum form))))
                (error (format #f "~a changed in ~a since it was loaded: reload it first"
                               (change-label c) (file-name file))))
              (when (and there (not form))
                (error (format #f "~a has another definition of ~a" path (change-label c))))
-             (let* ((before (if there (substring text 0 (form-start there)) (with-gap text)))
-                    (after (if there (substring text (form-end there)) "\n"))
-                    (code (text-for c there))
-                    (saved (find-form (text-forms code #f) (form-key (change-form c)))))
-               (write-text path (string-append before code after))
+             (let* ((new (text-with text (text-for c there)))
+                    (saved (find-form (text-forms new path) (form-key (change-form c)))))
+               (write-text path new)
                ;; It runs already, so the next reload only gives it its
                ;; new place.
                (let* ((path (canonicalize-path path))
@@ -535,22 +553,46 @@ Return lines of text that say where."
                                                           (list (unplaced saved)) #f)
                                                files))))
                  (forget-change! (change-module c) (form-key saved))
-                 (format #f "~a:~a: ~a ~a" (display-name path) (+ 1 (string-count before #\newline))
+                 (format #f "~a:~a: ~a ~a" (display-name path) (+ 1 (form-line saved))
                          (if there "replaced" "added") (change-label c))))))))
      chosen)))
 
 (define (unplaced f)
   (make-form (form-key f) (form-name f) (form-text f) (form-syntax f) (form-datum f) 0 0 #f))
 
-(define (with-gap text)
-  (cond ((string-null? text) text)
-        ((string-suffix? "\n" text) (string-append text "\n"))
-        (else (string-append text "\n\n"))))
+(define-spec definition? program?)
+
+;; TEXT with CODE in the place of the definition of the same thing, or at
+;; the end if it has none.
+(define/spec (text-with (text program?) (code definition?)) -> program?
+  ;; All other forms stay as they are.
+  #:ensures (lambda (new)
+              (define (data forms) (map form-datum forms))
+              (let* ((forms (text-forms text #f))
+                     (code (text-forms code #f))
+                     (old (find-form forms (form-key (car code)))))
+                (equal? (data (text-forms new #f))
+                        (data (if old
+                                  (append-map (lambda (f) (if (eq? f old) code (list f))) forms)
+                                  (append forms code))))))
+  (match (find-form (text-forms text #f) (form-key (car (text-forms code #f))))
+    (#f (string-append text
+                       (cond ((string-null? text) "")
+                             ((string-suffix? "\n" text) "\n")
+                             (else "\n\n"))
+                       code "\n"))
+    (old (string-append (substring text 0 (form-start old)) code (substring text (form-end old))))))
+
+;; A file with text that its encoding does not have stays as it is:
+;; written back, it would lose that text.
+(define (unless-lossy path thunk)
+  (define (lossy . _)
+    (error (format #f "~a is not saved: it has, or would get, characters that are not in its encoding" path)))
+  (catch 'decoding-error (lambda () (catch 'encoding-error thunk lossy)) lossy))
 
 (define (write-text path text)
   (let* ((encoding (or (and (file-exists? path)
                             (call-with-input-file path file-encoding))
                        "UTF-8"))
-         (port (open-output-file path #:encoding encoding)))
-    (display text port)
-    (close-port port)))
+         (bytes (unless-lossy path (lambda () (string->bytevector text encoding 'error)))))
+    (call-with-output-file path (lambda (port) (put-bytevector port bytes)) #:binary #t)))

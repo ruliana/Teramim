@@ -531,7 +531,11 @@ Teramim is free software under the GNU Lesser General Public License,
 version 3 or (at your option) any later version, the same terms as
 Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
 General Public License in [COPYING](COPYING). Copyright (C) 2026 the
-Teramim authors. Before 2026-12-08 the repository was MIT-licensed.
+Teramim authors. The files of `(teramim spec)`
+([spec.scm](runtime/lib/teramim/spec.scm),
+[spec/check.scm](runtime/lib/teramim/spec/check.scm) and
+[purity.scm](runtime/lib/teramim/purity.scm)) may also be used under the
+[MIT license](COPYING.MIT), in programs that bring their own copy. Before 2026-12-08 the repository was MIT-licensed.
 
 Files copied or adapted from Guile keep their original copyright
 notices. Guile's own test suite (GPL) is downloaded by

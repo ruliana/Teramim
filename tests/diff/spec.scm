@@ -120,4 +120,4 @@
 (define-generator prime? (built-by (lambda (i) (list-ref '(2 3 5 7 11 13) i)) (between 0 5)))
 (define/spec (odd-prime (n prime?)) -> odd? n)
 (try (check-spec odd-prime))
-(try (check-specs #:count 20))
+(try (check-specs #:count 20 #:module (module-name (current-module))))

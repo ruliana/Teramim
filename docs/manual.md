@@ -142,7 +142,9 @@ fails, the error is printed as Guile prints it.
 
 `(teramim spec)` lets a function say what it takes and gives. It is an
 addition: programs that do not use it are not affected, and the module
-is plain Scheme that also runs on Guile (without the speed).
+is plain Scheme that also runs on Guile (without the speed). Guile 3.0.9's
+compiler can stop with a `match-error` at an index of a packed vector that
+is known to be out of range; 3.0.12's does not.
 
 ```scheme
 (use-modules (teramim spec))
@@ -156,8 +158,31 @@ is plain Scheme that also runs on Guile (without the speed).
 (check-spec clamp)   ; clamp: 100 inputs passed
 ```
 
-`-> SPEC`, `#:requires` and `#:ensures` may be left out. `#:pure`, on its
-own, promises that a call has no effects (see below).
+`-> SPEC`, `#:requires` and `#:ensures` may be left out. `#:raises`
+says how else a call may end, as a parser's does for a text it cannot
+read: `#:raises 'parse-error` for a key, `#:raises parse-error?` for a
+predicate of exceptions. `#:pure`, on its own, promises that a call has no effects
+(see below). A docstring goes before or after these.
+
+Arguments are written as for `lambda*`, each with its spec, and with a
+default after that. One without a spec can be anything:
+
+```scheme
+(define/spec (pad (s string?) #:optional (width (between 0 80) 8) #:key (left boolean? #f)) -> string?
+  "S with spaces up to WIDTH."
+  ((if left string-pad string-pad-right) s width))
+
+(define/spec (total (first number?) #:rest (more (list-of number?))) -> number?
+  (apply + first more))
+
+(define/spec element
+  (case-lambda
+    (((v vector?) (i exact-integer?)) (vector-ref v i))
+    (((v vector?) (i exact-integer?) default) (if (< -1 i (vector-length v)) (vector-ref v i) default))))
+```
+
+An optional or keyword argument without a default is `#f` when it is not
+given, as in `lambda*`, and `#f` then meets its spec.
 
 | Spec | Meets it |
 |---|---|
@@ -166,17 +191,33 @@ own, promises that a call has no effects (see below).
 | `(or SPEC ...)`, `(and SPEC ...)` | |
 | `(one-of VALUE ...)` | one of the values (`eqv?`) |
 | `(list-of SPEC)`, `(vector-of SPEC)` | a list or vector of such elements |
+| `(pair-of SPEC SPEC)` | a pair of such a car and cdr |
 
 `(define-spec percent (between 0 100))` names a spec; the name is also a
-predicate.
+predicate. It may stand within its own lists, vectors and pairs, the
+simplest alternative first:
+`(define-spec tree (or exact-integer? (list-of tree)))`.
+
+If a module of yours has its own `between`, import these under other names:
+`(use-modules ((teramim spec) #:prefix spec:))`, then `spec:define/spec`
+and `(spec:between 0 9)`.
 
 **What a call checks**: the arguments, `#:requires` and the result, as
-far as that takes constant time. The elements of lists and vectors and
-`#:ensures` are checked by the tests only. A call within the function to
+far as that takes constant time. What is in a list, vector or pair and
+`#:ensures` are checked by the tests only. A check that fails throws
+`spec-error`, or calls your procedure to raise an error of your own:
+
+```scheme
+(define (fail who message value) (raise-exception (make-date-error who message value)))
+(define/spec (month-name (m (between 1 12))) -> string?
+  #:error fail                       ; (fail 'month-name "argument m is not (between 1 12): ~S" 13)
+  (vector-ref names (- m 1)))
+``` A call within the function to
 itself does not check its result.
 
 **Tests.** `(check-spec NAME)` calls the function with generated inputs;
-`(check-specs)` does so for every function with a spec. Both take
+`(check-specs)` does so for every function with a spec, and
+`(check-specs #:module '(my module))` for those of one module. All take
 `#:count` (100) and `#:seed` (1; the same seed gives the same inputs) and
 return `#t` if no promise was broken. A failing input is made as small as
 it gets before it is shown:
