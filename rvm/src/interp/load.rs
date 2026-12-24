@@ -127,11 +127,12 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
     format!("{} #|{:016x}|#", env, h)
 }
 
-/// Whether `file` comes with Teramim: one of ours or of Guile's modules.
+/// Whether `file` comes with Teramim: the compiler, one of our modules or
+/// one of Guile's.
 fn library_file(file: &Path) -> bool {
     static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     let dirs = DIRS.get_or_init(|| {
-        [format!("{}/runtime", home()), format!("{}/3.0", layout().guile_data)]
+        [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)]
             .iter()
             .filter_map(|d| std::fs::canonicalize(d).ok())
             .collect()

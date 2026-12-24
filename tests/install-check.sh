@@ -49,6 +49,12 @@ mkdir -p "$prefix/share/guile/site/3.0/sitelib"
 echo '(define-module (sitelib hello) #:export (hello)) (define (hello) "from site")' >"$prefix/share/guile/site/3.0/sitelib/hello.scm"
 check "module from the site directory" "$("$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null)" "from site"
 rm -rf "$prefix/share/guile/site/3.0/sitelib"
+# The compiler in the image serves a program with directories of its own.
+mkdir "$RVM_CACHE/dir"
+echo '(define-module (hello) #:export (hello)) (define (hello) "from -L")' >"$RVM_CACHE/dir/hello.scm"
+echo '(use-modules (hello)) (display (hello))' >"$RVM_CACHE/main.scm"
+check "a script with -L" "$("$tera" -L "$RVM_CACHE/dir" "$RVM_CACHE/main.scm" 2>/dev/null)" "from -L"
+check "a script with GUILE_LOAD_PATH" "$(GUILE_LOAD_PATH=$RVM_CACHE/dir "$tera" "$RVM_CACHE/main.scm" 2>/dev/null)" "from -L"
 # On a first run the kernel comes from the image, which was built
 # elsewhere: a warning about a call of a kernel procedure must not need
 # the kernel's source file.
