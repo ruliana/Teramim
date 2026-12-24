@@ -107,7 +107,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         bail_at: 0,
         recv: None,
         bails: Vec::new(),
-        stack: vec![f.id],
+        stack: vec![(f.id, None)],
         limit: f.frame_len as usize + MAX_EXTENT,
         levels: Vec::new(),
         dirty: false,
@@ -668,8 +668,9 @@ struct Out {
     recv: Option<I>,
     /// Jumps to the site's bail block.
     bails: Vec<usize>,
-    /// Functions being inlined (no recursion).
-    stack: Vec<u32>,
+    /// The functions being inlined (no recursion), each with its closure
+    /// if that is known.
+    stack: Vec<(u32, Option<Value>)>,
     /// Slots inlined code may use.
     limit: usize,
     /// The inlined calls being emitted, as frames (`Level`).
@@ -745,7 +746,7 @@ impl Out {
         }
         let same = self.deopts.last().is_some_and(|d| d.pc == at && d.frames.len() == frames.len() && d.frames.iter().zip(&frames).all(|(a, b)| Arc::ptr_eq(a, b)));
         if !same {
-            self.deopts.push(Deopt { base: self.stack[0], frames: frames.into(), pc: at });
+            self.deopts.push(Deopt { base: self.stack[0].0, frames: frames.into(), pc: at });
         }
         BAIL | DEOPT | (self.deopts.len() - 1) as u32
     }
@@ -1088,8 +1089,11 @@ impl Out {
 
     fn inline_clause(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit, frame: Frame) -> Option<Vec<usize>> {
         let nargs = (src.len() - 1) as u16;
-        if self.stack.len() > MAX_DEPTH || self.stack.contains(&g.id) || k + g.frame_len as usize > self.limit {
-            why!(g, 0, "depth {}, recursive {}, slots {}", self.stack.len(), self.stack.contains(&g.id), k + g.frame_len as usize);
+        // The same code in another closure is no recursion: `(mapping f)'
+        // and `(mapping g)' in one pipeline.
+        let recursive = self.stack.iter().any(|&(id, p)| id == g.id && p.zip(slot0).is_none_or(|(p, q)| p == q));
+        if self.stack.len() > MAX_DEPTH || recursive || k + g.frame_len as usize > self.limit {
+            why!(g, 0, "depth {}, recursive {}, slots {}", self.stack.len(), recursive, k + g.frame_len as usize);
             return None;
         }
         let Some(c0) = clause(g, nargs) else { why!(g, 0, "no clause for {} arguments", nargs); return None };
@@ -1119,7 +1123,7 @@ impl Out {
             });
         }
         let is_fresh = |s: S| fresh.get(s as usize) == Some(&1);
-        self.stack.push(g.id);
+        self.stack.push((g.id, slot0));
         self.levels.push(Arc::new(Level { func: g.id, ren: ren.clone().into(), pos: frame.pos, ra: frame.ra, replaces: frame.replaces }));
         let mut map: FxHashMap<usize, usize> = FxHashMap::default();
         // (tier-2 jump, pc of g it goes to)
