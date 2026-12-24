@@ -752,7 +752,7 @@ pub fn purity_program(c: &mut Choices) -> String {
             pure &= p;
             b
         };
-        let k = c.pick(34);
+        let k = c.pick(52);
         let text = match k {
             0 => format!("(+ {} {})", a, sub(c)),
             1 => format!("(let ((x {})) {})", a, sub(c)),
@@ -770,6 +770,25 @@ pub fn purity_program(c: &mut Choices) -> String {
             13 => format!("(poke (vector 1 2) {})", a),
             14 => format!("(call-with-values (lambda () (values {} 2)) +)", a),
             15 => format!("((let ((y {})) (lambda (z) (+ y z))) x)", a),
+            34 => format!("((adder {}) x)", a),
+            35 => format!("((run (rec (lambda (x) {}))) x)", a),
+            36 => format!("((car (list (lambda (x) {}))) x)", a),
+            37 => format!("(string-length (format #f \"~a ~s\" {} x))", a),
+            38 => format!("(string-length (call-with-output-string (lambda (p) (write {} p))))", a),
+            39 => format!("(length (delete-duplicates (list {} x 2)))", a),
+            40 => format!("(let ((v (fresh {}))) (vector-set! v 0 1) (vector-ref v 0))", a),
+            41 => format!("(with-default {})", a),
+            42 => format!("((pick x (lambda (y) {}) car) (list x))", a),
+            43..=45 if !f.is_empty() => {
+                let i = c.pick(f.len());
+                pure &= f[i];
+                match k {
+                    43 => format!("((compose2 f{} f{}) {})", i, i, a),
+                    44 => format!("((run rec{}) {})", i, a),
+                    _ => format!("(with-default {} f{})", a, i),
+                }
+            }
+            43..=45 => a,
             16..=20 if !f.is_empty() => {
                 let i = c.pick(f.len());
                 pure &= f[i];
@@ -797,7 +816,13 @@ pub fn purity_program(c: &mut Choices) -> String {
                     30 => format!("(begin (for-each (lambda (v) (vector-set! v 1 {})) (list (vector 1 2) gv)) 0)", a),
                     31 => format!("(string-length (symbol->string (gensym (number->string {}))))", a),
                     32 => format!("(call (lambda (y) (set! gc y) y) {})", a),
-                    _ => format!("(begin (module-define! (current-module) 'gc {}) 0)", a),
+                    33 => format!("(begin (module-define! (current-module) 'gc {}) 0)", a),
+                    46 => format!("((compose2 bump adder) {})", a),
+                    47 => format!("(begin (vector-set! (own-or-gv x) 0 {}) 0)", a),
+                    48 => format!("(begin (format #t \"~a\" {}) 0)", a),
+                    49 => format!("(begin (call-with-output-string (lambda (p) (bump {}) (write x p))) 0)", a),
+                    50 => format!("(with-default {} bump)", a),
+                    _ => format!("(begin (set-run! grec (let ((n {})) (lambda (x) n))) 0)", a),
                 }
             }
         };
@@ -805,7 +830,7 @@ pub fn purity_program(c: &mut Choices) -> String {
     }
 
     let mut s = String::from(
-        "(use-modules (srfi srfi-1) ((rnrs base) #:select (vector-map)))
+        "(use-modules (srfi srfi-1) (srfi srfi-9) ((rnrs base) #:select (vector-map)))
 (define gv (vector 5 6))
 (define gc 0)
 (define gl (list 1 2))
@@ -814,8 +839,17 @@ pub fn purity_program(c: &mut Choices) -> String {
 (define gf (make-fluid 0))
 (define (poke v x) (vector-set! v 0 x) (vector-ref v 1))
 (define (call f x) (f x))
+(define-record-type <rec> (rec run) rec? (run run set-run!))
+(define grec (rec car))
+(define (adder n) (lambda (x) (+ x n)))
+(define (compose2 f g) (lambda (x) (f (g x))))
+(define (bump x) (set! gc (+ gc 1)) 1)
+(define (fresh x) (if (even? x) (vector x 1) (make-vector 2 x)))
+(define (own-or-gv x) (if (even? x) (vector x 1) gv))
+(define* (with-default x #:optional (f (lambda (x) (* x 2)))) (f x))
+(define (pick n f g) (if (even? n) f g))
 (define (state)
-  (object->string (list gv gc gl (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
+  (object->string (list gv gc gl (object-address (run grec)) (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
                         (random 1000000 (copy-random-state)))))
 (define (check name f clean?)
   (let* ((before (state)) (pure? (%pure? f)) (answer #f)
@@ -832,7 +866,7 @@ pub fn purity_program(c: &mut Choices) -> String {
         let known: Vec<bool> = bodies.iter().map(|b| b.1).collect();
         let depth = 1 + c.pick(3) as u32;
         bodies.push(body(c, &known, depth));
-        s.push_str(&format!("(define (f{} x) (modulo {} 1000003))\n", i, bodies[i].0));
+        s.push_str(&format!("(define (f{} x) (modulo {} 1000003))\n(define rec{} (rec f{}))\n", i, bodies[i].0, i, i));
     }
     let checks = |s: &mut String, clean: &dyn Fn(usize) -> bool| {
         for i in 0..n {

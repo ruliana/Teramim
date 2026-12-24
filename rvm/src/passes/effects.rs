@@ -11,8 +11,9 @@
 //!   not depend on the callers or on the state of the program: its own
 //!   effects, the objects it writes to and the calls it makes, both as
 //!   abstract values (`Abs`): a parameter, a captured variable, a
-//!   top-level binding, a closure made here, a fresh object.
-//! - `effects_of` runs when someone asks. It walks the calls from the
+//!   top-level binding, a closure made here, a fresh object, what another
+//!   call returns. And, as such values, what it returns itself.
+//! - `effect_of` runs when someone asks. It walks the calls from the
 //!   procedure, with parameters, captured variables and top-level bindings
 //!   standing for what they hold at that moment. Nothing is remembered
 //!   between questions, so no redefinition can leave a stale answer.
@@ -29,15 +30,6 @@ use crate::runtime::{self, goops};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
-/// Writes to memory that existed before the call.
-pub const WRITE: u8 = 1;
-/// I/O, or an operation whose effects are not declared.
-pub const IO: u8 = 2;
-/// Control capture or dynamic-state changes (prompts, winders, fluids).
-pub const CAPTURE: u8 = 4;
-/// A call to a procedure the analysis cannot see.
-pub const UNKNOWN: u8 = 8;
-
 /// An abstract value of a function's CPS. `F` names a function: its CPS
 /// label, or its code id once the unit is installed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +39,9 @@ pub enum Abs {
     Unset,
     /// Not a procedure, and not known to be this call's own object.
     Data,
+    /// `#f`.
+    False,
+    Int(i32),
     /// An object this call allocated.
     Fresh,
     /// A list whose every pair this call allocated.
@@ -62,9 +57,9 @@ pub enum Abs {
     Code(u32),
     /// The value of the top-level binding `Summary::tops[i]`.
     Top(u32),
-    /// What a call of that binding returns.
-    Result(u32),
     Param(u32),
+    /// An optional parameter: the argument, or else its default.
+    Optional(u32, Box<Abs>),
     /// The closure itself, or what a known function gets in its place: its
     /// one captured variable, or a pair or vector of them.
     Myself,
@@ -73,19 +68,66 @@ pub enum Abs {
     /// A closure of a function (or the pair or vector of captured
     /// variables of a known one) with its captured variables.
     Made(Option<u32>, Vec<Abs>),
+    /// One of several, on different paths.
+    Either(Vec<Abs>),
+    /// What a call returns.
+    Returned(Box<Abs>, Vec<Abs>),
+    /// What a call of a known function returns, with its `Myself`.
+    ReturnedK(u32, Box<Abs>, Vec<Abs>),
+    /// What a place in an object holds.
+    Held(Box<Abs>, Place),
 }
 
-/// How deep `Made` values nest before they are `Unknown`: a function that
-/// wraps its argument in a closure and calls itself makes ever deeper ones.
+/// A place in an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Of a pair.
+    Car,
+    Cdr,
+    /// Of a variable box.
+    Box,
+    Vector(u32),
+    Struct(u32),
+}
+
+/// How deep values nest before they are `Unknown`: a function that wraps
+/// its argument in a closure and calls itself makes ever deeper ones.
 const MAX_DEPTH: usize = 4;
+/// How many values one is made of before it is `Unknown`.
+const MAX_SIZE: usize = 24;
+/// How many values one variable tells apart before it is `Unknown`.
+const MAX_EITHER: usize = 3;
+/// How many values a clause returns before they are `Unknown`.
+const MAX_RETURNS: usize = 6;
 
 impl Abs {
+    /// The values it is made of.
+    fn parts(&self) -> impl Iterator<Item = &Abs> {
+        let (one, more): (Option<&Abs>, &[Abs]) = match self {
+            Abs::Made(_, slots) | Abs::Either(slots) => (None, slots),
+            Abs::Returned(p, args) | Abs::ReturnedK(_, p, args) => (Some(p), args),
+            Abs::Held(x, _) | Abs::Optional(_, x) => (Some(x), &[]),
+            _ => (None, &[]),
+        };
+        one.into_iter().chain(more)
+    }
+
     /// Whether `f` holds for this value and everything in it.
     pub fn all(&self, f: &dyn Fn(&Abs) -> bool) -> bool {
-        f(self) && match self {
-            Abs::Made(_, slots) => slots.iter().all(|s| s.all(f)),
-            _ => true,
-        }
+        f(self) && self.parts().all(|x| x.all(f))
+    }
+
+    fn depth(&self) -> usize {
+        self.parts().map(|x| 1 + x.depth()).max().unwrap_or(0)
+    }
+
+    fn size(&self) -> usize {
+        1 + self.parts().map(Abs::size).sum::<usize>()
+    }
+
+    /// It may be a number that a question knows.
+    fn is_number(&self) -> bool {
+        matches!(self, Abs::Int(_) | Abs::Top(_) | Abs::Returned(..))
     }
 
     /// Every pair of it, if any, is this call's own.
@@ -95,16 +137,44 @@ impl Abs {
 
     fn for_each(&mut self, f: &dyn Fn(&mut Abs)) {
         f(self);
-        if let Abs::Made(_, slots) = self {
-            slots.iter_mut().for_each(|s| s.for_each(f));
+        match self {
+            Abs::Made(_, slots) | Abs::Either(slots) => slots.iter_mut().for_each(|x| x.for_each(f)),
+            Abs::Returned(p, args) | Abs::ReturnedK(_, p, args) => {
+                p.for_each(f);
+                args.iter_mut().for_each(|x| x.for_each(f));
+            }
+            Abs::Held(x, _) | Abs::Optional(_, x) => x.for_each(f),
+            _ => {}
+        }
+    }
+
+    /// What place `p` of it holds.
+    fn held(self, p: Place) -> Abs {
+        match self {
+            // Every pair of a list of this call's own is.
+            Abs::FreshList | Abs::Nil | Abs::Rest if p == Place::Cdr => Abs::FreshList,
+            Abs::Param(_) | Abs::Optional(..) | Abs::Either(_) | Abs::Myself | Abs::Slot(_) | Abs::Top(_) | Abs::Returned(..)
+            | Abs::ReturnedK(..) | Abs::Held(..) => Abs::Held(Box::new(self), p),
+            _ => Abs::Unknown,
+        }
+    }
+
+    /// What calling it with `args` returns.
+    fn returned(self, args: Vec<Abs>) -> Abs {
+        match self {
+            Abs::Prim(n) if COMPUTED.contains(&n) => Abs::Returned(Box::new(self), args),
+            // (Some of these names are the kernel's Scheme procedures.)
+            Abs::Prim(n) if runtime::registry().by_name.contains_key(n) => fresh_result(n),
+            Abs::Unknown | Abs::Code(_) | Abs::Fresh => Abs::Unknown,
+            _ => Abs::Returned(Box::new(self), args),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
-    /// A store into the object.
-    Write(Abs),
+    /// A store into the object, by the named operation.
+    Write(&'static str, Abs),
     /// `set-cdr!` of the object to the value.
     SetCdr(Abs, Abs),
     Call(Abs, Vec<Abs>),
@@ -116,7 +186,7 @@ impl Act {
     /// Apply `f` to every value in it.
     fn for_each(&mut self, f: &dyn Fn(&mut Abs)) {
         match self {
-            Act::Write(a) => a.for_each(f),
+            Act::Write(_, a) => a.for_each(f),
             Act::SetCdr(a, b) => {
                 a.for_each(f);
                 b.for_each(f);
@@ -127,20 +197,55 @@ impl Act {
             }
         }
     }
+
+    /// Whether `f` holds for every value in it and all they are made of.
+    pub fn all(&self, f: &dyn Fn(&Abs) -> bool) -> bool {
+        match self {
+            Act::Write(_, a) => a.all(f),
+            Act::SetCdr(a, b) => a.all(f) && b.all(f),
+            Act::Call(p, args) | Act::CallK(_, p, args) => p.all(f) && args.iter().all(|x| x.all(f)),
+        }
+    }
+}
+
+/// Arguments that decide tests on a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `#f`.
+    False,
+    Procedure,
+    /// An object of its own: no constant.
+    Object,
+    /// The empty list.
+    Nil,
 }
 
 /// The effects of one clause of a function. A clause with a rest list is
-/// two: with an empty list, then with any.
+/// two: with an empty list, then with any. One that tests whether a
+/// parameter is a constant, a string or a character has others before it,
+/// for when it is of a `Kind`.
 #[derive(Clone, Debug, Default)]
 pub struct Clause {
     pub req: u32,
     pub opt: u32,
     pub rest: bool,
     pub kw: bool,
-    pub local: u8,
+    /// It is only for calls where this parameter is such an argument.
+    pub when: Option<(Kind, u32)>,
+    /// An operation that is an effect wherever it runs.
+    pub local: Option<&'static str>,
     /// Primitive generics it uses (bits of `goops::GENERIC_CAPABLE`).
     pub generics: u128,
     pub acts: Vec<Act>,
+    /// Its (first) return value is one of these; none: it never returns.
+    pub returns: Vec<Abs>,
+}
+
+impl Clause {
+    fn for_each(&mut self, f: &dyn Fn(&mut Abs)) {
+        self.acts.iter_mut().for_each(|a| a.for_each(f));
+        self.returns.iter_mut().for_each(|a| a.for_each(f));
+    }
 }
 
 /// Where the module of a top-level reference comes from.
@@ -169,18 +274,21 @@ pub struct Summary {
 impl Summary {
     /// A function nothing is known about.
     pub fn unknown() -> Summary {
-        Summary { clauses: vec![Clause { rest: true, local: UNKNOWN, ..Clause::default() }], tops: Vec::new() }
+        let clause = Clause { rest: true, local: Some(UNKNOWN), returns: vec![Abs::Unknown], ..Clause::default() };
+        Summary { clauses: vec![clause], tops: Vec::new() }
     }
     /// Rename the functions it mentions.
     pub fn map_functions(&mut self, f: &dyn Fn(u32) -> u32) {
-        for act in self.clauses.iter_mut().flat_map(|c| c.acts.iter_mut()) {
-            act.for_each(&|a| {
-                if let Abs::Code(l) | Abs::Made(Some(l), _) = a {
+        for c in &mut self.clauses {
+            c.for_each(&|a| {
+                if let Abs::Code(l) | Abs::Made(Some(l), _) | Abs::ReturnedK(l, ..) = a {
                     *l = f(*l);
                 }
             });
-            if let Act::CallK(l, ..) = act {
-                *l = f(*l);
+            for act in &mut c.acts {
+                if let Act::CallK(l, ..) = act {
+                    *l = f(*l);
+                }
             }
         }
     }
@@ -188,16 +296,14 @@ impl Summary {
 
 // ----------------------------------------------------- what operations do
 
-/// Primitive flags to effect bits. No flag: any effect.
-fn prim_effects(flags: u8) -> u8 {
-    if flags & runtime::CONTROL != 0 {
-        CAPTURE
-    } else if flags & (runtime::PURE | runtime::ALLOCATES) != 0 && flags & runtime::BLOCKS == 0 {
-        0
-    } else {
-        WRITE | IO
-    }
+/// Whether a primitive with these flags has an effect. No flag: it may
+/// have any.
+fn has_effect(flags: u8) -> bool {
+    flags & (runtime::PURE | runtime::ALLOCATES) == 0 || flags & (runtime::BLOCKS | runtime::CONTROL) != 0
 }
+
+/// What stops a proof at a call of something the analysis cannot see.
+const UNKNOWN: &str = "unknown procedure";
 
 /// Primitives that only write to one of their arguments: its index, and
 /// whether they write to every pair of it (else to the object alone).
@@ -210,6 +316,10 @@ fn written_argument(name: &str) -> Option<(usize, bool)> {
         | "hash-remove!" | "hash-clear!" | "atomic-box-set!" | "atomic-box-swap!" | "vector-copy!" | "string-copy!" => (0, false),
         "bytevector-copy!" => (2, false),
         "vector-move-left!" | "vector-move-right!" => (3, false),
+        // Output, which is a write to the port (one that is this call's
+        // own keeps it in memory: `fresh_result`).
+        "newline" | "put-char" | "put-string" | "close-port" | "close-output-port" => (0, false),
+        "write-char" | "%print-simple" | "%print-simple-force" | "%put-string" => (1, false),
         "reverse!" => (0, true),
         _ => return None,
     })
@@ -219,13 +329,17 @@ fn written_argument(name: &str) -> Option<(usize, bool)> {
 fn fresh_result(name: &str) -> Abs {
     match name {
         "make-vector" | "vector" | "vector-copy" | "list->vector" | "make-string" | "string" | "string-copy" | "list->string"
-        | "string-append" | "make-bytevector" | "bytevector-copy" | "make-hash-table" | "make-atomic-box" | "make-bitvector" => {
+        | "string-append" | "make-bytevector" | "bytevector-copy" | "make-hash-table" | "make-atomic-box" | "make-bitvector"
+        | "open-output-string" => {
             Abs::Fresh
         }
         "list" | "reverse" | "reverse!" | "list-copy" | "vector->list" | "string->list" | "make-list" => Abs::FreshList,
         _ => Abs::Unknown,
     }
 }
+
+/// Primitives whose result a question works out (`Walk::result`).
+const COMPUTED: &[&str] = &["values", "apply", "throw", "struct-ref", "+", "%printer-of", "%port-or-current"];
 
 /// `name` for good: a primitive's own, or one of the few others (what the
 /// kernel's Scheme defines under a primitive's name).
@@ -275,8 +389,16 @@ const HARMLESS: &[&str] = &[
 
 /// Primcalls that change the dynamic state or capture control.
 const CONTROL_OPS: &[&str] = &[
-    "wind", "unwind", "push-fluid", "pop-fluid", "push-dynamic-state", "pop-dynamic-state", "fluid-set!", "abort-to-prompt",
-    "call-with-current-continuation", "call/cc",
+    "wind",
+    "unwind",
+    "push-fluid",
+    "pop-fluid",
+    "push-dynamic-state",
+    "pop-dynamic-state",
+    "fluid-set!",
+    "abort-to-prompt",
+    "call-with-current-continuation",
+    "call/cc",
 ];
 
 /// The primitive generic behind an operation, as a bit: GOOPS methods can
@@ -293,8 +415,17 @@ fn generic_bit(op: &str) -> u128 {
         "inexact" | "scm->f64" => "exact->inexact",
         "heap-numbers-equal?" => "=",
         // These compare with `equal?`.
-        "member" | "assoc" | "sloppy-assoc" | "assoc-ref" | "delete" | "hash-ref" | "hash-set!" | "hash-remove!"
-        | "hash-get-handle" | "hash-create-handle!" | "array-equal?" => "equal?",
+        "member"
+        | "assoc"
+        | "sloppy-assoc"
+        | "assoc-ref"
+        | "delete"
+        | "hash-ref"
+        | "hash-set!"
+        | "hash-remove!"
+        | "hash-get-handle"
+        | "hash-create-handle!"
+        | "array-equal?" => "equal?",
         n => n,
     };
     goops::generic_bit(name)
@@ -308,6 +439,8 @@ enum Def<'a> {
     Exp(Label, &'a Exp),
     Var(Var),
     Is(Abs),
+    /// The optional parameter if there is an argument, or else the other.
+    Default(Var, Box<Def<'a>>),
 }
 
 struct Unit<'a> {
@@ -334,18 +467,37 @@ fn join(a: Option<Abs>, b: Abs) -> Abs {
         (Some(a), b) if a == b => a,
         (Some(a), b) if a.is_list() && b.is_list() => Abs::FreshList,
         (Some(a), b) if (a == Abs::Fresh || a.is_list()) && (b == Abs::Fresh || b.is_list()) => Abs::Fresh,
-        (Some(Abs::Made(f, xs)), Abs::Made(g, ys)) if f == g && xs.len() == ys.len() => {
-            Abs::Made(f, xs.into_iter().zip(ys).map(|(x, y)| join(Some(x), y)).collect())
+        (Some(Abs::Made(f, xs)), Abs::Made(g, ys)) if f == g && xs.len() == ys.len() => Abs::Made(f, join_all(xs, ys)),
+        (Some(Abs::Returned(p, xs)), Abs::Returned(q, ys)) if p == q && xs.len() == ys.len() => {
+            Abs::Returned(p, join_all(xs, ys))
         }
-        _ => Abs::Unknown,
+        (Some(Abs::ReturnedK(f, p, xs)), Abs::ReturnedK(g, q, ys)) if f == g && xs.len() == ys.len() => {
+            Abs::ReturnedK(f, Box::new(join(Some(*p), *q)), join_all(xs, ys))
+        }
+        (Some(Abs::Optional(i, x)), Abs::Optional(j, y)) if i == j => Abs::Optional(i, Box::new(join(Some(*x), *y))),
+        (Some(Abs::Data | Abs::False | Abs::Int(_)), Abs::Data | Abs::False | Abs::Int(_)) => Abs::Data,
+        (Some(Abs::Unknown), _) | (_, Abs::Unknown) => Abs::Unknown,
+        (Some(a), Abs::Either(bs)) => bs.into_iter().fold(a, |a, b| join(Some(a), b)),
+        (Some(Abs::Either(mut all)), b) => {
+            for x in &mut all {
+                match join(Some(x.clone()), b.clone()) {
+                    Abs::Either(_) => {}
+                    Abs::Unknown => return Abs::Unknown,
+                    joined => {
+                        *x = joined;
+                        return Abs::Either(all);
+                    }
+                }
+            }
+            all.push(b);
+            if all.len() > MAX_EITHER { Abs::Unknown } else { Abs::Either(all) }
+        }
+        (Some(a), b) => Abs::Either(vec![a, b]),
     }
 }
 
-fn depth(a: &Abs) -> usize {
-    match a {
-        Abs::Made(_, slots) => 1 + slots.iter().map(depth).max().unwrap_or(0),
-        _ => 0,
-    }
+fn join_all(xs: Vec<Abs>, ys: Vec<Abs>) -> Vec<Abs> {
+    xs.into_iter().zip(ys).map(|(x, y)| join(Some(x), y)).collect()
 }
 
 /// Slot and length of a `closure-ref` or `closure-set!`: (index . length).
@@ -379,7 +531,49 @@ impl<'a> Unit<'a> {
                 Cont::Kreceive { .. } | Cont::Ktail => {}
             }
         }
+        u.defaults();
         u
+    }
+
+    /// Find the variables that hold an optional parameter or its default:
+    /// where the parameter is not undefined, they are bound to it.
+    fn defaults(&mut self) {
+        // The variable, its parameter, the binding's label.
+        let mut found: Vec<(Var, Var, Label)> = Vec::new();
+        for c in &self.prog.conts {
+            let Cont::Kargs { term: Term::Branch { kf, op, args, .. }, .. } = c else { continue };
+            if op != "undefined?" {
+                continue;
+            }
+            if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Values(vs) }, .. } = &self.prog.conts[*kf as usize]
+                && let ([v], [x]) = (&vs[..], self.bound(*k))
+                && *v == args[0]
+            {
+                found.push((*x, *v, *k));
+            }
+        }
+        for (x, v, k) in found {
+            // The other definition must not run after this one, as a
+            // loop's would.
+            let mut seen: HashSet<Label> = HashSet::default();
+            let mut stack = vec![k];
+            let mut again = false;
+            while let Some(l) = stack.pop() {
+                if seen.insert(l) {
+                    let c = &self.prog.conts[l as usize];
+                    let mut next = Vec::new();
+                    c.succs(&mut next);
+                    again |= next.iter().any(|&n| self.bound(n).contains(&x));
+                    stack.extend(next);
+                }
+            }
+            let defs = self.defs.get_mut(&x).unwrap();
+            if !again && defs.len() == 2 {
+                let given = defs.iter().position(|d| matches!(d, Def::Var(w) if *w == v)).unwrap();
+                let default = Box::new(defs.remove(1 - given));
+                *defs = vec![Def::Default(v, default)];
+            }
+        }
     }
 
     fn def(&mut self, v: Var, d: Def<'a>) {
@@ -391,11 +585,14 @@ impl<'a> Unit<'a> {
     fn params(&mut self, k: Label, n: usize, rest: bool) {
         if let Cont::Kargs { vars, .. } = &self.prog.conts[k as usize] {
             for (i, &v) in vars.iter().enumerate() {
-                self.def(v, Def::Is(match i {
-                    _ if i < n => Abs::Param(i as u32),
-                    _ if i == n && rest => Abs::Rest,
-                    _ => Abs::Unknown,
-                }));
+                self.def(
+                    v,
+                    Def::Is(match i {
+                        _ if i < n => Abs::Param(i as u32),
+                        _ if i == n && rest => Abs::Rest,
+                        _ => Abs::Unknown,
+                    }),
+                );
             }
         }
     }
@@ -425,15 +622,20 @@ impl<'a> Unit<'a> {
                     Exp::Values(vs) => {
                         let direct = !matches!(self.prog.conts[*k as usize], Cont::Kreceive { rest: true, .. });
                         for (i, &v) in vars.iter().enumerate() {
-                            self.def(v, match vs.get(i) {
-                                Some(&w) if direct || i + 1 < vars.len() => Def::Var(w),
-                                _ => Def::Is(Abs::Unknown),
-                            });
+                            self.def(
+                                v,
+                                match vs.get(i) {
+                                    Some(&w) if direct || i + 1 < vars.len() => Def::Var(w),
+                                    _ => Def::Is(Abs::Unknown),
+                                },
+                            );
                         }
                     }
                     _ => {
+                        // (A rest list of values may come first.)
+                        let one = !matches!(self.prog.conts[*k as usize], Cont::Kreceive { req: 0, .. });
                         for (i, &v) in vars.iter().enumerate() {
-                            self.def(v, if i == 0 { Def::Exp(owner, exp) } else { Def::Is(Abs::Unknown) });
+                            self.def(v, if i == 0 && one { Def::Exp(owner, exp) } else { Def::Is(Abs::Unknown) });
                         }
                     }
                 }
@@ -490,13 +692,8 @@ impl<'a> Unit<'a> {
                 let mut new = old.clone();
                 let defs = std::mem::take(self.defs.get_mut(&v).unwrap());
                 for d in &defs {
-                    let x = match d {
-                        Def::Is(a) => Some(a.clone()),
-                        Def::Var(w) => self.vals.get(w).cloned(),
-                        Def::Exp(owner, e) => self.exp(*owner, v, e),
-                    };
-                    if let Some(x) = x {
-                        new = Some(join(new, if depth(&x) > MAX_DEPTH { Abs::Unknown } else { x }));
+                    if let Some(x) = self.defined(v, d) {
+                        new = Some(join(new, if x.depth() > MAX_DEPTH || x.size() > MAX_SIZE { Abs::Unknown } else { x }));
                     }
                 }
                 self.defs.insert(v, defs);
@@ -511,24 +708,46 @@ impl<'a> Unit<'a> {
         }
     }
 
+    fn defined(&mut self, v: Var, d: &Def) -> Option<Abs> {
+        match d {
+            Def::Is(a) => Some(a.clone()),
+            Def::Var(w) => self.vals.get(w).cloned(),
+            Def::Exp(owner, e) => self.exp(*owner, v, e),
+            Def::Default(p, d) => {
+                let default = self.defined(v, d)?;
+                Some(match self.vals.get(p)? {
+                    Abs::Param(i) => Abs::Optional(*i, Box::new(default)),
+                    x => join(Some(x.clone()), default),
+                })
+            }
+        }
+    }
+
     /// The value of expression `e`, bound to `v`; None while it depends on
     /// values not found yet.
     fn exp(&mut self, owner: Label, v: Var, e: &Exp) -> Option<Abs> {
         Some(match e {
             Exp::Const(c) if *c == EMPTY => Abs::Nil,
-            Exp::Const(_) | Exp::Unspecified => Abs::Data,
+            Exp::Const(c) if c.is_false() => Abs::False,
+            Exp::Const(c) => c.int().and_then(|i| i.try_into().ok()).map_or(Abs::Data, Abs::Int),
+            Exp::Unspecified => Abs::Data,
             Exp::Prim(n) => Abs::Prim(static_name(n)),
             Exp::ConstFun(l) => Abs::Made(Some(*l), Vec::new()),
             Exp::Code(l) => Abs::Code(*l),
-            Exp::Call { proc, .. } => match self.vals.get(proc)? {
-                Abs::Prim(n) => fresh_result(n),
-                Abs::Top(i) => Abs::Result(*i),
-                _ => Abs::Unknown,
-            },
-            Exp::CallK { .. } => Abs::Unknown,
+            Exp::Call { proc, args } => self.vals.get(proc)?.clone().returned(self.known(args)?),
+            Exp::CallK { k, proc, args } => Abs::ReturnedK(*k, Box::new(self.myself(*proc)?), self.known(args)?),
             Exp::Values(_) => Abs::Unknown,
             Exp::Primcall { name, param, args } => return self.primcall(owner, v, name, param, args),
         })
+    }
+
+    fn known(&self, vs: &[Var]) -> Option<Vec<Abs>> {
+        vs.iter().map(|v| self.vals.get(v).cloned()).collect()
+    }
+
+    /// The `Myself` that a known call passes.
+    fn myself(&self, proc: Option<Var>) -> Option<Abs> {
+        proc.map_or(Some(Abs::Data), |p| self.vals.get(&p).cloned())
     }
 
     fn primcall(&mut self, owner: Label, v: Var, name: &str, param: &Sexp, args: &[Var]) -> Option<Abs> {
@@ -552,18 +771,27 @@ impl<'a> Unit<'a> {
             }
             "allocate-vector/immediate" if own => Abs::Made(None, self.slots(v, vec![None; int(param)])),
             "allocate-vector" if own && args.is_empty() => Abs::Made(None, self.slots(v, vec![None; int(param)])),
-            "allocate-vector" | "allocate-vector/immediate" | "allocate-struct" | "make-vector" | "make-vector/immediate"
+            "allocate-vector"
+            | "allocate-vector/immediate"
+            | "allocate-struct"
+            | "make-vector"
+            | "make-vector/immediate"
             | "box" => Abs::Fresh,
             "closure-ref" => self.slot(args[0], slot_index(param)?)?,
-            "car" => self.slot(args[0], 0)?,
-            "cdr" => match self.vals.get(&args[0])? {
-                a if a.is_list() => Abs::FreshList,
-                _ => self.slot(args[0], 1)?,
-            },
-            "vector-ref/immediate" => self.slot(args[0], int(param) as u32)?,
+            "car" => self.held(args[0], Place::Car)?,
+            "cdr" => self.held(args[0], Place::Cdr)?,
+            "vector-ref/immediate" => self.held(args[0], Place::Vector(int(param) as u32))?,
+            // The few operations that a question computes: record types keep
+            // their constructors at offsets that are sums.
+            "struct-ref" if self.vals.get(&args[1])?.is_number() => Abs::Prim("struct-ref").returned(self.known(args)?),
+            "add/immediate" if self.vals.get(&args[0])?.is_number() => {
+                let n = param.int().and_then(|i| i.try_into().ok()).map_or(Abs::Unknown, Abs::Int);
+                Abs::Prim("+").returned(vec![self.vals.get(&args[0])?.clone(), n])
+            }
+            "struct-ref/immediate" => self.held(args[0], Place::Struct(int(param) as u32))?,
             "box-ref" => match self.vals.get(&args[0])? {
                 Abs::Box(i) => Abs::Top(*i),
-                _ => Abs::Unknown,
+                _ => self.held(args[0], Place::Box)?,
             },
             "cached-toplevel-box" | "cached-module-box" | "lookup-bound-public" | "lookup-bound-private" | "cache-ref" => {
                 match top_of(name, param, owner) {
@@ -591,7 +819,7 @@ impl<'a> Unit<'a> {
             let stored: Vec<Abs> = stores.iter().filter(|s| s.0 as usize == i).map(|s| val(&s.1)).collect();
             // The placeholder `#f` of closure conversion's pairs is no
             // procedure: calling it could only raise.
-            let init = init.as_ref().map(val).filter(|x| *x != Abs::Data || stored.is_empty());
+            let init = init.as_ref().map(val).filter(|x| *x != Abs::False || stored.is_empty());
             let all: Vec<Abs> = init.into_iter().chain(stored).collect();
             if all.contains(&Abs::Unset) {
                 return Abs::Unset;
@@ -612,6 +840,15 @@ impl<'a> Unit<'a> {
         })
     }
 
+    fn held(&self, v: Var, p: Place) -> Option<Abs> {
+        match (self.vals.get(&v)?, p) {
+            (Abs::Made(..), Place::Car) => self.slot(v, 0),
+            (Abs::Made(..), Place::Cdr) => self.slot(v, 1),
+            (Abs::Made(..), Place::Vector(i)) => self.slot(v, i),
+            (x, _) => Some(x.clone().held(p)),
+        }
+    }
+
     /// The value that `solve` found.
     fn val(&self, v: Var) -> Abs {
         let mut a = self.vals.get(&v).cloned().unwrap_or(Abs::Unknown);
@@ -623,11 +860,57 @@ impl<'a> Unit<'a> {
         a
     }
 
-    /// The effects of the continuations reached from `entry`. With
-    /// `no_rest`, for a rest list that is empty.
-    fn clause(&self, entry: Label, no_rest: bool) -> Clause {
-        let mut c = Clause { rest: true, ..Clause::default() };
-        let mut acts: HashSet<Act> = HashSet::default();
+    /// The way a branch goes when the rest list is empty (`no_rest`), or
+    /// a parameter is as `when` says; None: any.
+    fn decided(&self, t: &Term, no_rest: bool, when: Option<(Kind, u32)>) -> Option<Label> {
+        let Term::Branch { op, param, args, kt, kf } = t else { return None };
+        match (self.vals.get(args.first()?)?, op.as_str()) {
+            (Abs::Rest, "null?") if no_rest => Some(*kt),
+            (Abs::Rest, "pair?") if no_rest => Some(*kf),
+            (Abs::Param(i), op) => match (when.filter(|w| w.1 == *i)?.0, op) {
+                (Kind::False, "false?") => Some(*kt),
+                (Kind::False, "eq-constant?") if param.is_false() => Some(*kt),
+                (Kind::Nil, "null?") => Some(*kt),
+                (Kind::Nil, "eq-constant?") if *param == EMPTY => Some(*kt),
+                (Kind::Nil | Kind::False, "pair?") => Some(*kf),
+                // (`Object` may be a string.)
+                (Kind::Object, "string?") => None,
+                (_, "false?" | "string?" | "char?") => Some(*kf),
+                (_, "eq-constant?") if param.is_false() || *param == EMPTY || *param == Sexp::Bool(true) => Some(*kf),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The arguments that would decide tests of the function.
+    fn tested(&self, entry: Label) -> Vec<(Kind, u32)> {
+        let mut found = Vec::new();
+        self.reach(entry, false, None, |c| {
+            if let Cont::Kargs { term: Term::Branch { op, args, .. }, .. } = c
+                && let Some(Abs::Param(i)) = args.first().and_then(|a| self.vals.get(a))
+            {
+                let kinds: &[Kind] = match op.as_str() {
+                    "false?" => &[Kind::False, Kind::Object],
+                    "eq-constant?" => &[Kind::Object],
+                    "null?" | "pair?" => &[Kind::Nil],
+                    "string?" | "char?" => &[Kind::Procedure],
+                    _ => &[],
+                };
+                for kind in kinds {
+                    if !found.contains(&(*kind, *i)) {
+                        found.push((*kind, *i));
+                    }
+                }
+            }
+        });
+        // (A procedure is an object: what holds for it comes first.)
+        found.sort_by_key(|w| w.0 == Kind::Object);
+        found
+    }
+
+    /// Run `f` on the continuations reached from `entry`.
+    fn reach(&self, entry: Label, no_rest: bool, when: Option<(Kind, u32)>, mut f: impl FnMut(&Cont)) {
         let mut seen: HashSet<Label> = HashSet::default();
         let mut stack = vec![entry];
         while let Some(x) = stack.pop() {
@@ -636,64 +919,90 @@ impl<'a> Unit<'a> {
             }
             let cont = &self.prog.conts[x as usize];
             match cont {
-                Cont::Kargs { term: Term::Branch { op, args, kt, .. }, .. }
-                    if no_rest && op == "null?" && self.vals.get(&args[0]) == Some(&Abs::Rest) =>
-                {
-                    stack.push(*kt)
-                }
+                Cont::Kargs { term, .. } if let Some(k) = self.decided(term, no_rest, when) => stack.push(k),
                 _ => cont.succs(&mut stack),
             }
-            let Cont::Kargs { term, .. } = cont else { continue };
+            f(cont);
+        }
+    }
+
+    /// The effects of the continuations reached from `entry`, for a rest
+    /// list that is empty, a parameter as `when` says, or any arguments.
+    fn clause(&self, entry: Label, no_rest: bool, when: Option<(Kind, u32)>) -> Clause {
+        let mut c = Clause { rest: true, when, ..Clause::default() };
+        let mut returns: Vec<Abs> = Vec::new();
+        let mut acts: HashSet<Act> = HashSet::default();
+        self.reach(entry, no_rest, when, |cont| {
+            let Cont::Kargs { term, .. } = cont else { return };
             let vals = |vs: &[Var]| vs.iter().map(|&v| self.val(v)).collect::<Vec<_>>();
             match term {
-                Term::Prompt { .. } => c.local |= CAPTURE,
+                Term::Prompt { .. } => c.local = Some("call-with-prompt"),
                 Term::Branch { op, .. } => c.generics |= generic_bit(op),
                 Term::Switch { .. } | Term::Throw { .. } => {}
-                Term::Continue { exp, .. } => match exp {
-                    Exp::CallK { k, proc, args } => {
-                        acts.insert(Act::CallK(*k, proc.map_or(Abs::Data, |p| self.val(p)), vals(args)));
-                    }
-                    Exp::Call { proc, args } => {
-                        acts.insert(Act::Call(self.val(*proc), vals(args)));
-                    }
-                    Exp::Primcall { name, args, .. } => {
-                        let n = name.as_str();
-                        c.generics |= generic_bit(n);
-                        if n == "set-cdr!" {
-                            // A store that decided what the pair is
-                            // (`primcall`, `slots`) leaves that true.
-                            if !self.makes_pair(args[0]) {
-                                acts.insert(Act::SetCdr(self.val(args[0]), self.val(args[1])));
+                Term::Continue { k, exp } => {
+                    if matches!(self.prog.conts[*k as usize], Cont::Ktail) {
+                        let r = match exp {
+                            Exp::Values(vs) => vs.first().map_or(Abs::Data, |&v| self.val(v)),
+                            Exp::Call { proc, args } => self.val(*proc).returned(vals(args)),
+                            Exp::CallK { k, proc, args } => {
+                                Abs::ReturnedK(*k, Box::new(proc.map_or(Abs::Data, |p| self.val(p))), vals(args))
                             }
-                        } else if STORES.contains(&n) {
-                            if !(n == "set-car!" || n == "vector-set!/immediate") || !self.makes_env(args[0]) {
-                                acts.insert(Act::Write(self.val(args[0])));
-                            }
-                        } else if CONTROL_OPS.contains(&n) {
-                            c.local |= CAPTURE;
-                        } else if n == "call-thunk/no-inline" {
-                            acts.insert(Act::Call(self.val(args[0]), Vec::new()));
-                        } else if !HARMLESS.contains(&n) {
-                            acts.insert(Act::Call(Abs::Prim(static_name(n)), vals(args)));
+                            _ => Abs::Unknown,
+                        };
+                        if !returns.contains(&r) {
+                            returns.push(r);
                         }
                     }
-                    _ => {}
-                },
-            }
-        }
-        if c.local == 0 {
-            c.acts = acts.into_iter().collect();
-            let rest = if no_rest { Abs::Nil } else { Abs::FreshList };
-            for a in &mut c.acts {
-                a.for_each(&|a| {
-                    if *a == Abs::Rest {
-                        *a = rest.clone();
+                    match exp {
+                        Exp::CallK { k, proc, args } => {
+                            acts.insert(Act::CallK(*k, proc.map_or(Abs::Data, |p| self.val(p)), vals(args)));
+                        }
+                        Exp::Call { proc, args } => {
+                            acts.insert(Act::Call(self.val(*proc), vals(args)));
+                        }
+                        Exp::Primcall { name, args, .. } => {
+                            let n = name.as_str();
+                            c.generics |= generic_bit(n);
+                            if n == "set-cdr!" {
+                                // A store that decided what the pair is
+                                // (`primcall`, `slots`) leaves that true.
+                                if !self.makes_pair(args[0]) {
+                                    acts.insert(Act::SetCdr(self.val(args[0]), self.val(args[1])));
+                                }
+                            } else if STORES.contains(&n) {
+                                if !(n == "set-car!" || n == "vector-set!/immediate") || !self.makes_env(args[0]) {
+                                    acts.insert(Act::Write(static_name(n.trim_end_matches("/immediate")), self.val(args[0])));
+                                }
+                            } else if CONTROL_OPS.contains(&n) {
+                                c.local = Some(static_name(n));
+                            } else if n == "call-thunk/no-inline" {
+                                acts.insert(Act::Call(self.val(args[0]), Vec::new()));
+                            } else if !HARMLESS.contains(&n) {
+                                acts.insert(Act::Call(Abs::Prim(static_name(n)), vals(args)));
+                            }
+                        }
+                        _ => {}
                     }
-                });
+                }
             }
+        });
+        if returns.len() > MAX_RETURNS
+            || returns.iter().any(|r| *r == Abs::Unknown || r.depth() > MAX_DEPTH || r.size() > MAX_SIZE)
+        {
+            returns = vec![Abs::Unknown];
+        }
+        c.returns = returns;
+        if c.local.is_none() {
             // The order must not depend on hashing: images are compared.
+            c.acts = acts.into_iter().collect();
             c.acts.sort_by_cached_key(|a| format!("{:?}", a));
         }
+        let rest = if no_rest { Abs::Nil } else { Abs::FreshList };
+        c.for_each(&|a| {
+            if *a == Abs::Rest {
+                *a = rest.clone();
+            }
+        });
         c
     }
 
@@ -710,6 +1019,16 @@ impl<'a> Unit<'a> {
             && matches!(self.vals.get(&v), Some(Abs::Made(None, _)))
     }
 
+    /// The clause from `entry` for the arguments that make a difference,
+    /// then for any.
+    fn variants(&self, entry: Label, no_rest: bool) -> Vec<Clause> {
+        let any = self.clause(entry, no_rest, None);
+        let mut all: Vec<Clause> = self.tested(entry).iter().map(|&w| self.clause(entry, no_rest, Some(w))).collect();
+        all.retain(|c| c.local != any.local || c.acts != any.acts || c.returns != any.returns);
+        all.push(any);
+        all
+    }
+
     fn summary(&mut self, l: Label, kentry: Option<Label>) -> Summary {
         let mut clauses = Vec::new();
         let mut at = kentry;
@@ -718,18 +1037,31 @@ impl<'a> Unit<'a> {
             match &self.prog.conts[k as usize] {
                 Cont::Kclause { req, opt, rest, kws, kbody, kalt, .. } => {
                     let kw = !kws.is_empty();
-                    let shape = |rest, c| Clause { req: *req as u32, opt: *opt as u32, rest, kw, ..c };
+                    let shape = |rest, mut c: Clause| {
+                        if kw {
+                            // An argument in its place may be a keyword.
+                            c.for_each(&|a| {
+                                if matches!(a, Abs::Optional(..)) {
+                                    *a = Abs::Unknown;
+                                }
+                            });
+                        }
+                        Clause { req: *req as u32, opt: *opt as u32, rest, kw, ..c }
+                    };
                     if *rest && !kw {
-                        clauses.push(shape(false, self.clause(*kbody, true)));
+                        clauses.extend(self.variants(*kbody, true).into_iter().map(|c| shape(false, c)));
                     }
-                    clauses.push(shape(*rest, self.clause(*kbody, false)));
+                    clauses.extend(self.variants(*kbody, false).into_iter().map(|c| shape(*rest, c)));
                     at = *kalt;
                 }
-                _ => clauses.push(self.clause(k, false)),
+                _ => clauses.extend(self.variants(k, false)),
             }
         }
-        let hopeless = clauses.iter().all(|c| c.acts.is_empty());
-        Summary { clauses, tops: if hopeless { Vec::new() } else { self.tops.remove(&l).unwrap_or_default() } }
+        // (One with nothing but local effects names no bindings.)
+        let named =
+            |c: &Clause| !c.acts.is_empty() || c.returns.iter().any(|r| !r.all(&|x| !matches!(x, Abs::Top(_) | Abs::Box(_))));
+        let tops = if clauses.iter().any(named) { self.tops.remove(&l).unwrap_or_default() } else { Vec::new() };
+        Summary { clauses, tops }
     }
 }
 
@@ -744,7 +1076,7 @@ fn top_of(op: &str, param: &Sexp, fun: Label) -> Option<Top> {
     }
     let (public, key) = match op {
         "cached-module-box" => (!p[2].is_false(), box_key(op, param, fun)?),
-        "cache-ref" if p.len() == 4 => (!p[2].is_false(), format!("C:{}", key_text(param))),
+        "cache-ref" if p.len() >= 3 => (!p[2].is_false(), format!("C:{}", key_text(param))),
         "lookup-bound-public" | "lookup-bound-private" => {
             let public = op == "lookup-bound-public";
             let cached = Sexp::List(vec![p[0].clone(), p[1].clone(), Sexp::Bool(public), Sexp::Bool(true)].into(), None);
@@ -779,128 +1111,305 @@ pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
 enum Real {
     Unknown,
     Data,
+    False,
     Fresh,
     FreshList,
     Nil,
     Val(u64),
     Code(u32),
     Made(Option<u32>, Rc<[Real]>),
-    /// The value of a name that several imported modules bind: which one
-    /// it is, the module's duplicates handlers decide.
+    /// A procedure whose effects are looked at elsewhere.
+    Checked,
+    /// One of several. With none, there is no such value: the call that
+    /// would return it never returns.
     OneOf(Rc<[Real]>),
 }
 
-/// Steps before a question is given up (as impure): the answer must cost
-/// less than the loop it is asked for.
-const MAX_STEPS: usize = 500;
+impl Real {
+    fn never() -> Real {
+        Real::OneOf(Rc::new([]))
+    }
 
-struct Walk {
-    seen: HashSet<(u32, Option<usize>, Real, Vec<Real>)>,
-    /// Functions to look at: code id, argument count (None: any),
-    /// `Myself`, arguments.
-    todo: Vec<(u32, Option<usize>, Real, Vec<Real>)>,
-    effects: u8,
+    fn one_of(values: impl IntoIterator<Item = Real>) -> Real {
+        let mut all: Vec<Real> = Vec::new();
+        for v in values {
+            let each = match &v {
+                Real::Unknown => return Real::Unknown,
+                Real::OneOf(vs) => &vs[..],
+                _ => std::slice::from_ref(&v),
+            };
+            for v in each {
+                if !all.contains(v) {
+                    all.push(v.clone());
+                }
+            }
+        }
+        if all.len() == 1 { all.pop().unwrap() } else { Real::OneOf(all.into()) }
+    }
+
+    /// Whether `f` holds for it, or for each of the several it may be.
+    fn all(&self, f: impl Fn(&Real) -> bool) -> bool {
+        match self {
+            Real::OneOf(vs) => vs.iter().all(f),
+            v => f(v),
+        }
+    }
+
+    fn is(&self, kind: Kind) -> bool {
+        self.all(|v| match kind {
+            Kind::False => *v == Real::False || *v == Real::Val(o::FALSE.0),
+            Kind::Procedure => matches!(v, Real::Made(Some(_), _)) || matches!(v, Real::Val(p) if o::is_procedure(Value(*p))),
+            Kind::Nil => *v == Real::Nil || *v == Real::Val(o::NIL.0),
+            Kind::Object => matches!(v, Real::Fresh) || v.is(Kind::Procedure),
+        })
+    }
+
+    fn fixnum(&self) -> Option<i64> {
+        match self {
+            Real::Val(v) if Value(*v).is_fix() => Some(Value(*v).fix_val()),
+            _ => None,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            Real::Made(_, vs) | Real::OneOf(vs) => 1 + vs.iter().map(Real::depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// What place `p` of it holds now.
+    fn held(&self, p: Place) -> Real {
+        let index = match p {
+            Place::Car | Place::Box => 0,
+            Place::Cdr => 1,
+            Place::Vector(i) | Place::Struct(i) => i as usize,
+        };
+        match self {
+            Real::OneOf(vs) => Real::one_of(vs.iter().map(|v| v.held(p))),
+            Real::FreshList | Real::Nil if p == Place::Cdr => Real::FreshList,
+            Real::Made(None, slots) => slots.get(index).cloned().unwrap_or(Real::Unknown),
+            Real::Val(v) => {
+                let v = Value(*v);
+                let at = match p {
+                    Place::Car | Place::Cdr => o::is_pair(v).then_some(index),
+                    Place::Box => o::is_variable(v).then_some(0),
+                    Place::Vector(_) => (o::is_vector(v) && index < o::len_of(v)).then_some(index),
+                    Place::Struct(_) => (o::is_struct(v) && index < runtime::structs::size(v)).then_some(1 + index),
+                };
+                match at.map(|i| o::get(v, i)) {
+                    Some(x) if x != o::UNDEFINED => Real::Val(x.0),
+                    _ => Real::Unknown,
+                }
+            }
+            _ => Real::Unknown,
+        }
+    }
 }
 
-/// The effects of calling `proc` with any arguments, now. Stops at the
-/// first one found.
-pub fn effects_of(proc: Value) -> u8 {
-    let mut w = Walk { seen: HashSet::default(), todo: Vec::new(), effects: 0 };
-    w.call(Real::Val(proc.0), None, Vec::new());
-    let mut steps = 0;
-    while let (0, Some(f)) = (w.effects, w.todo.pop()) {
-        steps += 1;
-        if steps > MAX_STEPS {
-            return UNKNOWN;
+/// Steps before a question is given up, unless the asker says fewer.
+pub const MAX_STEPS: usize = 500;
+/// How deep calls whose results matter nest.
+const MAX_CALLS: usize = 32;
+
+/// A call: code id, argument count (None: any), `Myself`, arguments.
+type Call = (u32, Option<usize>, Real, Vec<Real>);
+
+/// A call the walk came by: what was called, and from which one.
+struct Step {
+    code: u32,
+    proc: Real,
+    from: usize,
+}
+
+#[derive(Default)]
+struct Walk {
+    seen: HashSet<Call>,
+    /// Calls to look at, with their steps.
+    todo: Vec<(Call, usize)>,
+    path: Vec<Step>,
+    /// The step being looked at.
+    at: usize,
+    count: usize,
+    limit: usize,
+    /// The first effect found: the operation, or why the proof stopped.
+    effect: Option<Effect>,
+    /// What calls return, and the ones being worked out. Those before
+    /// `base` are not where their caller returns.
+    results: HashMap<Call, Real>,
+    /// What prints an object (`printers`), once asked for.
+    printers: Option<Real>,
+    active: Vec<Call>,
+    base: usize,
+    /// The first of `active` whose result was needed for itself.
+    cycle: usize,
+}
+
+pub enum Effect {
+    Operation(&'static str),
+    /// In words.
+    Because(String),
+}
+
+/// The effect of calling `proc` with any arguments, now: the first one
+/// found, after the calls that lead to it (procedures, or names). Gives up
+/// after `limit` steps.
+pub fn effect_of(proc: Value, limit: usize) -> Option<(Vec<Value>, Effect)> {
+    let mut w = Walk { limit, cycle: usize::MAX, ..Walk::default() };
+    w.call(&Real::Val(proc.0), None, Vec::new());
+    while w.effect.is_none()
+        && let Some((f, at)) = w.todo.pop()
+    {
+        w.count += 1;
+        w.at = at;
+        if w.count > limit {
+            w.stop(Effect::Because(format!("gave up after {limit} functions")));
+        } else {
+            w.function(&f);
         }
-        w.function(f.0, f.1, &f.2, &f.3);
     }
-    w.effects
+    let effect = w.effect.take()?;
+    let mut calls = Vec::new();
+    let mut at = w.at;
+    while let Some(s) = w.path.get(at) {
+        calls.push(match s.proc {
+            Real::Val(v) => Value(v),
+            _ => crate::code::full(s.code).name,
+        });
+        at = s.from;
+    }
+    if calls.is_empty() {
+        calls.push(proc);
+    }
+    calls.reverse();
+    Some((calls, effect))
 }
 
 impl Walk {
-    fn visit(&mut self, id: u32, nargs: Option<usize>, me: Real, args: Vec<Real>) {
+    fn stop(&mut self, e: Effect) {
+        self.effect.get_or_insert(e);
+    }
+
+    fn unknown(&mut self) {
+        self.stop(Effect::Because(UNKNOWN.into()));
+    }
+
+    fn visit(&mut self, id: u32, nargs: Option<usize>, me: Real, args: Vec<Real>, proc: Real) {
         let f = (id, nargs, me, args);
         if !self.seen.contains(&f) {
             self.seen.insert(f.clone());
-            self.todo.push(f);
+            // (The first step is its own caller.)
+            let from = if self.path.is_empty() { usize::MAX } else { self.at };
+            self.path.push(Step { code: id, proc, from });
+            self.todo.push((f, self.path.len() - 1));
         }
     }
 
-    fn function(&mut self, id: u32, nargs: Option<usize>, me: &Real, args: &[Real]) {
-        let s = &crate::code::full(id).eff;
-        let takes = |c: &&Clause| match nargs {
-            None => true,
-            Some(n) => n >= c.req as usize && (c.rest || c.kw || n <= (c.req + c.opt) as usize),
-        };
-        // With a known number of arguments the first clause that takes
-        // them runs; with none, the call only raises.
+    /// The clauses that may run: with a known number of arguments, the
+    /// first that takes them; if there is none, the call only raises.
+    fn clauses(f: &Call) -> impl Iterator<Item = &'static Clause> + use<> {
+        let (id, nargs, _, args) = f;
+        let nargs = *nargs;
+        let such = |kind: Kind| -> u64 { args.iter().take(64).enumerate().map(|(i, a)| (a.is(kind) as u64) << i).sum() };
+        let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil].map(such);
         let limit = if nargs.is_some() { 1 } else { usize::MAX };
-        for c in s.clauses.iter().filter(takes).take(limit) {
-            self.effects |= c.local;
-            goops::extensions(c.generics).for_each(|g| self.generic(g));
-            let real = |a: &Abs| real(a, s, me, args);
+        crate::code::full(*id)
+            .eff
+            .clauses
+            .iter()
+            .filter(move |c| c.when.is_none_or(|(kind, i)| i < 64 && known[kind as usize] >> i & 1 != 0))
+            .filter(move |c| match nargs {
+                None => true,
+                Some(n) => n >= c.req as usize && (c.rest || c.kw || n <= (c.req + c.opt) as usize),
+            })
+            // (One for known arguments does for the ones after it that take
+            // the same number.)
+            .scan(None, |before: &mut Option<&Clause>, c| {
+                let again = before.is_some_and(|b| b.when.is_some() && (b.req, b.opt, b.rest) == (c.req, c.opt, c.rest));
+                if !again {
+                    *before = Some(c);
+                }
+                Some(Some(c).filter(|_| !again))
+            })
+            .flatten()
+            .take(limit)
+    }
+
+    fn function(&mut self, f: &Call) {
+        let s = &crate::code::full(f.0).eff;
+        for c in Walk::clauses(f) {
+            if let Some(op) = c.local {
+                self.stop(if op == UNKNOWN { Effect::Because(op.into()) } else { Effect::Operation(op) });
+            }
+            goops::extensions(c.generics).for_each(|g| self.generic(g, None, &[]));
             for act in &c.acts {
                 match act {
-                    Act::Write(t) => self.write(real(t)),
+                    Act::Write(op, t) => {
+                        let t = self.real(t, f);
+                        self.write(op, &t);
+                    }
                     Act::SetCdr(t, v) => {
-                        self.write(real(t));
+                        let (t, v) = (self.real(t, f), self.real(v, f));
+                        self.write("set-cdr!", &t);
                         // A pair of another list would join this one's.
-                        if !matches!(real(v), Real::FreshList | Real::Nil) {
-                            self.effects |= WRITE;
+                        if !v.all(|v| matches!(v, Real::FreshList | Real::Nil)) {
+                            self.stop(Effect::Operation("set-cdr!"));
                         }
                     }
-                    Act::Call(p, xs) => self.call(real(p), Some(xs.len()), xs.iter().map(real).collect()),
-                    Act::CallK(f, m, xs) => self.visit(*f, Some(xs.len()), real(m), xs.iter().map(real).collect()),
+                    Act::Call(p, xs) => {
+                        let proc = self.real(p, f);
+                        let args = self.arguments(&proc, xs, f);
+                        self.call(&proc, Some(xs.len()), args);
+                        if let (Some(Effect::Because(why)), Abs::Top(i)) = (&mut self.effect, p)
+                            && proc == Real::Unknown
+                        {
+                            *why = format!("{UNKNOWN} {}", s.tops[*i as usize].name);
+                        }
+                    }
+                    Act::CallK(g, me, xs) => {
+                        let (me, args) = (self.real(me, f), self.reals(xs, f));
+                        self.visit(*g, Some(xs.len()), me, args, Real::Unknown);
+                    }
                 }
-                if self.effects != 0 {
+                if self.effect.is_some() {
                     return;
                 }
             }
-            for t in &s.tops {
-                // (Reading a binding for the first time may load a module.)
-                if matches!(variable(t), Lookup::Unknown) {
-                    self.effects |= UNKNOWN;
-                }
+            // (Reading a binding for the first time may load a module.)
+            if let Some(t) = s.tops.iter().find(|t| loaded(t).is_none() && variables(t).is_empty()) {
+                self.stop(Effect::Because(format!("unknown variable {}", t.name)));
             }
         }
     }
 
-    fn write(&mut self, target: Real) {
-        if !matches!(target, Real::Fresh | Real::FreshList | Real::Nil) {
-            self.effects |= WRITE;
+    fn write(&mut self, op: &'static str, target: &Real) {
+        if !target.all(|t| matches!(t, Real::Fresh | Real::FreshList | Real::Nil)) {
+            self.stop(Effect::Operation(op));
         }
     }
 
-    fn call(&mut self, proc: Real, nargs: Option<usize>, args: Vec<Real>) {
+    fn call(&mut self, proc: &Real, nargs: Option<usize>, args: Vec<Real>) {
         match proc {
-            Real::Unknown | Real::Fresh | Real::Code(_) | Real::Made(None, _) => self.effects |= UNKNOWN,
+            Real::Unknown | Real::Fresh | Real::Code(_) | Real::Made(None, _) => self.unknown(),
             // No procedure: the call raises.
-            Real::Data | Real::FreshList | Real::Nil => {}
-            Real::Made(Some(f), _) => self.visit(f, nargs, proc, args),
-            Real::OneOf(ps) => ps.iter().for_each(|p| self.call(p.clone(), nargs, args.clone())),
+            Real::Data | Real::False | Real::FreshList | Real::Nil | Real::Checked => {}
+            Real::Made(Some(f), _) => self.visit(*f, nargs, proc.clone(), args, proc.clone()),
+            Real::OneOf(ps) => ps.iter().for_each(|p| self.call(p, nargs, args.clone())),
             Real::Val(v) => {
-                let v = Value(v);
-                if let Some(i) = declared(v) {
-                    match args.get(i) {
-                        Some(f) => self.call(f.clone(), None, Vec::new()),
-                        None if nargs.is_some() => {}
-                        None => self.effects |= UNKNOWN,
-                    }
-                } else if o::is_closure(v) {
+                let v = Value(*v);
+                if o::is_closure(v) {
                     if nargs != Some(1) || !raises(v) {
-                        self.visit(o::closure_code(v), nargs, proc, args);
+                        let me = looked_at(v);
+                        self.visit(o::closure_code(me), nargs, Real::Val(me.0), args, proc.clone());
                     }
                 } else if o::is(v, o::T_PRIM) {
                     self.prim(o::prim_id(v), nargs, args);
+                } else if let Some(p) = applied(v) {
+                    self.call(&p, nargs, args);
                 } else if o::is_struct(v) && o::header(v) & o::F_APPLICABLE != 0 {
-                    if !o::is(o::get(v, 1), o::T_STRUCT) {
-                        self.call(Real::Val(o::get(v, 1).0), nargs, args);
-                    } else {
-                        self.generic(v);
-                    }
+                    self.generic(v, nargs, &args);
                 } else if o::is_procedure(v) || o::is_struct(v) {
-                    self.effects |= UNKNOWN;
+                    self.unknown();
                 }
             }
         }
@@ -909,7 +1418,7 @@ impl Walk {
     /// A call of a GOOPS generic function: any of its methods may run.
     /// Subclasses of the standard generics choose methods with code of
     /// their own.
-    fn generic(&mut self, gf: Value) {
+    fn generic(&mut self, gf: Value, nargs: Option<usize>, args: &[Real]) {
         let class = |name: &str| {
             let m = named_module(&["oop".into(), "goops".into()], false)?;
             table_ref(o::get(m, 1), o::intern(name)).map(|v| o::get(v, 0))
@@ -918,66 +1427,269 @@ impl Walk {
         let (methods, extended_by) = match Some(o::get(gf, 0)).filter(|_| o::is_struct(gf)) {
             Some(c) if class("<generic>") == Some(c) => (1, 3),
             Some(c) if class("<accessor>") == Some(c) => (2, 4),
-            _ => {
-                self.effects |= UNKNOWN;
-                return;
-            }
+            _ => return self.unknown(),
         };
         const PROCEDURE: usize = 2;
         const MAKE_PROCEDURE: usize = 5;
+        // With no method for the arguments, or no next one:
+        let mut others = vec!["no-applicable-method"];
         let mut l = o::get(gf, 1 + methods);
         while o::is_pair(l) {
             let m = o::get(l, 0);
-            // (A method that has this one calls `next-method`.)
-            if o::get(m, 1 + MAKE_PROCEDURE) != o::FALSE {
-                self.effects |= UNKNOWN;
-            }
-            self.call(Real::Val(o::get(m, 1 + PROCEDURE).0), None, Vec::new());
+            let make = o::get(m, 1 + MAKE_PROCEDURE);
+            let p = if make == o::FALSE {
+                Real::Val(o::get(m, 1 + PROCEDURE).0)
+            } else {
+                // It calls `next-method`, which is another method of these.
+                others.push("no-next-method");
+                self.result(&Real::Val(make.0), Some(1), vec![Real::Checked])
+            };
+            self.call(&p, nargs, args.to_vec());
             l = o::get(l, 1);
         }
         if o::get(gf, 1 + extended_by) != o::NIL {
-            self.effects |= UNKNOWN;
+            self.unknown();
         }
-        // With no method for the arguments:
-        match class("no-applicable-method") {
-            Some(other) if other != gf => self.generic(other),
-            Some(_) => {}
-            None => self.effects |= UNKNOWN,
+        for name in others {
+            match class(name) {
+                Some(other) if other != gf => self.generic(other, None, &[]),
+                Some(_) => {}
+                None => self.unknown(),
+            }
         }
     }
 
     fn prim(&mut self, id: u16, nargs: Option<usize>, args: Vec<Real>) {
         let p = &runtime::registry().prims[id as usize];
-        goops::extensions(generic_bit(p.name)).for_each(|g| self.generic(g));
+        goops::extensions(generic_bit(p.name)).for_each(|g| self.generic(g, None, &[]));
         match (p.name, nargs) {
             ("values", _) => {}
             ("apply", Some(n)) if n > 1 => {
-                let given = args[1..n - 1].to_vec();
-                self.call(args[0].clone(), Some(given.len()).filter(|_| args[n - 1] == Real::Nil), given)
+                let (f, nargs, args) = spread(args);
+                self.call(&f, nargs, args)
             }
             (name, Some(_)) if written_argument(name).is_some_and(|(i, _)| i < args.len()) => {
                 let (i, list) = written_argument(name).unwrap();
-                match args[i] {
-                    Real::Fresh if list => self.effects |= WRITE,
-                    _ => self.write(args[i].clone()),
+                if list && !args[i].all(|t| *t != Real::Fresh) {
+                    self.stop(Effect::Operation(name));
+                }
+                self.write(name, &args[i]);
+            }
+            _ if has_effect(p.flags) => self.stop(Effect::Operation(p.name)),
+            _ => {}
+        }
+    }
+
+    /// What a call returns.
+    fn result(&mut self, proc: &Real, nargs: Option<usize>, mut args: Vec<Real>) -> Real {
+        match proc {
+            Real::Unknown | Real::Fresh | Real::Code(_) | Real::Made(None, _) | Real::Checked => Real::Unknown,
+            Real::Data | Real::False | Real::FreshList | Real::Nil => Real::never(),
+            Real::Made(Some(f), _) => self.returned((*f, nargs, proc.clone(), args)),
+            Real::OneOf(ps) => Real::one_of(ps.iter().map(|p| self.result(p, nargs, args.clone())).collect::<Vec<_>>()),
+            Real::Val(v) => {
+                let v = Value(*v);
+                if o::is_closure(v) {
+                    if nargs == Some(1) && raises(v) {
+                        return Real::never();
+                    }
+                    let me = looked_at(v);
+                    self.returned((o::closure_code(me), nargs, Real::Val(me.0), args))
+                } else if o::is(v, o::T_PRIM) {
+                    match (runtime::registry().prims[o::prim_id(v) as usize].name, nargs) {
+                        ("throw", _) => Real::never(),
+                        ("values", Some(1)) => args.pop().unwrap(),
+                        ("apply", Some(n)) if n > 1 => {
+                            let (f, nargs, args) = spread(args);
+                            self.result(&f, nargs, args)
+                        }
+                        ("%printer-of", Some(3)) => match &self.printers {
+                            Some(p) => p.clone(),
+                            None => self.printers.insert(printers(&args[2])).clone(),
+                        },
+                        ("%port-or-current", Some(1)) if args[0] == Real::Fresh => Real::Fresh,
+                        ("+", Some(2)) => match (args[0].fixnum(), args[1].fixnum()) {
+                            (Some(a), Some(b)) => a
+                                .checked_add(b)
+                                .filter(|n| n.abs() < 1 << 32)
+                                .map_or(Real::Unknown, |n| Real::Val(Value::fix(n).0)),
+                            _ => Real::Unknown,
+                        },
+                        ("struct-ref", Some(2)) => match args[1].fixnum().and_then(|i| i.try_into().ok()) {
+                            Some(i) => args[0].held(Place::Struct(i)),
+                            None => Real::Unknown,
+                        },
+                        (name, _) => match fresh_result(name) {
+                            Abs::Fresh => Real::Fresh,
+                            Abs::FreshList => Real::FreshList,
+                            _ => Real::Unknown,
+                        },
+                    }
+                } else if let Some(p) = applied(v) {
+                    self.result(&p, nargs, args)
+                } else if o::is_procedure(v) || o::is_struct(v) {
+                    Real::Unknown
+                } else {
+                    Real::never()
                 }
             }
-            _ => self.effects |= prim_effects(p.flags),
         }
+    }
+
+    /// What a call of a function returns: the least set of values that its
+    /// clauses and, where it returns what a call of itself does, itself
+    /// agree with.
+    fn returned(&mut self, f: Call) -> Real {
+        if let Some(r) = self.results.get(&f) {
+            return r.clone();
+        }
+        if let Some(i) = self.active.iter().position(|g| *g == f) {
+            self.cycle = self.cycle.min(i);
+            // It adds no value to its own, but nothing can be said of what
+            // is made of them.
+            return if i >= self.base { Real::never() } else { Real::Unknown };
+        }
+        self.count += 1;
+        if self.count > self.limit || self.active.len() == MAX_CALLS {
+            return Real::Unknown;
+        }
+        let me = self.active.len();
+        self.active.push(f.clone());
+        let mut found = Vec::new();
+        'all: for c in Walk::clauses(&f) {
+            for r in &c.returns {
+                let r = self.value(r, &f);
+                let done = r == Real::Unknown;
+                found.push(r);
+                if done {
+                    break 'all;
+                }
+            }
+        }
+        self.active.pop();
+        let r = Real::one_of(found);
+        // A result that left out one still being worked out is not whole.
+        if self.cycle >= me {
+            self.cycle = usize::MAX;
+            self.results.insert(f, r.clone());
+        }
+        r
+    }
+
+    fn reals(&mut self, xs: &[Abs], f: &Call) -> Vec<Real> {
+        xs.iter().map(|x| self.real(x, f)).collect()
+    }
+
+    /// The arguments of a call of `proc`; unknown ones where they make no
+    /// difference.
+    fn arguments(&mut self, proc: &Real, xs: &[Abs], f: &Call) -> Vec<Real> {
+        if let Real::Val(v) = proc
+            && o::is(Value(*v), o::T_PRIM)
+        {
+            let name = runtime::registry().prims[o::prim_id(Value(*v)) as usize].name;
+            if !COMPUTED.contains(&name) && written_argument(name).is_none() {
+                return vec![Real::Unknown; xs.len()];
+            }
+        }
+        self.reals(xs, f)
+    }
+
+    /// The value in call `f` of an abstract one.
+    fn real(&mut self, a: &Abs, f: &Call) -> Real {
+        let base = std::mem::replace(&mut self.base, self.active.len());
+        let r = self.value(a, f);
+        self.base = base;
+        r
+    }
+
+    /// `real`, for a value that `f` itself returns.
+    fn value(&mut self, a: &Abs, f: &Call) -> Real {
+        let (id, nargs, me, args) = f;
+        let r = match a {
+            Abs::Unknown | Abs::Unset => Real::Unknown,
+            Abs::Data => Real::Data,
+            Abs::False => Real::False,
+            Abs::Int(i) => Real::Val(Value::fix(*i as i64).0),
+            Abs::Fresh => Real::Fresh,
+            Abs::FreshList | Abs::Rest => Real::FreshList,
+            Abs::Nil => Real::Nil,
+            Abs::Code(f) => Real::Code(*f),
+            Abs::Prim(n) => builtin(n).map_or(Real::Unknown, |v| Real::Val(v.0)),
+            Abs::Box(i) => match &variables(&crate::code::full(*id).eff.tops[*i as usize])[..] {
+                [] => Real::Unknown,
+                vs => Real::one_of(vs.iter().map(|v| Real::Val(v.0))),
+            },
+            Abs::Top(i) => match loaded(&crate::code::full(*id).eff.tops[*i as usize]) {
+                Some(v) => Real::Val(o::get(v, 0).0),
+                None => self.value(&Abs::Box(*i), f).held(Place::Box),
+            },
+            Abs::Either(xs) => Real::one_of(xs.iter().map(|x| self.value(x, f)).collect::<Vec<_>>()),
+            Abs::Param(i) => args.get(*i as usize).cloned().unwrap_or(Real::Unknown),
+            Abs::Optional(i, default) => match args.get(*i as usize) {
+                Some(x) => x.clone(),
+                None if nargs.is_some() => self.value(default, f),
+                None => Real::Unknown,
+            },
+            Abs::Myself => me.clone(),
+            Abs::Slot(i) => match me {
+                Real::Val(v) if o::is_closure(Value(*v)) && (*i as usize) + 1 < o::len_of(Value(*v)) => {
+                    Real::Val(o::get(Value(*v), 1 + *i as usize).0)
+                }
+                Real::Made(_, slots) => slots.get(*i as usize).cloned().unwrap_or(Real::Unknown),
+                _ => Real::Unknown,
+            },
+            Abs::Made(g, slots) => Real::Made(*g, self.reals(slots, f).into()),
+            Abs::Held(x, p) => self.real(x, f).held(*p),
+            Abs::Returned(p, xs) => {
+                let p = self.real(p, f);
+                let args = self.arguments(&p, xs, f);
+                self.result(&p, Some(xs.len()), args)
+            }
+            Abs::ReturnedK(g, me, xs) => {
+                let (me, args) = (self.real(me, f), self.reals(xs, f));
+                self.returned((*g, Some(xs.len()), me, args))
+            }
+        };
+        if r.depth() > MAX_DEPTH { Real::Unknown } else { r }
     }
 }
 
-/// Procedures whose only effects are those of calling one argument (its
-/// index), by the word of whoever wrote them (`%calls-only!`): they fill
-/// or relink objects of their own in ways the analysis cannot follow.
-static DECLARED: std::sync::RwLock<Vec<(&'static o::Root, usize)>> = std::sync::RwLock::new(Vec::new());
-
-pub fn declare(proc: Value, argument: usize) {
-    DECLARED.write().unwrap().push((o::root(proc), argument));
+/// The call that `apply` makes with these arguments.
+fn spread(mut args: Vec<Real>) -> (Real, Option<usize>, Vec<Real>) {
+    let last = args.pop().unwrap();
+    let f = args.remove(0);
+    (f, Some(args.len()).filter(|_| last == Real::Nil), args)
 }
 
-fn declared(proc: Value) -> Option<usize> {
-    DECLARED.read().unwrap().iter().find(|(p, _)| p.get() == proc).map(|d| d.1)
+/// The procedure that an applicable struct other than a generic function
+/// calls.
+fn applied(v: Value) -> Option<Real> {
+    let applicable = o::is_struct(v) && o::header(v) & o::F_APPLICABLE != 0;
+    (applicable && !o::is(o::get(v, 1), o::T_STRUCT)).then(|| Real::Val(o::get(v, 1).0))
+}
+
+/// What `%printer-of` (kernel.scm) returns for some object: `generics`
+/// holds the ones that GOOPS instances use.
+fn printers(generics: &Real) -> Real {
+    if runtime::ports::custom_printers() {
+        return Real::Unknown;
+    }
+    let printers = runtime::structs::printers().into_iter().map(|p| Real::Val(p.0));
+    let generics = [0, 1].map(|i| generics.held(Place::Vector(i)));
+    Real::one_of(printers.chain(generics).chain([Real::False]))
+}
+
+/// Procedures that are looked at in place of others, by the word of
+/// whoever wrote them (`%stand-in!`): the others fill or relink objects of
+/// their own in ways the analysis cannot follow.
+static STAND_INS: std::sync::RwLock<Vec<(&'static o::Root, &'static o::Root)>> = std::sync::RwLock::new(Vec::new());
+
+pub fn stand_in(proc: Value, model: Value) {
+    STAND_INS.write().unwrap().push((o::root(proc), o::root(model)));
+}
+
+fn looked_at(proc: Value) -> Value {
+    STAND_INS.read().unwrap().iter().find(|(p, _)| p.get() == proc).map_or(proc, |(_, m)| m.get())
 }
 
 /// `raise-exception` of one argument never returns: what the handler does
@@ -987,52 +1699,6 @@ fn raises(f: Value) -> bool {
     o::is_symbol(name)
         && o::symbol_name(name) == Some("raise-exception")
         && crate::interp::globals::globals().lookup("raise-exception") == Some(f)
-}
-
-fn real(a: &Abs, s: &crate::code::EffInfo, me: &Real, args: &[Real]) -> Real {
-    let r = match a {
-        Abs::Unknown | Abs::Unset => Real::Unknown,
-        Abs::Data => Real::Data,
-        Abs::Fresh => Real::Fresh,
-        Abs::FreshList | Abs::Rest => Real::FreshList,
-        Abs::Nil => Real::Nil,
-        Abs::Box(_) => Real::Data,
-        Abs::Code(f) => Real::Code(*f),
-        Abs::Prim(n) => builtin(n).map_or(Real::Unknown, |v| Real::Val(v.0)),
-        Abs::Top(i) => match variable(&s.tops[*i as usize]) {
-            Lookup::Found(v) => Real::Val(v.0),
-            Lookup::OneOf(vs) => Real::OneOf(vs.iter().map(|v| Real::Val(v.0)).collect()),
-            Lookup::Unknown => Real::Unknown,
-        },
-        Abs::Result(i) => match variable(&s.tops[*i as usize]) {
-            Lookup::Found(v) if o::is(v, o::T_PRIM) => {
-                match fresh_result(runtime::registry().prims[o::prim_id(v) as usize].name) {
-                    Abs::Fresh => Real::Fresh,
-                    Abs::FreshList => Real::FreshList,
-                    _ => Real::Unknown,
-                }
-            }
-            _ => Real::Unknown,
-        },
-        Abs::Param(i) => args.get(*i as usize).cloned().unwrap_or(Real::Unknown),
-        Abs::Myself => me.clone(),
-        Abs::Slot(i) => match me {
-            Real::Val(v) if o::is_closure(Value(*v)) && (*i as usize) + 1 < o::len_of(Value(*v)) => {
-                Real::Val(o::get(Value(*v), 1 + *i as usize).0)
-            }
-            Real::Made(_, slots) => slots.get(*i as usize).cloned().unwrap_or(Real::Unknown),
-            _ => Real::Unknown,
-        },
-        Abs::Made(f, slots) => Real::Made(*f, slots.iter().map(|x| real(x, s, me, args)).collect()),
-    };
-    if real_depth(&r) > MAX_DEPTH { Real::Unknown } else { r }
-}
-
-fn real_depth(r: &Real) -> usize {
-    match r {
-        Real::Made(_, slots) => 1 + slots.iter().map(real_depth).max().unwrap_or(0),
-        _ => 0,
-    }
 }
 
 /// What a primitive's name means in compiled code (`CompileEnv::builtin`,
@@ -1045,17 +1711,17 @@ fn builtin(name: &str) -> Option<Value> {
     }
 }
 
-enum Lookup {
-    Found(Value),
-    OneOf(Vec<Value>),
-    /// Unbound, or only running the program's code can tell (a module binder), or there
-    /// is no such module yet.
-    Unknown,
+/// The variable of a top-level reference that ran, if it is bound.
+fn loaded(t: &crate::code::TopRef) -> Option<Value> {
+    Some(o::get(t.cell, 0)).filter(|&v| o::is_variable(v) && o::get(v, 0) != o::UNDEFINED)
 }
 
-/// The value of a top-level reference now: of the variable its cache cell
-/// holds, or of the one the reference would find.
-fn variable(t: &crate::code::TopRef) -> Lookup {
+/// The variable of a top-level reference: the one its cache cell holds,
+/// or the one that the reference would find; one of several, if several
+/// imported modules bind the name, and the module's duplicates handlers
+/// decide. Empty if it is unbound, if there is no such module yet, or if
+/// only running the program's code can tell (a module binder).
+fn variables(t: &crate::code::TopRef) -> Vec<Value> {
     use crate::code::ScopeRef;
     let mut vars = Vec::new();
     let cached = o::get(t.cell, 0);
@@ -1071,15 +1737,11 @@ fn variable(t: &crate::code::TopRef) -> Lookup {
             ScopeRef::Named(m, public) => named_module(m, *public),
         };
         if module.is_none_or(|m| module_variables(m, o::intern(&t.name), 0, &mut vars).is_err()) {
-            return Lookup::Unknown;
+            return Vec::new();
         }
     }
-    let mut values: Vec<Value> = vars.iter().map(|&v| o::get(v, 0)).filter(|&v| v != o::UNDEFINED).collect();
-    match values.len() {
-        0 => Lookup::Unknown,
-        1 => Lookup::Found(values.pop().unwrap()),
-        _ => Lookup::OneOf(values),
-    }
+    vars.retain(|&v| o::get(v, 0) != o::UNDEFINED);
+    vars
 }
 
 /// Boot-9's directory of modules (`%set-module-root!`, kernel.scm).

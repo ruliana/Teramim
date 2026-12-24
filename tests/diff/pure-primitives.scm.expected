@@ -6,7 +6,9 @@
 %centered/
 %char-set-dump
 %class-of
+%continuation?
 %dispatcher?
+%effect-of
 %equal-parts
 %euclidean/
 %exact-integer-sqrt
@@ -16,10 +18,12 @@
 %frame-data
 %frame-live-slots
 %function-debug
+%function-name
 %function-references
 %future?
 %get-pre-modules-obarray
 %goops-class-names
+%guardian-counts
 %hash-handles
 %highlight
 %locale-string->inexact
@@ -33,6 +37,8 @@
 %port-or-current
 %port-property
 %primitive-generic-ref
+%primitive-index
+%printer-of
 %procedure-minimum-arity
 %pure?
 %round/
@@ -233,6 +239,7 @@ char=?
 char>=?
 char>?
 char?
+class-of
 complex?
 condition-variable?
 cons
@@ -412,6 +419,7 @@ number?
 numerator
 object-address
 odd?
+open-output-string
 output-port?
 pair?
 pointer->string

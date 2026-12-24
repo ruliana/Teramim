@@ -1,1 +1,5 @@
+()
+(outer map map1 #f inner vector-set!)
+(#f "unknown procedure")
+(#f "unknown procedure not-defined-anywhere")
 (wrong 0)

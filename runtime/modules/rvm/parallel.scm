@@ -51,7 +51,9 @@
 there are workers."
   (and (> n 1)
        (> (%task-workers) 0)
-       (%pure? f)))
+       ;; The question must not cost more than the loop: a step takes
+       ;; about as long as calling a small procedure a few times.
+       (%pure? f (* 8 n))))
 
 (define (%range elt lo hi grain)
   ;; (ELT i) for lo..hi-1: a chunk vector, or a pair of subtrees.
@@ -145,7 +147,8 @@ there are workers."
 ;; A loop over a pure procedure is pure in its turn, except the one that
 ;; stores: the vectors and tasks a run makes are its own.
 (define (%pure-auto . args)
-  (%calls-only! (apply %auto args) 0))
+  (%stand-in! (apply %auto args)
+              (lambda (f . vs) (apply f 0 vs) (make-vector 0))))
 
 ;; (rnrs base) and (scheme base): vectors of unequal lengths go to the
 ;; sequential loop, which raises (R6RS) or does what Guile does.

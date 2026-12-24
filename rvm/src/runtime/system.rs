@@ -731,7 +731,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "%guardian-pop!", 1, 1, 0, |c, a| Ok(o::weak::guardian_pop(a[0]).unwrap_or(FALSE)));
-    prim!(b, "%guardian-counts", 1, 1, 0, |c, a| {
+    prim!(b, "%guardian-counts", 1, 1, ALLOCATES, |c, a| {
         let (reachable, unreachable) = o::weak::guardian_counts(a[0]);
         Ok(o::cons(Value::fix(reachable as i64), Value::fix(unreachable as i64)))
     });
