@@ -1,6 +1,9 @@
 ;; Loads every module of the library, so that the bootstrap image holds
 ;; them compiled (tools/bootstrap.sh; rvm/src/interp/image.rs, kind
 ;; `mod`): a first (use-modules (web server)) loads and does not compile.
+;; The compiler is here too, not only what the exporter's own run loads:
+;; its passes load some modules when a program first needs them (a `case'
+;; on many symbols loads (language cps guile-vm)).
 ;; Not here: the languages Guile compiles besides Scheme, scripts, and
 ;; files that are parts of a module.
 (use-modules (ice-9 ftw) (srfi srfi-1))
@@ -9,7 +12,7 @@
    (lambda (entry)
      (let ((path (string-append dir "/" entry)))
        (cond ((eq? 'directory (stat:type (stat path)))
-              (if (member entry '("language" "scripts" "upstream"))
+              (if (member entry '("brainfuck" "ecmascript" "elisp" "scripts" "upstream"))
                   '()
                   (modules-under path (cons (string->symbol entry) name))))
              ((string-suffix? ".scm" entry)
