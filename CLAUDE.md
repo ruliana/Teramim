@@ -39,6 +39,11 @@ kind (`programs`, `contexts`, `libraries`, `fuzz`), with `TERA` or `RVM`
 naming the binary. A new job is also added to `needs` of job `test`, the
 check that main requires.
 
+A pull request can merge without main's last changes, so two that passed
+alone can break together. After a merge, follow CI's run on main. When it
+fails and the cause is not fixed within the hour, revert the merge first
+and fix it in a new pull request.
+
 ## Rules against bugs that only a combination shows
 
 Most bugs that reached a release were two features together (a future and

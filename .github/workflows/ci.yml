@@ -127,12 +127,6 @@ jobs:
         uses: ./.github/actions/install-tera
       - name: The differential programs in threads, futures, par-map and under interrupts, heap checked
         run: tests/contexts/run.py
-      - name: Abandoned forks under 200 scheduler seeds
-        run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
-      - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
-        run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
-      - name: Deterministic scheduler replays (RVM_DET_SEED)
-        run: tests/stress/det-replay.sh
   libraries:
     needs: image
     runs-on: ubuntu-24.04
@@ -167,7 +161,7 @@ jobs:
       - name: Memory outside the heap is collected (regexes, bytevectors)
         run: $TERA tests/soak/external.scm
   fuzz:
-    # A minute of each; nightly.yml runs hours.
+    # Many scheduler seeds, and a minute of each fuzzer (nightly.yml runs hours).
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -177,6 +171,12 @@ jobs:
         uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
+      - name: Abandoned forks under 200 scheduler seeds
+        run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
+      - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
+        run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
+      - name: Deterministic scheduler replays (RVM_DET_SEED)
+        run: tests/stress/det-replay.sh
       - name: Reader fuzz against stock Guile (60 s)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
