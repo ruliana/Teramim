@@ -7,6 +7,8 @@
 cd "$(dirname "$0")/../.." || exit 2
 RVM=${RVM:-rvm/target/release/tera}
 prog=$1 n=${2:-200}
+# A first run says that it installs its image: not in the output to compare.
+"$RVM" -c 1 >/dev/null 2>&1
 want=$("$RVM" "$prog" 2>&1) || { echo "plain run failed: $want"; exit 1; }
 export RVM prog want RVM_HEARTBEAT_US=0 RVM_LOCAL_GC_STRESS=${RVM_LOCAL_GC_STRESS:-1}
 seq "$n" | xargs -P "${JOBS:-4}" -I{} sh -c \

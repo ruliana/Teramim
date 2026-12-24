@@ -10,6 +10,23 @@ RVM=${RVM:-rvm/target/release/tera}
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 [ $# -eq 0 ] && set -- tests/diff/*.scm
 tmp=$(mktemp -d)
+# JOBS (default: the processors) runs share the files, each with a cache
+# of its own.
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
+[ "$JOBS" -le $# ] || JOBS=$#
+if [ "$JOBS" -gt 1 ]; then
+  for i in $(seq "$JOBS"); do
+    JOBS=1 "$0" $(printf '%s\n' "$@" | awk -v n="$JOBS" -v i="$i" 'NR % n == i % n') >"$tmp/$i" 2>&1 &
+  done
+  wait
+  cat "$tmp"/* | grep -v '^[0-9]* passed, [0-9]* failed$'
+  # A run that ended early has no total: that is a failure too.
+  cat "$tmp"/* | awk -v n="$JOBS" '/^[0-9]+ passed, [0-9]+ failed$/ { runs++; pass += $1; fail += $3 }
+    END { print pass+0 " passed, " fail+0 " failed"; if (runs != n) print n - runs " runs ended early"; exit runs != n || fail > 0 }'
+  status=$?
+  rm -rf "$tmp"
+  exit $status
+fi
 # A fresh cache: each program runs twice, compiled (cold) and from the
 # compiled-code cache (warm); both must match Guile.
 export RVM_CACHE="$tmp/cache"
@@ -34,10 +51,11 @@ for f in "$@"; do
     tail -n +2 "$rec" >"$tmp/expected"; e1=$(head -1 "$rec")
   else
     guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
-    # Guile's futures can deadlock (docs/guile-bugs.md): limit and retry.
+    # Guile's futures can deadlock (docs/guile-bugs.md) or, rarely, crash:
+    # limit and retry (124 is the limit, more is a signal).
     for try in 1 2 3 4 5; do
       timeout 120 guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
-      [ $e1 -ne 124 ] && break
+      [ $e1 -lt 124 ] && break
     done
   fi
   if [ -n "$RECORD" ]; then

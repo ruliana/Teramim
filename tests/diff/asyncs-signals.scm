@@ -33,10 +33,14 @@
           (let loop () (loop)))
         (lambda (k v) v)))
 
-;; sleep ends early and reports what was left.
-(sigaction SIGALRM (lambda (sig) #t))
+;; sleep ends early and reports what was left.  (On a busy machine
+;; Guile's ends before the alarm at times: wait for it, or the timer is
+;; still set below.)
+(define rang #f)
+(sigaction SIGALRM (lambda (sig) (set! rang #t)))
 (setitimer ITIMER_REAL 0 0 0 20000)
 (show 'sleep-interrupted (> (sleep 3) 0))
+(let loop () (if (not rang) (begin (usleep 1000) (loop))))
 (sigaction SIGALRM SIG_DFL)
 
 ;; kill and raise deliver to this thread's handlers.

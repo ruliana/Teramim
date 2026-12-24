@@ -1,0 +1,17 @@
+name: Install Teramim
+description: >
+  The release archive that job `image` built, unpacked in /tmp/tera.
+  TERA and RVM name its binary for the test scripts.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: tera-x86_64-unknown-linux-gnu
+        path: /tmp/dist
+    - shell: bash
+      run: |
+        mkdir /tmp/tera
+        tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+        echo "TERA=/tmp/tera/bin/tera" >>"$GITHUB_ENV"
+        echo "RVM=/tmp/tera/bin/tera" >>"$GITHUB_ENV"
