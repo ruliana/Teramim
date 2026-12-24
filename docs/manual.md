@@ -244,6 +244,16 @@ it returned and calls yours once for equal arguments:
   (memoize (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))))
 ```
 
+`define/memoize` defines such a procedure in one step. It is written like
+`define*`, with a docstring and `#:optional`, `#:key` and rest parameters
+if you want them:
+
+```scheme
+(define/memoize (fib n)
+  "The Nth Fibonacci number."
+  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+```
+
 That is only right if the call has no effect and the result depends on
 nothing but the arguments. The first call warns if Teramim cannot prove
 it, and names the reason:
@@ -258,6 +268,8 @@ it, and names the reason:
   `equal?` says so. A list you change after the call is another argument.
 - With a record, a hash table or a port among the arguments, or data of
   more than 10,000 parts, your procedure is called each time.
+- Arguments count as they are written: with an optional parameter `y` that
+  defaults to 2, `(f 1)` and `(f 1 2)` are remembered apart.
 - An error is not remembered.
 - Equal calls return the same object: do not change it.
 - Nothing is forgotten as long as the procedure is in use, so it can grow

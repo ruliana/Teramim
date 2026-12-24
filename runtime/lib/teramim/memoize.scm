@@ -4,7 +4,7 @@
 (define-module (teramim memoize)
   #:use-module (rnrs bytevectors)
   #:use-module (teramim purity)
-  #:export (memoize))
+  #:export (memoize define/memoize))
 
 (define (memoize f)
   "A procedure that returns what F returns, and calls F only once for equal
@@ -30,9 +30,15 @@ something else another time."
       (apply call args)))
   (define memoized (lambda args (apply run args)))
   (set-procedure-property! memoized 'name (procedure-name f))
+  (set-procedure-property! memoized 'documentation (procedure-documentation f))
   ;; To others, a call of it has the effects of a call of F: so a recursive
   ;; F is proven constant, and `map' runs it in parallel.
   (stand-in memoized (lambda args (apply f args))))
+
+;; (define/memoize (NAME . FORMALS) BODY ...): as `define*', but remembers.
+;; In BODY, NAME is the one that remembers; the `let' only names F.
+(define-syntax-rule (define/memoize (name . formals) body ...)
+  (define name (memoize (let ((name (lambda* formals body ...))) name))))
 
 (define stand-in
   (if (defined? '%stand-in!)

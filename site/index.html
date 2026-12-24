@@ -21,6 +21,7 @@
   <nav>
     <a href="#install">Install</a>
     <a href="#new">New in 1.1</a>
+    <a href="#pure">Pure functions</a>
     <a href="#speed">Speed</a>
     <a href="#compatibility">Compatibility</a>
     <a href="#limits">Limits</a>
@@ -175,10 +176,108 @@ In ice-9/boot-9.scm:
   </div>
   <ul class="grid4">
     <li><b>Crash fixes.</b> Programs with threads or futures could corrupt memory (since 1.0.0), crash while code was being redefined, or wait for ever.</li>
-    <li><b>Parallel by itself.</b> Long <code>map</code>, <code>fold</code> and <code>vector-map</code> loops use all cores when the function is proven to have no effects. Results stay Guile's.</li>
-    <li><b>Memoize.</b> <code>(teramim memoize)</code> remembers what a function returned, and warns when that may be wrong.</li>
+    <li><b>Parallel by itself.</b> Long <code>map</code>, <code>fold</code> and <code>vector-map</code> loops use all cores when the function is <a href="#pure">proven to have no effects</a>. Results stay Guile's.</li>
+    <li><b>Memoize.</b> <code>(teramim memoize)</code> remembers what a function returned, and <a href="#pure">warns when that may be wrong</a>.</li>
     <li><b>Fewer wrong answers.</b> CI now compares 116,000 random calls with Guile, and runs every comparison program in threads and futures too.</li>
   </ul>
+</section>
+
+<section id="pure" class="band">
+  <div class="sec-head">
+    <h2>Pure functions</h2>
+    <p>A pure function computes a result and changes nothing else. In Guile only you know which of yours are pure. Teramim tries to prove it, with no annotations, and uses the proof twice: to run loops on all cores, and to tell you when caching a result is unsafe.</p>
+  </div>
+  <div class="tabs examples" data-tabs>
+    <div class="tablist" role="tablist" aria-label="Uses of purity">
+      <button role="tab" aria-selected="true" data-tab="ask">Is it pure?</button>
+      <button role="tab" aria-selected="false" data-tab="loop">Parallel by itself</button>
+      <button role="tab" aria-selected="false" data-tab="memo">Memoize</button>
+    </div>
+    <div class="panel" role="tabpanel" data-panel="ask">
+<pre class="code"><code>(<span class="k">use-modules</span> (teramim purity))
+
+<span class="c">;; Steps until n reaches 1 (the Collatz conjecture).</span>
+(<span class="k">define</span> (steps n)
+  (<span class="k">let</span> loop ((n n) (count 0))
+    (<span class="k">cond</span> ((= n 1) count)
+          ((even? n) (loop (quotient n 2) (+ count 1)))
+          (<span class="k">else</span> (loop (+ (* 3 n) 1) (+ count 1))))))
+
+(<span class="k">define</span> seen 0)
+(<span class="k">define</span> (steps/count n)
+  (<span class="k">set!</span> seen (+ seen 1))
+  (steps n))
+
+(%pure? steps)          <span class="c">; #t</span>
+(%pure? steps/count)    <span class="c">; #f</span>
+(impurity steps/count)  <span class="c">; "steps/count sets a variable"</span></code></pre>
+    </div>
+    <div class="panel" role="tabpanel" data-panel="loop" hidden>
+<pre class="code"><code><span class="c">;; The same functions, on 4 cores. This is plain map, not par-map.</span>
+(<span class="k">define</span> numbers (iota 300000 1))
+
+(map steps numbers)        <span class="c">; 135 ms: proven pure, runs on all cores</span>
+(map steps/count numbers)  <span class="c">; 356 ms: not pure, runs in order</span></code></pre>
+    </div>
+    <div class="panel" role="tabpanel" data-panel="memo" hidden>
+<pre class="code"><code>(<span class="k">use-modules</span> (teramim memoize))
+
+(<span class="k">define</span> fib
+  (memoize (<span class="k">lambda</span> (n)
+             (<span class="k">if</span> (&lt; n 2) n (+ (fib (- n 1)) (fib (- n 2)))))))
+(display (fib 200))
+
+(<span class="k">define</span> prices (make-hash-table))
+(hash-set! prices 'tea 3)
+(<span class="k">define</span> (cost item n) (* n (hash-ref prices item)))
+(<span class="k">define</span> cost/memo (memoize cost))
+(display (cost/memo 'tea 2))  <span class="c">; wrong as soon as a price changes</span></code></pre>
+<pre class="term"><code>280571172992510140037611932413038677189525
+;;; WARNING: memoize: not proven to return the same each time:
+    cost reads a captured variable: #&lt;hash-table 10000cf038 1/31&gt;
+6</code></pre>
+    </div>
+  </div>
+
+  <div class="two pure-more">
+    <div>
+      <h3>From a proof to a parallel loop</h3>
+      <ul>
+        <li>A long <code>map</code>, <code>vector-map</code> or <code>fold</code> starts in order, on one core, and watches the clock.</li>
+        <li>After 50&nbsp;µs, if about 300&nbsp;µs or more of work is left, it asks whether the function is pure. The answer looks through every call, at the definitions as they are at that moment.</li>
+        <li>Pure: the rest is cut into chunks that idle cores pick up. Anything else goes on in order, as in Guile.</li>
+        <li>Results and errors are those of the loop in order. If two elements would fail, you see the first one's error.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Why <code>memoize</code> is different here</h3>
+      <ul>
+        <li>Any Scheme can cache results in a table. The hard part is knowing that this is right: one hidden variable, and the cache returns old answers without a word.</li>
+        <li>Teramim asks a stricter question on the first call: does the result depend on the arguments <em>alone</em>? If it cannot prove that, it warns and names what is in the way.</li>
+        <li>A memoized pure function still counts as pure. So <code>map</code> runs it in parallel too, and all cores share one cache.</li>
+      </ul>
+    </div>
+  </div>
+
+  <table class="compat-table pure-table">
+    <caption>The two together: <code>map</code> over 400 orders, 40 of them different</caption>
+    <thead><tr><td></td><th>In order</th><th>On 4 cores, by itself</th></tr></thead>
+    <tbody>
+      <tr><th>As written</th><td>565&nbsp;ms</td><td>215&nbsp;ms</td></tr>
+      <tr><th>With <code>memoize</code></th><td>57&nbsp;ms</td><td>35&nbsp;ms</td></tr>
+    </tbody>
+  </table>
+  <p class="aside">Each order adds up <code>steps</code> for about 3,000 numbers. All times in this section: Teramim 1.1.5, 4-vCPU x86-64 cloud VM, 2026-12-24, medians of 7 runs or more. "In order" is with <code>RVM_NO_AUTOPAR=1</code>.</p>
+
+  <ul class="grid4">
+    <li><b>"No" means "not proven".</b> The proof is cautious. A function that calls one of its arguments, for example, is not proven pure, and a warning from <code>memoize</code> does not always mean a mistake.</li>
+    <li><b>Short loops stay in order.</b> Below about 0.3&nbsp;ms of work, starting other cores costs more than it saves.</li>
+    <li><b>The cache only grows.</b> Results are kept as long as the function is. A lookup takes about 0.1&nbsp;µs, so a function faster than that gets slower.</li>
+    <li><b>You can demand it.</b> <code>#:pure</code> in a <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#specs-tests-and-speed-from-one-line">spec</a> makes the function's test fail if it is not proven pure, and says why.</li>
+  </ul>
+  <p class="aside">Coming in the next release: <code>(define/memoize (fib n) ...)</code>, which defines a memoized function in one step, and a warning for a variable that code outside any function changes, which 1.1.5 can miss.
+    <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#remembering-results">Manual</a> ·
+    <a href="https://github.com/ruliana/teramim/blob/main/docs/architecture.md#106-purity-inference-and-automatic-parallelism">How the proof works</a></p>
 </section>
 
 <section id="speed" class="band">

@@ -31,3 +31,14 @@
 ((() ()) 1)
 ((#f #f) 1)
 #t
+;;; WARNING: memoize: not proven to return the same each time: cost reads price
+
+;;; WARNING: memoize: not proven to return the same each time: cost-before reads before
+
+(118264581564861424 paths "Ways to walk X steps right and Y up.")
+(#t #t)
+((1 2 1 ()) (1 2 1 ()) (1 2 1 ()) (1 2 3 (#:z 3)) (1 2 3 (#:z 3)) 2)
+((0 0 3 3) 2)
+(37889062373143906 75778124746287812)
+(wrong-number-of-args #f)
+14
