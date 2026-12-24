@@ -39,7 +39,7 @@
       Guile's own compiler and libraries sit on a new VM, with a copy-and-patch JIT and a parallel garbage-collected runtime.</p>
     <p class="lede small">The command is <code>tera</code>. It takes <code>guile</code>'s options and installs nothing named <code>guile</code>, so the two live side by side.</p>
     <div class="cta">
-      <a class="btn primary" href="#install">Install 1.1.4</a>
+      <a class="btn primary" href="#install">Install 1.1.5</a>
       <a class="btn" href="https://github.com/ruliana/teramim">Source on GitHub</a>
     </div>
   </div>
@@ -75,24 +75,24 @@
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-x86">
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.4-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.5-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-arm" hidden>
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-aarch64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.4-aarch64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.4-aarch64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-aarch64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.5-aarch64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.5-aarch64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="macos" hidden>
 <pre class="term copyable"><code><span class="c"># macOS 15 or later. Signed ad hoc, not notarized.</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.4-aarch64-apple-darwin.tar.gz
-xattr -dr com.apple.quarantine tera-1.1.4-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
-export PATH="$PWD/tera-1.1.4-aarch64-apple-darwin/bin:$PATH"</code></pre>
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.5-aarch64-apple-darwin.tar.gz
+xattr -dr com.apple.quarantine tera-1.1.5-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
+export PATH="$PWD/tera-1.1.5-aarch64-apple-darwin/bin:$PATH"</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="source" hidden>
 <pre class="term copyable"><code><span class="c"># Rust 1.85+, a C compiler, libunistring</span>
@@ -170,14 +170,14 @@ In ice-9/boot-9.scm:
 
 <section id="new" class="band">
   <div class="sec-head">
-    <h2>What's new in 1.1.4</h2>
-    <p>Full list in the <a href="https://github.com/ruliana/teramim/releases/tag/v1.1.4">release notes</a>. The first run went from 12&nbsp;s to 2&nbsp;s in <a href="https://github.com/ruliana/teramim#what-changed-in-112">1.1.2</a>.</p>
+    <h2>What's new in 1.1.5</h2>
+    <p>Full list in the <a href="https://github.com/ruliana/teramim/releases/tag/v1.1.5">release notes</a>. The first run went from 12&nbsp;s to 2&nbsp;s in <a href="https://github.com/ruliana/teramim#what-changed-in-112">1.1.2</a>.</p>
   </div>
   <ul class="grid4">
-    <li><b>Crash fixes.</b> Futures and <code>par-map</code> could corrupt memory when their code used a string port or loaded GOOPS. 1.1.1 to 1.1.3 have this bug: upgrade from them.</li>
-    <li><b>Fix the bug and go on.</b> After an error at the REPL, <code>,retry</code> runs the failed call with your new definition. Saved files reload by themselves.</li>
-    <li><b>Editors.</b> Geiser works, and there is a language server and a VS Code extension.</li>
-    <li><b>https and specs.</b> <code>(web client)</code> opens <code>https</code> addresses. <code>define/spec</code> states what a function takes and gives, checks calls and tests it on generated inputs.</li>
+    <li><b>Crash fixes.</b> Programs with threads or futures could corrupt memory (since 1.0.0), crash while code was being redefined, or wait for ever.</li>
+    <li><b>Parallel by itself.</b> Long <code>map</code>, <code>fold</code> and <code>vector-map</code> loops use all cores when the function is proven to have no effects. Results stay Guile's.</li>
+    <li><b>Memoize.</b> <code>(teramim memoize)</code> remembers what a function returned, and warns when that may be wrong.</li>
+    <li><b>Fewer wrong answers.</b> CI now compares 116,000 random calls with Guile, and runs every comparison program in threads and futures too.</li>
   </ul>
 </section>
 
@@ -236,7 +236,7 @@ In ice-9/boot-9.scm:
     </table>
     <p class="aside">macOS arm64 matches 44,969 lines (99.62%): the same 139 plus 33 where macOS differs from Linux.
       <a href="https://github.com/ruliana/teramim/blob/main/tests/guile-suite/known-differences.txt">Full list</a> ·
-      <a href="https://github.com/ruliana/teramim/blob/main/docs/guile-bugs.md">57 bugs found in Guile itself</a> ·
+      <a href="https://github.com/ruliana/teramim/blob/main/docs/guile-bugs.md">59 bugs found in Guile itself</a> ·
       <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Differences a Guile user should know</a></p>
   </div>
 </section>
@@ -310,7 +310,7 @@ In ice-9/boot-9.scm:
 <footer class="foot">
   <p class="homage">Guile is GNU's Ubiquitous Intelligent Language for Extensions. Teramim is one more way to run it.
     The language, the compiler and the manual are <a href="https://www.gnu.org/software/guile/">Guile's</a>.</p>
-  <p>Teramim 1.1.4 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 the Teramim authors ·
+  <p>Teramim 1.1.5 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 the Teramim authors ·
     <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Manual</a> ·
     <a href="https://github.com/ruliana/teramim/releases">Releases</a> ·
     <a href="https://github.com/ruliana/teramim">GitHub</a></p>
