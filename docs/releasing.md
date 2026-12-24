@@ -1,9 +1,10 @@
 # Releasing Teramim
 
-A version tag publishes a GitHub Release. The tag runs all of CI
-(`.github/workflows/ci.yml`). When every job passes and the last
-completed run of workflow "Nightly" on main passed, job `release`
-publishes:
+A release publishes files that already exist: those that CI built and
+tested on main, for one commit. Workflow "Release"
+(`.github/workflows/release.yml`) builds nothing. It first asks
+`tools/tested.sh` whether CI and a "Nightly" run passed on that same
+commit, stops within a minute if not, and then publishes:
 
 - `tera-VERSION-TARGET.tar.gz` for `x86_64-unknown-linux-gnu`,
   `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`, the archives
@@ -19,25 +20,30 @@ publishes:
 
 1. Set `version` in `rvm/Cargo.toml` (and the `rvm` entry of
    `rvm/Cargo.lock`) and merge to main. `tera --version` prints it.
-2. Start the release, either way:
-   - On GitHub: Actions, workflow "CI", "Run workflow" on branch main
-     ([direct link](https://github.com/ruliana/teramim/actions/workflows/ci.yml)).
+2. Start "Nightly" on main
+   ([direct link](https://github.com/ruliana/teramim/actions/workflows/nightly.yml)).
+   Its input sets the seconds per job. Not needed when a scheduled run
+   passed on this commit.
+3. When CI and that run are green, start the release, either way:
+   - On GitHub: Actions, workflow "Release", "Run workflow" on branch main
+     ([direct link](https://github.com/ruliana/teramim/actions/workflows/release.yml)).
+     When main has moved on since, give the tested commit in `commit`.
      The Release creates the tag `vVERSION` on that commit.
-   - From a clone: tag main and push the tag:
+   - From a clone: tag the commit and push the tag:
 
-         git checkout main && git pull
-         git tag v1.0.0 && git push origin v1.0.0
+         git tag v1.0.0 COMMIT && git push origin v1.0.0
 
-3. The Release appears when the run finishes (about an hour), at
+4. The Release appears a minute or two later, at
    https://github.com/ruliana/teramim/releases.
 
+To see whether a commit is ready: `tools/tested.sh COMMIT`.
+
 A pushed tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag
-that does not match the version fails job `release`, and so does a
-version that already has a Release. A failed run publishes nothing:
-re-run its failed jobs, or fix the cause and start again (a pushed tag
-must be deleted first: `git push origin :v1.0.0`). When the nightly run is
-what failed: fix it on main, start "Nightly" by hand on main (its input
-sets the seconds per job), then re-run job `release`.
+that does not match the version fails, and so does a version that already
+has a Release. A failed run publishes nothing: fix the cause and start
+again (a pushed tag must be deleted first: `git push origin :v1.0.0`).
+When CI or the nightly run failed on the commit, the fix is a new commit
+on main, and that one needs both.
 
 ## Platform notes
 
@@ -52,5 +58,5 @@ sets the seconds per job), then re-run job `release`.
 - `libgnutls` (`libgnutls.so.30`, `libgnutls.30.dylib`) is needed only by
   programs that use `https` or `(gnutls)`: the module opens it when it
   loads (`runtime/lib/gnutls.scm`). It is not in the archives.
-- Archives that CI builds on pull requests are kept for one day; only a
-  tag publishes them.
+- CI keeps the archives of a commit on main for 30 days, which is how
+  long it can be released, and those of a pull request for one day.

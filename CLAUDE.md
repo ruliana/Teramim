@@ -31,6 +31,14 @@ first test file with a regression).
   (`python3 tests/guile-suite/triage.py /tmp/gs/missing.txt`), or when a
   change reaches every file (reader, printer, error messages, compiler).
 
+## CI jobs
+
+Job `image` compiles the compiler and the library once; every other job
+starts from its archive or its image. A new check goes into the job of its
+kind (`programs`, `contexts`, `libraries`, `fuzz`), with `TERA` or `RVM`
+naming the binary. A new job is also added to `needs` of job `test`, the
+check that main requires.
+
 ## Rules against bugs that only a combination shows
 
 Most bugs that reached a release were two features together (a future and

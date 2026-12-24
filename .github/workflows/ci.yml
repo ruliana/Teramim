@@ -2,11 +2,12 @@ name: CI
 on:
   pull_request:
   push:
+    # What this run builds and tests, release.yml publishes.
     branches: [main]
-    # A version tag runs everything below and then publishes a Release.
-    tags: ['v*']
-  # "Run workflow" on main: the same, and the Release makes the tag.
-  workflow_dispatch:
+env:
+  # Days the archives and the image are kept. A release needs those of its
+  # commit on main; a pull request's only serve its own jobs.
+  KEEP_DAYS: ${{ github.event_name == 'push' && 30 || 1 }}
 jobs:
   guile:
     # Builds the pinned stock Guile (tools/install-guile.sh) once per
@@ -16,10 +17,63 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/install-guile
-  test:
+  image:
+    # The compiler and the library, compiled (stages 0 to 2 of the
+    # bootstrap), and the release archive around them. The jobs below start
+    # from these, so none of them compiles the compiler again.
     needs: guile
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Stages 0 to 2
+        run: tools/bootstrap.sh /tmp/boot image
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/boot/stage2.rvi
+          retention-days: ${{ env.KEEP_DAYS }}
+      - name: Release archive (an installed tree, image inside)
+        run: make dist IMAGE=/tmp/boot/stage2.rvi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tera-x86_64-unknown-linux-gnu
+          path: build/tera-*.tar.gz
+          retention-days: ${{ env.KEEP_DAYS }}
+  bootstrap:
+    # Stage 3: the image compiles itself once more, and the result must be
+    # byte-identical.
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/boot
+      - name: Libraries
+        run: sudo apt-get install -y -qq libunistring-dev
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rvm
+      - name: Build
+        run: cargo build --release --manifest-path rvm/Cargo.toml
+      - name: Stage 3
+        run: tools/bootstrap.sh /tmp/boot check
+  unit:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile
@@ -29,38 +83,65 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
       - name: Build
         run: cargo build --release --manifest-path rvm/Cargo.toml
-      - name: Restore rvm's code cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/rvm
-          key: rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}
-          restore-keys: |
-            rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
-            rvm-cache-
-      - name: Warm the code cache (rvm's compiler, once)
-        run: time rvm/target/release/tera tools/seed.scm
+      - name: The compiler from the image
+        run: rvm/target/release/tera --image install /tmp/image/stage2.rvi
       - name: Unit and property tests
         run: cargo test --release --manifest-path rvm/Cargo.toml
+  programs:
+    # The same programs on Guile and on tera.
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
+      - name: Differential tests with every function compiled on first call
+        run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Every module exports what Guile's does
         run: tests/exports/check.sh
       - name: The same random calls on Guile and tera
         run: tests/values/run.py
       - name: Every way to start a program, against Guile
         run: tests/cli/run.py
+  contexts:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
       - name: The differential programs in threads, futures, par-map and under interrupts, heap checked
         run: tests/contexts/run.py
-      - name: Differential tests with every function compiled on first call
-        run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
       - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
         run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
       - name: Deterministic scheduler replays (RVM_DET_SEED)
         run: tests/stress/det-replay.sh
+  libraries:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
       - name: Fibers library test-suite (fetched at the bundled commit)
         run: tests/fibers/run.sh
       - name: Keep the ecosystem's tarballs (their servers fail at times)
@@ -78,7 +159,24 @@ jobs:
           tests/geiser/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
-      - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
+      - name: Soak (120 s)
+        run: $TERA tests/soak/soak.scm 120
+      - name: Dead memory goes back to the system
+        run: $TERA tests/soak/give-back.scm
+      - name: Memory outside the heap is collected (regexes, bytevectors)
+        run: $TERA tests/soak/external.scm
+  fuzz:
+    # A minute of each; nightly.yml runs hours.
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
+      - name: Reader fuzz against stock Guile (60 s)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
         run: tests/fuzz/primitives.py 60
@@ -86,12 +184,11 @@ jobs:
         run: tests/fuzz/tiers.py 60
       - name: Code cache fuzz (60 s)
         run: tests/fuzz/cache.sh 60
-      - name: Soak (120 s)
-        run: rvm/target/release/tera tests/soak/soak.scm 120
-      - name: Dead memory goes back to the system
-        run: rvm/target/release/tera tests/soak/give-back.scm
-      - name: Memory outside the heap is collected (regexes, bytevectors)
-        run: rvm/target/release/tera tests/soak/external.scm
+  specs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
@@ -100,12 +197,19 @@ jobs:
             java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -deadlock "${cfg%.cfg}" | tee /tmp/tlc.out
             grep -q "No error has been found" /tmp/tlc.out
           done
-      - name: Save rvm's code cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/rvm
-          key: rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
+  test:
+    # One required check for the jobs above. It must run and fail when one
+    # of them does: GitHub counts a skipped check as passed.
+    needs: [image, bootstrap, unit, programs, contexts, libraries, fuzz, specs, stencils]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ]; done
   stencils:
     # The JIT's machine code is committed; it must be what
     # rvm/stencils/stencils.rs compiles to with the pinned nightly.
@@ -119,7 +223,7 @@ jobs:
   tsan:
     # ThreadSanitizer build of the runtime on the threaded programs
     # (tests/tsan.sh): any data race report fails.
-    needs: guile
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -132,12 +236,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rvm -> /tmp/tsan
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
       - name: ThreadSanitizer runs
-        run: TSAN_TARGET=/tmp/tsan tests/tsan.sh
+        run: IMAGE=/tmp/image/stage2.rvi TSAN_TARGET=/tmp/tsan tests/tsan.sh
   guile-suite:
     # Guile's own test-suite on rvm; fails when a reference pass line
     # outside tests/guile-suite/known-differences.txt stops matching.
-    needs: guile
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -146,27 +254,13 @@ jobs:
         uses: ./.github/actions/install-guile
       - name: Locales
         run: tests/guile-suite/setup-locales.sh
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rvm
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
       - name: Cache Guile source
         uses: actions/cache@v4
         with:
           path: tests/guile-suite/src
           key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
-      - name: Build
-        run: cargo build --release --manifest-path rvm/Cargo.toml
-      - name: Restore rvm's code cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/rvm
-          key: rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}
-          restore-keys: |
-            rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-
-            rvm-cache-
-      - name: Warm the code cache (rvm's compiler, once)
-        run: time rvm/target/release/tera tools/seed.scm
       - name: Test-suite ratchet
         # Stop at the first test file with a regression.
         run: FAIL_FAST=1 tests/guile-suite/check.sh /tmp/gsuite
@@ -185,46 +279,10 @@ jobs:
         with:
           name: guile-suite
           path: /tmp/gsuite
-      - name: Save rvm's code cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/rvm
-          key: rvm-cache-${{ hashFiles('tools/install-guile.sh', 'export/**', 'runtime/**', 'rvm/src/runtime/**', 'rvm/src/object/**', 'rvm/src/printer.rs') }}-${{ github.run_id }}-${{ github.job }}
-  bootstrap:
-    # Stage 0 from stock Guile, stages 1-3 by rvm itself; stage 2
-    # and stage 3 must be byte-identical. Stage 2 is the bootstrap image.
-    needs: guile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Guile
-        uses: ./.github/actions/install-guile
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rvm
-      - name: Build
-        run: cargo build --release --manifest-path rvm/Cargo.toml
-      - name: Stages 0 to 3
-        run: tools/bootstrap.sh /tmp/boot
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bootstrap-image
-          path: /tmp/boot/stage2.rvi
-          retention-days: 1
-      - name: Release archive (an installed tree, image inside)
-        run: make dist IMAGE=/tmp/boot/stage2.rvi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tera-x86_64-unknown-linux-gnu
-          path: build/tera-*.tar.gz
-          retention-days: 1
   checked:
     # The differential tests on a build that stops at an overflow and at
     # a debug assertion, which the release build lets pass.
-    needs: bootstrap
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -258,7 +316,7 @@ jobs:
     # A machine with no Guile and no Rust: unpack the release archive,
     # run a script, the REPL, the differential tests against Guile's
     # recorded outputs and Guile's check-guile.
-    needs: bootstrap
+    needs: image
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     timeout-minutes: 60
@@ -288,7 +346,7 @@ jobs:
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
   vscode:
     # The VS Code extension, packaged and used in VS Code.
-    needs: bootstrap
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -313,13 +371,13 @@ jobs:
         with:
           name: tera-vscode
           path: editors/vscode/teramim-vscode.vsix
-          retention-days: 1
+          retention-days: ${{ env.KEEP_DAYS }}
   platform:
     # The other platforms of a release (docs/final-push.md, M12): build,
     # make the release archive around the bootstrap image, and run it:
     # the install checks, the differential
     # tests against recorded outputs, and the whole test-suite ratchet.
-    needs: bootstrap
+    needs: image
     strategy:
       fail-fast: false
       matrix:
@@ -357,7 +415,7 @@ jobs:
         with:
           name: tera-${{ matrix.os }}
           path: build/tera-*.tar.gz
-          retention-days: 1
+          retention-days: ${{ env.KEEP_DAYS }}
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
       # AArch64 may show a thread's stores to the others in another order.
@@ -383,7 +441,7 @@ jobs:
     # macOS arm64 (docs/macos-arm64.md): build, release archive around the
     # bootstrap image, install checks, the differential tests and the
     # test-suite ratchet (known-differences-darwin.txt).
-    needs: bootstrap
+    needs: image
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -412,7 +470,7 @@ jobs:
         with:
           name: tera-macos
           path: build/tera-*.tar.gz
-          retention-days: 1
+          retention-days: ${{ env.KEEP_DAYS }}
       - name: Cache Guile source
         uses: actions/cache@v4
         with:
@@ -438,53 +496,3 @@ jobs:
         with:
           name: guile-suite-macos
           path: /tmp/gsuite
-
-  release:
-    # A tag vVERSION (Cargo.toml's version; vVERSION-SUFFIX is a
-    # prerelease), or "Run workflow" on main (tag vVERSION): the archives
-    # every job above tested, the bootstrap image and their checksums go
-    # to a GitHub Release (docs/releasing.md).
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [test, stencils, tsan, guile-suite, bootstrap, checked, fresh-machine, vscode, platform, macos]
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: The last nightly run passed
-        # Hours of fuzzing find what the jobs above cannot. After a fix, run
-        # "Nightly" on main by hand, with fewer seconds if need be.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
-            --jq '.workflow_runs[0] | "\(.conclusion) \(.html_url)"' | tee nightly
-          grep -q '^success ' nightly
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: tera-*
-          merge-multiple: true
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: bootstrap-image
-          path: /tmp/image
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rvm/Cargo.toml | head -1)
-          TAG=${TAG:-v$version}
-          case "$TAG" in
-            "v$version") pre= ;;
-            "v$version"-*) pre=--prerelease ;;
-            *) echo "tag $TAG does not match version $version in rvm/Cargo.toml"; exit 1 ;;
-          esac
-          cp /tmp/image/stage2.rvi dist/tera.rvi
-          (cd dist && sha256sum * > SHA256SUMS)
-          ls -l dist && cat dist/SHA256SUMS
-          [ "$(ls dist/tera-*.tar.gz | wc -l)" = 3 ]
-          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --generate-notes --title "Teramim $TAG" $pre
-

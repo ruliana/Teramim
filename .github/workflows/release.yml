@@ -1,0 +1,58 @@
+name: Release
+# Publishes what CI built and tested on main for one commit, when all of
+# CI and a nightly run passed on that same commit (docs/releasing.md).
+on:
+  # A tag vVERSION (Cargo.toml's version; vVERSION-SUFFIX is a prerelease).
+  push:
+    tags: ['v*']
+  # "Run workflow": the same, and the Release makes the tag vVERSION.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit on main to release (default, its last one)
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - name: CI and Nightly passed on this commit
+        id: runs
+        run: tools/tested.sh >>"$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.runs.outputs.ci }}
+          github-token: ${{ github.token }}
+          pattern: tera-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.runs.outputs.ci }}
+          github-token: ${{ github.token }}
+          name: bootstrap-image
+          path: /tmp/image
+      - name: Publish
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rvm/Cargo.toml | head -1)
+          TAG=${TAG:-v$version}
+          case "$TAG" in
+            "v$version") pre= ;;
+            "v$version"-*) pre=--prerelease ;;
+            *) echo "tag $TAG does not match version $version in rvm/Cargo.toml"; exit 1 ;;
+          esac
+          cp /tmp/image/stage2.rvi dist/tera.rvi
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -l dist && cat dist/SHA256SUMS
+          [ "$(ls dist/tera-*.tar.gz | wc -l)" = 3 ]
+          gh release create "$TAG" dist/* --target "$(git rev-parse HEAD)" --generate-notes --title "Teramim $TAG" $pre
+
