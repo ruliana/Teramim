@@ -751,14 +751,16 @@ pub fn register(b: &mut Builder) {
             Some(n) if *n != o::UNDEFINED => super::structs::index(*n, 1 << 40, "%pure?")?.min(MAX_STEPS),
             _ => MAX_STEPS,
         };
-        Ok(Value::bool(effect_of(a[0], limit).is_none()))
+        Ok(Value::bool(effect_of(a[0], limit, false).is_none()))
     });
     // (%effect-of f): why `%pure?` says no, or #f if it says yes: the
     // calls that lead to the effect, `f` first (procedures, or the names
     // of ones that do not exist yet), then the operation (a symbol) or
-    // what stopped the proof (a string).
-    prim!(b, "%effect-of", 1, 1, ALLOCATES, |c, a| {
-        let Some((calls, effect)) = effect_of(a[0], MAX_STEPS) else { return Ok(FALSE) };
+    // what stopped the proof (a string). (%effect-of f #t): #f only if
+    // its answer depends on nothing but its arguments, too.
+    prim!(b, "%effect-of", 1, 2, ALLOCATES, |c, a| {
+        let reads = a.get(1).is_some_and(|&x| x != o::UNDEFINED && x != FALSE);
+        let Some((calls, effect)) = effect_of(a[0], MAX_STEPS, reads) else { return Ok(FALSE) };
         let last = match effect {
             Effect::Operation(name) => o::intern(name),
             Effect::Because(why) => o::string(&why),

@@ -15,8 +15,12 @@
     (let ((p (%primitive-ref i)))
       (if p (lp (+ i 1) (if (%pure? p) (cons p acc) acc)) (reverse acc)))))
 
+;; One that reads more than its arguments has a star: `%effect-of' tells.
 (for-each (lambda (n) (display n) (newline))
-          (sort (map (lambda (p) (symbol->string (procedure-name p))) primitives) string<?))
+          (sort (map (lambda (p)
+                       (string-append (symbol->string (procedure-name p)) (if (%effect-of p #t) " *" "")))
+                     primitives)
+                string<?))
 
 (define-record-type point (make-point x y) point? (x point-x set-point-x!) (y point-y))
 

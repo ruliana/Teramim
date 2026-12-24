@@ -19,6 +19,10 @@ fn ty() -> u16 {
     *T_REGEXP.get().unwrap()
 }
 
+pub fn is_regexp(v: Value) -> bool {
+    o::is(v, ty())
+}
+
 fn rx_of(v: Value, who: &str) -> R<*mut Regex> {
     if o::is(v, ty()) {
         Ok(unsafe { (*(o::get_raw(v, 0) as *const Compiled)).rx })

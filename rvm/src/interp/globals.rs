@@ -214,6 +214,14 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%module-system-booted?", 0, 0, PURE, |c, a| Ok(Value::bool(globals().booted())));
     prim!(b, "make-variable", 1, 1, ALLOCATES, |c, a| Ok(object::variable(a[0], object::FALSE)));
+    // Of a module, by its first name. (Any other one is a box, which
+    // whoever holds it may write to: `effects::Walk::sources`.)
+    prim!(b, "%name-variable!", 2, 2, 0, |c, a| {
+        if object::get(a[0], 1) == object::FALSE {
+            object::set(a[0], 1, a[1]);
+        }
+        Ok(a[0])
+    });
     prim!(b, "make-undefined-variable", 0, 0, ALLOCATES, |c, a| Ok(object::variable(UNDEFINED, object::FALSE)));
     prim!(b, "variable?", 1, 1, PURE, |c, a| Ok(Value::bool(object::is_variable(a[0]))));
     prim!(b, "variable-bound?", 1, 1, ALLOCATES, |c, a| {
