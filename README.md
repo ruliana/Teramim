@@ -60,6 +60,9 @@ tera -c '(display 42)'  # evaluate an expression
   several threads, methods added to `abs`, `sqrt`, `quotient`, `sin` and
   others, R6RS fixnum and flonum procedures with four arguments or more,
   and `define-generic` in a procedure that runs twice.
+- **Fix: false errors in loops.** `(if (symbol? p) (symbol->string p) p)`
+  in a loop could convert before the test and raise an error. A loop
+  with `(if (>= t 0) (sqrt t))` could fail to compile.
 - **Fix: `open-output-pipe` inside `with-output-to-string`** failed.
 - **More checks before a release:** CI runs every comparison program in
   threads, in futures and under interrupts too, and compares 116,000
@@ -357,7 +360,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G57): [docs/guile-bugs.md](docs/guile-bugs.md).
+G59): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
