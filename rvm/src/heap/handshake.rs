@@ -69,9 +69,23 @@ impl Handshake {
         g
     }
 
-    /// In a forked child the threads that the fork held are gone.
-    pub fn after_fork(&self) {
-        self.m.lock().unwrap().held = 0;
+    /// Fork (`f`) during a pause, with the mutex held: a thread in native
+    /// code can want it at any time, and one that had it would keep it for
+    /// ever in the child. There it starts over, as the lock may name
+    /// threads that are gone, and the threads that the pause held are.
+    pub fn fork(&self, f: impl FnOnce() -> i32) -> i32 {
+        let g = self.m.lock().unwrap();
+        let pid = f();
+        if pid == 0 {
+            let state = State { phase: g.phase, parked: g.parked, held: 0 };
+            std::mem::forget(g);
+            // SAFETY: the child has one thread; nothing else refers to them.
+            unsafe {
+                std::ptr::write((&raw const self.m).cast_mut(), Mutex::new(state));
+                std::ptr::write((&raw const self.cv).cast_mut(), Condvar::new());
+            }
+        }
+        pid
     }
 
     /// Collector (`Request` then `StartCollect`): once every thread that

@@ -1329,13 +1329,19 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
     let pid = crate::interp::thread::exclusive(|| {
         super::threads::wait_started();
         let jit = crate::jit::pause();
-        let lock = crate::AllocatorForkLock::take();
-        let pid = f();
-        if pid == 0 {
-            lock.child();
-            jit.child();
-        }
-        pid
+        let (events, forkers) = super::tasks::hold();
+        crate::heap::fork(|| {
+            // The last one: a thread may allocate with another lock held.
+            let lock = crate::AllocatorForkLock::take();
+            let pid = f();
+            if pid == 0 {
+                lock.child();
+                jit.child();
+                events.child();
+                forkers.child();
+            }
+            pid
+        })
     });
     match pid {
         None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
@@ -1343,7 +1349,6 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
         Some(0) => {
             super::threads::after_fork();
             super::asyncs::after_fork();
-            crate::heap::after_fork();
             Ok(fix(0))
         }
         Some(pid) => Ok(fix(pid as i64)),

@@ -800,8 +800,8 @@ fn hs() -> &'static Handshake {
     HS.get_or_init(Handshake::new)
 }
 
-pub fn after_fork() {
-    hs().after_fork();
+pub fn fork(f: impl FnOnce() -> i32) -> i32 {
+    hs().fork(f)
 }
 
 pub fn init() {
