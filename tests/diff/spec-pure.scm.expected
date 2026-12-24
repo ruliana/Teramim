@@ -1,0 +1,32 @@
+total: 100 inputs passed
+#t
+14
+evens: 100 inputs passed
+#t
+counted: not proven pure: counted calls note!, which sets a variable
+counted: 100 inputs passed
+#f
+noisy: not proven pure: noisy calls display
+!noisy: 100 inputs passed
+#f
+stored: not proven pure: stored calls hash-set!
+stored: 5 inputs passed
+#f
+applied: not proven pure: applied calls an unknown procedure
+applied: 100 inputs passed
+#f
+counted: 100 inputs passed
+#t
+quiet: 100 inputs passed
+#t
+total: 10 inputs passed
+evens: 10 inputs passed
+counted: 10 inputs passed
+noisy: not proven pure: noisy calls display
+noisy: 10 inputs passed
+stored: not proven pure: stored calls hash-set!
+stored: 10 inputs passed
+applied: not proven pure: applied calls an unknown procedure
+applied: 10 inputs passed
+quiet: 10 inputs passed
+#f

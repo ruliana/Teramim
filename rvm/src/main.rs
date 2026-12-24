@@ -65,6 +65,7 @@ pub fn init_runtime() {
     runtime::ports::register(&mut b);
     runtime::system::register(&mut b);
     runtime::threads::register(&mut b);
+    runtime::loops::register(&mut b);
     runtime::tasks::register(&mut b);
     interp::fiber::register(&mut b);
     interp::frames::register(&mut b);
@@ -276,6 +277,11 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         }
     }
     interp::load::finish_boot();
+    if let Some(after) = interp::globals::globals().lookup("%after-boot").filter(|_| std::env::var_os("RVM_NO_BOOT").is_none()) {
+        if let Err(c) = run_proc(&mut t, after, &[], "boot") {
+            return c;
+        }
+    }
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] boot done at {:?}", START.get().map(|s| s.elapsed()));
     }

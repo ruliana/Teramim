@@ -7,7 +7,9 @@
 ;;;
 ;;;   (check-specs)       ; tries every such function on generated inputs
 ;;;
-;;; (`-> SPEC' may be left out.)
+;;; (`-> SPEC' may be left out.)  #:pure, on its own, promises that a call
+;;; has no effects.  The tests say so if Teramim cannot prove it, and what
+;;; is in the way.
 ;;;
 ;;; A spec is a predicate, or a form over specs: (between LO HI) for exact
 ;;; integers, (or SPEC ...), (and SPEC ...), (one-of VALUE ...),
@@ -134,15 +136,16 @@
 
 (define-syntax define/spec
   (lambda (stx)
-    (define (parts body requires ensures)
+    (define (parts body requires ensures pure?)
       (syntax-case body ()
-        ((#:requires e . rest) (parts #'rest #'e ensures))
-        ((#:ensures e . rest) (parts #'rest requires #'e))
-        (_ (list requires ensures body))))
+        ((#:requires e . rest) (parts #'rest #'e ensures pure?))
+        ((#:ensures e . rest) (parts #'rest requires #'e pure?))
+        ((#:pure . rest) (parts #'rest requires ensures #t))
+        (_ (list requires ensures pure? body))))
     (define (arrow? x) (and (identifier? x) (eq? (syntax->datum x) '->)))
     (define (expand name args specs result body)
       (with-syntax ((name name) ((arg ...) args) ((s ...) specs) (worker (derived "" name "-checked"))
-                    ((requires ensures body) (parts body #'#t #'(lambda (given) #t)))
+                    ((requires ensures pure? body) (parts body #'#t #'(lambda (given) #t) #f))
                     ((label ...) (map (lambda (a) (string-append "argument " (symbol->string (syntax->datum a)))) args)))
         (with-syntax ((failed (string-append (as-text #'requires) " does not hold for ~S"))
                       (call (if result
@@ -168,7 +171,8 @@
                           (vector worker (list (cons 'arg (spec-value s)) ...)
                                   (lambda (arg ...) requires) 'requires
                                   (lambda (x) (meets? full result x)) 'result
-                                  (lambda (arg ...) ensures) 'ensures)))))))
+                                  (lambda (arg ...) ensures) 'ensures
+                                  pure?)))))))
     (syntax-case stx ()
       ((_ (name (arg s) ...) arrow result . body)
        (arrow? #'arrow)

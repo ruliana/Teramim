@@ -1255,6 +1255,8 @@ impl LazyUnit {
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),
             counter: AtomicU32::new(0),
+            quick: Default::default(),
+            calm: Default::default(),
             entries: f.entries,
             cps: None,
             eff,

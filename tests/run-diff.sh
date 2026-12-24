@@ -67,7 +67,7 @@ for f in "$@"; do
     echo "FAIL $f (guile exit $e1, rvm exit $e2, warm $e3 in run $run)"
     diff "$tmp/expected" "$tmp/actual" | head -10
     diff "$tmp/expected" "$tmp/warm" | head -10
-    head -3 "$tmp/err"
+    tail -20 "$tmp/err"
   fi
 done
 rm -rf "$tmp"
