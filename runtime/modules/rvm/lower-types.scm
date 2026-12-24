@@ -97,3 +97,22 @@
     (define! result &f64 (type-entry-min b) (type-entry-max b))))
 (define-type-inferrer (fneg a result)
   (define! result &f64 (- (&max a)) (- (&min a))))
+
+;; Guile's take the root of a range's upper end, and fail to compile when
+;; that is negative (docs/guile-bugs.md, G58): the range of a branch that
+;; is not taken, such as (if (>= t 0) (sqrt t)) while t is known to be -1.
+(for-each (lambda (op) (hashq-remove! *type-inferrers* op)) '(sqrt fsqrt))
+(define (sqrt-max max)
+  (if (or (inf? max) (negative? max))
+      +inf.0
+      (call-with-values (lambda () (exact-integer-sqrt max))
+        (lambda (s r) (if (zero? r) s (+ s 1))))))
+(define-type-inferrer (sqrt x result)
+  (let ((type (&type x)))
+    (if (and (zero? (logand type &complex)) (>= (&min x) 0))
+        (define! result (logior type &flonum)
+          (exact-integer-sqrt (&min x)) (sqrt-max (&max x)))
+        (define! result (logior type &flonum &complex) -inf.0 +inf.0))))
+(define-type-inferrer (fsqrt x result)
+  (define! result &f64
+    (exact-integer-sqrt (max (&min x) 0)) (sqrt-max (&max x))))

@@ -238,6 +238,7 @@ Status values:
 - **Guile version:** 3.0.9
 - **Repro:** `(bytevector-s64-native-set! (make-bytevector 8 0) 0 9223372036854775808)` under `--no-auto-compile`.
 - **Also (3.0.12):** `bytevector-s64-set!` with an explicit endianness takes any 64-bit pattern, compiled too: `(- (expt 2 64) 1)` is stored and reads back as -1.
+- **Also (3.0.9, 3.0.12):** `list->typed-array` and so `read`: `#s64(-12345678901234567890)` reads as `#s64(6101065172474983726)`. Any integer between -2^64 and 2^64 is taken. `#u64(...)` checks. The reader fuzz does not generate such arrays.
 - **Result:** stores `#x8000000000000000` (the value read back is -2^63). Compiled code raises `out-of-range`. Same family as G19.
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
@@ -553,6 +554,33 @@ Status values:
   subclasses read a list and store a longer one, without a lock; an entry of
   the cache made from the old methods can also be stored after a new method.
 - **rvm:** one lock around these updates (`updating-links`).
+
+## G58. A square root in a branch that is not taken stops the compiler (confirmed)
+
+- **Guile version:** 3.0.12 (`language/cps/types.scm`, `sqrt` and `fsqrt`).
+- **Repro:** compile `(let loop ((j 0) (x 1)) (if (< j 9)
+  (loop (+ j 1) (let ((t (- j 1))) (if (>= t 0) (sqrt t) x))) x))`.
+- **Result:** `In procedure exact-integer-sqrt: Wrong type argument in
+  position 1 (expecting exact non-negative integer): -1`. `guile FILE` then
+  runs the file in the evaluator. **Expected:** it compiles.
+- **Cause:** the inferrer checks only the lower end of the range. In the
+  first round `t` is -1, so under `(>= t 0)` its range is 0 to -1.
+- **rvm:** compiles (`runtime/modules/rvm/lower-types.scm`;
+  `tests/diff/sqrt-range.scm`).
+
+## G59. A checked operation runs before the test that guards it (confirmed)
+
+- **Guile version:** 3.0.12 (`language/cps/licm.scm`).
+- **Repro:** `guile FILE` of
+  `(define (f p n) (let loop ((j 0) (x 0)) (if (< j n) (loop (+ j 1)
+  (if (exact-integer? p) (remainder p 5) p)) (list p x)))) (write (f 2.5 5))`.
+- **Result:** `In procedure remainder: Wrong type argument in position 1:
+  2.5`. **Expected:** `(2.5 2.5)`, as the evaluator answers.
+- **Cause:** under `(exact-integer? p)` the `remainder` needs no type check,
+  so the pass that moves invariant operations out of loops takes it for one
+  that cannot fail, and moves it above that test.
+- **rvm:** asks for the types at the loop's entry, where the operation goes
+  (`runtime/modules/language/cps/licm.scm`; `tests/diff/guarded-hoist.scm`).
 
 ## Not bugs (checked and found to match the spec)
 
