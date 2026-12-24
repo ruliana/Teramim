@@ -30,10 +30,6 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Sources unpacked from an image get this mtime (the release date of
-/// Guile 3.0.9), so their cache stamps do not depend on the install.
-const SRC_MTIME: u64 = 1_674_604_800;
-
 struct Entry {
     kind: String,
     env: String,
@@ -210,8 +206,6 @@ fn unpack(image: &Path, prefix: &Path) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(&p, &e.data).map_err(|x| format!("{}: {}", p.display(), x))?;
-        let f = std::fs::File::options().append(true).open(&p).map_err(|e| e.to_string())?;
-        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SRC_MTIME)).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
