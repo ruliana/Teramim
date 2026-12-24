@@ -58,6 +58,11 @@ PRELUDE = """
 (define count 0)
 ;; Inlined, unlike the library's.
 (define-syntax-rule (fixnum? e) (let ((x e)) (and (exact-integer? x) (<= -1000000000 x 1000000000))))
+;; `eq?', but `eqv?' for numbers that are not small integers: whether two
+;; equal ones are one object is not defined, and differs between the ways.
+(define-syntax-rule (same? a b)
+  (let ((x a) (y b))
+    (if (and (number? x) (number? y) (not (and (fixnum? x) (fixnum? y)))) (eqv? x y) (eq? x y))))
 (define-syntax-rule (flonum? e) (let ((x e)) (and (real? x) (inexact? x))))
 (define V #f) (define B #f) (define S #f) (define D #f)
 (define (reset!)
@@ -94,7 +99,7 @@ FORMS = """
 (max E E E)                               (min E E E)
 (logand E E E)                            (logior E E E)
 (logxor E E E)                            (if (< E E) E E)
-(if (= E E) E E)                          (if (eq? E E) E E)
+(if (= E E) E E)                          (if (same? E E) E E)
 (if (eqv? E E) E E)                       (if (equal? E E) E E)
 (vector-ref V I7)                         (let ((i I7)) (vector-set! V i E) i)
 (bytevector-u8-ref B I15)                 (begin (bytevector-u8-set! B I15 I255) 1)
@@ -122,7 +127,7 @@ PURE = """
 (- E 1)                                   (* E 0.5)
 (+ E 0.25)                                (/ E 2.0)
 (if (< E E) E E)                          (if (= E E) E E)
-(if (<= E E) E E)                         (if (eq? E E) E E)
+(if (<= E E) E E)                         (if (same? E E) E E)
 (logand (if (fixnum? E) i j) E)           (let ((t E)) (if (exact-integer? t) (logand t 65535) t))
 (let ((t E)) (if (exact-integer? t) (logxor t i) 1))
 (let ((t E)) (if (exact-integer? t) (ash t -3) 2.0))
