@@ -733,37 +733,116 @@ pub fn thread_program(c: &mut Choices) -> String {
     out
 }
 
-/// Property P13: functions mixing pure computation with writes, I/O,
-/// control capture and dynamic state, calling each other; every function
-/// is called at least once.
+/// Property P13: procedures that mix pure computation with effects,
+/// calling each other. The program asks `%pure?` about each one, calls it
+/// twice and compares the state of the program, the output and the
+/// answers: it prints a line for a procedure called pure that did
+/// something, and for one built of pure parts alone that is not called
+/// pure. Then it redefines one procedure and does it all again.
 pub fn purity_program(c: &mut Choices) -> String {
-    let n = 3 + c.pick(6);
-    let mut s = String::from("(define gv (make-vector 4 0))\n(define gc 0)\n(define gp (make-parameter 0))\n");
-    for i in 0..n {
-        let mut body = String::from("x");
-        for _ in 0..1 + c.pick(3) {
-            body = match c.pick(14) {
-                0 => format!("(+ {} 1)", body),
-                1 => format!("(* {} {})", body, c.int(-3, 3)),
-                2 => format!("(car (list {} 2 3))", body),
-                3 => format!("(length (map (lambda (y) (* y y)) (list {} 1 2)))", body),
-                4 => format!("(vector-ref (vector {} 1 2) 0)", body),
-                5 if i > 0 => format!("(f{} {})", c.pick(i), body),
-                6 => format!("(begin (vector-set! gv 1 {}) (vector-ref gv 1))", body),
-                7 => format!("(begin (set! gc (+ gc 1)) {})", body),
-                8 => format!("(begin (display {}) (newline) 0)", body),
-                9 => format!("(call/cc (lambda (k) (k {})))", body),
-                10 => format!("(parameterize ((gp 1)) (+ (gp) {}))", body),
-                11 => format!("(let ((v (make-vector 2 {}))) (vector-set! v 0 1) (vector-ref v 1))", body),
-                12 => format!("(let ((p (cons {} 0))) (set-car! p 5) (cdr p))", body),
-                _ => format!("(if (> {} 0) {} (- {}))", body, body, body),
-            };
+    /// An expression over `x`, and whether it has no effect. `f`: the
+    /// procedures it may call, with the same about each.
+    fn body(c: &mut Choices, f: &[bool], depth: u32) -> (String, bool) {
+        if depth == 0 {
+            return (["x", "3", "(car gl)", "(vector-ref gv 1)", "gc", "(hash-ref gh 1 0)"][c.pick(6)].into(), true);
         }
-        s.push_str(&format!("(define (f{} x) (modulo {} 1000))\n", i, body));
+        let (a, mut pure) = body(c, f, depth - 1);
+        let mut sub = |c: &mut Choices| {
+            let (b, p) = body(c, f, depth - 1);
+            pure &= p;
+            b
+        };
+        let k = c.pick(34);
+        let text = match k {
+            0 => format!("(+ {} {})", a, sub(c)),
+            1 => format!("(let ((x {})) {})", a, sub(c)),
+            2 => format!("(if (even? {}) {} 1)", a, sub(c)),
+            3 => format!("(apply + (map (lambda (x) {}) (list 1 2 x)))", a),
+            4 => format!("(fold (lambda (x acc) (+ acc {})) 0 (list x 2))", a),
+            5 => format!("(let ((v (make-vector 2 {}))) (vector-set! v 0 1) (vector-ref v 1))", a),
+            6 => format!("(let ((p (cons {} 0))) (set-car! p 5) (cdr p))", a),
+            7 => format!("(let ((s 0)) (for-each (lambda (y) (set! s (+ s y))) (list x {})) s)", a),
+            8 => format!("(car (sort (list {} 2 x) <))", a),
+            9 => format!("(let ((h (make-hash-table))) (hash-set! h x {}) (hash-ref h x))", a),
+            10 => format!("(let lp ((i 3) (acc '())) (if (= i 0) (length (reverse! acc)) (lp (- i 1) (cons {} acc))))", a),
+            11 => format!("(vector-ref (vector-map (lambda (x) {}) (vector x 2)) 0)", a),
+            12 => format!("(string-length (string-append (number->string {}) \"a\"))", a),
+            13 => format!("(poke (vector 1 2) {})", a),
+            14 => format!("(call-with-values (lambda () (values {} 2)) +)", a),
+            15 => format!("((let ((y {})) (lambda (z) (+ y z))) x)", a),
+            16..=20 if !f.is_empty() => {
+                let i = c.pick(f.len());
+                pure &= f[i];
+                match k {
+                    16 => format!("(f{} {})", i, a),
+                    17 => format!("(apply + (map f{} (list 1 {})))", i, a),
+                    18 => format!("(call f{} {})", i, a),
+                    19 => format!("(f{} (f{} {}))", i, i, a),
+                    _ => format!("(apply f{} (list {}))", i, a),
+                }
+            }
+            16..=20 => a,
+            _ => {
+                pure = false;
+                match k {
+                    21 => format!("(poke gv {})", a),
+                    22 => format!("(begin (set! gc (+ gc 1)) {})", a),
+                    23 => format!("(begin (display {}) 0)", a),
+                    24 => format!("(let ((v (if (even? x) gv (vector 1 2)))) (vector-set! v 0 {}) 0)", a),
+                    25 => format!("(begin (hash-set! gh {} 1) 0)", a),
+                    26 => format!("(begin (set-car! (cdr (append (list 1) gl)) {}) 0)", a),
+                    27 => format!("(begin (assq-set! galist 'a {}) 0)", a),
+                    28 => format!("(+ (random 1000000) {})", a),
+                    29 => format!("(begin (fluid-set! gf {}) 0)", a),
+                    30 => format!("(begin (for-each (lambda (v) (vector-set! v 1 {})) (list (vector 1 2) gv)) 0)", a),
+                    31 => format!("(string-length (symbol->string (gensym (number->string {}))))", a),
+                    32 => format!("(call (lambda (y) (set! gc y) y) {})", a),
+                    _ => format!("(begin (module-define! (current-module) 'gc {}) 0)", a),
+                }
+            }
+        };
+        (text, pure)
     }
+
+    let mut s = String::from(
+        "(use-modules (srfi srfi-1) ((rnrs base) #:select (vector-map)))
+(define gv (vector 5 6))
+(define gc 0)
+(define gl (list 1 2))
+(define gh (make-hash-table))
+(define galist (list (cons 'a 1)))
+(define gf (make-fluid 0))
+(define (poke v x) (vector-set! v 0 x) (vector-ref v 1))
+(define (call f x) (f x))
+(define (state)
+  (object->string (list gv gc gl (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
+                        (random 1000000 (copy-random-state)))))
+(define (check name f clean?)
+  (let* ((before (state)) (pure? (%pure? f)) (answer #f)
+         (out (with-output-to-string (lambda () (set! answer (list (f 1) (f 2)))))))
+    (if (and pure? (not (and (string-null? out) (string=? before (state)) (equal? answer (list (f 1) (f 2))))))
+        (begin (display \"WRONG YES \") (display name) (newline)))
+    (if (and clean? (not pure?))
+        (begin (display \"NEEDLESS NO \") (display name) (newline)))))
+",
+    );
+    let n = 2 + c.pick(5);
+    let mut bodies: Vec<(String, bool)> = Vec::new();
     for i in 0..n {
-        s.push_str(&format!("(display (f{} {}))\n(newline)\n", i, c.int(-5, 5)));
+        let known: Vec<bool> = bodies.iter().map(|b| b.1).collect();
+        let depth = 1 + c.pick(3) as u32;
+        bodies.push(body(c, &known, depth));
+        s.push_str(&format!("(define (f{} x) (modulo {} 1000003))\n", i, bodies[i].0));
     }
+    let checks = |s: &mut String, clean: &dyn Fn(usize) -> bool| {
+        for i in 0..n {
+            s.push_str(&format!("(check 'f{} f{} {})\n", i, i, if clean(i) { "#t" } else { "#f" }));
+        }
+    };
+    checks(&mut s, &|i| bodies[i].1);
+    s.push_str("(set! f0 (lambda (x) (set! gc (+ gc 1)) x))\n");
+    checks(&mut s, &|_| false);
+    s.push_str("(display 'done)\n");
     s
 }
 

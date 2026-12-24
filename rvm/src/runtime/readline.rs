@@ -126,7 +126,7 @@ pub fn register(b: &mut Builder) {
     // (%readline prompt expression?): the next line (or the lines of an
     // expression) without its newline, the eof object at the end of
     // input, or #f when the user interrupted.
-    prim!(b, "%readline", 2, 2, ALLOCATES | BLOCKS, |c, a| {
+    prim!(b, "%readline", 2, 2, BLOCKS, |c, a| {
         let prompt = super::system::str_arg(a[0], "readline", 1)?;
         let mut e = editor().lock().unwrap();
         if let Some(h) = e.helper_mut() {

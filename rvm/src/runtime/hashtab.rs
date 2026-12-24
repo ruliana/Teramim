@@ -130,12 +130,12 @@ fn bounded(kind: Kind, a: &[Value]) -> R<Value> {
 
 macro_rules! family {
     ($b:expr, $kind:expr, $ref:expr, $set:expr, $rem:expr, $get:expr, $create:expr) => {{
-        prim!($b, $ref, 2, 3, 0, |c, a| {
+        prim!($b, $ref, 2, 3, ALLOCATES, |c, a| {
             let t = table(a[0], $ref)?;
             check_kind(t, $kind, $ref)?;
             Ok(ht::lookup(t, a[1])?.unwrap_or(a.get(2).copied().unwrap_or(FALSE)))
         });
-        prim!($b, $set, 3, 3, ALLOCATES, |c, a| {
+        prim!($b, $set, 3, 3, 0, |c, a| {
             let t = table(a[0], $set)?;
             check_kind(t, $kind, $set)?;
             ht::insert(t, a[1], a[2])?;
@@ -146,12 +146,12 @@ macro_rules! family {
             check_kind(t, $kind, $rem)?;
             Ok(ht::remove(t, a[1])?.unwrap_or(FALSE))
         });
-        prim!($b, $get, 2, 2, 0, |c, a| {
+        prim!($b, $get, 2, 2, ALLOCATES, |c, a| {
             let t = strong_table(a[0], "scm_hash_fn_get_handle")?;
             check_kind(t, $kind, $get)?;
             Ok(ht::get_handle(t, a[1])?.unwrap_or(FALSE))
         });
-        prim!($b, $create, 3, 3, ALLOCATES, |c, a| {
+        prim!($b, $create, 3, 3, 0, |c, a| {
             let t = strong_table(a[0], "scm_hash_fn_create_handle_x")?;
             check_kind(t, $kind, $create)?;
             Ok(ht::create_handle(t, a[1], a[2])?)

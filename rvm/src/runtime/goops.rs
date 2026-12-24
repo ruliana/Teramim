@@ -47,6 +47,7 @@ const C_UVEC: usize = 24;
 const C_ARRAY: usize = 25;
 const C_BITVECTOR: usize = 26;
 
+const _: () = assert!(GENERIC_CAPABLE.len() <= 128);
 /// Guile's primitive generics (SCM_GPROC / SCM_PRIMITIVE_GENERIC).
 pub const GENERIC_CAPABLE: &[&str] = &[
     "equal?", "setter", "write", "display", "exact?", "inexact?", "odd?", "even?", "finite?", "inf?", "nan?",
@@ -233,8 +234,23 @@ fn class_of_any(x: Value) -> Value {
     }
 }
 
-/// Set once any primitive generic has methods.
-pub static EXTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The primitive generics that have methods: a bit per GENERIC_CAPABLE name.
+static EXTENDED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The bit of the primitive generic `name`; 0 for other names.
+pub fn generic_bit(name: &str) -> u128 {
+    GENERIC_CAPABLE.iter().position(|n| *n == name).map_or(0, |i| 1 << i)
+}
+
+/// The generics that extend `generics` (bits): what these primitives may
+/// also run.
+pub fn extensions(generics: u128) -> impl Iterator<Item = Value> {
+    let e = |i: usize| EXTENDED[i].load(std::sync::atomic::Ordering::Relaxed) as u128;
+    let on = if generics == 0 { 0 } else { generics & (e(0) | e(1) << 64) };
+    (0..if on == 0 { 0 } else { GENERIC_CAPABLE.len() })
+        .filter(move |i| on >> i & 1 != 0)
+        .map(|i| generic_named(GENERIC_CAPABLE[i]).unwrap_or(FALSE))
+}
 
 pub fn register(b: &mut Builder) {
     // Kernel-side helpers (root module).
@@ -313,7 +329,7 @@ pub fn register(b: &mut Builder) {
             None => Ok(FALSE),
         }
     });
-    prim!(b, "%make-vtable-vtable", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%make-vtable-vtable", 1, 1, 0, |c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("make-vtable-vtable", 1, "string", a[0]));
         }
@@ -393,9 +409,10 @@ pub fn register(b: &mut Builder) {
         if !capable(a[0]) {
             return Err(Error::wrong_type("set-primitive-generic!", 1, "primitive generic", a[0]));
         }
-        // A primitive may now run user code: no function that calls one
-        // can be assumed pure any more (10.6).
-        EXTENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        // It may now run user code, which `%pure?` has to look at (10.6).
+        let bit = prim_name(a[0]).map_or(0, generic_bit);
+        EXTENDED[0].fetch_or(bit as u64, std::sync::atomic::Ordering::Relaxed);
+        EXTENDED[1].fetch_or((bit >> 64) as u64, std::sync::atomic::Ordering::Relaxed);
         if prim_name(a[0]) == Some("equal?") {
             EQUAL_GENERIC.get_or_init(|| o::root(a[1])).set(a[1]);
         }
@@ -791,7 +808,7 @@ pub fn register_dispatch(b: &mut Builder) {
         Ok(Value::bool(o::is(a[0], o::T_STRUCT) && o::header(a[0]) & o::F_DISPATCH != 0))
     });
     // (%dispatcher-set-cache! d cache): the generic's cache grew.
-    prim!(b, "%dispatcher-set-cache!", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "%dispatcher-set-cache!", 2, 2, 0, |c, a| {
         if !(o::is(a[0], o::T_STRUCT) && o::header(a[0]) & o::F_DISPATCH != 0) {
             return Err(Error::wrong_type("%dispatcher-set-cache!", 1, "dispatcher", a[0]));
         }

@@ -322,7 +322,7 @@ fn is_flag_option(level: i32, name: i32) -> bool {
 }
 
 pub fn register(b: &mut Builder) {
-    prim!(b, "socket", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "socket", 3, 3, 0, |_c, a| {
         let (fam, style, proto) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         // SAFETY: socket(2).
         let fd = unsafe { libc::socket(fam, style, proto) };
@@ -331,7 +331,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(ports::socket_port(fd))
     });
-    prim!(b, "socketpair", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "socketpair", 3, 3, 0, |_c, a| {
         let (fam, style, proto) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
         let mut fds = [0i32; 2];
         // SAFETY: socketpair(2) fills the two descriptors.
@@ -340,7 +340,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::cons(ports::socket_port(fds[0]), ports::socket_port(fds[1])))
     });
-    prim!(b, "getsockopt", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "getsockopt", 3, 3, 0, |_c, a| {
         let fd = sock_fd(a[0], "getsockopt")?;
         let (level, name) = (super::c_int(a[1])?, super::c_int(a[2])?);
         // The largest option value: a timeval.
@@ -442,7 +442,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::cons(ports::socket_port(new), addr.value("accept")?))
     });
-    prim!(b, "getsockname", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "getsockname", 1, 1, 0, |_c, a| {
         let fd = sock_fd(a[0], "getsockname")?;
         let mut addr = Storage::new();
         // SAFETY: getsockname(2) fills the address storage.
@@ -451,7 +451,7 @@ pub fn register(b: &mut Builder) {
         }
         addr.value("getsockname")
     });
-    prim!(b, "getpeername", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "getpeername", 1, 1, 0, |_c, a| {
         let fd = sock_fd(a[0], "getpeername")?;
         let mut addr = Storage::new();
         // SAFETY: getpeername(2) fills the address storage.

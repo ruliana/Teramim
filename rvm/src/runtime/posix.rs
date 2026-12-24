@@ -350,10 +350,10 @@ pub fn register(b: &mut Builder) {
     });
 
     // Processes and users.
-    prim!(b, "getppid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getppid() } as i64)));
-    prim!(b, "getgid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getgid() } as i64)));
-    prim!(b, "getegid", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getegid() } as i64)));
-    prim!(b, "getpgrp", 0, 0, PURE, |c, a| Ok(fix(unsafe { libc::getpgrp() } as i64)));
+    prim!(b, "getppid", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getppid() } as i64)));
+    prim!(b, "getgid", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getgid() } as i64)));
+    prim!(b, "getegid", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getegid() } as i64)));
+    prim!(b, "getpgrp", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getpgrp() } as i64)));
     prim!(b, "getsid", 1, 1, 0, |c, a| {
         let r = unsafe { libc::getsid(super::c_int(a[0])?) };
         Ok(fix(check(r, "getsid", a)? as i64))
@@ -379,13 +379,13 @@ pub fn register(b: &mut Builder) {
         check(unsafe { libc::setegid(super::c_int(a[0])? as u32) }, "setegid", a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "getgroups", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "getgroups", 0, 0, 0, |c, a| {
         let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
         let mut g = vec![0 as libc::gid_t; n.max(0) as usize];
         let n = check(unsafe { libc::getgroups(n, g.as_mut_ptr()) }, "getgroups", a)?;
         Ok(o::vector(&g[..n as usize].iter().map(|&x| fix(x as i64)).collect::<Vec<_>>()))
     });
-    prim!(b, "getlogin", 0, 0, ALLOCATES, |c, a| Ok(from_c(unsafe { libc::getlogin() })));
+    prim!(b, "getlogin", 0, 0, 0, |c, a| Ok(from_c(unsafe { libc::getlogin() })));
     // Start over (with a true argument) or end a walk of getpwent, getgrent.
     prim!(b, "setpw", 0, 1, 0, |c, a| {
         // SAFETY: both take nothing and change only libc's own state.
@@ -397,7 +397,7 @@ pub fn register(b: &mut Builder) {
         unsafe { if a.first().is_some_and(|v| v.is_true()) { libc::setgrent() } else { libc::endgrent() } };
         Ok(UNSPECIFIED)
     });
-    prim!(b, "getpw", 0, 1, ALLOCATES, |c, a| {
+    prim!(b, "getpw", 0, 1, 0, |c, a| {
         let p = match a.first() {
             None => unsafe { libc::getpwent() },
             Some(v) if v.is_fix() => unsafe { libc::getpwuid(v.fix_val() as u32) },
@@ -420,7 +420,7 @@ pub fn register(b: &mut Builder) {
             from_c(p.pw_shell),
         ]))
     });
-    prim!(b, "getgr", 0, 1, ALLOCATES, |c, a| {
+    prim!(b, "getgr", 0, 1, 0, |c, a| {
         let g = match a.first() {
             None => unsafe { libc::getgrent() },
             Some(v) if v.is_fix() => unsafe { libc::getgrgid(v.fix_val() as u32) },
@@ -559,7 +559,7 @@ pub fn register(b: &mut Builder) {
         }
         spawn_wait(c, &argv, true, "system*", a)
     });
-    prim!(b, "environ", 0, 1, ALLOCATES, |c, a| {
+    prim!(b, "environ", 0, 1, 0, |c, a| {
         if let Some(&env) = a.first() {
             let new = strings(env, "environ")?;
             for (k, _) in std::env::vars_os() {
@@ -578,7 +578,7 @@ pub fn register(b: &mut Builder) {
             .collect();
         Ok(o::list(&v))
     });
-    prim!(b, "uname", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "uname", 0, 0, 0, |c, a| {
         let mut u: libc::utsname = unsafe { std::mem::zeroed() };
         check(unsafe { libc::uname(&mut u) }, "uname", a)?;
         Ok(o::vector(&[
@@ -589,7 +589,7 @@ pub fn register(b: &mut Builder) {
             from_c(u.machine.as_ptr()),
         ]))
     });
-    prim!(b, "gethostname", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "gethostname", 0, 0, 0, |c, a| {
         let mut buf = [0 as libc::c_char; 256];
         check(unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) }, "gethostname", a)?;
         Ok(from_c(buf.as_ptr()))
@@ -599,7 +599,7 @@ pub fn register(b: &mut Builder) {
         check(unsafe { libc::sethostname(s.as_ptr() as *const _, s.len() as _) }, "sethostname", a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "getrlimit", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "getrlimit", 1, 1, 0, |c, a| {
         let res = rlimit_resource(a[0])?;
         let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
         check(unsafe { libc::getrlimit(res, &mut r) }, "getrlimit", a)?;
@@ -617,25 +617,25 @@ pub fn register(b: &mut Builder) {
     });
 
     // Time.
-    prim!(b, "gettimeofday", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "gettimeofday", 0, 0, 0, |c, a| {
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         Ok(o::cons(fix(d.as_secs() as i64), fix(d.subsec_micros() as i64)))
     });
-    prim!(b, "times", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "times", 0, 0, 0, |c, a| {
         let mut t: libc::tms = unsafe { std::mem::zeroed() };
         let r = unsafe { libc::times(&mut t) };
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64;
         let units = |x: libc::clock_t| fix((x as i64) * (1_000_000_000 / hz));
         Ok(o::vector(&[units(r), units(t.tms_utime), units(t.tms_stime), units(t.tms_cutime), units(t.tms_cstime)]))
     });
-    prim!(b, "localtime", 1, 2, ALLOCATES, |c, a| Ok(localtime(time_arg(a[0], "localtime")?, zone_arg(a, 1, "localtime")?)));
+    prim!(b, "localtime", 1, 2, 0, |c, a| Ok(localtime(time_arg(a[0], "localtime")?, zone_arg(a, 1, "localtime")?)));
     prim!(b, "gmtime", 1, 1, ALLOCATES, |c, a| {
         let t = time_arg(a[0], "gmtime")?;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         unsafe { libc::gmtime_r(&t, &mut tm) };
         Ok(tm_vector(&tm, o::string("GMT")))
     });
-    prim!(b, "mktime", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "mktime", 1, 2, 0, |c, a| {
         let mut tm = vector_tm(a[0], "mktime")?;
         let zone = zone_arg(a, 1, "mktime")?;
         let (t, v) = with_zone(zone, || {
@@ -719,7 +719,7 @@ pub fn register(b: &mut Builder) {
         check(unsafe { libc::symlink(cstr(a[0], "symlink", 1)?.as_ptr(), cstr(a[1], "symlink", 2)?.as_ptr()) }, "symlink", a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "readlink", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "readlink", 1, 1, 0, |c, a| {
         let mut buf = vec![0u8; libc::PATH_MAX as usize];
         // SAFETY: the buffer is PATH_MAX bytes; an empty path names the descriptor itself.
         let n = match target(a[0], "readlink", 1)? {
@@ -817,7 +817,7 @@ pub fn register(b: &mut Builder) {
     // (%fdes-finalizers-take! fd-or-file-port): the descriptor and its
     // finalizers, newest first as libguile conses them; it has none
     // afterwards.
-    prim!(b, "%fdes-finalizers-take!", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%fdes-finalizers-take!", 1, 1, 0, |c, a| {
         let fd = if super::ports::is_port(a[0]) { super::ports::fd_of(a[0]) } else { super::c_int(a[0])? };
         let l = FDES_FINALIZERS.lock().unwrap().remove(&fd).unwrap_or_default();
         let vals: Vec<Value> = l.iter().rev().map(|r| r.get()).collect();
@@ -840,7 +840,7 @@ pub fn register(b: &mut Builder) {
         let flags = super::c_int(a[2])?;
         Ok(fix(check(restarting(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) })?, who, a)? as i64))
     });
-    prim!(b, "statat", 2, 3, ALLOCATES, |c, a| {
+    prim!(b, "statat", 2, 3, 0, |c, a| {
         let who = "statat";
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
         let flags = opt_int(a, 2, who, 0)? as i32 & libc::AT_SYMLINK_NOFOLLOW;
@@ -1006,7 +1006,7 @@ pub fn register(b: &mut Builder) {
     // Guile defines these where the system has sched_getaffinity.
     #[cfg(target_os = "linux")]
     {
-    prim!(b, "getaffinity", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "getaffinity", 1, 1, 0, |c, a| {
         // SAFETY: the set is plain bits, filled by the call.
         let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
         check(unsafe { libc::sched_getaffinity(super::c_int(a[0])?, std::mem::size_of::<libc::cpu_set_t>(), &mut set) }, "getaffinity", a)?;
@@ -1031,7 +1031,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     }
-    prim!(b, "crypt", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "crypt", 2, 2, 0, |c, a| {
         #[cfg_attr(target_os = "linux", link(name = "crypt"))]
         unsafe extern "C" {
             fn crypt(key: *const libc::c_char, salt: *const libc::c_char) -> *mut libc::c_char;
@@ -1082,19 +1082,19 @@ pub fn register(b: &mut Builder) {
         }
         Err(errno_err(&who, vec![a[1]]))
     });
-    prim!(b, "%mkstemp", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%mkstemp", 1, 1, 0, |c, a| {
         let t = cstr(a[0], "mkstemp", 1)?;
         let mut buf = t.into_bytes_with_nul();
         let fd = check(unsafe { libc::mkstemp(buf.as_mut_ptr() as *mut _) }, "mkstemp", a)?;
         buf.pop();
         Ok(o::cons(fix(fd as i64), o::string(&String::from_utf8_lossy(&buf))))
     });
-    prim!(b, "%pipe", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%pipe", 1, 1, 0, |c, a| {
         let mut fds = [0i32; 2];
         check(unsafe { super::sys::pipe2(fds.as_mut_ptr(), super::c_int(a[0])?) }, "pipe", a)?;
         Ok(o::cons(fix(fds[0] as i64), fix(fds[1] as i64)))
     });
-    prim!(b, "mkdtemp", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "mkdtemp", 1, 1, 0, |c, a| {
         let t = cstr(a[0], "mkdtemp", 1)?;
         let mut buf = t.into_bytes_with_nul();
         // POSIX wants six X's at the end; BSD's mkdtemp makes the directory
@@ -1110,13 +1110,13 @@ pub fn register(b: &mut Builder) {
         buf.pop();
         Ok(o::string(&String::from_utf8_lossy(&buf)))
     });
-    prim!(b, "tmpnam", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "tmpnam", 0, 0, 0, |c, a| {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
         Ok(o::string(&format!("{}/guile-{}-{}", dir, std::process::id(), n)))
     });
-    prim!(b, "lstat", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "lstat", 1, 2, 0, |c, a| {
         let p = str_arg(a[0], "lstat", 1)?;
         let m = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,
@@ -1129,7 +1129,7 @@ pub fn register(b: &mut Builder) {
         };
         Ok(super::system::stat_vector(&m))
     });
-    prim!(b, "opendir", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "opendir", 1, 1, 0, |c, a| {
         let d = unsafe { libc::opendir(cstr(a[0], "opendir", 1)?.as_ptr()) };
         if d.is_null() {
             return Err(errno_err("opendir", a.to_vec()));
@@ -1139,7 +1139,7 @@ pub fn register(b: &mut Builder) {
         Ok(v)
     });
     prim!(b, "directory-stream?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], dir_type()))));
-    prim!(b, "readdir", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "readdir", 1, 1, 0, |c, a| {
         let d = dir_arg(a[0], "readdir")?;
         unsafe { *super::sys::errno_ptr() = 0 };
         let e = unsafe { libc::readdir(d) };
@@ -1169,7 +1169,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "strerror", 1, 1, ALLOCATES, |c, a| {
         Ok(o::string(&super::system::strerror(super::c_int(a[0])?)))
     });
-    prim!(b, "ttyname", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "ttyname", 1, 1, 0, |c, a| {
         let fd = fd_of(a[0], "ttyname", 1)?;
         let p = unsafe { libc::ttyname(fd) };
         if p.is_null() {
@@ -1177,10 +1177,10 @@ pub fn register(b: &mut Builder) {
         }
         Ok(from_c(p))
     });
-    prim!(b, "ctermid", 0, 0, ALLOCATES, |c, a| Ok(o::string("/dev/tty")));
+    prim!(b, "ctermid", 0, 0, 0, |c, a| Ok(o::string("/dev/tty")));
 
     // Locale and gettext (no message catalogs: messages are returned as is).
-    prim!(b, "setlocale", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "setlocale", 1, 2, 0, |c, a| {
         let cat = super::c_int(a[0])?;
         let r = match a.get(1) {
             Some(v) if *v != o::UNDEFINED => {
@@ -1207,14 +1207,14 @@ pub fn register(b: &mut Builder) {
         }
         Ok(out)
     });
-    prim!(b, "gettext", 1, 3, PURE, |c, a| Ok(a[0]));
-    prim!(b, "ngettext", 3, 5, PURE, |c, a| {
+    prim!(b, "gettext", 1, 3, 0, |c, a| Ok(a[0]));
+    prim!(b, "ngettext", 3, 5, 0, |c, a| {
         let n = super::numbers::to_i128(a[2]).unwrap_or(0);
         Ok(if n == 1 { a[0] } else { a[1] })
     });
-    prim!(b, "textdomain", 0, 1, ALLOCATES, |c, a| Ok(a.first().copied().filter(|v| *v != o::UNDEFINED).unwrap_or_else(|| o::string("messages"))));
-    prim!(b, "bindtextdomain", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
-    prim!(b, "bind-textdomain-codeset", 1, 2, ALLOCATES, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
+    prim!(b, "textdomain", 0, 1, 0, |c, a| Ok(a.first().copied().filter(|v| *v != o::UNDEFINED).unwrap_or_else(|| o::string("messages"))));
+    prim!(b, "bindtextdomain", 1, 2, 0, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
+    prim!(b, "bind-textdomain-codeset", 1, 2, 0, |c, a| Ok(a.get(1).copied().filter(|v| *v != o::UNDEFINED).unwrap_or(FALSE)));
 
     b.begin_extension("scm_init_popen");
     prim!(b, "piped-process", 2, 4, BLOCKS, |c, a| {

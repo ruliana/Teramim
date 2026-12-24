@@ -153,7 +153,7 @@ pub fn register(b: &mut Builder) {
             equal: None,
         })
     });
-    prim!(b, "%random", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "%random", 2, 2, 0, |c, a| {
         let s = state(a[1], "random", 2)?;
         let n = a[0];
         match numbers::get(n) {
@@ -175,7 +175,7 @@ pub fn register(b: &mut Builder) {
         }
     });
     prim!(b, "seed->random-state", 1, 1, ALLOCATES, |c, a| Ok(seeded(&seed_bytes(a[0])?)));
-    prim!(b, "%copy-random-state", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%copy-random-state", 1, 1, 0, |c, a| {
         let s = state(a[0], "copy-random-state", 1)?;
         let n = make(o::get_raw(s, 0) as u32, o::get_raw(s, 1) as u32);
         o::set_raw(n, 2, o::get_raw(s, 2));
@@ -203,7 +203,7 @@ pub fn register(b: &mut Builder) {
         };
         Ok(make(u(l[1])?, u(l[2])?))
     });
-    prim!(b, "random-state-from-platform", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "random-state-from-platform", 0, 0, 0, |c, a| {
         let mut buf = [0u8; 16];
         let ok = std::fs::File::open("/dev/urandom")
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf))
@@ -218,15 +218,15 @@ pub fn register(b: &mut Builder) {
         }
         Ok(seeded(&buf))
     });
-    prim!(b, "%random:uniform", 1, 1, ALLOCATES, |c, a| Ok(o::flonum(uniform01(state(
+    prim!(b, "%random:uniform", 1, 1, 0, |c, a| Ok(o::flonum(uniform01(state(
         a[0],
         "random:uniform",
         1
     )?))));
-    prim!(b, "%random:normal", 1, 1, ALLOCATES, |c, a| Ok(o::flonum(normal01(state(
+    prim!(b, "%random:normal", 1, 1, 0, |c, a| Ok(o::flonum(normal01(state(
         a[0],
         "random:normal",
         1
     )?))));
-    prim!(b, "%random:exp", 1, 1, ALLOCATES, |c, a| Ok(o::flonum(-uniform01(state(a[0], "random:exp", 1)?).ln())));
+    prim!(b, "%random:exp", 1, 1, 0, |c, a| Ok(o::flonum(-uniform01(state(a[0], "random:exp", 1)?).ln())));
 }
