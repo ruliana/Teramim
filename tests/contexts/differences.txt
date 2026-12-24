@@ -4,6 +4,7 @@
 # Four copies share what a process has one of: signals and their handlers,
 asyncs-order.scm par  # signals
 asyncs-signals.scm par async  # signals; prints processor time that the handler uses
+auto-parallel-alarm.scm par  # one alarm for all
 futures-escape.scm par  # one alarm for all
 loops.scm par  # one alarm for all
 restart-frames.scm par  # signals
@@ -24,6 +25,7 @@ load-modules.scm par  # prints a generated name
 random.scm par
 redefine.scm par
 root-names.scm par
+spec-pure.scm par  # (check-spec counted): one `counted' per process, the last copy's
 xref.scm par
 
 # In the child, a mutex that another copy's thread held stays locked (POSIX;

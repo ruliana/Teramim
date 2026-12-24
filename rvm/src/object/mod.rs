@@ -154,8 +154,14 @@ pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
 /// plain load, and a race cannot tear it (R6, item 2).
 #[inline(always)]
 pub fn get(v: Value, i: usize) -> Value {
-    Value(slot(v, i).load(Relaxed))
+    Value(slot(v, i).load(READ))
 }
+
+/// The order of a load that can find another thread's object (see `set`).
+/// ThreadSanitizer does not know that what is read through a pointer comes
+/// after the pointer: its build says so. A store without release order
+/// stays a report.
+const READ: std::sync::atomic::Ordering = if cfg!(feature = "tsan") { std::sync::atomic::Ordering::Acquire } else { Relaxed };
 
 /// Store a value into payload word `i`, through the write barrier.
 /// Release order: a thread that reads `x` from here sees what `x` was
@@ -1598,7 +1604,7 @@ static ROOTS: Mutex<Vec<&'static Root>> = Mutex::new(Vec::new());
 impl Root {
     #[inline]
     pub fn get(&self) -> Value {
-        Value(self.0.load(Relaxed))
+        Value(self.0.load(READ))
     }
     pub fn set(&self, v: Value) {
         set_root_word(&self.0, v);
