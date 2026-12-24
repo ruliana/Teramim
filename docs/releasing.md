@@ -1,7 +1,8 @@
 # Releasing Teramim
 
 A version tag publishes a GitHub Release. The tag runs all of CI
-(`.github/workflows/ci.yml`). When every job passes, job `release`
+(`.github/workflows/ci.yml`). When every job passes and the last
+completed run of workflow "Nightly" on main passed, job `release`
 publishes:
 
 - `tera-VERSION-TARGET.tar.gz` for `x86_64-unknown-linux-gnu`,
@@ -34,7 +35,9 @@ A pushed tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag
 that does not match the version fails job `release`, and so does a
 version that already has a Release. A failed run publishes nothing:
 re-run its failed jobs, or fix the cause and start again (a pushed tag
-must be deleted first: `git push origin :v1.0.0`).
+must be deleted first: `git push origin :v1.0.0`). When the nightly run is
+what failed: fix it on main, start "Nightly" by hand on main (its input
+sets the seconds per job), then re-run job `release`.
 
 ## Platform notes
 

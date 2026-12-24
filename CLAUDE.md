@@ -15,6 +15,14 @@ first test file with a regression).
   `.err`; reference lines that did not match: `/tmp/gs/missing.txt`.
 - Differential tests, chosen files: `tests/run-diff.sh tests/diff/FILE.scm`.
   A new file needs a recording: `RECORD=1 tests/run-diff.sh FILE`.
+- `tests/values/run.py` (6 s): the same random calls on Guile and tera,
+  after a change to a primitive or a library procedure.
+- `tests/contexts/run.py FILE.scm`: a program of `tests/diff` inside a
+  thread, a future, par-map and under interrupts, with the heap checked.
+  Run it for each new or changed file.
+- `tests/cli/run.py` (45 s): every way to start a program, against Guile,
+  after a change to options, load paths, the code cache or ports of the
+  process.
 - Before a push: the test files of every area the diff touches, and
   `tools/bootstrap.sh /tmp/boot` when the loader, the exporter, the
   cache or `runtime/kernel.scm` changed.
@@ -22,6 +30,21 @@ first test file with a regression).
   to regenerate `known-differences.txt`
   (`python3 tests/guile-suite/triage.py /tmp/gs/missing.txt`), or when a
   change reaches every file (reader, printer, error messages, compiler).
+
+## Rules against bugs that only a combination shows
+
+Most bugs that reached a release were two features together (a future and
+GOOPS, `-L` and the cache), each tested alone.
+
+- A new feature comes with a program in `tests/diff`: `tests/contexts` then
+  runs it in every context by itself. A new option, or a new way to start a
+  program, is a new row in `tests/cli/run.py`.
+- A bug in a combination is fixed in the path both features share, not with
+  a test for that combination in one of them.
+- `differences.txt` of contexts and cli takes a line only with its reason;
+  for values, read what `--accept` adds, line by line. A crash is never listed: `tests/crash-lines` fails any test.
+- A failed CI job is run again only after its cause is written in the pull
+  request.
 
 ## Pitfalls
 

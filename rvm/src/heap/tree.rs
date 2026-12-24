@@ -136,12 +136,14 @@ fn pin_cell(a: usize) -> (&'static AtomicU64, u64) {
 #[inline(always)]
 fn is_pinned(a: usize) -> bool {
     let (c, m) = pin_cell(a);
-    c.load(Relaxed) & m != 0
+    c.load(Acquire) & m != 0
 }
 
+/// (Release, for `merge`: who finds `a` without its pin finds the heap it
+/// is in now.)
 fn unpin(a: usize) {
     let (c, m) = pin_cell(a);
-    c.fetch_and(!m, Relaxed);
+    c.fetch_and(!m, Release);
 }
 
 #[inline(always)]
@@ -804,8 +806,8 @@ fn hs() -> &'static Handshake {
     HS.get_or_init(Handshake::new)
 }
 
-pub fn after_fork() {
-    hs().after_fork();
+pub fn fork(f: impl FnOnce() -> i32) -> i32 {
+    hs().fork(f)
 }
 
 pub fn init() {
@@ -866,12 +868,8 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
         pi.blocks.append(&mut ci.blocks);
         pi.avail.append(&mut ci.avail);
-        if pr.depth.load(Relaxed) == 0 {
-            // Global heaps hold no pins (see `pin`): what lands in one is
-            // only collected globally, and a store of a local object into
-            // it pins by depth.
-            unpin_all(&mut ci.pinned);
-        } else {
+        let global = pr.depth.load(Relaxed) == 0;
+        if !global {
             pi.pinned.append(&mut ci.pinned);
         }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
@@ -882,6 +880,15 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         pr.children.fetch_add(c.children.load(SeqCst), SeqCst);
         pr.children.fetch_sub(1, SeqCst);
         c.uf.store(pr as *const HeapRec as *mut HeapRec, SeqCst);
+        if global {
+            // Global heaps hold no pins (see `pin`): what lands in one is
+            // only collected globally, and a store of a local object into
+            // it pins by depth. That needs the depth of the global heap, so
+            // the pins go last: to another thread that stores into one of
+            // these objects, it is pinned or global.
+            race_point();
+            unpin_all(&mut ci.pinned);
+        }
         pr
     };
     let p = pr as *const HeapRec as *mut HeapRec;
@@ -1628,6 +1635,7 @@ static LOCAL_GCS: AtomicU64 = AtomicU64::new(0);
 static PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
+static LAST_PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ns() -> u64 {
     crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64)
@@ -1674,6 +1682,20 @@ pub fn request_full_collection() {
     request_collection();
 }
 
+/// How long `(gc)` waits for the other threads: they run at least as long
+/// as the last pause held them, or a thread that collects in a loop would
+/// leave them no time. None when no other thread runs.
+pub fn owed_to_others() -> Option<std::time::Duration> {
+    let until = LAST_GC_END.load(Relaxed) + LAST_PAUSE_NS.load(Relaxed);
+    let owed = until.saturating_sub(now_ns());
+    let run = || {
+        // The handshake's lock comes first where both are held.
+        let n = THREADS.lock().unwrap().len();
+        hs().running(n) > 1
+    };
+    (owed > 0 && run()).then(|| std::time::Duration::from_nanos(owed))
+}
+
 /// The calling thread wants a local collection at its next poll.
 pub fn request_local_collection() {
     let m = super::current();
@@ -1690,7 +1712,13 @@ pub fn safepoint(tls: *mut u8) {
     if DISABLED.load(SeqCst) > 0 {
         // Collections wait for the last `gc-enable`.
     } else if GLOBAL_REQ.load(SeqCst) {
-        global_collect();
+        // By this thread or another: a collection has run once `(gc)`
+        // returns.
+        let before = COLLECTIONS.load(SeqCst);
+        while GLOBAL_REQ.load(SeqCst) && COLLECTIONS.load(SeqCst) == before {
+            global_collect();
+            hs().park_at_poll();
+        }
     } else if PAR.load(Relaxed) {
         let m = vm_mutator(tls as usize);
         collapse(m);
@@ -1823,8 +1851,9 @@ fn global_collect() {
     EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP), Relaxed);
     EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
-    COLLECTIONS.fetch_add(1, Relaxed);
+    COLLECTIONS.fetch_add(1, SeqCst);
     PAUSE_NS.fetch_add(end - start, Relaxed);
+    LAST_PAUSE_NS.store(end - start, Relaxed);
     // `after-gc-hook` runs as an async of the collecting thread.
     crate::runtime::asyncs::after_gc();
     if std::env::var_os("RVM_GC_TRACE").is_some() {

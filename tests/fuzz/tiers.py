@@ -44,6 +44,9 @@ PRELUDE = """
 (define-class <a> () (v #:init-keyword #:v #:accessor av))
 (define-class <b> (<a>))
 (define-class <c> ())
+;; Without its address, which no two runs share.
+(define-method (write (x <a>) port) (write (list (class-name (class-of x)) (av x)) port))
+(define-method (write (x <c>) port) (write '(<c>) port))
 (define-generic gg)
 (define-method (gg (x <a>) y) (+ (av x) y))
 (define-method (gg (x <b>) y) (- (av x) (next-method)))

@@ -1,0 +1,48 @@
+# PROGRAM CONTEXT...  # why its output is not compared there.
+# The program runs all the same, and must not crash (run.py).
+
+# Four copies share what a process has one of: signals and their handlers,
+asyncs-order.scm par  # signals
+asyncs-signals.scm par async  # signals; prints processor time that the handler uses
+auto-parallel-alarm.scm par  # one alarm for all
+futures-escape.scm par  # one alarm for all
+loops.scm par  # one alarm for all
+restart-frames.scm par  # signals
+signal-old-handler.scm par future thread  # the main thread, which waits, runs the handler
+par-cancel.scm par  # looks at the workers, which all copies share
+# a file or a port number with a fixed name,
+blocking-calls.scm par
+char-io-short-paths.scm par
+nil-options.scm par
+ports-gc.scm par
+ports-shared.scm par
+ports.scm par
+read-line-runs.scm par
+repl-server-http.scm par
+# a module, a binding of (guile), the random state, a counter of names.
+imports-late.scm par
+load-modules.scm par  # prints a generated name
+random.scm par
+redefine.scm par
+root-names.scm par
+spec-pure.scm par  # (check-spec counted): one `counted' per process, the last copy's
+xref.scm par
+
+# In the child, a mutex that another copy's thread held stays locked (POSIX;
+# Guile leaves such a fork unspecified). fork-threads.scm forks from threads.
+fork-line-buffer.scm par
+
+# glibc's newlocale gives another errno when threads call it at once (Guile
+# prints the same).
+i18n-locales.scm par
+
+# `exit' ends only the thread that calls it.
+custom-port-wait.scm thread
+
+# `load' evaluates it: %pure? proves less, and says so with an address.
+purity-output.scm thread future par async
+purity-reads.scm thread future par async
+
+# Asks a guardian just before its own (gc): a collection of another copy
+# can come first, and the guardian has the object already.
+goops-classes.scm par

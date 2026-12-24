@@ -46,10 +46,18 @@ jobs:
         run: tests/run-diff.sh
       - name: Every module exports what Guile's does
         run: tests/exports/check.sh
+      - name: The same random calls on Guile and tera
+        run: tests/values/run.py
+      - name: Every way to start a program, against Guile
+        run: tests/cli/run.py
+      - name: The differential programs in threads, futures, par-map and under interrupts, heap checked
+        run: tests/contexts/run.py
       - name: Differential tests with every function compiled on first call
         run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
+      - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
+        run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
       - name: Deterministic scheduler replays (RVM_DET_SEED)
         run: tests/stress/det-replay.sh
       - name: Fibers library test-suite (fetched at the bundled commit)
@@ -439,9 +447,19 @@ jobs:
     needs: [test, stencils, tsan, guile-suite, bootstrap, checked, fresh-machine, vscode, platform, macos]
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: The last nightly run passed
+        # Hours of fuzzing find what the jobs above cannot. After a fix, run
+        # "Nightly" on main by hand, with fewer seconds if need be.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.conclusion) \(.html_url)"' | tee nightly
+          grep -q '^success ' nightly
       - uses: actions/download-artifact@v4
         with:
           pattern: tera-*

@@ -137,7 +137,10 @@ pub fn register(b: &mut Builder) {
         },
     };
     // Collect at the next safepoint poll (GC only runs at polls).
-    b.add("gc", 0, 0, 0, |_, _| {
+    b.add("gc", 0, 0, crate::runtime::BLOCKS, |_, _| {
+        if let Some(owed) = crate::heap::owed_to_others() {
+            super::thread::blocking(|| std::thread::sleep(owed));
+        }
         crate::heap::request_full_collection();
         Ok(o::UNSPECIFIED)
     });

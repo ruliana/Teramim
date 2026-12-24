@@ -130,8 +130,14 @@ pub fn interrupted() -> bool {
 /// The error an interruptible primitive returns when `interrupted`: the
 /// kernel runs the asyncs and calls the primitive again.
 pub fn retry() -> Error {
-    match crate::interp::globals::globals().lookup("%rvm-interrupted") {
-        Some(f) if o::is_procedure(f) => Error::Redirect(f, FALSE),
+    retry_with("%rvm-interrupted", FALSE)
+}
+
+/// `retry` through the kernel procedure `name`, which gets `state`: what the
+/// wait must not forget while the asyncs run.
+pub fn retry_with(name: &str, state: Value) -> Error {
+    match crate::interp::globals::globals().lookup(name) {
+        Some(f) if o::is_procedure(f) => Error::Redirect(f, state),
         _ => Error::misc(None, "interrupted before the kernel was loaded", vec![]),
     }
 }

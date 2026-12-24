@@ -1,0 +1,9 @@
+panicked at 
+[Ss]egmentation fault
+Bus error
+Illegal instruction
+object with unknown type
+heap check failed
+memory allocation of [0-9]+ bytes failed
+fatal runtime error
+has overflowed its stack

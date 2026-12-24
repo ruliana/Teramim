@@ -185,21 +185,22 @@ fn main() {
     // Signals go to the threads that run Scheme code: every other thread
     // inherits this mask.
     runtime::asyncs::block_signals();
+    let env = interp::load::env_on_path(Path::new(&file), "guile-user".into(), &interp::load::default_load_path());
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::spawn({
-        let (mode, file) = (mode, file.clone());
+        let (mode, file, env) = (mode, file.clone(), env.clone());
         move || match mode {
-            "dump" => interp::load::exported(Path::new(&file), "guile-user")
+            "dump" => interp::load::exported(Path::new(&file), &env)
                 .and_then(|t| interp::load::parse_text(&t))
                 .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
-            _ => interp::load::program_units(Path::new(&file), "guile-user"),
+            _ => interp::load::program_units(Path::new(&file), &env),
         }
     });
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
         .stack_size(1 << 30)
-        .spawn(move || vm_main(mode, text, file, argv))
+        .spawn(move || vm_main(mode, text, file, env, argv))
         .unwrap();
     let code = h.join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
@@ -224,7 +225,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
     Ok(())
 }
 
-fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, argv: Vec<String>) -> i32 {
+fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, env: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
     interp::load::start_prefetch(Some(&file));
     // Leaked: other threads (workers, the collector) may look at this
@@ -296,7 +297,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         }
         Err(e) => {
             eprintln!("{}", e);
-            exit(2)
+            exit(1)
         }
     };
     let mut opts = passes::Options::from_env();
@@ -309,12 +310,12 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     for (i, unit) in units.into_iter().enumerate() {
         let thunk = interp::load::program_unit(unit, &mut writer, opts).unwrap_or_else(|e| {
             eprintln!("compile error: {}", e);
-            exit(2)
+            exit(1)
         });
         // Store once the last unit is compiled (the program may exit).
         if i + 1 == n {
             if let Some(w) = writer.take() {
-                interp::load::store_program(Path::new(&file), "guile-user", w);
+                interp::load::store_program(Path::new(&file), &env, w);
             }
         }
         if mode == "dump" {

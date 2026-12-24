@@ -119,6 +119,12 @@ pub fn interval_us() -> u64 {
     *N.get_or_init(|| std::env::var("RVM_HEARTBEAT_US").ok().and_then(|s| s.parse().ok()).unwrap_or(100))
 }
 
+/// The locks that idle workers and the heartbeat thread take at any time,
+/// also while the world is stopped (`posix::fork_with`).
+pub fn hold() -> (crate::jit::Held<u64>, crate::jit::Held<Vec<usize>>) {
+    (crate::jit::Held::new(&EVENTS), crate::jit::Held::new(&FORKERS))
+}
+
 fn notify_event() {
     let mut g = EVENTS.lock().unwrap();
     *g += 1;

@@ -54,9 +54,10 @@
              (%task-done! fork #f)
              r))
           (else
-           ;; Stolen and running: help, or wait.
-           (let ((g (%task-steal)))
-             (if g (%run-stolen g) (%task-wait fork)))
+           ;; Stolen and running. Not `touch''s help with another fork
+           ;; meanwhile: that can be a later chunk of this loop, or of one
+           ;; that waits for this thread, and such a chunk may never end.
+           (%task-wait fork)
            (%join fork)))))
 
 ;; The results of chunks LO..HI-1, in order, up to the first one that

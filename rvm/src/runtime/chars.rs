@@ -13,23 +13,18 @@ pub(crate) fn ch(v: Value, who: &str, pos: usize) -> R<char> {
 }
 
 fn chain(a: &[Value], who: &str, ci: bool, ok: fn(char, char) -> bool) -> R<Value> {
-    let get = |i: usize| -> R<char> {
-        let c = ch(a[i], who, i + 1)?;
+    let get = |c: Value, pos: usize| -> R<char> {
+        let c = ch(c, who, pos)?;
         Ok(if ci { unicode::fold(c) } else { c })
     };
-    // libguile checks the arguments pair by pair, also after the answer
-    // is known: one argument alone is not looked at.
-    if a.len() == 1 {
-        return Ok(Value::bool(true));
+    // libguile looks at the arguments pair by pair up to the answer: not
+    // at one argument alone, nor at those after the answer.
+    for (i, w) in a.windows(2).enumerate() {
+        if !ok(get(w[0], i + 1)?, get(w[1], i + 2)?) {
+            return Ok(Value::bool(false));
+        }
     }
-    let mut all = true;
-    let mut prev = get(0)?;
-    for i in 1..a.len() {
-        let c = get(i)?;
-        all &= ok(prev, c);
-        prev = c;
-    }
-    Ok(Value::bool(all))
+    Ok(Value::bool(true))
 }
 
 pub fn register(b: &mut Builder) {
@@ -54,16 +49,16 @@ pub fn register(b: &mut Builder) {
     prim!(b, "char-whitespace?", 1, 1, PURE, |_c, a| Ok(Value::bool(super::charsets::is_whitespace(ch(a[0], "char-whitespace?", 1)?))));
     prim!(b, "char-upper-case?", 1, 1, PURE, |_c, a| Ok(Value::bool(super::charsets::is_upper(ch(a[0], "char-upper-case?", 1)?))));
     prim!(b, "char-lower-case?", 1, 1, PURE, |_c, a| Ok(Value::bool(super::charsets::is_lower(ch(a[0], "char-lower-case?", 1)?))));
-    prim!(b, "char=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char=?", false, |x, y| x == y));
-    prim!(b, "char<?", 1, VARIADIC, PURE, |_c, a| chain(a, "char<?", false, |x, y| x < y));
-    prim!(b, "char>?", 1, VARIADIC, PURE, |_c, a| chain(a, "char>?", false, |x, y| x > y));
-    prim!(b, "char<=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char<=?", false, |x, y| x <= y));
-    prim!(b, "char>=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char>=?", false, |x, y| x >= y));
-    prim!(b, "char-ci=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char-ci=?", true, |x, y| x == y));
-    prim!(b, "char-ci<?", 1, VARIADIC, PURE, |_c, a| chain(a, "char-ci<?", true, |x, y| x < y));
-    prim!(b, "char-ci>?", 1, VARIADIC, PURE, |_c, a| chain(a, "char-ci>?", true, |x, y| x > y));
-    prim!(b, "char-ci<=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char-ci<=?", true, |x, y| x <= y));
-    prim!(b, "char-ci>=?", 1, VARIADIC, PURE, |_c, a| chain(a, "char-ci>=?", true, |x, y| x >= y));
+    prim!(b, "char=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char=?", false, |x, y| x == y));
+    prim!(b, "char<?", 0, VARIADIC, PURE, |_c, a| chain(a, "char<?", false, |x, y| x < y));
+    prim!(b, "char>?", 0, VARIADIC, PURE, |_c, a| chain(a, "char>?", false, |x, y| x > y));
+    prim!(b, "char<=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char<=?", false, |x, y| x <= y));
+    prim!(b, "char>=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char>=?", false, |x, y| x >= y));
+    prim!(b, "char-ci=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char-ci=?", true, |x, y| x == y));
+    prim!(b, "char-ci<?", 0, VARIADIC, PURE, |_c, a| chain(a, "char-ci<?", true, |x, y| x < y));
+    prim!(b, "char-ci>?", 0, VARIADIC, PURE, |_c, a| chain(a, "char-ci>?", true, |x, y| x > y));
+    prim!(b, "char-ci<=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char-ci<=?", true, |x, y| x <= y));
+    prim!(b, "char-ci>=?", 0, VARIADIC, PURE, |_c, a| chain(a, "char-ci>=?", true, |x, y| x >= y));
     prim!(b, "char-titlecase", 1, 1, PURE, |_c, a| {
         let c = ch(a[0], "char-titlecase", 1)?;
         Ok(Value::chr(unicode::titlecase(c)))

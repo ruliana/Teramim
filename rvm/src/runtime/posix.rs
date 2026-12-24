@@ -275,8 +275,13 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
             }
             n += 1;
         }
+        // A stream with no descriptor (-1: a string port) is /dev/null.
         for i in 0..3 {
-            libc::posix_spawn_file_actions_adddup2(&mut fa, fds[i], slots[i]);
+            if fds[i] < 0 {
+                libc::posix_spawn_file_actions_addopen(&mut fa, slots[i], c"/dev/null".as_ptr(), libc::O_RDWR, 0);
+            } else {
+                libc::posix_spawn_file_actions_adddup2(&mut fa, fds[i], slots[i]);
+            }
         }
         for i in 0..3 {
             libc::posix_spawn_file_actions_adddup2(&mut fa, slots[i], i as i32);
@@ -1318,29 +1323,32 @@ fn reflink(from: &str, to: &str) -> std::io::Result<()> {
 
 /// Runs `f` (fork(2) or clone(2)) with the other threads stopped where
 /// the collector can scan them; the child continues on this thread alone.
+/// Every lock is taken once they are stopped: a thread that waits for one
+/// does not stop.
 fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
-    let jit = crate::jit::pause();
     let pid = crate::interp::thread::exclusive(|| {
         super::threads::wait_started();
-        let lock = crate::AllocatorForkLock::take();
-        let pid = f();
-        if pid == 0 {
-            lock.child();
-        }
-        pid
+        let jit = crate::jit::pause();
+        let (events, forkers) = super::tasks::hold();
+        crate::heap::fork(|| {
+            // The last one: a thread may allocate with another lock held.
+            let lock = crate::AllocatorForkLock::take();
+            let pid = f();
+            if pid == 0 {
+                lock.child();
+                jit.child();
+                events.child();
+                forkers.child();
+            }
+            pid
+        })
     });
-    if pid == Some(0) {
-        jit.child();
-    } else {
-        drop(jit);
-    }
     match pid {
         None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
         Some(-1) => Err(errno_err(who, args)),
         Some(0) => {
             super::threads::after_fork();
             super::asyncs::after_fork();
-            crate::heap::after_fork();
             Ok(fix(0))
         }
         Some(pid) => Ok(fix(pid as i64)),

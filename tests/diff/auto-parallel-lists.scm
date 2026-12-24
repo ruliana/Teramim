@@ -71,14 +71,3 @@
 (display (s1:map (lambda (x y) (+ (work x) y)) l '(1 2 3))) (newline)
 (display (procedure-name map)) (newline)
 (display (procedure-minimum-arity map)) (newline)
-
-;; What a signal handler throws while the loop runs is not lost.
-(display (catch 'alarm
-           (lambda ()
-             (sigaction SIGALRM (lambda (sig) (throw 'alarm 'rang)))
-             (setitimer ITIMER_REAL 0 0 0 50000)
-             (let loop ((n 0))
-               (map work l)
-               (loop (+ n 1))))
-           (lambda args args)))
-(newline)

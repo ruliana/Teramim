@@ -1,0 +1,11 @@
+# PROGRAM EXIT-STATUS "STDOUT": tera's answers that are not Guile's.
+
+# A file is compiled before any of it runs. Guile's compiler gives up on
+# these three and its evaluator runs the program up to the error.
+no-module 1 ""
+syntax-error 1 ""
+unread 1 ""
+
+# -c '(primitive-load "p/load.scm")': the `load' in that file finds
+# p/side.scm, as with `load'. Guile looks for it in the load path only.
+load 0 "6"

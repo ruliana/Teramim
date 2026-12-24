@@ -178,6 +178,9 @@ pub fn register(b: &mut Builder) {
     prim!(b, "list-ref", 2, 2, PURE, |_c, a| Ok(get(kth_pair(a[0], a[1], "list-ref")?, 0)));
     prim!(b, "last-pair", 1, 1, PURE, |_c, a| {
         let mut l = a[0];
+        if !is_pair(l) && l != NIL {
+            return Err(Error::wrong_type("last-pair", 1, "pair", l));
+        }
         while is_pair(l) && is_pair(get(l, 1)) {
             l = get(l, 1);
         }

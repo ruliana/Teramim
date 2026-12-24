@@ -141,20 +141,27 @@ pub fn tier_up(id: u32, frame: *const u64, poll: u32) {
 }
 
 /// The compiler held still (across `fork`).
-pub struct Paused(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
-
-pub fn pause() -> Paused {
-    Paused(COMPILING.lock().unwrap_or_else(|e| e.into_inner()))
+pub fn pause() -> Held<()> {
+    Held::new(&COMPILING)
 }
 
-impl Paused {
+/// A lock held across `fork`, so that no thread that is gone has it in the
+/// child.
+pub struct Held<T: 'static>(&'static Mutex<T>, std::sync::MutexGuard<'static, T>);
+
+impl<T: Default> Held<T> {
+    pub fn new(m: &'static Mutex<T>) -> Held<T> {
+        Held(m, m.lock().unwrap_or_else(|e| e.into_inner()))
+    }
     /// In a forked child the lock may name parent threads as waiters, and
     /// waking such a waiter fails (on macOS it traps in libdispatch), so
     /// it starts over, and the guard is never dropped.
     pub fn child(self) {
-        std::mem::forget(self);
+        let Held(m, mut g) = self;
+        let v = std::mem::take(&mut *g);
+        std::mem::forget(g);
         // SAFETY: the child has one thread; nothing else refers to it.
-        unsafe { reset(&raw const COMPILING, Mutex::new(())) };
+        unsafe { reset(m, Mutex::new(v)) };
     }
 }
 

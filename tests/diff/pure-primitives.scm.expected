@@ -289,6 +289,8 @@ exp
 expt
 file-port?
 finite?
+fixnum?
+flonum?
 floor
 floor-quotient
 floor-remainder

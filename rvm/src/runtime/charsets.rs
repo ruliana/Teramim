@@ -35,10 +35,11 @@ fn print_charset(v: Value, _w: bool, out: &mut String) {
             out.push(' ');
         }
         first = false;
-        if lo == hi {
-            out.push_str(&format!("{:#x}", lo));
-        } else {
-            out.push_str(&format!("{:#x}..{:#x}", lo, hi));
+        let name = |c| char::from_u32(c).map_or(String::new(), |c| crate::printer::to_string(Value::chr(c), true));
+        out.push_str(&name(*lo));
+        if lo != hi {
+            out.push_str("..");
+            out.push_str(&name(*hi));
         }
     }
     if r.len() > 8 {

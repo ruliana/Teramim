@@ -12,6 +12,8 @@
 ;;; Changed: `compute-generic-function-dispatch-procedure',
 ;;; `memoize-effective-method!'; new `cached-method'; removed the chain
 ;;; builders and `memoize-generic-function-application!'.
+;;; A second change: the lists that link classes, generics and methods
+;;; are updated under one lock (`updating-links').
 
 ;;;; goops.scm -- The Guile Object-Oriented Programming System
 ;;;;
@@ -199,6 +201,15 @@
          ;; in the initial form, which allows them to be used as
          ;; (components of) introduced identifiers.
          #`(fold visit seed #,(datum->syntax #'visit '(value ...))))))))
+
+;; Classes, generics and methods are linked by lists that threads read
+;; at any time and that each new class or method extends. An update reads
+;; a list and stores a longer one: two at once would lose an element, and
+;; so would one in an interrupt of the other.
+(define links-lock (make-recursive-mutex))
+(define-syntax-rule (updating-links e0 e1 ...)
+  (call-with-blocked-asyncs
+   (lambda () (with-mutex links-lock e0 e1 ...))))
 
 (define-macro-folder fold-class-slots
   (layout #:class <protected-read-only-slot>)
@@ -898,12 +909,13 @@ slots as we go."
              (slots (allocate-slots z (build-slots-list dslots cpl))))
         (struct-set! z class-index-direct-slots dslots)
         (struct-set! z class-index-slots slots)))
-    (for-each
-     (lambda (super)
-       (let ((subclasses (struct-ref super class-index-direct-subclasses)))
-         (struct-set! super class-index-direct-subclasses
-                      (cons z subclasses))))
-     dsupers)
+    (updating-links
+     (for-each
+      (lambda (super)
+        (let ((subclasses (struct-ref super class-index-direct-subclasses)))
+          (struct-set! super class-index-direct-subclasses
+                       (cons z subclasses))))
+      dsupers))
     (%prep-layout! z)
     z))
 
@@ -1353,6 +1365,7 @@ function."
   ;; entry. Here the entry is called directly: dispatching again would
   ;; miss again on an instance that only `class-of' can classify.
   (define (cache-miss . args)
+    (define dispatcher (slot-ref gf 'procedure))
     (match (cached-method (slot-ref gf 'effective-methods) args)
       (#f
        (match ((if (eq? (class-of gf) <generic>)
@@ -1360,7 +1373,7 @@ function."
                    compute-applicable-methods)
                gf args)
          (#f (no-applicable-method gf args) (apply gf args))
-         (applicable (apply (memoize-effective-method! gf args applicable) args))))
+         (applicable (apply (memoize-effective-method! gf dispatcher args applicable) args))))
       (cmethod (apply cmethod args))))
   (%make-dispatcher (slot-ref gf 'effective-methods) cache-miss))
 
@@ -1368,7 +1381,10 @@ function."
   (slot-set! gf 'procedure
              (compute-generic-function-dispatch-procedure gf)))
 
-(define (memoize-effective-method! gf args applicable)
+;; DISPATCHER is the one that missed, read before the methods were: an
+;; entry of methods that have changed since is not kept, because the
+;; change made a new dispatcher.
+(define (memoize-effective-method! gf dispatcher args applicable)
   (define (record-types args)
     (let ((typev (make-vector (length args) #f)))
       (let lp ((n 0) (args args))
@@ -1383,13 +1399,14 @@ function."
          (compute-effective-method (if (eq? (class-of gf) <generic>)
                                        %compute-effective-method
                                        compute-effective-method))
-         (cmethod (compute-effective-method gf applicable typev))
-         (cache (acons typev cmethod (slot-ref gf 'effective-methods)))
-         (dispatcher (slot-ref gf 'procedure)))
-    (slot-set! gf 'effective-methods cache)
-    (if (%dispatcher? dispatcher)
-        (%dispatcher-set-cache! dispatcher cache)
-        (recompute-generic-function-dispatch-procedure! gf))
+         (cmethod (compute-effective-method gf applicable typev)))
+    (updating-links
+     (when (eq? dispatcher (slot-ref gf 'procedure))
+       (let ((cache (acons typev cmethod (slot-ref gf 'effective-methods))))
+         (slot-set! gf 'effective-methods cache)
+         (if (%dispatcher? dispatcher)
+             (%dispatcher-set-cache! dispatcher cache)
+             (recompute-generic-function-dispatch-procedure! gf)))))
     cmethod))
 
 ;;;
@@ -1662,10 +1679,13 @@ function."
   (lambda (x)
     (syntax-case x ()
       ((define-generic name) (symbol? (syntax->datum #'name))
+       ;; The module's binding, not `name': inside a body that is the
+       ;; variable being defined, which has no value yet.
        #'(define name
-           (if (and (defined? 'name) (is-a? name <generic>))
-               (make <generic> #:name 'name)
-               (ensure-generic (if (defined? 'name) name #f) 'name)))))))
+           (let ((old (and (defined? 'name) (module-ref (current-module) 'name))))
+             (if (is-a? old <generic>)
+                 (make <generic> #:name 'name)
+                 (ensure-generic old 'name))))))))
 
 (define-syntax define-extended-generic
   (lambda (x)
@@ -1720,18 +1740,20 @@ function."
       ans)))
 
 (define (extended-by! gfs eg)
-  (for-each (lambda (gf)
-              (slot-set! gf 'extended-by
-                         (cons eg (slot-ref gf 'extended-by))))
-            gfs)
-  (invalidate-method-cache! eg))
+  (updating-links
+   (for-each (lambda (gf)
+               (slot-set! gf 'extended-by
+                          (cons eg (slot-ref gf 'extended-by))))
+             gfs)
+   (invalidate-method-cache! eg)))
 
 (define (not-extended-by! gfs eg)
-  (for-each (lambda (gf)
-              (slot-set! gf 'extended-by
-                         (delq! eg (slot-ref gf 'extended-by))))
-            gfs)
-  (invalidate-method-cache! eg))
+  (updating-links
+   (for-each (lambda (gf)
+               (slot-set! gf 'extended-by
+                          (delq! eg (slot-ref gf 'extended-by))))
+             gfs)
+   (invalidate-method-cache! eg)))
 
 (define* (ensure-generic old-definition #:optional name)
   (cond ((is-a? old-definition <generic>) old-definition)
@@ -2329,17 +2351,19 @@ function."
         (generic-function-methods gf)))
 
 (define (invalidate-method-cache! gf)
-  (slot-set! gf 'n-specialized (calculate-n-specialized gf))
-  (%invalidate-method-cache! gf)
-  (for-each (lambda (gf) (invalidate-method-cache! gf))
-            (slot-ref gf 'extended-by)))
+  (updating-links
+   (slot-set! gf 'n-specialized (calculate-n-specialized gf))
+   (%invalidate-method-cache! gf)
+   (for-each (lambda (gf) (invalidate-method-cache! gf))
+             (slot-ref gf 'extended-by))))
 
 (define internal-add-method!
   (method ((gf <generic>) (m <method>))
-    (slot-set! m  'generic-function gf)
-    (slot-set! gf 'methods (compute-new-list-of-methods gf m))
-    (invalidate-method-cache! gf)
-    (add-method-in-classes! m)
+    (updating-links
+     (slot-set! m  'generic-function gf)
+     (slot-set! gf 'methods (compute-new-list-of-methods gf m))
+     (invalidate-method-cache! gf)
+     (add-method-in-classes! m))
     *unspecified*))
 
 (define-generic add-method!)
@@ -2349,8 +2373,8 @@ function."
 (define-method (add-method! (proc <procedure>) (m <method>))
   (if (generic-capability? proc)
       (begin
-        (enable-primitive-generic! proc)
-        (add-method! proc m))
+        ;; Enabling makes a new generic: only the first thread does it.
+        (add-method! (updating-links (primitive-generic-generic proc)) m))
       (next-method)))
 
 (define-method (add-method! (pg <primitive-generic>) (m <method>))
@@ -2554,7 +2578,7 @@ function."
                                (var <top>)
                                (gf <extended-generic>))
   (and (not (memq val2 (slot-ref gf 'extends)))
-       (begin
+       (updating-links
          (slot-set! gf
                     'extends
                     (cons val2 (delq! val2 (slot-ref gf 'extends))))
@@ -2880,11 +2904,12 @@ var{initargs}."
   (compute-slot-accessors class (struct-ref class class-index-slots))
 
   ;; Update the "direct-subclasses" of each inherited classes
-  (for-each (lambda (x)
-              (let ((dsubs (struct-ref x class-index-direct-subclasses)))
-                (struct-set! x class-index-direct-subclasses
-                             (cons class dsubs))))
-            (struct-ref class class-index-direct-supers))
+  (updating-links
+   (for-each (lambda (x)
+               (let ((dsubs (struct-ref x class-index-direct-subclasses)))
+                 (struct-set! x class-index-direct-subclasses
+                              (cons class dsubs))))
+             (struct-ref class class-index-direct-supers)))
 
   ;; Compute struct layout of instances, set the `layout' slot, and
   ;; update class flags.
@@ -3242,27 +3267,28 @@ var{initargs}."
   ;;            2. Patch the occurences of new in the specializers by old
   ;;            3. Displace the methods from old to new
   (remove-class-accessors! old)                                 ;; -1-
-  (let ((methods (class-direct-methods new)))
-    (for-each (lambda (m)
-                (update-direct-method! m new old))     ;; -2-
-              methods)
-    (struct-set! new
-                 class-index-direct-methods
-                 (append methods (class-direct-methods old))))
+  (updating-links
+   (let ((methods (class-direct-methods new)))
+     (for-each (lambda (m)
+                 (update-direct-method! m new old))     ;; -2-
+               methods)
+     (struct-set! new
+                  class-index-direct-methods
+                  (append methods (class-direct-methods old)))))
 
   ;; Substitute old for new in new cpl
   (set-car! (struct-ref new class-index-cpl) old)
 
   ;; Remove the old class from the direct-subclasses list of its super classes
-  (for-each (lambda (c) (struct-set! c class-index-direct-subclasses
-                                     (delv! old (class-direct-subclasses c))))
-            (class-direct-supers old))
-
-  ;; Replace the new class with the old in the direct-subclasses of the supers
-  (for-each (lambda (c)
-              (struct-set! c class-index-direct-subclasses
-                           (cons old (delv! new (class-direct-subclasses c)))))
-            (class-direct-supers new))
+  ;; and replace the new class with the old in those of its own supers
+  (updating-links
+   (for-each (lambda (c) (struct-set! c class-index-direct-subclasses
+                                      (delv! old (class-direct-subclasses c))))
+             (class-direct-supers old))
+   (for-each (lambda (c)
+               (struct-set! c class-index-direct-subclasses
+                            (cons old (delv! new (class-direct-subclasses c)))))
+             (class-direct-supers new)))
 
   ;; Swap object headers
   (%modify-instance old new)
@@ -3284,16 +3310,17 @@ var{initargs}."
   old)
 
 (define-method (remove-class-accessors! (c <class>))
-  (for-each (lambda (m)
-              (when (is-a? m <accessor-method>)
-                (let ((gf (slot-ref m 'generic-function)))
-                  ;; remove the method from its GF
-                  (slot-set! gf 'methods
-                             (delq1! m (slot-ref gf 'methods)))
-                  (invalidate-method-cache! gf)
-                  ;; remove the method from its specializers
-                  (remove-method-in-classes! m))))
-            (class-direct-methods c)))
+  (updating-links
+   (for-each (lambda (m)
+               (when (is-a? m <accessor-method>)
+                 (let ((gf (slot-ref m 'generic-function)))
+                   ;; remove the method from its GF
+                   (slot-set! gf 'methods
+                              (delq1! m (slot-ref gf 'methods)))
+                   (invalidate-method-cache! gf)
+                   ;; remove the method from its specializers
+                   (remove-method-in-classes! m))))
+             (class-direct-methods c))))
 
 (define-method (update-direct-method! (m  <method>)
                                       (old <class>)

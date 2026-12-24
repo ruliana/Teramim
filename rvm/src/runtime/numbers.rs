@@ -828,7 +828,7 @@ fn csqrt(re: f64, im: f64) -> (f64, f64) {
     let m = (re * re + im * im).sqrt();
     let r = ((m + re) / 2.0).sqrt();
     let i = ((m - re) / 2.0).sqrt();
-    (r, if im < 0.0 { -i } else { i })
+    (r, i.copysign(im))
 }
 
 /// Square root of a non-negative exact integer as a flonum, also when
@@ -1089,6 +1089,11 @@ fn clog_num(x: &Num) -> (f64, f64) {
 
 /// A transcendental function as libguile defines it (numbers.c): `f` on
 /// a real inside `domain`, `cf` on a complex number or a real outside.
+/// `v` is 0 or 1 where the function has the exact value `y`.
+fn exact_at(v: Value, x: i64, y: i64, f: impl FnOnce() -> R<Value>) -> R<Value> {
+    if v == Value::fix(x) { Ok(Value::fix(y)) } else { f() }
+}
+
 fn float_fn(v: Value, who: &str, f: fn(f64) -> f64, domain: fn(f64) -> bool, cf: fn(C) -> C) -> R<Value> {
     let z = match num(v, who, 1)? {
         Num::C(re, im) => (re, im),
@@ -1147,17 +1152,19 @@ fn cacosh(z: C) -> C {
 }
 /// log((1 + z) / (1 - z)) / 2
 fn catanh(z: C) -> C {
-    let q = cdiv((1.0 + z.0, z.1), (1.0 - z.0, -z.1));
+    // A real quotient is on the upper side of the cut of `log`.
+    let q = if z.1 == 0.0 { ((1.0 + z.0) / (1.0 - z.0), 0.0) } else { cdiv((1.0 + z.0, z.1), (1.0 - z.0, -z.1)) };
     let l = clog(q.0, q.1);
     (l.0 / 2.0, l.1 / 2.0)
 }
 /// -i asinh(iz)
 fn casin((x, y): C) -> C {
-    cmul((0.0, -1.0), casinh((-y, x)))
+    // (0 - y: a real number is on the side of the cut that +0 is on.)
+    cmul((0.0, -1.0), casinh((0.0 - y, x)))
 }
 /// pi/2 + i asinh(iz)
 fn cacos((x, y): C) -> C {
-    let w = cmul((0.0, 1.0), casinh((-y, x)));
+    let w = cmul((0.0, 1.0), casinh((0.0 - y, x)));
     (std::f64::consts::FRAC_PI_2 + w.0, w.1)
 }
 /// log((i - z) / (i + z)) / 2i
@@ -2058,17 +2065,14 @@ fn fold_arith(args: &[Value], init: i64, op: Op) -> R<Value> {
 }
 
 fn compare_chain(args: &[Value], ok: fn(Ordering) -> bool, who: &str) -> R<Value> {
-    let Some(&first) = args.first() else { return Ok(TRUE) };
-    if args.len() == 1 {
-        real(first, who, 1)?;
-        return Ok(TRUE);
-    }
-    // Every argument is checked, also after the answer is known.
-    let mut all = true;
+    // As libguile: pair by pair up to the answer, so one argument alone and
+    // those after the answer may be anything.
     for (i, w) in args.windows(2).enumerate() {
-        all &= matches!(cmp_reals(w[0], w[1], who, i + 1)?, Some(o) if ok(o));
+        if !matches!(cmp_reals(w[0], w[1], who, i + 1)?, Some(o) if ok(o)) {
+            return Ok(FALSE);
+        }
     }
-    Ok(Value::bool(all))
+    Ok(TRUE)
 }
 
 /// Order of reals `a` (argument `pos`) and `b`; None when unordered
@@ -2085,10 +2089,9 @@ fn cmp_reals(a: Value, b: Value, who: &str, pos: usize) -> R<Option<Ordering>> {
 }
 
 fn num_eq_chain(args: &[Value]) -> R<Value> {
-    for (i, &a) in args.iter().enumerate() {
-        num(a, "=", i + 1)?;
-    }
-    for w in args.windows(2) {
+    for (i, w) in args.windows(2).enumerate() {
+        num(w[0], "=", i + 1)?;
+        num(w[1], "=", i + 2)?;
         if !num_eq(w[0], w[1])? {
             return Ok(FALSE);
         }
@@ -2254,17 +2257,17 @@ pub fn register(b: &mut Builder) {
     prim!(b, "exp", 1, 1, PURE, |_c, a| exp(a[0]));
     prim!(b, "log", 1, 1, PURE, |_c, a| log(a[0]));
     prim!(b, "log10", 1, 1, PURE, |_c, a| log10(a[0]));
-    prim!(b, "sin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "sin", f64::sin, everywhere, csin) });
-    prim!(b, "cos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(Value::fix(1)) } else { float_fn(a[0], "cos", f64::cos, everywhere, ccos) });
-    prim!(b, "tan", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "tan", f64::tan, everywhere, ctan) });
-    prim!(b, "asin", 1, 1, PURE, |_c, a| if a[0] == Value::fix(0) { Ok(a[0]) } else { float_fn(a[0], "asin", f64::asin, unit, casin) });
-    prim!(b, "acos", 1, 1, PURE, |_c, a| if a[0] == Value::fix(1) { Ok(Value::fix(0)) } else { float_fn(a[0], "acos", f64::acos, unit, cacos) });
-    prim!(b, "sinh", 1, 1, PURE, |_c, a| float_fn(a[0], "sinh", f64::sinh, everywhere, csinh));
-    prim!(b, "cosh", 1, 1, PURE, |_c, a| float_fn(a[0], "cosh", f64::cosh, everywhere, ccosh));
-    prim!(b, "tanh", 1, 1, PURE, |_c, a| float_fn(a[0], "tanh", f64::tanh, everywhere, ctanh));
-    prim!(b, "asinh", 1, 1, PURE, |_c, a| float_fn(a[0], "asinh", f64::asinh, everywhere, casinh));
-    prim!(b, "acosh", 1, 1, PURE, |_c, a| float_fn(a[0], "acosh", f64::acosh, |x| x >= 1.0, cacosh));
-    prim!(b, "atanh", 1, 1, PURE, |_c, a| float_fn(a[0], "atanh", f64::atanh, unit, catanh));
+    prim!(b, "sin", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "sin", f64::sin, everywhere, csin)));
+    prim!(b, "cos", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 1, || float_fn(a[0], "cos", f64::cos, everywhere, ccos)));
+    prim!(b, "tan", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "tan", f64::tan, everywhere, ctan)));
+    prim!(b, "asin", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "asin", f64::asin, unit, casin)));
+    prim!(b, "acos", 1, 1, PURE, |_c, a| exact_at(a[0], 1, 0, || float_fn(a[0], "acos", f64::acos, unit, cacos)));
+    prim!(b, "sinh", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "sinh", f64::sinh, everywhere, csinh)));
+    prim!(b, "cosh", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 1, || float_fn(a[0], "cosh", f64::cosh, everywhere, ccosh)));
+    prim!(b, "tanh", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "tanh", f64::tanh, everywhere, ctanh)));
+    prim!(b, "asinh", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "asinh", f64::asinh, everywhere, casinh)));
+    prim!(b, "acosh", 1, 1, PURE, |_c, a| exact_at(a[0], 1, 0, || float_fn(a[0], "acosh", f64::acosh, |x| !(x < 1.0), cacosh)));
+    prim!(b, "atanh", 1, 1, PURE, |_c, a| exact_at(a[0], 0, 0, || float_fn(a[0], "atanh", f64::atanh, unit, catanh)));
     prim!(b, "atan", 1, 2, PURE, |_c, a| if a.len() == 2 {
         Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?)))
     } else if a[0] == Value::fix(0) {
@@ -2274,6 +2277,13 @@ pub fn register(b: &mut Builder) {
     });
     // The CPS primcall for two-argument atan.
     prim!(b, "atan2", 2, 2, PURE, |_c, a| Ok(flonum(to_f64(a[0], "atan")?.atan2(to_f64(a[1], "atan")?))));
+    // Known to Guile's compiler and defined by (rnrs arithmetic fixnums) and
+    // flonums in terms of themselves: no module binds these two, code that
+    // uses them as values gets them by name.
+    b.begin_extension("rvm_cps_number_predicates");
+    prim!(b, "fixnum?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0].is_fix())));
+    prim!(b, "flonum?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_flonum(a[0]))));
+    b.end_extension();
     prim!(b, "exact->inexact", 1, 1, PURE, |_c, a| to_inexact(a[0], "exact->inexact"));
     prim!(b, "inexact->exact", 1, 1, PURE, |_c, a| to_exact(a[0], "inexact->exact"));
     prim!(b, "floor", 1, 1, PURE, |_c, a| rounding(a[0], Round::Floor));
@@ -2374,12 +2384,10 @@ pub fn register(b: &mut Builder) {
         string_to_number(&o::string_to_rust(a[0]), radix)
     });
     fn logfold(a: &[Value], init: i64, op: Log, name: &str) -> R<Value> {
-        let mut acc = Value::fix(init);
-        for (i, &x) in a.iter().enumerate() {
-            exact_int(x, name, i + 1)?;
-            acc = logop(op, acc, x, name)?;
-        }
-        Ok(acc)
+        let Some((&first, rest)) = a.split_first() else { return Ok(Value::fix(init)) };
+        // (One number alone is the answer, an integer or not: libguile.)
+        num(first, name, 1)?;
+        rest.iter().try_fold(first, |acc, &x| logop(op, acc, x, name))
     }
     prim!(b, "logand", 0, VARIADIC, PURE, |_c, a| logfold(a, -1, Log::And, "logand"));
     prim!(b, "logior", 0, VARIADIC, PURE, |_c, a| logfold(a, 0, Log::Ior, "logior"));

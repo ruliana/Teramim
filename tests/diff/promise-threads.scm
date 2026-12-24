@@ -1,0 +1,32 @@
+;; Threads that force one promise: its thunk runs once and all get the
+;; value (promises.c).
+(use-modules (srfi srfi-1) (ice-9 threads) (ice-9 atomic))
+(define runs (make-atomic-box 0))
+(define (count!)
+  (let retry ((old (atomic-box-ref runs)))
+    (let ((now (atomic-box-compare-and-swap! runs old (+ old 1))))
+      (unless (eq? now old) (retry now)))))
+(define promises (map (lambda (i) (delay (begin (count!) (list i)))) (iota 20000)))
+(define (force-all)
+  (every (lambda (p i) (equal? (force p) (list i))) promises (iota 20000)))
+(write (map join-thread (map (lambda (_) (call-with-new-thread force-all)) (iota 4))))
+(newline)
+(write (atomic-box-ref runs))
+(newline)
+;; The others wait for a slow one.
+(define slow (delay (begin (count!) (usleep 50000) 'slow)))
+(write (map join-thread (map (lambda (_) (call-with-new-thread (lambda () (force slow)))) (iota 4))))
+(newline)
+(write (atomic-box-ref runs))
+(newline)
+;; The thunk forces its own promise: the first value stays (R7RS 4.2.5).
+(define x 5)
+(define p (delay (begin (set! x (- x 1)) (if (= x 0) 'first (begin (force p) 'later)))))
+(write (list (force p) (force p)))
+(newline)
+;; A thunk that throws runs again.
+(define tries 0)
+(define q (delay (begin (set! tries (+ tries 1)) (if (= tries 1) (throw 'not-yet) tries))))
+(write (catch 'not-yet (lambda () (force q)) (lambda (k) k)))
+(write (force q))
+(newline)

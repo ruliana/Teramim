@@ -28,7 +28,7 @@ run() {  # run NAME [VAR=VALUE...] FILE
 env RVM_CACHE="$RVM_CACHE" "$B" tools/seed.scm >/dev/null 2>"$log/seed.err" || { cat "$log/seed.err"; exit 2; }
 for f in futures futures-dynamic-state threads mutex-contention asyncs-order \
          fibers gc-parallel-mark auto-parallel auto-parallel-more \
-         auto-parallel-lists auto-parallel-fold par-cancel; do
+         auto-parallel-lists auto-parallel-alarm auto-parallel-endless auto-parallel-fold par-cancel; do
   run "$f" X=1 "tests/diff/$f.scm"
 done
 # TSan runs a signal handler only when the thread next enters libc or

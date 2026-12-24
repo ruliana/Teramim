@@ -14,6 +14,10 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Phase {
     Idle,
+    /// A pause was asked for; the threads that the last one held run again
+    /// first. A thread that asks for one collection after the other would
+    /// otherwise find them still parked, every time.
+    Asked,
     Stopping,
     Collecting,
 }
@@ -22,9 +26,7 @@ struct State {
     phase: Phase,
     /// Threads parked: stopped at a poll, blocked for a GC, or in native.
     parked: usize,
-    /// Threads held by a pause that do not run again yet. The next pause
-    /// starts after they do: a thread that asks for one collection after
-    /// the other would otherwise find them still parked, every time.
+    /// Threads held by a pause that do not run again yet.
     held: usize,
 }
 
@@ -52,10 +54,11 @@ impl Handshake {
     }
 
     /// Wait out a pause under way.
-    fn wait_idle<'a>(&'a self, mut g: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        if g.phase != Phase::Idle {
+    fn wait_out<'a>(&'a self, mut g: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        let holds = |p| matches!(p, Phase::Stopping | Phase::Collecting);
+        if holds(g.phase) {
             g.held += 1;
-            while g.phase != Phase::Idle {
+            while holds(g.phase) {
                 g = self.cv.wait(g).unwrap();
             }
             g.held -= 1;
@@ -66,9 +69,23 @@ impl Handshake {
         g
     }
 
-    /// In a forked child the threads that the fork held are gone.
-    pub fn after_fork(&self) {
-        self.m.lock().unwrap().held = 0;
+    /// Fork (`f`) during a pause, with the mutex held: a thread in native
+    /// code can want it at any time, and one that had it would keep it for
+    /// ever in the child. There it starts over, as the lock may name
+    /// threads that are gone, and the threads that the pause held are.
+    pub fn fork(&self, f: impl FnOnce() -> i32) -> i32 {
+        let g = self.m.lock().unwrap();
+        let pid = f();
+        if pid == 0 {
+            let state = State { phase: g.phase, parked: g.parked, held: 0 };
+            std::mem::forget(g);
+            // SAFETY: the child has one thread; nothing else refers to them.
+            unsafe {
+                std::ptr::write((&raw const self.m).cast_mut(), Mutex::new(state));
+                std::ptr::write((&raw const self.cv).cast_mut(), Condvar::new());
+            }
+        }
+        pid
     }
 
     /// Collector (`Request` then `StartCollect`): once every thread that
@@ -78,10 +95,12 @@ impl Handshake {
     /// (which also hold it) cannot skew the count.
     pub fn stop_all(&self, n: impl Fn() -> usize, set_polls: impl Fn()) {
         let mut g = self.m.lock().unwrap();
+        g.phase = Phase::Asked;
         while g.held > 0 {
             g = self.cv.wait(g).unwrap();
         }
         g.phase = Phase::Stopping;
+        self.cv.notify_all();
         set_polls();
         while g.parked < n() {
             g = self.cv.wait(g).unwrap();
@@ -94,7 +113,7 @@ impl Handshake {
     /// the first thread; `add` runs under the mutex once no pause is under
     /// way, so a collection never sees a half-registered thread.
     pub fn register(&self, parked: bool, add: impl FnOnce()) {
-        let mut g = self.wait_idle(self.m.lock().unwrap());
+        let mut g = self.wait_out(self.m.lock().unwrap());
         if parked {
             g.parked += 1;
         }
@@ -105,7 +124,7 @@ impl Handshake {
     /// `Exit`: the thread is in native code; deregister once no pause is
     /// under way.
     pub fn unregister(&self, remove: impl FnOnce()) {
-        let mut g = self.wait_idle(self.m.lock().unwrap());
+        let mut g = self.wait_out(self.m.lock().unwrap());
         g.parked -= 1;
         remove();
         self.cv.notify_all();
@@ -118,16 +137,25 @@ impl Handshake {
         self.cv.notify_all();
     }
 
-    /// Mutator at a poll (`Poll`): park if a pause is under way.
+    /// Mutator at a poll (`Poll`): park if a pause is under way or about to
+    /// start.
     pub fn park_at_poll(&self) {
         let mut g = self.m.lock().unwrap();
+        while g.phase == Phase::Asked {
+            g = self.cv.wait(g).unwrap();
+        }
         if g.phase == Phase::Idle {
             return;
         }
         g.parked += 1;
         self.cv.notify_all();
-        g = self.wait_idle(g);
+        g = self.wait_out(g);
         g.parked -= 1;
+    }
+
+    /// How many of `n` threads are not parked.
+    pub fn running(&self, n: usize) -> usize {
+        n.saturating_sub(self.m.lock().unwrap().parked)
     }
 
     #[cfg(test)]
@@ -145,7 +173,7 @@ impl Handshake {
 
     /// `LeaveNative1` and `LeaveNative2`: wait out a pause under way.
     pub fn leave_native(&self) {
-        let mut g = self.wait_idle(self.m.lock().unwrap());
+        let mut g = self.wait_out(self.m.lock().unwrap());
         g.parked -= 1;
     }
 

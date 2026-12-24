@@ -199,9 +199,9 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     backend::world_stopped(parked, f)
 }
 
-/// In a forked child: the threads that the fork stopped never resume.
-pub fn after_fork() {
-    backend::after_fork();
+/// `f`, a fork, inside `world_stopped` (see `Handshake::fork`).
+pub fn fork(f: impl FnOnce() -> i32) -> i32 {
+    backend::fork(f)
 }
 
 /// Bytes outside the heap owned by a heap object (`tree::external`).
@@ -212,6 +212,10 @@ pub fn external(bytes: usize, grow: bool) {
 /// Force a full collection at the next safepoint (`(gc)`).
 pub fn request_collection() {
     backend::request_collection();
+}
+
+pub fn owed_to_others() -> Option<std::time::Duration> {
+    backend::owed_to_others()
 }
 
 pub fn request_full_collection() {

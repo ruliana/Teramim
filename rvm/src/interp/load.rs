@@ -81,29 +81,58 @@ pub fn guile_data() -> String {
     layout().guile_data.clone()
 }
 
-/// Guile's default load path for the pinned release.
-pub fn default_load_path() -> Vec<String> {
+/// The load path without what the program adds: Guile's for the pinned
+/// release, and ours in front.
+fn library_path() -> [String; 6] {
     // Modules of ours that replace Guile's. `runtime/lib` holds the ones
     // only Teramim can run ((system vm debug): they need its
     // primitives); `runtime/modules` the ones stock Guile loads too when
     // it exports a file (ice-9 futures: section 10.5).
     let l = layout();
-    let mut v: Vec<String> = vec![format!("{}/runtime/lib", l.home), format!("{}/runtime/modules", l.home)];
-    if let Ok(p) = std::env::var("GUILE_LOAD_PATH") {
-        v.extend(p.split(':').filter(|s| !s.is_empty()).map(String::from));
-    }
-    v.push(format!("{}/3.0", l.guile_data));
-    v.push(format!("{}/site/3.0", l.site_base));
-    v.push(format!("{}/site", l.site_base));
-    v.push(l.site_base.clone());
+    [
+        format!("{}/runtime/lib", l.home),
+        format!("{}/runtime/modules", l.home),
+        format!("{}/3.0", l.guile_data),
+        format!("{}/site/3.0", l.site_base),
+        format!("{}/site", l.site_base),
+        l.site_base.clone(),
+    ]
+}
+
+/// The load path at the start.
+pub fn default_load_path() -> Vec<String> {
+    let mut v = library_path().to_vec();
+    let own = std::env::var("GUILE_LOAD_PATH").unwrap_or_default();
+    v.splice(2..2, own.split(':').filter(|s| !s.is_empty()).map(String::from));
     v
 }
 
-/// Whether `file` comes with Teramim: one of ours or of Guile's modules.
+/// `env` for `file` compiled with the load path `path`. What a file of the
+/// program compiles to depends on the directories the program adds: which
+/// file an import with macros names, and the name the file itself has. So
+/// they are a part of the environment (a comment to export.scm), and with
+/// it of the file's name in the cache.
+pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
+    let own = library_path();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in path.iter().filter(|d| !own.contains(d)).filter_map(|d| std::fs::canonicalize(d).ok()) {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    if dirs.is_empty() || library_file(file) {
+        return env;
+    }
+    let h = dirs.iter().fold(0xcbf29ce484222325, |h, d| fnv(b":", fnv(d.as_os_str().as_encoded_bytes(), h)));
+    format!("{} #|{:016x}|#", env, h)
+}
+
+/// Whether `file` comes with Teramim: the compiler, one of our modules or
+/// one of Guile's.
 fn library_file(file: &Path) -> bool {
     static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     let dirs = DIRS.get_or_init(|| {
-        [format!("{}/runtime", home()), format!("{}/3.0", layout().guile_data)]
+        [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)]
             .iter()
             .filter_map(|d| std::fs::canonicalize(d).ok())
             .collect()
@@ -1354,15 +1383,10 @@ pub fn register(b: &mut Builder) {
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-compile-file", 1, "string", a[0]))?;
         let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
         let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
+        let path_now = globals().lookup("%load-path").map(string_list).unwrap_or_default();
+        let env = env_on_path(Path::new(&path), env, &path_now);
         let defaults = default_load_path();
-        let added: Vec<String> = globals()
-            .lookup("%load-path")
-            .map(string_list)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| !defaults.contains(d))
-            .collect();
-        PROGRAM_LOAD_PATH.with(|p| *p.borrow_mut() = added);
+        PROGRAM_LOAD_PATH.with(|p| *p.borrow_mut() = path_now.into_iter().filter(|d| !defaults.contains(d)).collect());
         match compile_file(Path::new(&path), &env) {
             Err(e) if e.starts_with(COMPILE_ERROR) => Ok(o::string(&e[COMPILE_ERROR.len()..])),
             r => r.map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)])),
