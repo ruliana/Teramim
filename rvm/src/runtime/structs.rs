@@ -64,6 +64,13 @@ fn set_flags(vt: Value, f: i64) {
 pub fn vtable_of(s: Value) -> Value {
     o::get(s, 0)
 }
+/// The generics that print GOOPS instances: `write` and `display`.
+static PRINT_GENERICS: [std::sync::OnceLock<&'static o::Root>; 2] = [const { std::sync::OnceLock::new() }; 2];
+
+pub fn print_generics() -> [Value; 2] {
+    [0, 1].map(|i| PRINT_GENERICS[i].get().map_or(FALSE, |r| r.get()))
+}
+
 /// Is `x` a vtable (a struct whose vtable is a vtable-vtable)?
 pub fn is_vtable(x: Value) -> bool {
     o::is_struct(x) && {
@@ -385,16 +392,19 @@ pub fn register(b: &mut Builder) {
         set_field(a[0], I_NAME, a[1]);
         Ok(UNSPECIFIED)
     });
-    // (%printer-of x write? generics): the procedure of an object and a
-    // port that prints `x`, or #f; `generics` is #(write display), which
-    // print GOOPS instances. `%pure?` takes it for any of the printers
-    // there are (`passes::effects::printers`).
-    prim!(b, "%printer-of", 3, 3, ALLOCATES, |c, a| {
+    prim!(b, "%set-print-generic!", 2, 2, 0, |c, a| {
+        PRINT_GENERICS[!a[0].is_true() as usize].get_or_init(|| o::root(FALSE)).set(a[1]);
+        Ok(UNSPECIFIED)
+    });
+    // (%printer-of x write?): the procedure of an object and a port that
+    // prints `x`, or #f. `%pure?` takes it for any of the printers there
+    // are (`passes::effects::printers`).
+    prim!(b, "%printer-of", 2, 2, ALLOCATES, |c, a| {
         if !o::is_struct(a[0]) {
             return Ok(super::ports::port_printer(a[0]));
         }
         let vt = vtable_of(a[0]);
-        let generic = if super::goops::is_instance(a[0]) { o::get(a[2], !a[1].is_true() as usize) } else { FALSE };
+        let generic = if super::goops::is_instance(a[0]) { print_generics()[!a[1].is_true() as usize] } else { FALSE };
         if generic != FALSE {
             return Ok(generic);
         }

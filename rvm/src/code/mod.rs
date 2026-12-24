@@ -135,6 +135,7 @@ pub struct Func {
 pub struct EffInfo {
     pub clauses: Box<[crate::passes::effects::Clause]>,
     pub tops: Box<[TopRef]>,
+    pub captures: Box<[(u32, crate::passes::captures::Capture)]>,
 }
 
 pub struct TopRef {
@@ -149,23 +150,24 @@ pub enum ScopeRef {
     Named(Vec<String>, bool),
 }
 
+/// `cell` finds the unit's cache cell of a key.
+pub fn top_refs(tops: Vec<crate::passes::effects::Top>, cell: &mut dyn FnMut(&str) -> Value) -> Box<[TopRef]> {
+    use crate::passes::effects::Scope;
+    tops.into_iter()
+        .map(|t| TopRef {
+            cell: cell(&t.key),
+            scope: match t.scope {
+                Scope::Cell(k) => ScopeRef::Cell(cell(&k)),
+                Scope::Named(m, public) => ScopeRef::Named(m, public),
+            },
+            name: t.name.into(),
+        })
+        .collect()
+}
+
 impl EffInfo {
-    /// `cell` finds the unit's cache cell of a key.
     pub fn new(s: crate::passes::effects::Summary, cell: &mut dyn FnMut(&str) -> Value) -> EffInfo {
-        use crate::passes::effects::Scope;
-        let tops = s
-            .tops
-            .into_iter()
-            .map(|t| TopRef {
-                cell: cell(&t.key),
-                scope: match t.scope {
-                    Scope::Cell(k) => ScopeRef::Cell(cell(&k)),
-                    Scope::Named(m, public) => ScopeRef::Named(m, public),
-                },
-                name: t.name.into(),
-            })
-            .collect();
-        EffInfo { clauses: s.clauses.into(), tops }
+        EffInfo { clauses: s.clauses.into(), tops: top_refs(s.tops, cell), captures: s.captures.into() }
     }
 }
 

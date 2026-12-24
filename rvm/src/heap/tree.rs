@@ -97,6 +97,10 @@ fn in_region(a: usize) -> bool {
     a.wrapping_sub(BASE) < SIZE
 }
 
+pub fn is_immortal(v: Value) -> bool {
+    v.is_heap() && !in_region(v.0 as usize)
+}
+
 #[inline(always)]
 fn chunk_of(a: usize) -> usize {
     a & !(CHUNK - 1)

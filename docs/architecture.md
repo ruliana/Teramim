@@ -1147,6 +1147,28 @@ when pairs lost their header).
   `f` first (procedures, or the names of ones that do not exist yet, `#f`
   for one without a name), then the operation, a symbol, or what stopped
   the proof, a string. It is `#f` for a pure procedure.
+- **`(%effect-of f #t)` counts reads too:** it is `#f` only if, besides,
+  the answer depends on nothing but the arguments and what they hold. That
+  is what a cache of results needs. Whatever else a function sees comes
+  from its top-level bindings, its captured variables and the primitives
+  that read the state (`STATEFUL`: fluids, the locale, address hashes,
+  weak tables), so there is no need to look at each read: every function
+  on the walk must have only sources that never change. A top-level
+  binding is one if no loaded code has a `set!` for it (each unit lists
+  the ones it assigns) and its value is a number, symbol, procedure, record
+  type, regular expression or literal. A vector, hash table, record, or a
+  list or string made at run time is not, whether or not anything changes
+  it.
+- **Captured variables** need one more analysis, when the unit is compiled
+  (`passes/captures.rs`): a closure holds an assigned variable in a box,
+  but also one of definitions that refer to each other (a record type and
+  its constructor), and functions share theirs in pairs and vectors. It
+  follows these objects through the unit and tells the ones that are filled
+  in once, where they are made, and that no other code sees.
+- **Not covered:** redefinition (`define` again, `module-set!`, new
+  methods, printers and procedure properties), as for `%pure?`; the address
+  in the text of an object that the call itself made; and that two calls
+  return two objects, but a cache one.
 - **Text:** output is a write to the port, so output to a string port of
   its own is no effect, except for what prints the objects: any object may
   hold a record or a GOOPS instance, so every printer there is in the

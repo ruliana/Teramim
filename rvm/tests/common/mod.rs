@@ -738,13 +738,16 @@ pub fn thread_program(c: &mut Choices) -> String {
 /// twice and compares the state of the program, the output and the
 /// answers: it prints a line for a procedure called pure that did
 /// something, and for one built of pure parts alone that is not called
-/// pure. Then it redefines one procedure and does it all again.
+/// pure. It also changes all the state there is: a procedure that
+/// `(%effect-of f #t)` clears must answer as before. Then it redefines one
+/// procedure and does it all again.
 pub fn purity_program(c: &mut Choices) -> String {
     /// An expression over `x`, and whether it has no effect. `f`: the
     /// procedures it may call, with the same about each.
     fn body(c: &mut Choices, f: &[bool], depth: u32) -> (String, bool) {
         if depth == 0 {
-            return (["x", "3", "(car gl)", "(vector-ref gv 1)", "gc", "(hash-ref gh 1 0)"][c.pick(6)].into(), true);
+            let leaves = ["x", "3", "(car gl)", "(vector-ref gv 1)", "gc", "(hash-ref gh 1 0)", "gk", "(kept x)", "(knot x)"];
+            return (leaves[c.pick(leaves.len() + 1).min(8)].into(), true);
         }
         let (a, mut pure) = body(c, f, depth - 1);
         let mut sub = |c: &mut Choices| {
@@ -848,6 +851,22 @@ pub fn purity_program(c: &mut Choices) -> String {
 (define (own-or-gv x) (if (even? x) (vector x 1) gv))
 (define* (with-default x #:optional (f (lambda (x) (* x 2)))) (f x))
 (define (pick n f g) (if (even? n) f g))
+(define gk 7)
+(define kept (let ((p (cons 2 3)) (v (vector 1 2))) (lambda (x) (+ x (car p) (vector-ref v 1)))))
+(define-values (knot count!)
+  (letrec ((n (string->number \"12\")) (seen 0) (f (lambda (x) (if (even? x) n (g x)))) (g (lambda (x) (+ n (h 1)))) (h (lambda (y) y)))
+    (values (lambda (x) (f x)) (lambda () (set! seen (+ seen 1)) seen))))
+(define answers '())
+;; Change everything that can change; whoever does not read it must not
+;; notice.
+(define (shake!)
+  (vector-fill! gv 11) (set! gc (+ gc 13)) (set-car! gl 17) (set-cdr! gl (list 19)) (hash-set! gh 1 23) (hash-set! gh 2 29)
+  (set-cdr! (car galist) 31) (fluid-set! gf 37) (set-run! grec cdr) (count!)
+  (for-each (lambda (a)
+              (unless (equal? (cddr a) (list ((cadr a) 1) ((cadr a) 2)))
+                (display \"WRONG SAME \") (display (car a)) (newline)))
+            answers)
+  (set! answers '()))
 (define (state)
   (object->string (list gv gc gl (object-address (run grec)) (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
                         (random 1000000 (copy-random-state)))))
@@ -856,6 +875,9 @@ pub fn purity_program(c: &mut Choices) -> String {
          (out (with-output-to-string (lambda () (set! answer (list (f 1) (f 2)))))))
     (if (and pure? (not (and (string-null? out) (string=? before (state)) (equal? answer (list (f 1) (f 2))))))
         (begin (display \"WRONG YES \") (display name) (newline)))
+    (unless (%effect-of f #t)
+      (unless pure? (display \"NOT PURE \") (display name) (newline))
+      (set! answers (cons (cons* name f answer) answers)))
     (if (and clean? (not pure?))
         (begin (display \"NEEDLESS NO \") (display name) (newline)))))
 ",
@@ -874,8 +896,10 @@ pub fn purity_program(c: &mut Choices) -> String {
         }
     };
     checks(&mut s, &|i| bodies[i].1);
+    s.push_str("(shake!)\n");
     s.push_str("(set! f0 (lambda (x) (set! gc (+ gc 1)) x))\n");
     checks(&mut s, &|_| false);
+    s.push_str("(shake!)\n");
     s.push_str("(display 'done)\n");
     s
 }

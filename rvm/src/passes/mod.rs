@@ -3,6 +3,7 @@
 //! Kernel: the pass manager, the fixpoint solver and liveness. Other
 //! passes are plugins: entries in a tier's pass list.
 
+pub mod captures;
 pub mod effects;
 pub mod liveness;
 pub mod solver;

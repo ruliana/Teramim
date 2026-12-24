@@ -8,54 +8,54 @@
 %class-of
 %continuation?
 %dispatcher?
-%effect-of
+%effect-of *
 %equal-parts
 %euclidean/
 %exact-integer-sqrt
-%extension-bindings
+%extension-bindings *
 %floor/
-%frame-continuation
-%frame-data
-%frame-live-slots
+%frame-continuation *
+%frame-data *
+%frame-live-slots *
 %function-debug
 %function-name
 %function-references
 %future?
-%get-pre-modules-obarray
-%goops-class-names
+%get-pre-modules-obarray *
+%goops-class-names *
 %guardian-counts
-%hash-handles
+%hash-handles *
 %highlight
 %list-clock
-%locale-string->inexact
-%locale-string->integer
+%locale-string->inexact *
+%locale-string->integer *
 %loop-clock
 %loop-late
 %loop-long!
 %make-array-view
 %make-dispatcher
-%module-system-booted?
+%module-system-booted? *
 %object->string
-%pointer->bytevector
+%pointer->bytevector *
 %port-encoding
-%port-or-current
+%port-or-current *
 %port-property
-%primitive-generic-ref
+%primitive-generic-ref *
 %primitive-index
 %printer-of
 %procedure-minimum-arity
-%pure?
+%pure? *
 %round/
 %rvm-class-key
-%rvm-current-error-port
-%rvm-current-input-port
-%rvm-current-output-port
-%rvm-live-file
-%rvm-locale-encoding
+%rvm-current-error-port *
+%rvm-current-input-port *
+%rvm-current-output-port *
+%rvm-live-file *
+%rvm-locale-encoding *
 %rvm-port-buffered
 %rvm-port-procs
 %rvm-port?
-%stack-frames
+%stack-frames *
 %start-clock
 %string->pointer
 %string-dump
@@ -64,7 +64,7 @@
 %string-index-right
 %string-range-end
 %string-tokenize
-%task-workers
+%task-workers *
 %truncate/
 %weak-table?
 *
@@ -204,14 +204,14 @@ char-ci>?
 char-downcase
 char-general-category
 char-is-both?
-char-locale-ci<?
-char-locale-ci=?
-char-locale-ci>?
-char-locale-downcase
-char-locale-titlecase
-char-locale-upcase
-char-locale<?
-char-locale>?
+char-locale-ci<? *
+char-locale-ci=? *
+char-locale-ci>? *
+char-locale-downcase *
+char-locale-titlecase *
+char-locale-upcase *
+char-locale<? *
+char-locale>? *
 char-lower-case?
 char-numeric?
 char-set
@@ -251,22 +251,22 @@ cons
 cons*
 cos
 cosh
-current-dynamic-state
-current-error-port
-current-error-port
-current-input-port
-current-load-port
-current-module
-current-output-port
-current-processor-count
-current-warning-port
-current-warning-port
+current-dynamic-state *
+current-error-port *
+current-error-port *
+current-input-port *
+current-load-port *
+current-module *
+current-output-port *
+current-processor-count *
+current-warning-port *
+current-warning-port *
 datum->random-state
 delete
 delq
 delv
 denominator
-dereference-pointer
+dereference-pointer *
 directory-stream?
 dirname
 doubly-weak-hash-table?
@@ -292,24 +292,24 @@ finite?
 floor
 floor-quotient
 floor-remainder
-fluid-bound?
-fluid-ref
+fluid-bound? *
+fluid-ref *
 fluid-thread-local?
 fluid?
 formal-name->char
-gai-strerror
+gai-strerror *
 gcd
-generic-capability?
+generic-capability? *
 get-output-string
 gmtime
 hash
 hash-get-handle
 hash-ref
 hash-table?
-hashq
+hashq *
 hashq-get-handle
 hashq-ref
-hashv
+hashv *
 hashv-get-handle
 hashv-ref
 imag-part
@@ -341,7 +341,7 @@ list->char-set
 list->string
 list->typed-array
 list->vector
-list->weak-vector
+list->weak-vector *
 list-cdr-ref
 list-copy
 list-head
@@ -370,7 +370,7 @@ make-atomic-box
 make-bitvector
 make-bytevector
 make-condition-variable
-make-doubly-weak-hash-table
+make-doubly-weak-hash-table *
 make-fluid
 make-generalized-vector
 make-hash-table
@@ -398,9 +398,9 @@ make-undefined-variable
 make-variable
 make-vector
 make-vtable
-make-weak-key-hash-table
-make-weak-value-hash-table
-make-weak-vector
+make-weak-key-hash-table *
+make-weak-value-hash-table *
+make-weak-vector *
 max
 member
 memq
@@ -416,7 +416,7 @@ nan?
 native-endianness
 negative?
 nil?
-nl-langinfo
+nl-langinfo *
 not
 null?
 number->string
@@ -427,7 +427,7 @@ odd?
 open-output-string
 output-port?
 pair?
-pointer->string
+pointer->string *
 pointer-address
 pointer?
 port-auxiliary-write-buffer
@@ -466,7 +466,7 @@ round
 round-ash
 round-quotient
 round-remainder
-scm->pointer
+scm->pointer *
 seed->random-state
 self-evaluating?
 shared-array-increments
@@ -478,15 +478,15 @@ sint-list->bytevector
 sloppy-assoc
 sloppy-assq
 sloppy-assv
-source-properties
-source-property
+source-properties *
+source-property *
 sqrt
 srfi-4-vector-type-size
 status:exit-val
 status:stop-sig
 status:term-sig
-strerror
-strftime
+strerror *
+strftime *
 string
 string->char-set
 string->list
@@ -526,14 +526,14 @@ string-hash-ci
 string-index
 string-join
 string-length
-string-locale-ci<?
-string-locale-ci=?
-string-locale-ci>?
-string-locale-downcase
-string-locale-titlecase
-string-locale-upcase
-string-locale<?
-string-locale>?
+string-locale-ci<? *
+string-locale-ci=? *
+string-locale-ci>? *
+string-locale-downcase *
+string-locale-titlecase *
+string-locale-upcase *
+string-locale<? *
+string-locale>? *
 string-normalize-nfc
 string-normalize-nfd
 string-normalize-nfkc
@@ -571,7 +571,7 @@ string>=
 string>=?
 string>?
 string?
-strptime
+strptime *
 struct-ref
 struct-ref/unboxed
 struct-vtable
@@ -591,7 +591,7 @@ symbol-interned?
 symbol?
 syntax-expression
 syntax-module
-syntax-session-id
+syntax-session-id *
 syntax-source
 syntax-sourcev
 syntax-wrap
@@ -626,9 +626,9 @@ vector?
 version
 weak-key-hash-table?
 weak-value-hash-table?
-weak-vector
+weak-vector *
 weak-vector-length
-weak-vector-ref
+weak-vector-ref *
 weak-vector?
 xsubstring
 zero?
