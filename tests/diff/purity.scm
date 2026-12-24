@@ -264,6 +264,13 @@
 (no square (lambda (x) (- x 1)))
 (yes (lambda (x) (/ x 2)))
 
+;;; Values nested deeper than the analysis follows: only what is that deep
+;;; is unknown, not the closure that holds it.
+(define! (eta f) (lambda (x) (f x)))
+(yes (lambda (x) (let ((x (same (same (same (same x)))))) ((eta (lambda (y) (same x))) 1))))
+(no (lambda (x) (let ((x (same (same (same (same x)))))) ((eta (lambda (y) (display x))) 1)))
+    (lambda (x) (let ((x (same (same (same (same x)))))) ((eta (lambda (y) (x y))) 1))))
+
 ;;; Why not: the calls that lead there, and the operation.
 (define! (outer x) (map (lambda (y) (inner y)) x))
 (define! (inner x) (vector-set! vec 0 x))

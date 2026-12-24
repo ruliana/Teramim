@@ -96,10 +96,11 @@ pub enum Place {
     Struct(u32),
 }
 
-/// How deep values nest before they are `Unknown`: a function that wraps
-/// its argument in a closure and calls itself makes ever deeper ones.
+/// How deep values nest; what is deeper in one is `Unknown`. (A function
+/// that wraps its argument in a closure and calls itself makes ever deeper
+/// ones.)
 const MAX_DEPTH: usize = 4;
-/// How many values one is made of before it is `Unknown`.
+/// How many values one is made of; the deepest of more are `Unknown`.
 const MAX_SIZE: usize = 24;
 /// How many values one variable tells apart before it is `Unknown`.
 const MAX_EITHER: usize = 3;
@@ -137,6 +138,33 @@ impl Abs {
 
     fn size(&self) -> usize {
         1 + self.parts().map(Abs::size).sum::<usize>()
+    }
+
+    /// It, but with `Unknown` for what is made of others below `depth`.
+    fn cut(&mut self, depth: usize) {
+        match self {
+            Abs::Made(_, xs) | Abs::Either(xs) if depth > 0 => xs.iter_mut().for_each(|x| x.cut(depth - 1)),
+            Abs::Returned(p, xs) | Abs::ReturnedK(_, p, xs) if depth > 0 => {
+                p.cut(depth - 1);
+                xs.iter_mut().for_each(|x| x.cut(depth - 1));
+            }
+            Abs::Held(x, _) | Abs::Optional(_, x) if depth > 0 => x.cut(depth - 1),
+            _ if self.depth() > 0 => *self = Abs::Unknown,
+            _ => {}
+        }
+    }
+
+    /// It, as far as the limits allow.
+    fn limited(mut self) -> Abs {
+        let mut depth = MAX_DEPTH;
+        if self.depth() > depth {
+            self.cut(depth);
+        }
+        while self.size() > MAX_SIZE {
+            depth -= 1;
+            self.cut(depth);
+        }
+        self
     }
 
     /// It may be a number that a question knows.
@@ -744,7 +772,7 @@ impl<'a> Unit<'a> {
                 let defs = std::mem::take(self.defs.get_mut(&v).unwrap());
                 for d in &defs {
                     if let Some(x) = self.defined(v, d) {
-                        new = Some(join(new, if x.depth() > MAX_DEPTH || x.size() > MAX_SIZE { Abs::Unknown } else { x }));
+                        new = Some(join(new, x.limited()));
                     }
                 }
                 self.defs.insert(v, defs);
@@ -1003,6 +1031,7 @@ impl<'a> Unit<'a> {
                             }
                             _ => Abs::Unknown,
                         };
+                        let r = r.limited();
                         if !returns.contains(&r) {
                             returns.push(r);
                         }
@@ -1040,9 +1069,7 @@ impl<'a> Unit<'a> {
                 }
             }
         });
-        if returns.len() > MAX_RETURNS
-            || returns.iter().any(|r| *r == Abs::Unknown || r.depth() > MAX_DEPTH || r.size() > MAX_SIZE)
-        {
+        if returns.len() > MAX_RETURNS || returns.contains(&Abs::Unknown) {
             returns = vec![Abs::Unknown];
         }
         c.returns = returns;
@@ -1252,6 +1279,16 @@ impl Real {
         match self {
             Real::Made(_, vs) | Real::OneOf(vs) => 1 + vs.iter().map(Real::depth).max().unwrap_or(0),
             _ => 0,
+        }
+    }
+
+    /// It, but with `Unknown` for what is made of others below `depth`.
+    fn cut(&self, depth: usize) -> Real {
+        match self {
+            Real::Made(..) | Real::OneOf(_) if depth == 0 => Real::Unknown,
+            Real::Made(f, xs) => Real::Made(*f, xs.iter().map(|x| x.cut(depth - 1)).collect()),
+            Real::OneOf(xs) => Real::one_of(xs.iter().map(|x| x.cut(depth - 1))),
+            x => x.clone(),
         }
     }
 
@@ -1785,7 +1822,7 @@ impl Walk {
                 self.returned((*g, Some(xs.len()), me, args))
             }
         };
-        if r.depth() > MAX_DEPTH { Real::Unknown } else { r }
+        if r.depth() > MAX_DEPTH { r.cut(MAX_DEPTH) } else { r }
     }
 }
 
