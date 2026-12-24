@@ -31,6 +31,10 @@
     ((string-set! s i c)            (&write-object &string)    &type-check)
     ((integer->char i)              &type-check)
     ((char->integer c)              &type-check)
+    ;; Guile checks before these; here they check by themselves.
+    ((symbol->string x)             &type-check)
+    ((symbol->keyword x)            &type-check)
+    ((keyword->symbol x)            &type-check)
     ;; Guile has no entry for these: each ended all that was known.
     ((exact-integer? x))
     ((dynamic-state? x))

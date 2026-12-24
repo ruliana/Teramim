@@ -32,6 +32,7 @@
          (compile-file source))))
    '((language cps switch) (language cps type-fold) (language cps cse)
      (language cps specialize-numbers) (language cps rotate-loops)
+     (language cps licm)
      (language tree-il peval)
      (language tree-il fix-letrec))))
 
