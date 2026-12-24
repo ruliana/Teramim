@@ -90,20 +90,28 @@ while [ $i -lt 12 ]; do
   echo "(use-modules (t long$i))"
 done >"$d/long.scm"
 fresh
+# (-ww: macOS cuts the lines to 79 columns otherwise.)
+processes() { ps -A -ww -o stat= -o args= | grep "$d/[l]ong.scm" | grep -v '^Z'; }
 cat >"$d/interrupt.scm" <<E
 (let ((pid (primitive-fork)))
   (when (zero? pid)
     (setpgid 0 0)
     (execl "$RVM" "tera" "$d/long.scm"))
-  (sleep 2)
-  (system "ps -A -o stat= -o args= | grep -c '$d/[l]ong.scm'")
+  (read-char)
   (kill (- pid) SIGINT)
   (waitpid pid))
 E
-n=$(RVM_CACHE=$d/cache "$RVM" "$d/interrupt.scm" 2>/dev/null)
-check "interrupted: was compiling" "$([ "$n" -gt 2 ] && echo yes)" yes
+# Interrupted once the program, its exporter and a fork of that are there.
+{
+  i=0
+  while [ "$(processes | wc -l)" -lt 3 ] && [ $i -lt 300 ]; do i=$((i + 1)); sleep 0.1; done
+  processes | wc -l | tr -d ' ' >"$d/running"
+  echo
+} | RVM_CACHE=$d/cache "$RVM" "$d/interrupt.scm" 2>/dev/null
+check "interrupted: was compiling" "$([ "$(cat "$d/running")" -ge 3 ] && echo yes)" yes
 sleep 1
-check "interrupted: nothing left" "$(ps -A -o stat= -o args= | grep "$d/[l]ong.scm" | grep -v '^Z')" ""
+check "interrupted: nothing left" "$(processes)" ""
+check "interrupted: not finished" "$([ "$(ls "$d/cache" | grep -c '^long[0-9]*\.scm.*cps$')" -lt 12 ] && echo yes)" yes
 check "interrupted: next run" "$(run "$d/long.scm")" ""
 
 # A program that forks while its files are still being read ahead: the
