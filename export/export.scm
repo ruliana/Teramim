@@ -205,7 +205,8 @@
 
 (match (command-line)
   ((_ "--env" env file)
-   ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)", after
+   ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)" (and a
+   ;; comment that names the load path, load.rs `env_on_path'), after
    ;; "live" for a program at a REPL.
    (call-with-input-string env
      (lambda (port)

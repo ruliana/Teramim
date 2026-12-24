@@ -508,6 +508,27 @@ Status values:
   instruction, which the compiler no longer makes (its own FIXME says so).
 - **rvm:** answers (`tests/diff/xref.scm`), also for code that has not run.
 
+## G54. `read` gives `#t` for a comment at the end (confirmed)
+
+- **Guile version:** 3.0.12 (`ice-9/read.scm`, `read-semicolon-comment`).
+- **Repro:** `(read (open-input-string ";x"))`, without a newline.
+- **Result:** `#t`. **Expected:** the end-of-file object, as for `";x\n"`.
+- **rvm:** the same.
+
+## G55. The code cache does not look at the load path (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `one/m.scm` and `two/m.scm` define a module `(m)` with a macro
+  `w` that expands to its directory's name; `p.scm` is
+  `(use-modules (m)) (display (w))`. Run `guile -L one p.scm`, then
+  `guile -L two p.scm`.
+- **Result:** `one` twice. **Expected:** `one`, then `two`.
+- **Effect:** also `(load "side.scm")` in a file under a directory of the
+  load path: the name compiled in is relative to that directory, and is not
+  found when the file runs with another load path.
+- **rvm:** the directories that a program adds are a part of its files' names
+  in the cache (`load.rs`, `env_on_path`; `tests/cli/run.py`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
