@@ -117,6 +117,9 @@ pub struct Func {
     pub native_body: AtomicPtr<u8>,
     /// Tier-up counter: calls plus loop back-edges.
     pub counter: AtomicU32,
+    /// Whether a call takes no time worth measuring (`runtime::loops`).
+    pub quick: std::sync::atomic::AtomicU8,
+    pub calm: AtomicU32,
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
     pub entries: Box<[u32]>,
     /// Retained CPS (section 6, item 3): the program and this function's
@@ -299,6 +302,8 @@ fn empty(code: Box<[I]>) -> &'static Func {
         native: AtomicPtr::new(std::ptr::null_mut()),
         native_body: AtomicPtr::new(std::ptr::null_mut()),
         counter: AtomicU32::new(0),
+        quick: Default::default(),
+        calm: Default::default(),
         entries: Box::new([]),
         cps: None,
         eff: EffInfo::default(),

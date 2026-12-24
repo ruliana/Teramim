@@ -1162,12 +1162,37 @@ when pairs lost their header).
   `string-trim`, `delete-duplicates`, `format`.
 - **Primitives** answer by their flags (`PURE`, `ALLOCATES`), which
   `tests/diff/pure-primitives.scm` checks against what they do.
-- **Use:** `vector-map` and array kernels over a pure function, and the
-  body of `par-map`, become latent forks. Lists are parallelized only through an explicit
-  `par-map`; splitting a list is O(n).
+- **Use:** `map` over one list or two (boot-9's and SRFI 1's), the
+  `vector-map` and `vector-for-each` of R6RS, R7RS and SRFI 43,
+  `vector-map!` and `array-map!` (`runtime/modules/rvm/parallel.scm`, and
+  the loops in kernel.scm).
+- **A loop divides itself once it proves long.** It starts in order, on
+  its own thread, and looks at the processor's tick counter after 1, 4,
+  16... elements. When 50 µs have passed and, at that pace, what is left
+  takes 300 µs or more, it asks `%pure?`, once. On `#t` the rest is cut
+  into chunks (at most 8 per thread, each of 40 µs or more), and the
+  chunks run as a tree of latent forks, offered to idle workers without
+  waiting for a heartbeat. So the size of the loop does not have to be
+  guessed from the number of elements, and a short loop never pays for the
+  question.
+- **What a short loop pays** (`rvm/src/runtime/loops.rs`): one primitive
+  that answers `list?` and whether to look at the time at all. It says no
+  for fewer than 64 calls of a function without loops or calls, and for 15
+  of 16 loops over a function whose last loop of that length was over in
+  no time.
+- **Chunks do not link old objects to new ones.** A heartbeat gives a task
+  a new heap, and an object that one of an older heap refers to is
+  published with everything it reaches. Chunk loops therefore build their
+  results from the back, and the join keeps no result in the future
+  (`%join`). Before that, `map` of an allocating function over 100,000
+  elements took twice as long in parallel as in order; now 0.4 times.
 - **Semantics kept identical to sequential code:**
-  - The error reported is the one with the lowest index; others are
-    discarded.
+  - A chunk that raises stops the chunks after it. The results before it
+    count, and the loop goes on in order from there, so the error is
+    raised where and how the sequential loop raises it: a handler of
+    `with-exception-handler` runs inside it, once, and may return.
+  - What a signal handler throws while a chunk runs is raised as soon as
+    the chunk is found to have nothing wrong with it.
   - Workers are cancelled at their next poll when an earlier element
     raised, so a later element that never terminates does not hang the
     program.

@@ -521,6 +521,8 @@ impl<'a> FnC<'a> {
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             native_body: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             counter: std::sync::atomic::AtomicU32::new(0),
+            quick: Default::default(),
+            calm: Default::default(),
             entries: entries.into(),
             cps: Some((self.prog.clone(), self.info.kfun)),
             eff: Default::default(),

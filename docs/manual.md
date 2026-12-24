@@ -116,10 +116,12 @@ arguments. The report is a guess at the cause; if the report itself
 fails, the error is printed as Guile prints it.
 - **Parallelism.** Futures, `par-map`, `parallel` and `n-par-for-each`
   run on a work-stealing scheduler; each stolen task has its own heap.
-  A `vector-map` over one vector from `(rnrs base)` or `(scheme base)`
-  may run in parallel by itself (`RVM_NO_AUTOPAR=1` turns that off).
-  That happens only when the compiler proves the function pure;
-  anything else runs in order, as in Guile.
+  A `map` over one or two lists and the `vector-map` of `(rnrs base)`,
+  `(scheme base)` and `(srfi srfi-43)` finish in parallel by themselves
+  when they take long (about 0.3 ms or more) and the function is proven
+  to have no effects: `(%pure? f)` tells. The results and errors are those
+  of the loop in order. Anything else runs in order, as in Guile.
+  `RVM_NO_AUTOPAR=1` turns this off.
 - **Fibers.** `(fibers)` is bundled (upstream commit f08253b with
   patches marked "Teramim:"); it does not need to be installed.
 - **Debugging.** VM hooks, traps, `,trace`, statprof and coverage work
@@ -429,7 +431,7 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 | `RVM_HEAP_FACTOR` | 2.0 | Heap size after a collection, as a multiple of what is live (at least 1.1). Lower: less memory, more collections. |
 | `RVM_JIT` | on | `0` runs everything in the interpreter (slower, less memory). |
 | `RVM_OPT_LEVEL` | 3 | Guile compiler optimization level (2 is Guile's own default). |
-| `RVM_NO_AUTOPAR` | unset | Set: no automatic parallel `vector-map`. |
+| `RVM_NO_AUTOPAR` | unset | Set: `map` and `vector-map` never run in parallel by themselves. |
 | `RVM_STACK_WORDS` | | Size of the VM stack, in words. |
 | `RVM_GC_TRACE` | unset | Set: one line per collection on stderr. |
 | `RVM_GC_STATS` | unset | Set: collector and JIT totals at exit. |

@@ -702,6 +702,9 @@ fn fast_prim(id: u16, nargs: u16) -> Option<usize> {
         ("abs", 1) => fp_abs,
         ("not", 1) => fp_not,
         ("null?", 1) => fp_null,
+        ("%loop-clock", 2) => crate::runtime::loops::loop_clock,
+        ("%list-clock", 2) => crate::runtime::loops::list_clock,
+        ("%loop-late", 1) => crate::runtime::loops::loop_late,
         _ => return None,
     };
     Some(f as usize)

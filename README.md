@@ -418,7 +418,8 @@ ML:
   promotes it to a real task, so fine-grained parallel code needs no
   tuning.
 - **Purity inference:** when the compiler proves a function has no side
-  effects, `vector-map` over it runs in parallel by itself.
+  effects, a long `map` or `vector-map` over it finishes in parallel by
+  itself.
 - **Kept Guile's semantics:** raw Guile threads, mutexes and
   continuations behave as in Guile. Raw threads were first fitted into
   the task tree. That did not fit (13,352 pins in one benchmark), so each

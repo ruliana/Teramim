@@ -26,8 +26,12 @@
 %guardian-counts
 %hash-handles
 %highlight
+%list-clock
 %locale-string->inexact
 %locale-string->integer
+%loop-clock
+%loop-late
+%loop-long!
 %make-array-view
 %make-dispatcher
 %module-system-booted?

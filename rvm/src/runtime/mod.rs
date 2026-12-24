@@ -32,6 +32,7 @@ pub mod regex;
 pub mod strings;
 pub mod structs;
 pub mod symbols;
+pub mod loops;
 pub mod tasks;
 pub mod system;
 pub mod threads;

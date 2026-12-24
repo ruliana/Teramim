@@ -401,7 +401,10 @@
                         (vector-map! . srfi-43-vector-map!/auto)
                         (vector-for-each . srfi-43-vector-for-each/auto)))
                      (else '()))))
-    (if (and (pair? wraps) (not (getenv "RVM_NO_AUTOPAR")))
+    (if (and %autopar? (string=? name "srfi/srfi-1"))
+        (let ((v (module-local-variable (resolve-module '(srfi srfi-1)) 'map)))
+          (variable-set! v (%map/auto (variable-ref v)))))
+    (if (and (pair? wraps) %autopar?)
         (let ((m (resolve-module (map string->symbol (string-split name #\/))))
               (par (resolve-interface '(rvm parallel))))
           (for-each
@@ -1042,34 +1045,23 @@
                         (apply proc (map (lambda (a) (apply array-ref a idx)) lra))
                         idx)))
   *unspecified*)
-;; `array-map!' leaves the order of the calls unspecified: a pure PROC
-;; runs in parallel ((rvm parallel)), the stores follow in order. If a
-;; call raises, the loop in order runs again (PROC is pure) to store the
-;; elements before it and raise.
-(define %array-autopar 'unknown)
+;; `array-map!' leaves the order of the calls unspecified: the rest of a
+;; long loop over a pure PROC runs in parallel, the stores follow in order.
 (define (array-map! ra0 proc . lra)
-  (if (eq? %array-autopar 'unknown)
-      (set! %array-autopar (not (getenv "RVM_NO_AUTOPAR"))))
-  (let* ((bounds (and %array-autopar (procedure? proc) (> (%task-workers) 0) (%pure? proc)
+  (let* ((bounds (and %autopar? (procedure? proc)
                       (%array-check-shapes "array-map!" ra0 lra)))
-         (n (and bounds (apply * (map (lambda (b) (max 0 (+ 1 (- (cadr b) (car b))))) bounds)))))
-    (if (and n (> n 1)
-             (catch #t
-               (lambda ()
-                 (let ((out ((module-ref (resolve-interface '(rvm parallel)) 'parallel-build)
-                             (lambda (i)
-                               (let ((idx (%array-index bounds i)))
-                                 (apply proc (map (lambda (a) (apply array-ref a idx)) lra))))
-                             n))
-                       (k 0))
-                   (%array-walk bounds
-                                (lambda (idx)
-                                  (apply array-set! ra0 (vector-ref out k) idx)
-                                  (set! k (+ k 1))))
-                   #t))
-               (lambda args #f)))
-        *unspecified*
-        (apply array-map-in-order! ra0 proc lra))))
+         (n (and bounds (apply * (map (lambda (b) (max 0 (+ 1 (- (cadr b) (car b))))) bounds))))
+         (start (and n (%loop-clock proc n)))
+         (index (lambda (i) (%array-index bounds i))))
+    (if (exact-integer? start)
+        ((module-ref (resolve-interface '(rvm parallel)) 'loop/auto)
+         proc start n
+         (lambda (i)
+           (let ((idx (index i)))
+             (apply proc (map (lambda (a) (apply array-ref a idx)) lra))))
+         (lambda (i x) (apply array-set! ra0 x (index i))))
+        (apply array-map-in-order! ra0 proc lra))
+    *unspecified*))
 (define (%array-index bounds i)
   ;; The index list of the I-th element in row-major order.
   (let loop ((bs (reverse bounds)) (i i) (idx '()))
@@ -2977,3 +2969,127 @@
                (lp (primitive-eval form)))))))))
 (define* (primitive-read #:optional (port (%rvm-current-input-port)))
   (read port))
+
+;;; ------------------------------------------------------------------
+;;; Loops that finish in parallel when they are long and their procedure
+;;; is pure (docs/architecture.md 10.6).  The loops read the time as they
+;;; go; what runs in parallel, (rvm parallel), loads when first used.
+
+(define %autopar? (not (getenv "RVM_NO_AUTOPAR")))
+
+;; How long N more elements take, if DONE of them took US microseconds;
+;; #f if that is not worth dividing.  F is what the loop calls.
+(define (%long-rest f us done n)
+  (let ((left (quotient (* us n) done)))
+    (and (>= left 300) (%loop-long! f) (> n 1) left)))
+
+;; `parallel-chunks', for a loop that only calls F.  (rvm parallel) sets
+;; it once it is there; until then loops go on in order, the ones that
+;; loading it runs too.
+(define %parallel-chunks #f)
+(define (%pure-chunks f left n make-run)
+  (cond ((%pure? f)
+         (if (not %parallel-chunks)
+             (begin
+               (set! %parallel-chunks (lambda (left n make-run) '()))
+               (resolve-interface '(rvm parallel))))
+         (%parallel-chunks left n make-run))
+        (else '())))
+
+;;; `map'
+
+;; The elements of REV, last first, before those of TAIL. (A list built
+;; from the front costs a stack frame an element; this costs a pair, which
+;; is less for a long one. Nothing is relinked: F may return twice.)
+(define (%onto rev tail)
+  (if (pair? rev)
+      (%onto (cdr rev) (cons (car rev) tail))
+      tail))
+
+;; The pairs of L from which the chunks start, then its end.
+(define (%marks l at count)
+  (let ((v (make-vector (+ count 1) l)))
+    (let next ((k 1) (l l))
+      (if (<= k count)
+          (let ((l (list-tail l (- (at k) (at (- k 1))))))
+            (vector-set! v k l)
+            (next (+ k 1) l))))
+    v))
+
+;; `map' over lists of one length, for one list and for two. It looks at
+;; the time after 1, 4, 16... elements. A chunk is the list of its results
+;; and that list's last pair.
+(define-syntax-rule (%define-timed-map map/timed (l more ...))
+  (define (map/timed f start l more ...)
+    ;; F's results from L up to END, last first.
+    (define (results end acc l more ...)
+      (if (eq? l end)
+          acc
+          (results end (cons (f (car l) (car more) ...) acc) (cdr l) (cdr more) ...)))
+    (define (in-parallel left n l more ...)
+      (let* ((marks #f)
+             (chunks (%pure-chunks
+                      f left n
+                      (lambda (at count)
+                        (let ((l (%marks l at count)) (more (%marks more at count)) ...)
+                          (set! marks (list l more ...))
+                          (lambda (k)
+                            (let* ((rev (results (vector-ref l (+ k 1)) '()
+                                                 (vector-ref l k) (vector-ref more k) ...))
+                                   (last (list (car rev))))
+                              (cons (%onto (cdr rev) last) last)))))))
+             (rest (if (null? chunks)
+                       (list l more ...)
+                       (%map1 (lambda (v) (vector-ref v (length chunks))) marks))))
+        (let link ((chunks chunks))
+          (cond ((null? chunks)
+                 (%onto (apply results '() '() rest) '()))
+                (else
+                 (set-cdr! (cdar chunks) (link (cdr chunks)))
+                 (caar chunks))))))
+    (let loop ((done 0) (look 1) (acc '()) (l l) (more more) ...)
+      (cond ((not (pair? l)) (%onto acc '()))
+            ((and (= done look) (%loop-late start))
+             => (lambda (us)
+                  (let* ((n (length l)) (left (%long-rest f us done n)))
+                    (if left
+                        (%onto acc (in-parallel left n l more ...))
+                        (loop done (* 4 look) acc l more ...)))))
+            (else
+             (loop (+ done 1) (if (= done look) (* 4 look) look)
+                   (cons (f (car l) (car more) ...) acc)
+                   (cdr l) (cdr more) ...))))))
+
+(define (%map1 f l)
+  (if (pair? l)
+      (cons (f (car l)) (%map1 f (cdr l)))
+      '()))
+
+(%define-timed-map %map/timed (l))
+(%define-timed-map %map2/timed (l m))
+
+;; SEQ, a `map', that does so with one list or two of one length.
+(define (%map/auto seq)
+  (define map
+    (case-lambda
+      ((f l)
+       (let ((start (%list-clock f l)))
+         (cond ((eq? start #t)
+                (let map1 ((l l))
+                  (if (pair? l)
+                      (cons (f (car l)) (map1 (cdr l)))
+                      '())))
+               (start (%map/timed f start l))
+               (else (seq f l)))))
+      ((f l1 l2)
+       (let ((start (%list-clock f l1)))
+         (if (and (exact-integer? start) (list? l2) (= (length l1) (length l2)))
+             (%map2/timed f start l1 l2)
+             (seq f l1 l2))))
+      ((f l1 . rest)
+       (apply seq f l1 rest))))
+  (%stand-in! map seq))
+
+;; Once boot-9 has run.
+(define (%after-boot)
+  (if %autopar? (set! map (%map/auto map))))
