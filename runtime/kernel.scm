@@ -185,7 +185,7 @@
   (%rvm-lookup (%rvm-resolve-module module-name public?) name bound?))
 
 (define (%rvm-define! module sym)
-  (%module-ensure-local-variable module sym))
+  (%name-variable! (%module-ensure-local-variable module sym) sym))
 
 (define (interaction-environment) (current-module))
 
@@ -856,13 +856,10 @@
 ;;; Printing (libguile/print.c).  The Rust printer prints everything that
 ;;; contains no struct with a printer procedure; this handles the rest.
 
-;; The generics that print GOOPS instances: `write' and `display'.
-(define %goops-print-generics (vector #f #f))
-
 (define (%print x port write?)
   (cond
    ((%print-simple x port write?) #t)
-   ((%printer-of x write? %goops-print-generics) => (lambda (p) (p x port)))
+   ((%printer-of x write?) => (lambda (p) (p x port)))
    ((pair? x)
     (%put-string "(" port)
     (%print (car x) port write?)
@@ -2553,8 +2550,8 @@
        (scm-error 'wrong-type-arg "set-primitive-generic!"
                   "Wrong type argument in position ~A: ~S" (list 2 generic) (list generic)))
      (%set-primitive-generic! subr generic (trampoline subr generic))
-     (cond ((eq? subr write) (vector-set! %goops-print-generics 0 generic))
-           ((eq? subr display) (vector-set! %goops-print-generics 1 generic))
+     (cond ((eq? subr write) (%set-print-generic! #t generic))
+           ((eq? subr display) (%set-print-generic! #f generic))
            ;; The primitive of a two-valued division answers a pair.
            ((assq subr (list (cons floor/ %floor/) (cons ceiling/ %ceiling/) (cons truncate/ %truncate/)
                              (cons round/ %round/) (cons centered/ %centered/)))

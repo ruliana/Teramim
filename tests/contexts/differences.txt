@@ -39,3 +39,8 @@ custom-port-wait.scm thread
 
 # `load' evaluates it: %pure? proves less, and says so with an address.
 purity-output.scm thread future par async
+purity-reads.scm thread future par async
+
+# Asks a guardian just before its own (gc): a collection of another copy
+# can come first, and the guardian has the object already.
+goops-classes.scm par

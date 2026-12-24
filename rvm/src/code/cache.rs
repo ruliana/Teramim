@@ -32,6 +32,8 @@ use super::bytecode::*;
 use super::{EffInfo, Func, KwSpec, StackMaps};
 use crate::ir::sexp::Sexp;
 use crate::object::{self, Value};
+use crate::interp::globals::CompileEnv;
+use crate::passes::captures::Capture;
 use crate::passes::effects::{Abs, Act, Clause, Kind, Place, Scope, Summary, Top, static_name};
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Mutex;
@@ -337,7 +339,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode7";
+const MAGIC: &[u8; 8] = b"rvmcode8";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -410,7 +412,7 @@ impl Writer {
     /// Add one compiled unit: its functions (ids `base..base+n`, in
     /// order), its entry id and the recipes recorded while compiling.
     /// Returns false if some heap constant has no recipe.
-    pub fn unit(&mut self, funcs: &[Func], summaries: &[Summary], entry: u32, recipes: &HashMap<u64, Recipe>) -> bool {
+    pub fn unit(&mut self, funcs: &[Func], summaries: &[Summary], assigned: &[Top], entry: u32, recipes: &HashMap<u64, Recipe>) -> bool {
         let base = funcs.first().map_or(0, |f| f.id);
         let mut u = UnitW {
             recipes,
@@ -507,6 +509,7 @@ impl Writer {
         for c in ctors {
             w.str(c);
         }
+        put_tops(w, assigned);
         for x in at {
             w.b.extend_from_slice(&x.to_le_bytes());
         }
@@ -720,8 +723,29 @@ fn put_summary(u: &UnitW, w: &mut W, s: &Summary) -> Option<()> {
         }
         put_all(u, w, &c.returns)?;
     }
-    w.uv(s.tops.len() as u64);
-    for t in &s.tops {
+    put_tops(w, &s.tops);
+    w.uv(s.captures.len() as u64);
+    for (i, c) in &s.captures {
+        w.uv(*i as u64);
+        put_capture(w, c);
+    }
+    Some(())
+}
+
+fn put_capture(w: &mut W, c: &Capture) {
+    match c {
+        Capture::Value => w.uv(0),
+        Capture::Box => w.uv(1),
+        Capture::Parts(parts) => {
+            w.uv(2 + parts.len() as u64);
+            parts.iter().for_each(|c| put_capture(w, c));
+        }
+    }
+}
+
+fn put_tops(w: &mut W, tops: &[Top]) {
+    w.uv(tops.len() as u64);
+    for t in tops {
         w.str(&t.key);
         w.str(&t.name);
         match &t.scope {
@@ -736,7 +760,6 @@ fn put_summary(u: &UnitW, w: &mut W, s: &Summary) -> Option<()> {
             }
         }
     }
-    Some(())
 }
 
 // ----------------------------------------------------------------- reading
@@ -750,6 +773,8 @@ pub struct Unit {
     nr: usize,
     /// The literal constructors it needs.
     ctors: Vec<String>,
+    /// The top-level bindings it assigns.
+    assigned: Vec<Top>,
     /// Its offset table and its blob, in the bytes `decode` read.
     at: std::ops::Range<usize>,
     blob: std::ops::Range<usize>,
@@ -826,6 +851,28 @@ fn get_all(r: &mut Rd, nfuns: u32, depth: usize) -> R<Vec<Abs>> {
     (0..r.len()?).map(|_| get_abs(r, nfuns, depth + 1)).collect()
 }
 
+fn get_capture(r: &mut Rd, depth: usize) -> R<Capture> {
+    Ok(match r.len()? {
+        0 => Capture::Value,
+        1 => Capture::Box,
+        _ if depth > 32 => return Err("bad capture"),
+        n => Capture::Parts((2..n).map(|_| get_capture(r, depth + 1)).collect::<R<_>>()?),
+    })
+}
+
+fn get_tops(r: &mut Rd) -> R<Vec<Top>> {
+    let mut tops = Vec::new();
+    for _ in 0..r.len()? {
+        let (key, name) = (r.str()?, r.str()?);
+        let scope = match r.u8()? {
+            0 => Scope::Cell(r.str()?),
+            t => Scope::Named((0..r.len()?).map(|_| r.str()).collect::<R<_>>()?, t == 2),
+        };
+        tops.push(Top { key, scope, name });
+    }
+    Ok(tops)
+}
+
 fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
     let mut clauses = Vec::new();
     for _ in 0..r.len()? {
@@ -833,7 +880,7 @@ fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
         let when = match flags & 4 {
             0 => None,
             _ => {
-                let kinds = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil];
+                let kinds = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given];
                 Some((*kinds.get(r.u8()? as usize).ok_or("bad effects")?, r.u32()?))
             },
         };
@@ -853,18 +900,11 @@ fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
         let (rest, kw) = (flags & 1 != 0, flags & 2 != 0);
         clauses.push(Clause { req, opt, rest, kw, when, local, generics, acts, returns });
     }
-    let mut tops = Vec::new();
-    for _ in 0..r.len()? {
-        let (key, name) = (r.str()?, r.str()?);
-        let scope = match r.u8()? {
-            0 => Scope::Cell(r.str()?),
-            t => Scope::Named((0..r.len()?).map(|_| r.str()).collect::<R<_>>()?, t == 2),
-        };
-        tops.push(Top { key, scope, name });
-    }
+    let tops = get_tops(r)?;
+    let captures = (0..r.len()?).map(|_| Ok((r.u32()?, get_capture(r, 0)?))).collect::<R<_>>()?;
     let known = |a: &Abs| !matches!(a, Abs::Top(i) | Abs::Box(i) if *i as usize >= tops.len());
     let ok = clauses.iter().all(|c| c.acts.iter().all(|a| a.all(&known)) && c.returns.iter().all(|x| x.all(&known)));
-    if ok { Ok(Summary { clauses, tops }) } else { Err("bad binding") }
+    if ok { Ok(Summary { clauses, tops, captures }) } else { Err("bad binding") }
 }
 
 /// A decoded value reference: heap recipe index + 1 in the high bits with
@@ -900,11 +940,12 @@ pub fn decode(bytes: &[u8]) -> R<Vec<Unit>> {
         for _ in 0..r.len()? {
             ctors.push(r.str()?);
         }
+        let assigned = get_tops(&mut r)?;
         let start = r.p;
         r.bytes((nfuns as usize + nn + nr) * 4)?;
         let mid = r.p;
         r.bytes(len)?;
-        units.push(Unit { nfuns, entry, nn, nr, ctors, at: start..mid, blob: mid..r.p });
+        units.push(Unit { nfuns, entry, nn, nr, ctors, assigned, at: start..mid, blob: mid..r.p });
     }
     if r.p != r.b.len() {
         return Err("trailing bytes");
@@ -1060,12 +1101,15 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
 /// any effect) if the unit needs a literal constructor no plugin
 /// registered.
 pub fn instantiate(u: Unit, src: &'static [u8]) -> Result<Value, String> {
+    use crate::backend::Env;
     if let Some(name) = u.ctors.iter().find(|n| object::literal_ctor(n).is_none()) {
         return Err(format!("no literal constructor for {}", name));
     }
     let mut lazy = LAZY.lock().unwrap();
     let base = super::table().reserve(u.nfuns as usize);
     super::table().install_lazy(base, u.nfuns);
+    let mut env = CompileEnv::default();
+    crate::passes::effects::add_assigned(super::top_refs(u.assigned, &mut |k| env.cache_cell(k)));
     lazy.push(LazyUnit {
         base,
         nfuns: u.nfuns,
@@ -1074,7 +1118,7 @@ pub fn instantiate(u: Unit, src: &'static [u8]) -> Result<Value, String> {
         blob: &src[u.blob],
         lits: vec![None; u.nn].into(),
         vals: vec![None; u.nr].into(),
-        env: Default::default(),
+        env,
     });
     Ok(object::immortal_closure(base + u.entry))
 }
@@ -1092,7 +1136,7 @@ struct LazyUnit {
     /// Immortal, so they need no root.
     lits: Box<[Option<Value>]>,
     vals: Box<[Option<Value>]>,
-    env: crate::interp::globals::CompileEnv,
+    env: CompileEnv,
 }
 
 /// The instantiated units, by first function id.
