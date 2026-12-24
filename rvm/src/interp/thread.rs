@@ -334,10 +334,12 @@ pub fn enter_overflow(t: &mut Thread) {
     }
 }
 
-/// Control is back at frame `fp`: once it is well below the normal
-/// limit, restore it.
+/// Control landed in frame `fp`. If that is below the normal limit, the
+/// handlers that ran above it are gone: restore the limit. All of the
+/// room is there again for the next overflow, however near the limit `fp`
+/// is (a procedure that recurses inside a `catch` lands right below it).
 pub fn leave_overflow(t: &mut Thread, fp: usize) {
-    if t.cx.overflow_limit != 0 && fp + STACK_MARGIN / 4 < t.cx.overflow_limit {
+    if t.cx.overflow_limit != 0 && fp < t.cx.overflow_limit {
         t.cx.limit = t.cx.overflow_limit;
         t.cx.limit_ptr = t.cx.stack as usize + t.cx.limit * 8;
         t.cx.overflow_limit = 0;
