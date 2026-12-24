@@ -41,7 +41,31 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.4
+## What's new in 1.1.5
+
+- **Fix: memory corruption, crashes and hangs in programs with
+  threads.** The collector could free an object that a future had just
+  stored (since 1.0.0). Redefining a binding with `eval` while another
+  thread loads code could end the process. `wait-condition-variable`,
+  `call-with-new-thread` and `primitive-fork` could wait for ever.
+- **Long `map`, `fold` and `vector-map` loops use all cores by
+  themselves**, when the compiler proves that the function has no
+  effects. Results, errors and their order stay Guile's. Short loops run
+  in order, as before.
+- **`(teramim memoize)`** remembers what a function returned, and warns
+  when that may be wrong. `#:pure` in a spec makes its test fail if the
+  function is not proven free of effects
+  ([manual](docs/manual.md#specs-tests-and-speed-from-one-line)).
+- **Fix: wrong answers.** Among them: `force` of one promise from
+  several threads, methods added to `abs`, `sqrt`, `quotient`, `sin` and
+  others, R6RS fixnum and flonum procedures with four arguments or more,
+  and `define-generic` in a procedure that runs twice.
+- **Fix: `open-output-pipe` inside `with-output-to-string`** failed.
+- **More checks before a release:** CI runs every comparison program in
+  threads, in futures and under interrupts too, and compares 116,000
+  random calls with Guile.
+
+## What changed in 1.1.4
 
 - **Fix: programs with futures or `par-map` could crash.** Memory was
   corrupted when code inside them used a string port, for example
@@ -155,17 +179,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.4-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.5-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.4-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.4-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.5-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.5-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -175,7 +199,7 @@ export PATH="$PWD/tera-1.1.4-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.4-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.5-aarch64-apple-darwin`.
 - **`https`** needs GnuTLS, loaded the first time a program uses it:
   `libgnutls30` on Debian and Ubuntu (usually there already),
   `brew install gnutls` on macOS.
@@ -333,7 +357,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G53): [docs/guile-bugs.md](docs/guile-bugs.md).
+G57): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
