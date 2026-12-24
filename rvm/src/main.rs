@@ -142,7 +142,24 @@ pub fn release_free_memory() {
 
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// Use AArch64's atomic instructions (LSE) where the processor has them.
+/// Rust's standard library does this at start-up, except in 1.101.0 on
+/// Linux (rust-lang/rust issue 166418): there every atomic operation is a
+/// load/store-exclusive loop, and a thread that writes a hash table others
+/// read waits for seconds. Goes when the build moves to 1.102.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+fn enable_lse() {
+    unsafe extern "C" {
+        fn __rust_enable_lse();
+    }
+    if std::arch::is_aarch64_feature_detected!("lse") {
+        unsafe { __rust_enable_lse() };
+    }
+}
+
 fn main() {
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    enable_lse();
     START.get_or_init(std::time::Instant::now);
     // A panic on any thread (a GC worker included) leaves the VM
     // inconsistent: report it, then abort instead of hanging.

@@ -28,7 +28,7 @@ jobs:
       - name: Install Guile
         uses: ./.github/actions/install-guile
       # Pinned as in ci.yml.
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rvm

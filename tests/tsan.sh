@@ -25,6 +25,9 @@ run() {  # run NAME [VAR=VALUE...] FILE
     sed -n '/WARNING: ThreadSanitizer/,/^SUMMARY/p' "$log/$name.err" | head -60
   fi
 }
+# IMAGE: a bootstrap image of this tree; without one, tera compiles its
+# compiler and each library itself, minutes under ThreadSanitizer.
+[ -z "$IMAGE" ] || "$B" --image install "$IMAGE" || exit 2
 env RVM_CACHE="$RVM_CACHE" "$B" tools/seed.scm >/dev/null 2>"$log/seed.err" || { cat "$log/seed.err"; exit 2; }
 for f in futures futures-dynamic-state threads mutex-contention asyncs-order \
          fibers gc-parallel-mark auto-parallel auto-parallel-more \
