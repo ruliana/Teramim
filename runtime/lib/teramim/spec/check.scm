@@ -10,9 +10,9 @@
 
 (define-module (teramim spec check)
   #:use-module (srfi srfi-1)
-  #:use-module (srfi srfi-26)
   #:use-module (ice-9 match)
   #:use-module (rnrs bytevectors)
+  #:use-module (teramim purity)
   #:use-module ((teramim spec) #:select (flonum? single?))
   #:export (check-named check-specs))
 
@@ -234,28 +234,6 @@
                (and (pair? a)
                     (or (< (car a) (car b))
                         (and (= (car a) (car b)) (loop (cdr a) (cdr b))))))))))
-
-;; (Guile proves nothing.)
-(define effect-of
-  (if (defined? '%effect-of) (module-ref (resolve-module '(guile)) '%effect-of) (const #f)))
-
-;; What keeps PROC from being proven pure, as text: the calls that lead
-;; there; #f if it is.
-(define (impurity proc)
-  (define (name x) (if (procedure? x) (procedure-name x) x))
-  (let ((path (effect-of proc)))
-    (and path
-         (let* ((calls (cons (procedure-name proc) (filter-map name (cdr (drop-right path 1)))))
-                (end (last path))
-                (hidden? (and (symbol? end) (string-prefix? "%" (symbol->string end)))))
-           (string-append
-            (string-join (map (cut format #f "~S" <>) calls) " calls ")
-            (cond (hidden? "")
-                  ((eq? end 'box-set!)
-                   (if (null? (cdr calls)) " sets a variable" ", which sets a variable"))
-                  ((symbol? end) (format #f " calls ~S" end))
-                  ((equal? end "unknown procedure") " calls an unknown procedure")
-                  (else (string-append ": " end))))))))
 
 (define* (check-promise name promise #:key (count 100) (seed 1) (port (current-output-port)))
   (define state (seed->random-state seed))

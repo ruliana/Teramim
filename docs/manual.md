@@ -233,6 +233,40 @@ packed vector can also hold one of these directly:
 `points-ref` makes a new record, so `eq?` does not hold between two
 reads. A record that only its accessors see is never allocated.
 
+## Remembering results
+
+`memoize`, from `(teramim memoize)`, gives a procedure that remembers what
+it returned and calls yours once for equal arguments:
+
+```scheme
+(use-modules (teramim memoize))
+(define fib
+  (memoize (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))))
+```
+
+That is only right if the call has no effect and the result depends on
+nothing but the arguments. The first call warns if Teramim cannot prove
+it, and names the reason:
+
+```
+;;; WARNING: memoize: not proven to return the same each time: total reads rate
+```
+
+- A warning does not mean that it is wrong: a table that is filled once
+  and never changed again looks like one that changes.
+- Numbers, strings, symbols, lists, vectors and the like are the same if
+  `equal?` says so. A list you change after the call is another argument.
+- With a record, a hash table or a port among the arguments, or data of
+  more than 10,000 parts, your procedure is called each time.
+- An error is not remembered.
+- Equal calls return the same object: do not change it.
+- Nothing is forgotten as long as the procedure is in use, so it can grow
+  without limit.
+- A remembered call takes about 0.1 µs. A procedure that is faster than
+  that gets slower.
+
+It is an ordinary module that also runs on Guile, without the warning.
+
 ## The prompt
 
 `tera` without a file starts Guile's REPL, with Guile's commands

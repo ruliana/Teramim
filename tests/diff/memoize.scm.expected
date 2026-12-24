@@ -1,0 +1,33 @@
+280571172992510140037611932413038677189525
+""
+#t
+(0 2 2 4 6 10 16 26 42 68)
+((3 3 3 0 0 3 3) 4)
+(2 2 use)
+1;;; WARNING: memoize: not proven to return the same each time: the procedure at memoize.scm:9:21 sets a variable
+;;; WARNING: memoize: not proven to return the same each time: use sets a variable
+;;; WARNING: memoize: not proven to return the same each time: the procedure at memoize.scm:28:24 calls display
+
+;;; WARNING: memoize: not proven to return the same each time: total reads rate
+
+;;; WARNING: memoize: not proven to return the same each time: look reads a captured variable: (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19...
+
+;;; WARNING: memoize: not proven to return the same each time: indirect reads rate
+
+;;; WARNING: memoize: not proven to return the same each time: scaled calls fluid-ref
+
+
+
+;;; WARNING: memoize: not proven to return the same each time: the procedure at memoize.scm:49:32 calls an unknown procedure
+
+(((1) (1.0) (-0.0) (0.0) ((1)) (()) () ("a") (#\a) (a) (#(1 "a")) (#vu8(1 2))) 12)
+(((1) (1.0) (-0.0) (0.0) ((1)) (()) () ("a") (#\a) (a) (#(1 "a")) (#vu8(1 2))) 0)
+((6 15 6 15) 2)
+(((2 1) (2 5) (2 1)) 2)
+((1 2) 2)
+((1 1) 2)
+((numerical-overflow numerical-overflow) 2)
+(((4 2) (4 2)) 1)
+((() ()) 1)
+((#f #f) 1)
+#t
