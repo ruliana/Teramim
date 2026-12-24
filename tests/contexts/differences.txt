@@ -46,3 +46,7 @@ purity-reads.scm thread future par async
 # Asks a guardian just before its own (gc): a collection of another copy
 # can come first, and the guardian has the object already.
 goops-classes.scm par
+
+# An interrupt that comes while one async runs takes the next from the queue,
+# which then ends first (compiled code does the same in Guile).
+asyncs-order.scm async
