@@ -36,6 +36,13 @@ for use in "" "(web server)" "(web client)" "(gnutls)" "(fibers) (fibers channel
   check "first use of ${use:-tera} compiles nothing ($(($(date +%s) - start)) s)" "$(ls "$fresh" | grep -c 'cps$')" "$image"
   rm -rf "$fresh"
 done
+# Nor when a program needs a pass of the compiler that `-c' does
+# not: only the program itself is compiled (a `case' on many symbols).
+echo '(define (f x) (case x ((a) 1) ((b) 2) ((c) 3) ((d) 4) ((e) 5) ((f) 6) (else 0)))
+(for-each (lambda (s) (display (f (string->symbol s)))) (cdr (command-line)))' >"$RVM_CACHE/case.scm"
+check "a case on symbols" "$(RVM_CACHE=$fresh "$tera" "$RVM_CACHE/case.scm" a e z 2>/dev/null)" 150
+check "a case on symbols compiles one file" "$(ls "$fresh" | grep -c 'cps$')" "$((image + 1))"
+rm -rf "$fresh"
 check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/diff/recorded/fib.scm.out)"
 check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1
 check "-c with a Guile module" "$("$tera" -c '(use-modules (srfi srfi-1)) (display (fold + 0 (iota 10)))')" 45
