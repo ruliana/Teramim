@@ -10,7 +10,7 @@ differences.txt names the programs whose output is not compared in a
 context, with the reason. They run all the same: a crash or a failed heap
 check fails in every program.
 """
-import concurrent.futures, glob, os, subprocess, sys
+import concurrent.futures, glob, os, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -42,11 +42,12 @@ def run(program, context):
     and the crash or None."""
     p = subprocess.Popen(
         [TERA, f"{HERE}/in-context.scm", context, f"{ROOT}/tests/diff/{program}"],
-        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True)
     try:
         out, err = p.communicate(timeout=LISTED_SECONDS if (program, context) in known else SECONDS)
     except subprocess.TimeoutExpired:
-        p.kill()
+        os.killpg(p.pid, signal.SIGKILL)  # its children hold the pipes too
         out, err = p.communicate()
         return (copies(out), "no end"), err, crash_in(0, err)
     return (copies(out), p.returncode), err, crash_in(p.returncode, err)

@@ -390,19 +390,22 @@ fn unlock_inner(m: Value, who: &str) -> R<()> {
 
 #[derive(Default)]
 struct CInner {
-    generation: Mutex<u64>,
+    generation: AtomicU64,
+    park: Mutex<()>,
     cv: Condvar,
-    /// Threads in `wait-condition-variable`: a signal with none does
-    /// nothing (no lock, no system call).
+    /// Threads asleep (or about to sleep) here: a signal with none makes
+    /// no system call. It still counts: a thread that runs an async in the
+    /// middle of its wait must find it.
     waiters: AtomicU32,
 }
 
 /// `signal-condition-variable` (`all`: broadcast).
 fn signal_cv(ci: &CInner, all: bool) {
+    ci.generation.fetch_add(1, SeqCst);
     if ci.waiters.load(SeqCst) == 0 {
         return;
     }
-    *ci.generation.lock().unwrap() += 1;
+    let _g = ci.park.lock().unwrap();
     if all { ci.cv.notify_all() } else { ci.cv.notify_one() }
 }
 
@@ -415,7 +418,10 @@ fn cv_arg(v: Value, who: &str) -> R<&'static CInner> {
 }
 
 /// `wait-condition-variable cv mutex [timeout]`: release the mutex, wait,
-/// reacquire it. #t when woken, #f on timeout.
+/// reacquire it. #t when woken, #f on timeout. An async ends the wait; the
+/// kernel runs it, with the mutex held, and calls `%rvm-wait-since` with
+/// the generation where the wait began: a signal that came meanwhile, after
+/// the program looked at its condition, is a wake-up too.
 fn wait_cv(a: &[Value]) -> R<Value> {
     let who = "wait-condition-variable";
     let c = cv_arg(a[0], who)?;
@@ -426,8 +432,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     let until = timeout_arg(a, 2, who)?;
     // Take the generation before releasing the mutex: a signal after the
     // release is not lost.
-    let g = c.generation.lock().unwrap();
-    let start = *g;
+    let start = a.get(3).map_or_else(|| c.generation.load(SeqCst), |since| since.fix_val() as u64);
     {
         let inner = minner(m);
         let owner = inner.owner.load(SeqCst);
@@ -439,26 +444,26 @@ fn wait_cv(a: &[Value]) -> R<Value> {
         release(m, inner);
     }
     let _s = super::asyncs::sleeping(Box::new(move || {
-        let _g = c.generation.lock().unwrap();
+        let _g = c.park.lock().unwrap();
         c.cv.notify_all();
     }));
     let woken = vt::blocking_sched(|| {
-        let mut g = g;
+        let mut g = c.park.lock().unwrap();
         loop {
-            if *g != start {
+            if c.generation.load(SeqCst) != start {
                 return Some(true);
             }
             if super::asyncs::interrupted() {
                 return None;
             }
             g = match until {
-                None => crate::interp::det::wait(&c.cv, g, &c.generation, None),
+                None => crate::interp::det::wait(&c.cv, g, &c.park, None),
                 Some(d) => {
                     let now = Instant::now();
                     if now >= d {
                         return Some(false);
                     }
-                    crate::interp::det::wait(&c.cv, g, &c.generation, Some(d - now))
+                    crate::interp::det::wait(&c.cv, g, &c.park, Some(d - now))
                 }
             };
         }
@@ -470,7 +475,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     lock(&a[1..2], None, false)?;
     match woken {
         Some(w) => Ok(Value::bool(w)),
-        None => Err(super::asyncs::retry()),
+        None => Err(super::asyncs::retry_with("%rvm-wait-interrupted", Value::fix(start as i64))),
     }
 }
 
@@ -510,6 +515,7 @@ pub fn register(b: &mut Builder) {
 
     // `current-thread` is also a CPS primcall, so it is in the root too.
     prim!(b, "current-thread", 0, 0, PURE, |c, a| Ok(current_thread()));
+    prim!(b, "%rvm-wait-since", 4, 4, BLOCKS, |c, a| wait_cv(a));
     b.begin_extension("scm_init_ice_9_threads");
     prim!(b, "current-thread", 0, 0, PURE, |c, a| Ok(current_thread()));
     prim!(b, "%call-with-new-thread", 1, 1, BLOCKS, |c, a| {

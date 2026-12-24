@@ -1024,7 +1024,7 @@ impl LazyUnit {
                 callees: f.callees.iter().map(|c| c + base).collect(),
                 tops: f.tops.into_iter().map(|(k, n)| (self.env.cache_cell(&k), n)).collect(),
             },
-            eff_memo: AtomicU8::new(super::NO_EFFECTS_YET),
+            eff_memo: std::sync::atomic::AtomicU64::new(0),
             observed: AtomicU8::new(0),
         })
     }

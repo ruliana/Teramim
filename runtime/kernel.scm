@@ -1740,6 +1740,11 @@
 (define (%rvm-interrupted prim about . args)
   (%rvm-run-asyncs)
   (apply prim args))
+;; The same for `wait-condition-variable': the wait began at generation
+;; SINCE (threads.rs, wait_cv).
+(define (%rvm-wait-interrupted prim since cv mutex . timeout)
+  (%rvm-run-asyncs)
+  (%rvm-wait-since cv mutex (if (pair? timeout) (car timeout) #f) since))
 (define (call-with-blocked-asyncs thunk)
   (dynamic-wind
     (lambda () (%rvm-block-asyncs! 1))

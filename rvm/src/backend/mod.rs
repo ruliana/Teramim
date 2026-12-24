@@ -512,7 +512,7 @@ impl<'a> FnC<'a> {
             entries: entries.into(),
             cps: Some((self.prog.clone(), self.info.kfun)),
             eff: Default::default(),
-            eff_memo: std::sync::atomic::AtomicU8::new(crate::code::NO_EFFECTS_YET),
+            eff_memo: std::sync::atomic::AtomicU64::new(0),
             observed: std::sync::atomic::AtomicU8::new(0),
         })
     }

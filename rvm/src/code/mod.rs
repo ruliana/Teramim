@@ -10,7 +10,7 @@ use crate::ir::cps::{Label, Program};
 use crate::object::Value;
 use bytecode::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Which frame slots hold values at one program point.
 #[derive(Default, Clone)]
@@ -124,9 +124,8 @@ pub struct Func {
     pub cps: Option<(Arc<Program>, Label)>,
     /// Own effects and callees (G5, `passes::effects`).
     pub eff: EffInfo,
-    /// The full effect summary once known for good (`NO_EFFECTS_YET`
-    /// until then).
-    pub eff_memo: AtomicU8,
+    /// The full effect summary, once known, below the `EPOCH` it is for.
+    pub eff_memo: AtomicU64,
     /// Effects seen while running (feature `check`, property P13).
     #[cfg_attr(not(feature = "check"), allow(dead_code))]
     pub observed: AtomicU8,
@@ -142,17 +141,25 @@ pub struct EffInfo {
     pub tops: Box<[(Value, String)]>,
 }
 
-pub const NO_EFFECTS_YET: u8 = 0xff;
+/// Counts the times a binding stopped being immutable, from 1. A summary
+/// from an earlier epoch may depend on that binding: it no longer counts.
+static EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn memo(f: &Func, epoch: u64) -> Option<u8> {
+    let m = f.eff_memo.load(Ordering::Relaxed);
+    (m >> 8 == epoch).then_some(m as u8)
+}
 
 /// The effect summary of function `id` over its call graph (10.6). A
 /// callee through a mutable top-level binding, or one not resolved yet, is
-/// unknown (impure). Memoized once no binding is left unresolved.
+/// unknown (impure). Memoized once no binding is left unresolved, for the
+/// epoch that began before it looked at any.
 #[allow(dead_code)] // P13 (feature `check`) now, the M5 scheduler later.
 pub fn effects(id: u32) -> u8 {
     use crate::passes::effects::*;
+    let epoch = EPOCH.load(Ordering::Acquire);
     let f = full(id);
-    let m = f.eff_memo.load(Ordering::Relaxed);
-    if m != NO_EFFECTS_YET {
+    if let Some(m) = memo(f, epoch) {
         return m;
     }
     let mut seen = rustc_hash::FxHashSet::default();
@@ -164,9 +171,8 @@ pub fn effects(id: u32) -> u8 {
             continue;
         }
         let g = full(x);
-        let gm = g.eff_memo.load(Ordering::Relaxed);
-        if gm != NO_EFFECTS_YET {
-            acc |= gm;
+        if let Some(m) = memo(g, epoch) {
+            acc |= m;
             continue;
         }
         acc |= g.eff.local;
@@ -198,22 +204,14 @@ pub fn effects(id: u32) -> u8 {
         }
     }
     if final_ {
-        f.eff_memo.store(acc, Ordering::Relaxed);
+        f.eff_memo.store(epoch << 8 | acc as u64, Ordering::Relaxed);
     }
     acc
 }
 
-/// Drop every memoized effect summary that depends on other functions or
-/// on top-level bindings (a binding stopped being immutable).
+/// Drop every memoized effect summary: a binding stopped being immutable.
 pub fn invalidate_effects() {
-    for id in 0..table().len() as u32 {
-        let f = get(id);
-        if (!f.eff.tops.is_empty() || !f.eff.callees.is_empty())
-            && f.eff_memo.load(Ordering::Relaxed) != NO_EFFECTS_YET
-        {
-            f.eff_memo.store(NO_EFFECTS_YET, Ordering::Relaxed);
-        }
-    }
+    EPOCH.fetch_add(1, Ordering::Release);
 }
 
 impl Func {
@@ -352,7 +350,7 @@ fn empty(code: Box<[I]>) -> &'static Func {
         entries: Box::new([]),
         cps: None,
         eff: EffInfo::default(),
-        eff_memo: AtomicU8::new(0),
+        eff_memo: AtomicU64::new(0),
         observed: AtomicU8::new(0),
     }))
 }
