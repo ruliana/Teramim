@@ -104,7 +104,7 @@ static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Worker threads besides the caller: `RVM_WORKERS`, or the cores this
 /// process may run on minus one (as Guile's futures).
-fn worker_count() -> usize {
+pub fn worker_count() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("RVM_WORKERS").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
@@ -114,7 +114,7 @@ fn worker_count() -> usize {
 }
 
 /// Heartbeat interval in microseconds; 0 promotes at every poll.
-fn interval_us() -> u64 {
+pub fn interval_us() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| std::env::var("RVM_HEARTBEAT_US").ok().and_then(|s| s.parse().ok()).unwrap_or(100))
 }
@@ -617,6 +617,16 @@ pub fn register(b: &mut Builder) {
         }
         Ok(f)
     });
+    // The latent forks are known to be long: do not wait for a heartbeat
+    // while workers have nothing to do.
+    prim!(b, "%task-beat!", 0, 0, 0, |c, a| {
+        if IDLE.load(SeqCst) > AVAILABLE.load(SeqCst) {
+            let t = me();
+            t.beat.store(1, Relaxed);
+            at_poll(t);
+        }
+        Ok(UNSPECIFIED)
+    });
     prim!(b, "%future?", 1, 1, PURE, |c, a| Ok(Value::bool(is_future(a[0]))));
     // The join: the thunk if the caller must run the fork itself, or the
     // dynamic state to run `%task-thunk` in if it is not the current one;
@@ -701,8 +711,10 @@ pub fn register(b: &mut Builder) {
         // Store the result before the merge: until then only this
         // thread's stack refers to it. The store needs no barrier (the
         // merge puts both in one heap) unless the future is published.
+        // Release: `heap::pin` of what holds the future, as a captured
+        // continuation, may follow it to the result before the merge.
         if !heap::is_published(a[0]) {
-            o::set_raw(a[0], F_VALUE, a[1].0);
+            o::slot(a[0], F_VALUE).store(a[1].0, Release);
         } else {
             o::set(a[0], F_VALUE, a[1]);
         }

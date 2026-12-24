@@ -1,0 +1,28 @@
+0
+504086
+7.455260824710699
+((999 43) (998 446) (997 849) (996 243) (995 646))
+251893
+252072
+333782
+620082
+1538
+1008
+(589 252 529 252 469 252 409 252 349 252 289 252 229 252 169 252 109 252 49 252)
+-582
+504086
+858
+(wrong-type-arg "car" "Wrong type argument in position 1 (expecting pair): 700")
+(out-of-range "vector-ref" "Argument 2 out of range: 650")
+(wrong-type-arg "string-length" "Wrong type argument in position 1 (expecting string): 50284")
+(wrong-type-arg "fold" "Wrong type argument: (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22")
+(wrong-type-arg "fold" "Wrong type argument: 5")
+1503617
+(wrong-type-arg "car" "Wrong type argument in position 1 (expecting pair): 401481")
+504086
+#t
+502284
+504086
+49
+(mine 2)
+1003586

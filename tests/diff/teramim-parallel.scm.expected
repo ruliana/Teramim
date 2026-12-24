@@ -1,0 +1,10 @@
+(#t #t #f #f)
+#t
+#t
+#t
+((0) #t #f)
+(0)
+#f
+#t
+in-order
+in-order

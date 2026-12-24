@@ -27,13 +27,17 @@ run() {  # run NAME [VAR=VALUE...] FILE
 }
 env RVM_CACHE="$RVM_CACHE" "$B" tools/seed.scm >/dev/null 2>"$log/seed.err" || { cat "$log/seed.err"; exit 2; }
 for f in futures futures-dynamic-state threads mutex-contention asyncs-order \
-         fibers gc-parallel-mark auto-parallel auto-parallel-more par-cancel; do
+         fibers gc-parallel-mark auto-parallel auto-parallel-more \
+         auto-parallel-lists auto-parallel-fold par-cancel; do
   run "$f" X=1 "tests/diff/$f.scm"
 done
 # TSan runs a signal handler only when the thread next enters libc or
 # synchronizes; a JIT-compiled loop that makes no calls never does, so
 # the handler that should leave it never runs. Interpreted, it does.
 run asyncs-signals RVM_JIT=0 tests/diff/asyncs-signals.scm
+# Compiled code finds what another thread compiled through an acquire that
+# TSan does not see; it reports the reads of the code there (1 run in 10).
+run teramim-parallel RVM_JIT=0 tests/diff/teramim-parallel.scm
 run abandoned-forks X=1 tests/stress/abandoned-forks.scm
 run futures-local-stress RVM_LOCAL_GC_STRESS=50 tests/diff/futures.scm
 run futures-gc-stress RVM_GC_STRESS=200 tests/diff/futures.scm
