@@ -1186,6 +1186,22 @@ when pairs lost their header).
   results from the back, and the join keeps no result in the future
   (`%join`). Before that, `map` of an allocating function over 100,000
   elements took twice as long in parallel as in order; now 0.4 times.
+- **`fold` cannot run its calls out of order, but parts of them.** The
+  compiler (`runtime/modules/rvm/split-fold.scm`) cuts the body of a
+  `lambda` given to `fold` with one list: *early* is what the body always
+  computes without looking at the accumulator, *late* is the rest. In
+  `(+ (price x) acc)` only the sum is late. A long fold over a pure body
+  runs early in chunks and late in order, on its own thread, so the body
+  need not be associative and a floating-point sum keeps every digit. It
+  takes a call that does not depend on the accumulator, a `lambda` written
+  in the call to `fold`, and 60 ns or more per element: below that, handing
+  the result to another core costs what it saves. Whether the name is SRFI
+  1's `fold` is asked when it runs.
+- **Libraries with loops of their own** use the same engine through
+  `(teramim parallel)`: when to look at the time, whether to divide what is
+  left, and `in-chunks`, which hands over the results in order, each as
+  soon as it is there. So a chunk that never returns does not keep an
+  earlier one from raising an error or from ending the loop.
 - **Semantics kept identical to sequential code:**
   - A chunk that raises stops the chunks after it. The results before it
     count, and the loop goes on in order from there, so the error is

@@ -143,6 +143,30 @@ pub extern "C" fn list_clock(f: u64, l: u64) -> u64 {
     o::list_len(Value(l)).map_or(FALSE, |n| clock(Value(f), n)).0
 }
 
+/// `(%start-clock f x)`: for a loop over a list, or over as many elements
+/// as the number `x`, that need not be over all of them (it may be endless).
+/// So it counts only to where `calm` stops saving anything.
+pub extern "C" fn start_clock(f: u64, x: u64) -> u64 {
+    const MANY: usize = 1024;
+    let (f, mut x) = (Value(f), Value(x));
+    let mut n = 0;
+    if x.is_fix() {
+        n = x.fix_val().max(0) as usize;
+    } else {
+        while n < MANY
+            && let Some(rest) = o::cdr(x)
+        {
+            x = rest;
+            n += 1;
+        }
+    }
+    match n < MANY {
+        true => clock(f, n).0,
+        false if on() => Value::fix(ticks() as i64).0,
+        false => TRUE.0,
+    }
+}
+
 /// `(%loop-late start)`: how many microseconds have passed since the clock
 /// answered `start`, or #f if that is no time.
 pub extern "C" fn loop_late(start: u64, _: u64) -> u64 {
@@ -159,6 +183,7 @@ pub fn register(b: &mut Builder) {
     // returns.)
     prim!(b, "%loop-clock", 2, 2, PURE, |c, a| Ok(Value(loop_clock(a[0].0, a[1].0))));
     prim!(b, "%list-clock", 2, 2, PURE, |c, a| Ok(Value(list_clock(a[0].0, a[1].0))));
+    prim!(b, "%start-clock", 2, 2, PURE, |c, a| Ok(Value(start_clock(a[0].0, a[1].0))));
     // A loop over `f` was long after all: look at the next one.
     prim!(b, "%loop-long!", 1, 1, PURE, |c, a| {
         if o::is_closure(a[0]) {

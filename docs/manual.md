@@ -119,8 +119,12 @@ fails, the error is printed as Guile prints it.
   A `map` over one or two lists and the `vector-map` of `(rnrs base)`,
   `(scheme base)` and `(srfi srfi-43)` finish in parallel by themselves
   when they take long (about 0.3 ms or more) and the function is proven
-  to have no effects: `(%pure? f)` tells. The results and errors are those
-  of the loop in order. Anything else runs in order, as in Guile.
+  to have no effects: `(%pure? f)` tells. So does
+  `(fold (lambda (x acc) (+ (price x) acc)) 0 l)` of SRFI 1: the calls
+  that do not need `acc` run in parallel, the sum in order. The results
+  and errors are those of the loop in order. Anything else runs in order,
+  as in Guile. Libraries can do the same for loops of their own with
+  `(teramim parallel)`.
   `RVM_NO_AUTOPAR=1` turns this off.
 - **Fibers.** `(fibers)` is bundled (upstream commit f08253b with
   patches marked "Teramim:"); it does not need to be installed.
@@ -431,7 +435,7 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 | `RVM_HEAP_FACTOR` | 2.0 | Heap size after a collection, as a multiple of what is live (at least 1.1). Lower: less memory, more collections. |
 | `RVM_JIT` | on | `0` runs everything in the interpreter (slower, less memory). |
 | `RVM_OPT_LEVEL` | 3 | Guile compiler optimization level (2 is Guile's own default). |
-| `RVM_NO_AUTOPAR` | unset | Set: `map` and `vector-map` never run in parallel by themselves. |
+| `RVM_NO_AUTOPAR` | unset | Set: `map`, `fold`, `vector-map` and the like never run in parallel by themselves. |
 | `RVM_STACK_WORDS` | | Size of the VM stack, in words. |
 | `RVM_GC_TRACE` | unset | Set: one line per collection on stderr. |
 | `RVM_GC_STATS` | unset | Set: collector and JIT totals at exit. |

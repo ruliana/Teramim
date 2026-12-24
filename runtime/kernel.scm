@@ -402,8 +402,10 @@
                         (vector-for-each . srfi-43-vector-for-each/auto)))
                      (else '()))))
     (if (and %autopar? (string=? name "srfi/srfi-1"))
-        (let ((v (module-local-variable (resolve-module '(srfi srfi-1)) 'map)))
-          (variable-set! v (%map/auto (variable-ref v)))))
+        (let* ((m (resolve-module '(srfi srfi-1)))
+               (v (module-local-variable m 'map)))
+          (variable-set! v (%map/auto (variable-ref v)))
+          (set! %srfi-1-fold (module-ref m 'fold))))
     (if (and (pair? wraps) %autopar?)
         (let ((m (resolve-module (map string->symbol (string-split name #\/))))
               (par (resolve-interface '(rvm parallel))))
@@ -2987,14 +2989,30 @@
 ;; it once it is there; until then loops go on in order, the ones that
 ;; loading it runs too.
 (define %parallel-chunks #f)
-(define (%pure-chunks f left n make-run)
-  (cond ((%pure? f)
+(define %in-chunks #f)
+(define (%parallel? f)
+  (and (%pure? f)
+       (begin
          (if (not %parallel-chunks)
              (begin
                (set! %parallel-chunks (lambda (left n make-run) '()))
+               (set! %in-chunks (lambda (left n make-run proc) (proc (lambda (k) #f))))
                (resolve-interface '(rvm parallel))))
-         (%parallel-chunks left n make-run))
-        (else '())))
+         #t)))
+(define (%pure-chunks f left n make-run)
+  (if (%parallel? f) (%parallel-chunks left n make-run) '()))
+
+;; The same for a loop that has to do something with each result in order,
+;; which `map' has not: 'in-order if it is not worth it, #f if it is too
+;; early to tell. An element that takes less than %WORTH-NS nanoseconds is
+;; done before its result is handed from one core to another.
+(define %worth-ns 60)
+(define (%loop-left start done count f)
+  (let ((us (%loop-late start)))
+    (and us
+         (let* ((n (and (>= (* us 1000) (* done %worth-ns)) (count)))
+                (left (and n (%long-rest f us done n))))
+           (if (and left (%parallel? f)) left 'in-order)))))
 
 ;;; `map'
 
@@ -3089,6 +3107,57 @@
       ((f l1 . rest)
        (apply seq f l1 rest))))
   (%stand-in! map seq))
+
+;;; `fold'
+
+;; SRFI 1's, once it is loaded.
+(define %srfi-1-fold #f)
+
+;; What (FOLD F ACC L) is compiled to when F, a `lambda', has an early part
+;; that does not look at the accumulator ((rvm split-fold)):
+;; (F x acc) = (LATE x (EARLY x) acc).
+(define (%fold/auto fold f early late acc l)
+  (let ((start (and (eq? fold %srfi-1-fold) (%list-clock f l))))
+    (if (exact-integer? start)
+        (%fold/timed start f early late acc l)
+        (fold f acc l))))
+(%stand-in! %fold/auto (lambda (fold f early late acc l) (fold f acc l)))
+
+(define (%fold/timed start f early late acc l)
+  (define (in-order acc l)
+    (if (pair? l) (in-order (f (car l) acc) (cdr l)) acc))
+  (define (in-parallel left n acc l)
+    (let* ((marks #f)
+           (end (%in-chunks
+                 left n
+                 (lambda (at count)
+                   (set! marks (%marks l at count))
+                   (lambda (k)
+                     (let ((end (vector-ref marks (+ k 1))))
+                       (let loop ((l (vector-ref marks k)) (rev '()))
+                         (if (eq? l end)
+                             (%onto rev '())
+                             (loop (cdr l) (cons (early (car l)) rev)))))))
+                 (lambda (next)
+                   (let chunk ((k 0) (l l) (acc acc))
+                     (let ((result (next k)))
+                       (if result
+                           (let loop ((l l) (earlies (car result)) (acc acc))
+                             (if (pair? earlies)
+                                 (loop (cdr l) (cdr earlies) (late (car l) (car earlies) acc))
+                                 (chunk (+ k 1) l acc)))
+                           (cons l acc))))))))
+      (in-order (cdr end) (car end))))
+  (let loop ((done 0) (look 1) (acc acc) (l l))
+    (cond ((not (pair? l)) acc)
+          ((= done look)
+           (let ((left (%loop-left start done (lambda () (length l)) f)))
+             (cond ((not left)
+                    (loop done (* 4 look) acc l))
+                   ((eq? left 'in-order) (in-order acc l))
+                   (else (in-parallel left (length l) acc l)))))
+          (else
+           (loop (+ done 1) look (f (car l) acc) (cdr l))))))
 
 ;; Once boot-9 has run.
 (define (%after-boot)

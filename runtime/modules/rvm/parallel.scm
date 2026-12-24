@@ -27,6 +27,7 @@
 (define-module (rvm parallel)
   #:use-module (ice-9 futures)
   #:export (parallel-chunks
+            in-chunks
             loop/auto
             vector-map/auto
             vector-for-each/auto
@@ -87,14 +88,21 @@
               (%task-cancel! right)
               left)))))
 
+;; How many chunks for N elements that take LEFT microseconds, and where
+;; chunk K starts.
+(define (%count left n)
+  (max 2 (min n (quotient left %chunk-us)
+              (* %chunks-per-thread (+ 1 (%task-workers))))))
+(define (%at n count)
+  (lambda (k) (quotient (* k n) count)))
+
 (define (parallel-chunks left n make-run)
   "Run what is left of a loop, N elements that take LEFT microseconds, in
 parallel: cut it into COUNT chunks, chunk K from element (AT K) on, and
 return the list of ((MAKE-RUN AT COUNT) K), in order, up to the first
 chunk that raises. A run has no effects."
-  (let* ((count (max 2 (min n (quotient left %chunk-us)
-                            (* %chunks-per-thread (+ 1 (%task-workers))))))
-         (run (make-run (lambda (k) (quotient (* k n) count)) count))
+  (let* ((count (%count left n))
+         (run (make-run (%at n count) count))
          (failure #f)
          (failed (lambda (k args)
                    (unless (and failure (< (car failure) k))
@@ -107,6 +115,57 @@ chunk that raises. A run has no effects."
                (catch #t (lambda () (run (car failure)) #t) (lambda args #f)))
       (apply throw (cdr failure)))
     done))
+
+;; (RUN K) in a list; what it raised instead, in a vector.
+(define (%attempt run k)
+  (catch #t
+    (lambda () (list (run k)))
+    (lambda args
+      (when (eq? (car args) '%task-cancelled) (apply throw args))
+      (list->vector args))))
+
+(define (in-chunks left n make-run proc)
+  "As `parallel-chunks', for a loop that takes the results one by one, each
+as soon as it is there: a later chunk that takes for ever does not keep an
+earlier one from raising an error, or from ending the loop. Return what
+(PROC NEXT) returns. (NEXT K), asked for each K from 0 on, is a list of
+the result of chunk K, or #f when the loop in order takes over at chunk K:
+because that one raises, there are no more, or PROC was entered again
+through a continuation. PROC may have effects, if a run does not see them."
+  (let* ((count (%count left n))
+         (run (make-run (%at n count) count))
+         (at 0)
+         ;; The forks not joined yet: the last one made is the next chunk.
+         (forks (let fork ((k (- count 1)) (forks '()))
+                  (if (= k 0)
+                      forks
+                      (fork (- k 1) (cons (make-future (lambda () (%attempt run k)))
+                                          forks))))))
+    (define (stop!)
+      (when forks (for-each %task-cancel! forks))
+      (set! forks #f))
+    (define (next k)
+      (cond ((or (not forks) (not (= k at)) (= k count)) #f)
+            (else
+             (%task-beat!)
+             (let ((result (if (= k 0)
+                               (%attempt run 0)
+                               (let ((fork (car forks)))
+                                 (set! forks (cdr forks))
+                                 (%join fork)))))
+               (cond ((pair? result)
+                      (set! at (+ k 1))
+                      result)
+                     (else
+                      (stop!)
+                      ;; (As in `parallel-chunks': an async stopped it.)
+                      (when (pair? (%attempt run k))
+                        (apply throw (vector->list result)))
+                      #f))))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda () (proc next))
+      stop!)))
 
 ;;; Loops over an index
 
@@ -213,4 +272,5 @@ what `%loop-clock' answered."
 ;; (Not under stock Guile, which loads this file for its interface when it
 ;; compiles a program for rvm.)
 (when (defined? '%parallel-chunks)
-  (set! (@@ (guile) %parallel-chunks) parallel-chunks))
+  (set! (@@ (guile) %parallel-chunks) parallel-chunks)
+  (set! (@@ (guile) %in-chunks) in-chunks))

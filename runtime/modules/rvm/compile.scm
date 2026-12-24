@@ -37,6 +37,7 @@
 (lazy lower (rvm lower))
 (lazy emit-program (rvm lower))
 (lazy vm-engine (system vm vm))
+(lazy split-folds (rvm split-fold))
 
 (define (tree-il->cps-text exp env level)
   (let ((opts (opts-for-level (cps-level level))))
@@ -68,7 +69,9 @@
     #:joiner (language-joiner old)
     #:for-humans? (language-for-humans? old)
     #:make-default-environment (language-make-default-environment old)
-    #:lowerer (language-lowerer old)
+    #:lowerer (lambda (level opts)
+                (let ((lower ((language-lowerer old) level opts)))
+                  (lambda (exp env) (split-folds (lower exp env)))))
     #:analyzer (language-analyzer old)
     #:compiler-chooser
     (lambda (target level opts)
