@@ -451,9 +451,7 @@ fn remember(id: u32, pc: usize, ps: &[Value]) {
     let w = *s.entry((id, pc as u32)).or_insert_with(|| o::root_words(&[FALSE; VARIANTS]));
     for i in 0..VARIANTS {
         let p = ps.get(i).copied().unwrap_or(FALSE);
-        // Any thread may compile this function next.
-        crate::heap::publish(p);
-        w[i].store(p.0, Release);
+        o::set_root_word(&w[i], p);
     }
 }
 
@@ -987,9 +985,6 @@ impl Out {
             // What the guards compare with and the inlined code reads
             // stays alive with the code (machine code is never freed).
             if !held.is_empty() {
-                for &v in &held {
-                    crate::heap::publish(v);
-                }
                 o::root_words(&held);
             }
             if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
@@ -1330,9 +1325,6 @@ impl Out {
                 let mut held = Vec::new();
                 let skip = self.method_guards(&t, &src, fs, k as usize, true, st.start as u32, &mut held);
                 self.bails.extend(skip);
-                for &v in &held {
-                    crate::heap::publish(v);
-                }
                 o::root_words(&held);
                 let at = fs + k as S;
                 self.region(I::Const(at, m));

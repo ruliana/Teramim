@@ -30,7 +30,7 @@ tera -c '(display 42)'  # evaluate an expression
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
   scheduler with per-task heaps and a garbage collector that marks in
   parallel. Fibers is bundled.
-- **Compatible:** 99.5% of Guile's own test suite matches, and the rest
+- **Compatible:** 99.6% of Guile's own test suite matches, and the rest
   is listed line by line. guile-json, guile-lib, guile-gcrypt,
   guile-sqlite3 and Haunt pass their own tests.
 - **Error reports that name the mistake:** an uncaught error shows
@@ -41,7 +41,32 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.3
+## What's new in 1.1.4
+
+- **Fix: programs with futures or `par-map` could crash.** Memory was
+  corrupted when code inside them used a string port, for example
+  through `(format #f ...)`, or loaded GOOPS. 1.1.1, 1.1.2 and 1.1.3
+  have this bug: upgrade from them. Leaving a future through a continuation or a
+  signal handler could also hang.
+- **Fix the bug and go on.** After an error at the REPL, `,retry` runs
+  the failed call again with your new definition, and `,return` goes on
+  with a value. A saved file reloads by itself, and `,save` writes what
+  you changed at the prompt into your files.
+- **Editors.** Geiser works. `tera-repl lsp` is a language server, and
+  `teramim-vscode.vsix` on the release page is the VS Code extension.
+- **`https`** works in `(web client)`, through the installed GnuTLS.
+- **Specs.** `define/spec` states what a function takes and gives. Calls
+  check it, the compiler uses it, and `check-spec` tests it on generated
+  inputs ([manual](docs/manual.md#specs-tests-and-speed-from-one-line)).
+- **Loops without calls or allocation** keep their variables in
+  registers.
+- **Compiled files:** `compile-file`, `load-compiled` and
+  `load-thunk-from-memory` work, in Teramim's own format.
+- **Fix: Ctrl-C between two expressions** ended the REPL.
+- **Fix: a thread that calls `(gc)` in a loop** kept the other threads
+  from running.
+
+## What changed in 1.1.3
 
 - **A new REPL.** `tera` at a terminal has history, completion,
   multi-line editing and colors. An error shows the line you typed, or
@@ -130,17 +155,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.3-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.3-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.4-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.4-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.3/tera-1.1.3-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.3-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.3-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.4/tera-1.1.4-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.4-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.4-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -150,7 +175,7 @@ export PATH="$PWD/tera-1.1.3-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.3-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.4-aarch64-apple-darwin`.
 - **`https`** needs GnuTLS, loaded the first time a program uses it:
   `libgnutls30` on Debian and Ubuntu (usually there already),
   `brew install gnutls` on macOS.
@@ -278,7 +303,7 @@ on a shared VM single programs move by 10% or more between runs.
 - **No C extensions.** There is no libguile, so extensions written in C
   against `libguile.h` do not load. Bindings through `(system foreign)`
   work.
-- **No Guile bytecode.** `.go` files are neither loaded nor written.
+- **No Guile bytecode.** Files that Guile compiled (`.go`) do not load.
   Teramim has its own compiled form, cached in `~/.cache/rvm`.
 - **Young.** Guile has decades of use. Teramim was tested against
   Guile's test suite, differential tests, fuzzers and soak runs, but not
@@ -288,19 +313,19 @@ on a shared VM single programs move by 10% or more between runs.
 ## Compatibility
 
 Guile's test suite has 45,141 result lines that pass on Guile 3.0.12.
-On Linux x86-64 and AArch64 Teramim matches all but 199 (99.56%). CI
-fails on any new difference. Every one of the 199 is in one of these
+On Linux x86-64 and AArch64 Teramim matches all but 139 (99.69%). CI
+fails on any new difference. Every one of the 139 is in one of these
 groups ([full list](tests/guile-suite/known-differences.txt)):
 
 | Group | Lines | What it means |
 |---|---|---|
-| Guile bytecode and ELF | 107 | `.go` files, `load-thunk-from-memory` and the assembler's output |
+| Guile bytecode and ELF | 44 | files Guile compiled, and the assembler's output |
 | Guile object layout | 83 | `(system base types)`, `%string-dump`: code that looks inside libguile's objects |
 | C API | 5 | no libguile |
-| Guile bugs fixed here | 2 | tests that expect the bug |
+| Guile bugs fixed here | 5 | tests that expect the bug |
 | VM stack accounting | 2 | Guile's own stack limit arithmetic |
 
-On macOS arm64, 44,909 lines match (99.49%): the same 199, plus 33
+On macOS arm64, 44,969 lines match (99.62%): the same 139, plus 33
 lines where macOS differs from Linux (no abstract Unix sockets, CPU
 affinity, `O_PATH`, `clone`/`unshare` or `/proc`; tests that skip
 themselves on macOS or need glibc; Apple's French locale). See
@@ -308,7 +333,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G52): [docs/guile-bugs.md](docs/guile-bugs.md).
+G53): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
@@ -355,9 +380,9 @@ What happened:
   1.0.0 on 2026-12-16, with a five-day pause in between. That covered 89
   merged pull requests, about 42,000 lines of Rust and 5,000 of
   Scheme of its own.
-- **Rewrites inside the rewrite were cheap too.** I approved moving every
-  string from UTF-32 to UTF-8. That changed the string layout under the
-  whole VM, and it was merged 1 hour 51 minutes later
+- **Rewrites inside the rewrite were cheap too.** Moving every string
+  from UTF-32 to UTF-8 changed the string layout under the whole VM, and
+  took 1 hour 51 minutes from the go-ahead to the merge
   ([docs/utf8-strings.md](docs/utf8-strings.md)). The macOS port went
   from a map of 129 compile errors to passing the whole test suite in
   one day.

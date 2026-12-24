@@ -1062,8 +1062,7 @@ pub fn task_unpromote(f: Value) {
 
 /// Start running promoted fork `f` on the calling thread: allocate in a
 /// new child of the heap that holds `f`. Returns the suspended task's
-/// heap, for `task_end` (the second word is 0; tasks.rs marks its own
-/// entries with `usize::MAX` there).
+/// heap, for `task_end` (the second word is 0).
 pub fn task_begin(f: Value) -> [usize; 2] {
     let m = unsafe { &mut *super::current() };
     let p = parent_for(m, f);

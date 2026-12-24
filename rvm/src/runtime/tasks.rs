@@ -201,9 +201,19 @@ pub fn thread_exit(t: &mut Thread) {
     FORKERS.lock().unwrap().retain(|&x| x != tp);
 }
 
-/// The stolen fork `t` runs: the innermost one in `t.tasks`, or 0.
+/// The stolen fork `t` runs, or 0.
 fn current_fork(t: &Thread) -> u64 {
-    t.tasks.iter().rev().map(|s| s.fut).find(|&f| f != 0).unwrap_or(0)
+    t.tasks.last().map_or(0, |s| s.fut)
+}
+
+/// Whether `t` runs a stolen fork but is outside the catch around its
+/// thunk (`asyncs::blocked`). A fiber that the thunk resumed has a dynamic
+/// stack of its own, all of it inside.
+pub fn asyncs_wait(t: &Thread) -> bool {
+    t.tasks.last().is_some_and(|s| {
+        let inside = t.fiber_saves.last().is_some_and(|f| f.tasks_len == t.tasks.len());
+        s.armed == usize::MAX || s.armed > t.cx.dynstack.len() && !inside
+    })
 }
 
 /// Whether the stolen fork `t` runs, or a fork it descends from, was
@@ -607,8 +617,9 @@ pub fn register(b: &mut Builder) {
         Ok(f)
     });
     prim!(b, "%future?", 1, 1, PURE, |c, a| Ok(Value::bool(is_future(a[0]))));
-    // The join: the thunk if the caller must run the fork itself, #t if
-    // it is done, #f if another thread is running it.
+    // The join: the thunk if the caller must run the fork itself, or the
+    // dynamic state to run `%task-thunk` in if it is not the current one;
+    // #t if it is done, #f if another thread is running it.
     prim!(b, "%task-claim!", 1, 1, 0, |c, a| {
         let f = future_arg(a[0], "touch")?;
         loop {
@@ -634,7 +645,7 @@ pub fn register(b: &mut Builder) {
                 // run it in the fork's dynamic state.
                 let dyn_ = o::get(f, F_DYN);
                 let depth = fork_depth(t, f);
-                let fl = if dyn_ != FALSE {
+                let state = if dyn_ != FALSE {
                     // Promoted, or its extent closed: the recorded state.
                     let fl = fluids_of(t, dyn_);
                     let same = {
@@ -642,26 +653,13 @@ pub fn register(b: &mut Builder) {
                         let n = fl.len().max(cur.len());
                         (0..n).all(|i| fl.get(i).copied().unwrap_or(0) == cur.get(i).copied().unwrap_or(0))
                     };
-                    if same { None } else { Some(fl) }
+                    if same { FALSE } else { dyn_ }
                 } else if t.cx.dynstack[depth..].iter().any(|e| matches!(e.kind, DS_FLUID | DS_DYNSTATE)) {
-                    let mut fl = fluids_at(t, depth);
-                    o::keep_thread_locals(&mut fl, &t.cx.fluids);
-                    Some(fl)
+                    dynstate(fluids_at(t, depth))
                 } else {
-                    None
+                    FALSE
                 };
-                if let Some(fl) = fl {
-                    let fluids = std::mem::replace(&mut t.cx.fluids, fl);
-                    t.tasks.push(TaskSave {
-                        heap: [f.0 as usize, usize::MAX],
-                        fluids,
-                        latent_base: 0,
-                        latent_head: 0,
-                        fut: 0,
-                        armed: usize::MAX,
-                    });
-                }
-                return Ok(o::get(f, F_VALUE));
+                return Ok(if state != FALSE { state } else { o::get(f, F_VALUE) });
             }
         }
     });
@@ -669,10 +667,6 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-result", 1, 1, 0, |c, a| Ok(o::get(a[0], F_VALUE)));
     // The caller ran the fork itself: publish the result.
     prim!(b, "%task-done!", 2, 2, 0, |c, a| {
-        let t = me();
-        if t.tasks.last().is_some_and(|s| s.heap == [a[0].0 as usize, usize::MAX]) {
-            t.cx.fluids = t.tasks.pop().unwrap().fluids;
-        }
         o::set(a[0], F_VALUE, a[1]);
         o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
         if WAITERS.load(SeqCst) > 0 {
@@ -727,6 +721,7 @@ pub fn register(b: &mut Builder) {
         t.latent_base = s.latent_base;
         t.latent_head = s.latent_head;
         set_latent_n(t);
+        super::asyncs::unblocked(t);
         if WAITERS.load(SeqCst) > 0 {
             notify_event();
         }
@@ -794,19 +789,17 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-arm!", 0, 0, 0, |c, a| {
         let t = me();
         let depth = t.cx.dynstack.len();
-        if let Some(s) = t.tasks.last_mut().filter(|s| s.fut != 0) {
-            s.armed = depth;
-        }
-        // Cancelled before: its async came too early and did nothing.
+        t.tasks.last_mut().expect("%task-arm! without a task").armed = depth;
+        // Cancelled before: its async may have come before the steal.
         if cancelled(t) {
             t.intr.cancel_task();
         }
+        super::asyncs::unblocked(t);
         Ok(UNSPECIFIED)
     });
     // The `task-cancel' async: whether to throw `%task-cancelled' here,
-    // inside the catch that runs a cancelled fork. Outside it the fork is
-    // about to start (`%task-arm!' tells it again) or has finished.
-    // The throw ends the run, so it disarms: a second cancel announced
+    // inside the catch that runs a cancelled fork (asyncs run nowhere
+    // else, `asyncs_wait`). The throw ends the run, so it disarms: a second cancel announced
     // while the first throw unwinds must not throw again. That throw
     // would run under raise-exception's skip of the catch's own handler
     // and reach the handlers the fork inherited from its joiner, whose
@@ -814,13 +807,9 @@ pub fn register(b: &mut Builder) {
     // to the same handler until the stack overflows).
     prim!(b, "%task-interrupt?", 0, 0, 0, |c, a| {
         let t = me();
-        let depth = t.cx.dynstack.len();
         let cancel = cancelled(t);
-        let Some(s) = t.tasks.iter_mut().rev().find(|s| s.fut != 0).filter(|s| s.armed <= depth) else {
-            return Ok(FALSE);
-        };
         if cancel {
-            s.armed = usize::MAX;
+            t.tasks.last_mut().unwrap().armed = usize::MAX;
         }
         Ok(Value::bool(cancel))
     });

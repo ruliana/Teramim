@@ -861,6 +861,17 @@ fn fill_count(p: Value, s: &Span, min: usize, grow: bool) -> usize {
     if left < buffering { buffering } else { left }
 }
 
+/// Read or write the stream with buffer `b` a root of this thread, for
+/// that long only: a thread that ran a stolen fork gives the fork's heap
+/// away with everything in it, and the new owner frees what it does not
+/// reach.
+fn with_buffer<T>(c: &mut Ctx, b: Value, f: impl FnOnce() -> T) -> T {
+    c.busy_buffer = b;
+    let r = f();
+    c.busy_buffer = FALSE;
+    r
+}
+
 /// libguile's scm_fill_input after its byte-order-mark step: at least
 /// `min` unread bytes in the read buffer, or fewer and `has-eof?`.
 fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
@@ -882,8 +893,7 @@ fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
         }
         let to = s.end..s.end + fill_count(p, &s, min, false);
         // Another thread may give the port a new buffer during the read.
-        c.busy_buffer = s.b;
-        match stream_read(p, &mut s.bytes[to])? {
+        match with_buffer(c, s.b, || stream_read(p, &mut s.bytes[to]))? {
             Some(n) => {
                 set_fx(s.b, B_END, s.end + n);
                 set_beof(s.b, n == 0);
@@ -1339,8 +1349,7 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
     // The cursors move first: a write that fails is not tried again by
     // close-port or force-output (ports.c).
     breset(s.b);
-    c.busy_buffer = s.b;
-    stream_write_all(p, s.held())
+    with_buffer(c, s.b, || stream_write_all(p, s.held()))
 }
 
 /// Flush every open port (exit, `flush-all-ports`); errors are dropped.

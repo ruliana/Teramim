@@ -737,7 +737,7 @@ comes first, because every later primitive is written against it:
 A baseline JIT built by copy and patch (stencils), on x86-64 and AArch64
 (Linux and macOS).
 History: a Cranelift JIT from M2.4 (2026-12-07) to 2026-12-20, replaced
-by this one (the project owner, 2026-12-20): about 100x less compile time and 3 to 8x
+by this one: about 100x less compile time and 3 to 8x
 less peak memory on large programs, for code 1.18x slower by geometric
 mean over sets A and B (measurements in PR 109 and its results doc).
 
@@ -1742,7 +1742,7 @@ Deviations:
   failures, 59 errors; CI requires the totals and a floor of passes
   (`check-guile-passes.txt`). The harness (`check.sh`) stays the
   ratchet: one process per file, test files compiled.
-- **`(ice-9 readline)` is not in M8** (Claude, for the project owner, 2026-12-09):
+- **`(ice-9 readline)` is not in M8** (2026-12-09):
   Guile's module is GPL (guile-readline) and cannot ship, so it needs a
   module of our own over a Rust line editor; it moves to M10 with the
   REPL and debugger work.
@@ -1849,7 +1849,7 @@ Deviations:
   extent, which is what `(ice-9 sandbox)` needs to stop a runaway
   program. A handler that returns (a number of words of Guile's VM
   stack to add) does not resume the call: the overflow error is raised.
-  Listed as an exclusion (decided for the project owner, 2026-12-09).
+  Listed as an exclusion (2026-12-09).
 - **Collected ports:** a port that is collected while open comes back
   through a guardian and is closed after the collection, which flushes
   it, as libguile's port finalizer does; a revealed file port stays
@@ -1941,7 +1941,7 @@ The misses, each with what explains it:
   Guile's 16. 1.25x needs headerless pairs, a smaller allocator base
   and a JIT that makes less IR; none of it is in M9.
 
-Decided during M9 (Claude, for the project owner): no boot heap snapshot in M9;
+Decided during M9: no boot heap snapshot in M9;
 heap growth factor 2 and first heap 8 MiB; two compiler threads (speed
 over RSS); array1 and narrow strings left as candidates; G21 (loop
 hoisting of box reads) stays open for M11.
@@ -2091,7 +2091,7 @@ print `#<procedure > _>`, Guile `(#:optional _ _ . _)`; one srfi-18
 line that depends on when a top-level name is looked up. A compiled
 ratchet in CI (second reference file) is not built.
 
-Decided during M10 (Claude, for the project owner): rustyline as the line editor;
+Decided during M10: rustyline as the line editor;
 `frame-local-set!` raises; bindings leave out unboxed locals and free
 variables; backtraces are compared with what `guile FILE` prints, not
 with Guile's REPL; two more suite lines EXCLUDED (source properties on
@@ -2132,10 +2132,23 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   cancel of a running fork sends an async to every thread with a task
   queue; each throws `%task-cancelled` if the fork it runs is cancelled
   and its thunk is inside the catch of `%run-stolen` (`%task-arm!`), so
-  the throw never lands between the steal and the finish. Workers run
+  the throw never lands between the steal and the finish. The same holds
+  for every async (a signal handler may throw too): between the steal
+  and the finish they wait, except inside that catch. An escape from the
+  fork stops there as well: `%push-task!` puts a boundary on the dynamic
+  stack that hides the prompts below it, which belong to whatever the
+  thread was doing when it took the fork. Workers run
   with asyncs unblocked. A cancelled fork stays CANCELLING after it
   ends, so forks it made still see it. tests/diff/par-cancel.scm: an
   element that never ends no longer keeps a worker busy.
+- **A finished fork's heap leaves its thread:** it becomes part of the
+  heap of whoever waits for the fork, and that owner frees what it does
+  not reach. So a root of a thread must not outlive the operation it
+  serves (the buffer of a port read or write, `ports::with_buffer`).
+  A process-wide root (`object::root`, `Root::set`, `root_words`) has no
+  such end, and a local collection does not scan it: it publishes the
+  value it holds.
+  tests/diff/futures-ports.scm, futures-escape.scm, futures-goops.scm.
 - **Automatic parallelism, extended:** `vector-map` and
   `vector-for-each` of `(rnrs base)` and `(scheme base)` with any number
   of vectors (unequal lengths go to the sequential loop); `(srfi
@@ -2389,18 +2402,18 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
-- **Unicode data:** libunistring, 2026-12-09 (Claude, for the project owner). It is
+- **Unicode data:** libunistring, 2026-12-09. It is
   the library Guile uses, so case mapping and categories match on the
   same machine; Rust's tables follow another Unicode version and have
   no character names. Cost: one C library at run time (LGPL, present
   wherever Guile is).
 - **Shared substrings by a header flag, not a string buffer object,**
-  2026-12-09 (Claude, for the project owner). libguile makes every string a view of
+  2026-12-09. libguile makes every string a view of
   a separate buffer, which also gives copy-on-write `substring` and
   one-byte storage. That costs every string an indirection and a second
   object; revisit in M9 with memory numbers. Until then `substring`
   copies and all strings are UTF-32.
-- **Strings are UTF-8 with a sampled index,** 2026-12-14 (the project owner).
+- **Strings are UTF-8 with a sampled index,** 2026-12-14.
   Replaces the entry above: a string points to a buffer, and the
   buffer is UTF-8. Design, measurements and what was rejected:
   [utf8-strings.md](utf8-strings.md).

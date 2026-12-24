@@ -48,6 +48,7 @@ pub struct Ids {
     resumed_start: u16,
     cont_push: u16,
     push_barrier: u16,
+    push_task: u16,
     push_dynamic_state: u16,
     frame_continuation: u16,
     make_resumed: u16,
@@ -102,6 +103,8 @@ pub fn register(b: &mut Builder) {
         resumed_start: b.add("%resumed-start", 1, 1, 0, |_, a| Ok(o::get(a[0], 3))),
         cont_push: b.add("%cont-push!", 2, 2, c, never),
         push_barrier: b.add("%push-barrier!", 0, 0, c, never),
+        // The boundary under a stolen fork (futures.scm `%run-stolen').
+        push_task: b.add("%push-task!", 0, 0, c, never),
         push_dynamic_state: b.add("%push-dynamic-state", 1, 1, c, never),
         // (%frame-continuation k h tag top): see `continuation_of_frame`;
         // #f when the prompt is not around the frame.
@@ -206,6 +209,10 @@ pub fn throw_error(key: Value, param: Value, args: &[Value]) -> Error {
         "raise-exception" => Error::Raise(args[0]),
         _ => Error::misc(None, &format!("throw ~A"), vec![key]),
     }
+}
+
+fn is_barrier(kind: u8) -> bool {
+    matches!(kind, DS_BARRIER | DS_TASK)
 }
 
 // --- dynamic stack -----------------------------------------------------------
@@ -527,7 +534,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
     }
     if id == ids.prompt_index {
         let tag = arg(t, 0);
-        for (i, e) in t.cx.dynstack.iter().enumerate().rev() {
+        for (i, e) in t.cx.dynstack.iter().enumerate().rev().take_while(|(_, e)| e.kind != DS_TASK) {
             if e.kind == DS_PROMPT && e.a == tag {
                 return Ctl::Value(Value::fix(i as i64));
             }
@@ -553,7 +560,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         if o::get_raw(k, 0) != 0 {
             // A slice with a barrier in it has frames that are not ours
             // to copy in libguile.
-            if (0..m).any(|i| cont_entry(k, i).kind == DS_BARRIER) {
+            if (0..m).any(|i| is_barrier(cont_entry(k, i).kind)) {
                 return Ctl::Err(Error::throw(
                     "wrong-type-arg",
                     None,
@@ -566,8 +573,8 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         }
         // The innermost barrier here and in the continuation must be the
         // same one (libguile's continuation root).
-        let here = t.cx.dynstack.iter().rev().find(|e| e.kind == DS_BARRIER).map(|e| e.id);
-        let there = (0..m).rev().map(|i| cont_entry(k, i)).find(|e| e.kind == DS_BARRIER).map(|e| e.id);
+        let here = t.cx.dynstack.iter().rev().find(|e| is_barrier(e.kind)).map(|e| e.id);
+        let there = (0..m).rev().map(|i| cont_entry(k, i)).find(|e| is_barrier(e.kind)).map(|e| e.id);
         if here != there {
             return Ctl::Err(Error::misc(
                 Some("%continuation-call"),
@@ -602,9 +609,10 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         t.cx.dynstack.push(e);
         return Ctl::Value(o::UNSPECIFIED);
     }
-    if id == ids.push_barrier {
+    if id == ids.push_barrier || id == ids.push_task {
+        let kind = if id == ids.push_task { DS_TASK } else { DS_BARRIER };
         let id = t.fresh_id();
-        t.cx.dynstack.push(Entry { kind: DS_BARRIER, escape: false, id, fp, a: FALSE, b: 0, c: 0 });
+        t.cx.dynstack.push(Entry { kind, escape: false, id, fp, a: FALSE, b: 0, c: 0 });
         return Ctl::Value(o::UNSPECIFIED);
     }
     if id == ids.push_dynamic_state {
@@ -624,7 +632,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         // Every frame up to a prompt is a VM frame we can copy.
         let tag = arg(t, 0);
         // ... unless a barrier is in the way.
-        let found = t.cx.dynstack.iter().rev().take_while(|e| e.kind != DS_BARRIER).any(|e| e.kind == DS_PROMPT && e.a == tag);
+        let found = t.cx.dynstack.iter().rev().take_while(|e| !is_barrier(e.kind)).any(|e| e.kind == DS_PROMPT && e.a == tag);
         return Ctl::Value(Value::bool(found));
     }
     if id == ids.fluid_ref_star {

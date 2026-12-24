@@ -108,9 +108,23 @@ fn me() -> Option<&'static mut Thread> {
     (!t.is_null()).then(|| unsafe { &mut *t })
 }
 
+/// Whether asyncs must wait: the program blocked them, or the thread is
+/// between the steal of a fork and the catch around it, where a throw would
+/// leave the thread in the fork's heap.
+pub fn blocked(t: &Thread) -> bool {
+    t.block_asyncs != 0 || super::tasks::asyncs_wait(t)
+}
+
+/// Asyncs may run again: announce those that waited.
+pub fn unblocked(t: &Thread) {
+    if !blocked(t) && t.intr.pending() {
+        t.intr.notify();
+    }
+}
+
 /// Whether the calling thread should stop waiting and run asyncs.
 pub fn interrupted() -> bool {
-    me().is_some_and(|t| t.block_asyncs == 0 && t.intr.pending())
+    me().is_some_and(|t| !blocked(t) && t.intr.pending())
 }
 
 /// The error an interruptible primitive returns when `interrupted`: the
@@ -425,7 +439,7 @@ fn ticker_thread() {
             let mut q = k.intr.queue.lock().unwrap();
             let thunk = k.thunk.get();
             if !q.iter().any(|r| r.get() == thunk) {
-                q.push(o::root(thunk));
+                q.push(k.thunk.again());
                 drop(q);
                 k.intr.mark(QUEUED);
             }
@@ -441,10 +455,7 @@ pub fn register(b: &mut Builder) {
         }
         let intr = match a.get(1) {
             Some(&t) if t != o::UNDEFINED => {
-                let i = super::threads::interrupt_of(t, "system-async-mark")?;
-                // The thunk crosses to another thread's heap.
-                crate::heap::publish(a[0]);
-                i
+                super::threads::interrupt_of(t, "system-async-mark")?
             }
             _ => me().map(|t| t.intr).ok_or_else(|| Error::misc(Some("system-async-mark"), "not a VM thread", vec![]))?,
         };
@@ -458,7 +469,7 @@ pub fn register(b: &mut Builder) {
     // `out-of-memory` (over the heap allocation limit), or #f.
     prim!(b, "%rvm-next-async", 0, 0, 0, |c, a| {
         let Some(t) = me() else { return Ok(FALSE) };
-        if t.block_asyncs != 0 {
+        if blocked(t) {
             return Ok(FALSE);
         }
         let intr = t.intr;
@@ -499,7 +510,6 @@ pub fn register(b: &mut Builder) {
         let period = int_arg(a[0], "%tick-start!", 1)?.max(1_000) as u64;
         let t = me().ok_or_else(|| Error::misc(Some("%tick-start!"), "not a VM thread", vec![]))?;
         let clock = super::sys::thread_clock();
-        crate::heap::publish(a[1]);
         let id = TICK_ID.fetch_add(1, SeqCst);
         let mut g = TICKERS.lock().unwrap();
         g.push(Ticker {
@@ -530,9 +540,7 @@ pub fn register(b: &mut Builder) {
         let Some(t) = me() else { return Ok(Value::fix(0)) };
         let n = t.block_asyncs as i64 + int_arg(a[0], "%rvm-block-asyncs!", 1)?;
         t.block_asyncs = n.max(0) as u32;
-        if t.block_asyncs == 0 && t.intr.pending() {
-            t.intr.notify();
-        }
+        unblocked(t);
         Ok(Value::fix(t.block_asyncs as i64))
     });
 
