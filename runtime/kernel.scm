@@ -164,7 +164,11 @@
         (if (not (or %module-root-set? (equal? name '(guile))))
             (begin
               (set! %module-root-set? #t)
-              (%set-module-root! (resolve '() #f #:ensure #f))))
+              (%set-module-root! (resolve '() #f #:ensure #f))
+              ;; It gives a module without a name one, once: for
+              ;; `%pure?' that is no effect, or no code that prints an
+              ;; object (it may hold a module) would be pure.
+              (%stand-in! (variable-ref (hashq-ref (%get-pre-modules-obarray) 'module-name)) (lambda (m) '()))))
         (if (not mod)
             (scm-error 'misc-error #f "Module named ~s does not exist"
                        (list name) #f))
@@ -313,7 +317,16 @@
 (define (%after-load name)
   ;; Guile's compiler and REPL on rvm (M6).
   (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
-        ((string=? name "system/repl/common") (resolve-interface '(rvm repl))))
+        ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
+        ;; What `%pure?' cannot see for itself: these two write to nothing
+        ;; but objects of their own.  (On a bad format string, `format'
+        ;; prints a report to the error port before it raises: that is
+        ;; part of the error.)
+        ((string=? name "ice-9/format")
+         (%stand-in! (module-ref (resolve-interface '(ice-9 format)) 'format) simple-format))
+        ((string=? name "srfi/srfi-1")
+         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'delete-duplicates)
+                     (lambda* (l #:optional (= equal?)) (= (car l) (car l)) l))))
   ;; (system xref) reads who calls whom out of instructions: the ones that
   ;; name a variable, here from `%function-references', in Guile's form.
   (if (string=? name "system/vm/disassembler")
@@ -843,24 +856,13 @@
 ;;; Printing (libguile/print.c).  The Rust printer prints everything that
 ;;; contains no struct with a printer procedure; this handles the rest.
 
-(define (%struct-printer x)
-  (and (struct? x)
-       (let ((vt (struct-vtable x)))
-         (and (struct-vtable? vt)
-              (let ((p (struct-ref vt 3)))
-                (and (procedure? p) p))))))
-
+;; The generics that print GOOPS instances: `write' and `display'.
 (define %goops-print-generics (vector #f #f))
-(define (%goops-instance? x)
-  (and (struct? x) (logtest (struct-ref/unboxed (struct-vtable x) 1) 512)))
 
 (define (%print x port write?)
   (cond
    ((%print-simple x port write?) #t)
-   ((and (%goops-instance? x) (vector-ref %goops-print-generics (if write? 0 1)))
-    => (lambda (g) (g x port)))
-   ((%struct-printer x) => (lambda (p) (p x port)))
-   ((and (%rvm-port? x) (%rvm-port-method x 10)) => (lambda (p) (p x port)))
+   ((%printer-of x write? %goops-print-generics) => (lambda (p) (p x port)))
    ((pair? x)
     (%put-string "(" port)
     (%print (car x) port write?)
@@ -908,12 +910,7 @@
 (define (simple-format dest msg . args)
   (define (fail text . fargs)
     (scm-error 'misc-error "simple-format" text fargs #f))
-  (let ((port (cond ((eq? dest #t) (%rvm-current-output-port))
-                    ((not dest) (open-output-string))
-                    ((%rvm-output-port? dest) dest)
-                    (else (scm-error 'wrong-type-arg "simple-format"
-                                     "Wrong type argument in position ~A: ~S"
-                                     (list 1 dest) (list dest))))))
+  (define (print port)
     (if (not (string? msg))
         (scm-error 'wrong-type-arg "simple-format"
                    "Wrong type argument in position ~A (expecting ~A): ~S"
@@ -938,8 +935,13 @@
                        (fail "FORMAT: Unsupported format option ~~~A - use (ice-9 format) instead" d))))
                   (begin (write-char c port) (lp (+ i 1) args))))
             (if (not (null? args))
-                (fail "FORMAT: ~A superfluous arguments" (length args))))))
-    (if (not dest) (get-output-string port) (if #f #f))))
+                (fail "FORMAT: ~A superfluous arguments" (length args)))))))
+  (cond ((not dest) (let ((port (open-output-string))) (print port) (get-output-string port)))
+        ((eq? dest #t) (print (%rvm-current-output-port)))
+        ((%rvm-output-port? dest) (print dest))
+        (else (scm-error 'wrong-type-arg "simple-format"
+                         "Wrong type argument in position ~A: ~S"
+                         (list 1 dest) (list dest)))))
 
 ;; srfi-13 helpers boot-9 wraps (char-set predicates arrive with srfi-14).
 (define (%char-pred pred)
@@ -1287,7 +1289,7 @@
           ((less (car b) (car a)) (lp a (cdr b) (cons (car b) acc)))
           (else (lp (cdr a) b (cons (car a) acc))))))
 ;; `%pure?' cannot see that the pairs relinked here are the merge's own.
-(%calls-only! %merge-lists 2)
+(%stand-in! %merge-lists (lambda (a b less) (if (less (car b) (car a)) a b)))
 (define (%append-reverse! rev tail)
   (if (pair? rev)
       (let ((next (cdr rev))) (set-cdr! rev tail) (%append-reverse! next rev))
@@ -1451,15 +1453,12 @@
            (tok-end (lp (- i 1) #f (cons (substring s (+ i 1) tok-end) acc)))
            (else (lp (- i 1) #f acc))))
         (%string-tokenize s cs start end))))
-;; `%char-pred' and the default predicates hide from `%pure?' that these
-;; call nothing but their predicate.
-(%calls-only! string-any-c-code 0)
-(%calls-only! string-every-c-code 0)
-(%calls-only! string-count 1)
-(%calls-only! string-trim 1)
-(%calls-only! string-trim-right 1)
-(%calls-only! string-trim-both 1)
-(%calls-only! string-tokenize 1)
+;; Their rest lists hide their predicate from `%pure?'.
+(let ((model (lambda* (s #:optional (pred #\a) . r) ((%char-pred pred) #\a))))
+  (%stand-in! string-trim model)
+  (%stand-in! string-trim-right model)
+  (%stand-in! string-trim-both model)
+  (%stand-in! string-tokenize model))
 (define (string-for-each proc s . r)
   (if (and (pair? r) (string? (car r)))
       ;; R7RS multi-string form.

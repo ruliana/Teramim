@@ -28,7 +28,8 @@
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R};
 use crate::heap;
 use crate::interp::thread::{self as vt, DS_DYNSTATE, DS_FLUID, Entry, TaskSave, Thread};
-use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value};
+use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
+use crate::passes::effects::{Effect, MAX_STEPS, effect_of};
 use crate::prim;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
@@ -750,7 +751,26 @@ pub fn register(b: &mut Builder) {
     });
     // --- automatic parallelism (10.6) ---
     // Whether calling the procedure now has no effect (passes::effects).
-    prim!(b, "%pure?", 1, 1, ALLOCATES, |c, a| Ok(Value::bool(crate::passes::effects::effects_of(a[0]) == 0)));
+    // (%pure? f [steps]): no, too, if the answer takes more steps.
+    prim!(b, "%pure?", 1, 2, ALLOCATES, |c, a| {
+        let limit = match a.get(1) {
+            Some(n) if *n != o::UNDEFINED => super::structs::index(*n, 1 << 40, "%pure?")?.min(MAX_STEPS),
+            _ => MAX_STEPS,
+        };
+        Ok(Value::bool(effect_of(a[0], limit).is_none()))
+    });
+    // (%effect-of f): why `%pure?` says no, or #f if it says yes: the
+    // calls that lead to the effect, `f` first (procedures, or the names
+    // of ones that do not exist yet), then the operation (a symbol) or
+    // what stopped the proof (a string).
+    prim!(b, "%effect-of", 1, 1, ALLOCATES, |c, a| {
+        let Some((calls, effect)) = effect_of(a[0], MAX_STEPS) else { return Ok(FALSE) };
+        let last = match effect {
+            Effect::Operation(name) => o::intern(name),
+            Effect::Because(why) => o::string(&why),
+        };
+        Ok(calls.into_iter().chain([last]).rev().fold(NIL, |l, x| o::cons(x, l)))
+    });
     // The joiner gives up on a fork: it never runs, or if a thief runs
     // it, the thief gets an async that throws `%task-cancelled` if it
     // still runs that fork (`%task-cancelled?`).

@@ -200,12 +200,16 @@ pub fn register(b: &mut Builder) {
         crate::passes::effects::MODULE_ROOT.get_or_init(|| object::root(a[0]));
         Ok(object::UNSPECIFIED)
     });
-    // `%pure?` trusts this: see `effects::declare`.
-    prim!(b, "%calls-only!", 2, 2, 0, |c, a| {
-        if !object::is_closure(a[0]) {
-            return Err(Error::wrong_type("%calls-only!", 1, "closure", a[0]));
+    // (%stand-in! proc model): `%pure?` looks at MODEL where PROC is
+    // called. It trusts that MODEL has the effects of PROC, and returns
+    // what PROC does or something the analysis knows less about.
+    prim!(b, "%stand-in!", 2, 2, 0, |c, a| {
+        for (i, p) in a.iter().enumerate() {
+            if !object::is_closure(*p) {
+                return Err(Error::wrong_type("%stand-in!", i + 1, "closure", *p));
+            }
         }
-        crate::passes::effects::declare(a[0], runtime::structs::index(a[1], 256, "%calls-only!")?);
+        crate::passes::effects::stand_in(a[0], a[1]);
         Ok(a[0])
     });
     prim!(b, "%module-system-booted?", 0, 0, PURE, |c, a| Ok(Value::bool(globals().booted())));

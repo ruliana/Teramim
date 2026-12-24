@@ -35,6 +35,7 @@ use crate::interp::thread::blocking;
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::{prim, printer};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static T_PORT: OnceLock<u16> = OnceLock::new();
 
@@ -1696,6 +1697,18 @@ fn natural_sizes(p: Value) -> (usize, usize) {
 
 // ---------------------------------------------------------------- primitives
 
+/// Whether there ever was a port with a print procedure of its own.
+static CUSTOM_PRINTERS: AtomicBool = AtomicBool::new(false);
+
+pub fn custom_printers() -> bool {
+    CUSTOM_PRINTERS.load(Relaxed)
+}
+
+/// The print procedure of a Scheme port, or #f.
+pub fn port_printer(v: Value) -> Value {
+    if is_port(v) && kind(v) == K_SCHEME { o::get(procs(v), 10) } else { FALSE }
+}
+
 /// Does printing `v` need Scheme (a struct whose vtable has a printer)?
 fn needs_scheme(v: Value, depth: u32) -> bool {
     if depth > 100_000 || !v.is_heap() {
@@ -1705,8 +1718,7 @@ fn needs_scheme(v: Value, depth: u32) -> bool {
         o::T_PAIR => needs_scheme(o::get(v, 0), depth + 1) || needs_scheme(o::get(v, 1), depth + 1),
         o::T_VECTOR => (0..o::len_of(v)).any(|i| needs_scheme(o::get(v, i), depth + 1)),
         o::T_STRUCT => true,
-        // A Scheme port with a print procedure (custom ports).
-        t if t == ty() => kind(v) == K_SCHEME && o::get(procs(v), 10) != FALSE,
+        _ if is_port(v) => port_printer(v) != FALSE,
         _ => false,
     }
 }
@@ -1862,7 +1874,7 @@ pub fn register(b: &mut Builder) {
         let text = o::string_to_rust(a[0]);
         Ok(new_memory_port(F_IN | K_STRING, bv::from_bytes(text.as_bytes(), 0), text.len(), Some("UTF-8"), default_conv()))
     });
-    prim!(b, "open-output-string", 0, 0, 0, |_c, a| {
+    prim!(b, "open-output-string", 0, 0, ALLOCATES, |_c, a| {
         Ok(new_memory_port(F_OUT | K_STRING, FALSE, 0, Some("UTF-8"), default_conv()))
     });
     prim!(b, "get-output-string", 1, 1, ALLOCATES, |c, a| {
@@ -2005,6 +2017,9 @@ pub fn register(b: &mut Builder) {
         let mut fl = K_SCHEME | mode_flags(&m, "make-port")?;
         if o::get(a[1], 7) != FALSE {
             fl |= F_RANDOM;
+        }
+        if o::get(a[1], 10) != FALSE {
+            CUSTOM_PRINTERS.store(true, Relaxed);
         }
         let enc = if a[2] == TRUE { default_encoding() } else { o::string_or_symbol(a[2]) };
         let conv = conv_flag(a[3]).unwrap_or_else(default_conv);

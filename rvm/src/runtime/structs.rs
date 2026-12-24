@@ -7,7 +7,7 @@
 //! raw words); `struct-ref/unboxed` returns them unchanged.
 
 use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
-use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value};
+use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value, hashtab as ht};
 use crate::prim;
 use std::sync::OnceLock;
 
@@ -177,7 +177,28 @@ pub fn inherit_vtable_magic(vt: Value, obj: Value, who: &str) -> R<()> {
         set_flags(obj, F_APPLICABLE);
     }
     set_flags(obj, F_VALIDATED);
+    list_vtable(obj);
     Ok(())
+}
+
+/// Every vtable, weakly.
+static VTABLES: OnceLock<&'static o::Root> = OnceLock::new();
+
+fn list_vtable(vt: Value) {
+    let t = VTABLES.get_or_init(|| o::root(ht::make(ht::Kind::Eq, ht::WEAK_KEY, 31)));
+    ht::insert(t.get(), vt, TRUE).expect(ht::OWN_KEYS);
+}
+
+/// The procedures that print structs.
+pub fn printers() -> Vec<Value> {
+    let mut found: Vec<Value> = Vec::new();
+    for h in VTABLES.get().map_or(Vec::new(), |t| ht::handles(t.get())) {
+        let p = field(o::get(h, 0), I_PRINTER);
+        if o::is_procedure(p) && !found.contains(&p) {
+            found.push(p);
+        }
+    }
+    found
 }
 
 /// scm_c_make_structv.
@@ -247,6 +268,7 @@ pub fn index(p: Value, n: usize, who: &str) -> R<usize> {
 pub fn register(b: &mut Builder) {
     let standard = make_vtable_vtable(VTABLE_BASE_LAYOUT);
     o::set(standard, 1 + I_NAME, o::intern("<standard-vtable>"));
+    list_vtable(standard);
     let mk = |flags: i64, name: &str| {
         let v = make_structv(standard, &[o::intern(VTABLE_BASE_LAYOUT)], "make-struct").unwrap();
         set_flags(v, flags);
@@ -362,6 +384,22 @@ pub fn register(b: &mut Builder) {
         }
         set_field(a[0], I_NAME, a[1]);
         Ok(UNSPECIFIED)
+    });
+    // (%printer-of x write? generics): the procedure of an object and a
+    // port that prints `x`, or #f; `generics` is #(write display), which
+    // print GOOPS instances. `%pure?` takes it for any of the printers
+    // there are (`passes::effects::printers`).
+    prim!(b, "%printer-of", 3, 3, ALLOCATES, |c, a| {
+        if !o::is_struct(a[0]) {
+            return Ok(super::ports::port_printer(a[0]));
+        }
+        let vt = vtable_of(a[0]);
+        let generic = if super::goops::is_instance(a[0]) { o::get(a[2], !a[1].is_true() as usize) } else { FALSE };
+        if generic != FALSE {
+            return Ok(generic);
+        }
+        let p = if is_vtable(vt) { field(vt, I_PRINTER) } else { FALSE };
+        Ok(if o::is_procedure(p) { p } else { FALSE })
     });
     prim!(b, "%applicable-with-setter?", 1, 1, PURE, |c, a| Ok(Value::bool(
         o::is_struct(a[0]) && vtable_flags(vtable_of(a[0])) & F_SETTER != 0
