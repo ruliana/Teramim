@@ -35,7 +35,7 @@
 (define ends 0)
 (do ((i 0 (+ i 1))) ((= i 12))
   ;; The outer catch is for a signal that comes when the chain has ended;
-  ;; its handler runs before SPIN returns.
+  ;; usleep runs its handler, however late the thread hears of it.
   (catch 'late
     (lambda ()
       (catch 'late
@@ -44,7 +44,7 @@
           (chain 0))
         (lambda _ #f))
       (setitimer ITIMER_REAL 0 0 0 0)
-      (spin 1))
+      (usleep 1000))
     (lambda _ #f))
   (set! ends (+ ends 1)))
 (write ends) (newline)
