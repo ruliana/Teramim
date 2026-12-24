@@ -238,6 +238,7 @@ Status values:
 - **Guile version:** 3.0.9
 - **Repro:** `(bytevector-s64-native-set! (make-bytevector 8 0) 0 9223372036854775808)` under `--no-auto-compile`.
 - **Also (3.0.12):** `bytevector-s64-set!` with an explicit endianness takes any 64-bit pattern, compiled too: `(- (expt 2 64) 1)` is stored and reads back as -1.
+- **Also (3.0.9, 3.0.12):** `list->typed-array` and so `read`: `#s64(-12345678901234567890)` reads as `#s64(6101065172474983726)`. Any integer between -2^64 and 2^64 is taken. `#u64(...)` checks. The reader fuzz does not generate such arrays.
 - **Result:** stores `#x8000000000000000` (the value read back is -2^63). Compiled code raises `out-of-range`. Same family as G19.
 - **Expected:** `out-of-range` in both.
 - **rvm:** `out-of-range` (tests/diff/inline-ops.scm).
