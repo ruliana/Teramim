@@ -1588,7 +1588,9 @@ pub fn string_or_symbol(v: Value) -> Option<String> {
 // ---------------------------------------------------------------- roots
 
 /// A process-wide root: a word the collector scans and updates, for
-/// values the Rust side keeps (the root obarray, standard vtables).
+/// values the Rust side keeps (the root obarray, standard vtables). Any
+/// thread may read it, and the local collection of a task's heap does not
+/// scan it, so every value is published on its way in.
 pub struct Root(AtomicU64);
 
 static ROOTS: Mutex<Vec<&'static Root>> = Mutex::new(Vec::new());
@@ -1599,17 +1601,33 @@ impl Root {
         Value(self.0.load(Relaxed))
     }
     pub fn set(&self, v: Value) {
-        self.0.store(v.0, Release);
+        set_root_word(&self.0, v);
+    }
+    /// One more root for the same value (for a thread that is not a VM
+    /// thread: the value is published already).
+    pub fn again(&self) -> &'static Root {
+        new_root(self.get())
     }
 }
 
-/// Register a new root holding `v`.
+/// Store `v` in a root word (`Root`, `root_words`).
+pub fn set_root_word(w: &AtomicU64, v: Value) {
+    heap::publish(v);
+    w.store(v.0, Release);
+}
+
 /// How many roots are registered (`gc-stats`).
 pub fn root_count() -> usize {
     ROOTS.lock().unwrap().len()
 }
 
+/// Register a new root holding `v`.
 pub fn root(v: Value) -> &'static Root {
+    heap::publish(v);
+    new_root(v)
+}
+
+fn new_root(v: Value) -> &'static Root {
     let r: &'static Root = Box::leak(Box::new(Root(AtomicU64::new(v.0))));
     ROOTS.lock().unwrap().push(r);
     r
@@ -1636,6 +1654,7 @@ const ROOT_BLOCK: usize = 1024;
 pub fn root_words(init: &[Value]) -> &'static [AtomicU64] {
     let n = init.len();
     assert!(n <= ROOT_BLOCK);
+    init.iter().for_each(|&v| heap::publish(v));
     let mut g = ROOT_BLOCKS.lock().unwrap();
     if g.0.is_empty() || g.1 + n > ROOT_BLOCK {
         let b: &'static [AtomicU64] =

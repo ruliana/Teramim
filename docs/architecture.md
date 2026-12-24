@@ -2131,7 +2131,10 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   heap of whoever waits for the fork, and that owner frees what it does
   not reach. So a root of a thread must not outlive the operation it
   serves (the buffer of a port read or write, `ports::with_buffer`).
-  tests/diff/futures-ports.scm and futures-escape.scm.
+  A process-wide root (`object::root`, `Root::set`, `root_words`) has no
+  such end, and a local collection does not scan it: it publishes the
+  value it holds.
+  tests/diff/futures-ports.scm, futures-escape.scm, futures-goops.scm.
 - **Automatic parallelism, extended:** `vector-map` and
   `vector-for-each` of `(rnrs base)` and `(scheme base)` with any number
   of vectors (unequal lengths go to the sequential loop); `(srfi
