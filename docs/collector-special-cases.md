@@ -1,9 +1,9 @@
 # Collector special cases: audit and proposal
 
-Status: accepted by the project owner 2026-12-15 (S2 confirmed, see "Decided").
+Status: accepted 2026-12-15 (S2 confirmed, see "Decided").
 Built: S1 and S3 (PR 75), S5 and S4 (PR 76), S2 (PR 79). S6 is a design
-note only (see "S6 after S2"). Asked for by
-the project owner: audit the heap-tree collector against principle 2 of
+note only (see "S6 after S2"). The
+task: audit the heap-tree collector against principle 2 of
 docs/principles.md ("make the special case the normal case") and
 principle 1 ("less is more").
 
@@ -253,9 +253,9 @@ by fiber programs (bench/fibers spawn: 11 collections, about 300 ms of
 
 ## Decided
 
-- 2026-12-15, the project owner: S2 stays. They first questioned it as a departure
+- 2026-12-15: S2 stays. The first question was whether it departs
   from MPL (MPL has no unstructured threads, so any placement of Guile's
-  raw threads goes beyond it) and weighed two alternatives:
+  raw threads goes beyond it). Two alternatives were weighed:
   - **`freeze`** (architecture 10.4, extension project). Freezing alone
     saves only re-pinning: a frozen object in a local heap must still be
     pinned or copied out when another heap points to it. It pays with

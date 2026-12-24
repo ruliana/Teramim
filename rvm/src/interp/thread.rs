@@ -16,6 +16,9 @@ pub const DS_FLUID: u8 = 3;
 pub const DS_DYNSTATE: u8 = 4;
 /// `with-continuation-barrier`: no continuation is invoked across it.
 pub const DS_BARRIER: u8 = 5;
+/// A stolen fork runs above it (`%task-steal`), on this thread's stack but
+/// as on a thread of its own: a barrier that also hides the prompts below.
+pub const DS_TASK: u8 = 6;
 
 /// One dynamic-stack entry. `a` and `b` hold values.
 #[derive(Clone, Copy, Debug)]
@@ -214,11 +217,11 @@ pub struct TaskSave {
     pub fluids: Vec<u64>,
     pub latent_base: usize,
     pub latent_head: usize,
-    /// The stolen fork this entry runs (0: a fork run by its joiner).
+    /// The stolen fork.
     pub fut: u64,
     /// Dynamic-stack depth inside the catch that runs the fork's thunk
-    /// (`%task-arm!`), usize::MAX before and once a cancel has thrown: a
-    /// cancel throws only there, and once.
+    /// (`%task-arm!`), usize::MAX before and once a cancel has thrown:
+    /// asyncs, which may throw, run only there (`tasks::asyncs_wait`).
     pub armed: usize,
 }
 

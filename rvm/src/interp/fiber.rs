@@ -226,7 +226,9 @@ pub fn register(b: &mut Builder) {
     // for it) has a prompt with this tag.
     b.add("%fiber-outer-prompt?", 1, 1, 0, |_, a| {
         let t = me();
-        Ok(Value::bool(t.fiber != 0 && t.fiber_saves.iter().any(|s| s.cx.dynstack.iter().any(|e| e.kind == DS_PROMPT && e.a == a[0]))))
+        // (Not from a stolen fork the fiber runs: DS_TASK.)
+        let own = t.fiber_saves.last().is_some_and(|s| s.tasks_len == t.tasks.len());
+        Ok(Value::bool(t.fiber != 0 && own && t.fiber_saves.iter().any(|s| s.cx.dynstack.iter().any(|e| e.kind == DS_PROMPT && e.a == a[0]))))
     });
     // Whether `%fiber-suspend` would succeed here.
     b.add("%fiber-can-suspend?", 0, 0, 0, |_, _| Ok(Value::bool(cannot_suspend(me()).is_none())));
