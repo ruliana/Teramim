@@ -78,6 +78,8 @@ jobs:
           tests/geiser/run.sh
       - name: Code cache (dependencies, size limit, rvm --cache)
         run: tests/cache.sh
+      - name: Imports compiled ahead, in parallel
+        run: tests/imports.sh
       - name: Reader fuzz against stock Guile (60 s; nightly.yml runs hours)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
@@ -360,6 +362,8 @@ jobs:
           retention-days: 1
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Imports compiled ahead, in parallel
+        run: RVM=/tmp/tera/bin/tera tests/imports.sh
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
@@ -420,6 +424,8 @@ jobs:
           key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /tmp/tera
+      - name: Imports compiled ahead, in parallel
+        run: RVM=/tmp/tera/bin/tera tests/imports.sh
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm

@@ -206,8 +206,7 @@ fn exporter() -> PathBuf {
 /// Whether a valid exported-CPS cache entry exists for `file`.
 fn cps_cached(file: &Path, env: &str) -> bool {
     let Ok((_, st)) = stamp(file, env) else { return false };
-    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    read_entry(&cached).is_some_and(|text| st.strip_str(&text).is_some())
+    read_entry(&cps_path(&st)).is_some_and(|text| st.strip_str(&text).is_some())
 }
 
 /// The boot manifest and the exporter's program manifest: the files
@@ -234,8 +233,7 @@ pub fn write_compiler_manifests(boot: &[(PathBuf, String)], prog: &[(PathBuf, St
 /// and dependency lines.
 pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
-    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    let text = read_entry(&cached)?;
+    let text = read_entry(&cps_path(&st))?;
     let rest = st.strip_str(&text)?;
     if !deps_valid(rest) {
         return None;
@@ -249,8 +247,7 @@ pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
 /// Write an exported-CPS cache entry for `file` (bootstrap image).
 pub fn install_cps(file: &Path, env: &str, body: &str) -> Result<(), String> {
     let (_, st) = stamp(file, env)?;
-    let cached = cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key));
-    write_entry(&cached, format!("{}; rvm-deps\n{}", st.line(), body).as_bytes());
+    write_entry(&cps_path(&st), format!("{}; rvm-deps\n{}", st.line(), body).as_bytes());
     Ok(())
 }
 
@@ -559,40 +556,60 @@ impl std::str::FromStr for Version {
     }
 }
 
+/// Whether the cache is in use.
+fn cache_on() -> bool {
+    std::env::var_os("RVM_NO_CACHE").is_none()
+}
+
+fn cps_path(st: &Stamp) -> PathBuf {
+    cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key))
+}
+
+/// The exported-CPS entry of a file, if it is valid.
+fn cached_export(st: &Stamp) -> Option<String> {
+    if !cache_on() {
+        return None;
+    }
+    let cached = cps_path(st);
+    let look = || {
+        let text = read_entry(&cached)?;
+        st.strip_str(&text).is_some_and(deps_valid).then(|| {
+            touch(&cached);
+            text
+        })
+    };
+    let ours = || super::image::tag(&st.file).is_some();
+    look().or_else(|| if ours() && image_taken() { look() } else { None })
+}
+
 /// Exported CPS for `file`, from the cache or a fresh export.
 pub fn exported(file: &Path, env: &str) -> Result<String, String> {
     let (file, st) = stamp(file, env)?;
-    let dir = cache_dir();
-    let cached = dir.join(format!("{}-{:016x}.cps", st.name, st.key));
-    if std::env::var("RVM_NO_CACHE").is_err() {
-        let look = || {
-            let text = read_entry(&cached)?;
-            st.strip_str(&text).is_some_and(deps_valid).then(|| {
-                touch(&cached);
-                text
-            })
-        };
-        let ours = || super::image::tag(&file).is_some();
-        if let Some(text) = look().or_else(|| if ours() && image_taken() { look() } else { None }) {
-            return Ok(text);
-        }
+    if let Some(text) = cached_export(&st) {
+        return Ok(text);
     }
     // The version read here, or an older one, is what gets compiled: a
     // file edited meanwhile does not match its entry.
     let line = st.line();
     let body = export(&file, env)?;
+    Ok(store_export(&st, &line, &body))
+}
+
+/// Put what the exporter wrote for a file in the cache; `line` is the
+/// file's version when the export began (`Stamp::line`). Returns the entry.
+fn store_export(st: &Stamp, line: &str, body: &str) -> String {
     // The exporter's first line names the files the expansion loaded;
     // the cache records their version next to the stamp.
     let (deps, body) = match body.strip_prefix("; rvm-deps") {
         Some(rest) => {
             let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
-            (deps_line(line.split('\t').filter(|f| !f.is_empty())), body.to_string())
+            (deps_line(line.split('\t').filter(|f| !f.is_empty())), body)
         }
         None => (deps_line(std::iter::empty()), body),
     };
     let text = format!("{}{}{}", line, deps, body);
-    write_entry(&cached, text.as_bytes());
-    Ok(text)
+    write_entry(&cps_path(st), text.as_bytes());
+    text
 }
 
 /// `; rvm-deps` line of a cache entry: each file with its version.
@@ -618,7 +635,7 @@ fn deps_valid(rest: &str) -> bool {
 /// made from (stamp and dependencies), if it is valid.
 fn cached_source(file: &Path, env: &str) -> Option<String> {
     let (_, st) = stamp(file, env).ok()?;
-    let text = read_entry(&cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key)))?;
+    let text = read_entry(&cps_path(&st))?;
     let rest = st.strip_str(&text)?;
     let deps = rest.strip_prefix("; rvm-deps").map_or(0, |_| rest.find('\n').map_or(rest.len(), |n| n + 1));
     Some(text[..text.len() - rest.len() + deps].to_string())
@@ -865,7 +882,7 @@ fn code_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let o = crate::passes::Options::from_env();
-        std::env::var_os("RVM_NO_CACHE").is_none()
+        cache_on()
             && std::env::var_os("RVM_NO_CODE_CACHE").is_none()
             && o.slot_reuse
             && !o.dump
@@ -1059,6 +1076,33 @@ struct Prefetch {
 
 static PREFETCH: std::sync::Mutex<Option<Prefetch>> = std::sync::Mutex::new(None);
 static PREFETCH_CV: std::sync::Condvar = std::sync::Condvar::new();
+/// Shared by the prefetch threads while each works on a file, and taken
+/// alone across `fork`: a child must find no lock held by a thread it does
+/// not have.
+static PREFETCHING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// The prefetch threads held still between two files (across `fork`).
+pub struct PrefetchHeld(std::sync::RwLockWriteGuard<'static, ()>);
+
+pub fn hold_prefetch() -> PrefetchHeld {
+    PrefetchHeld(PREFETCHING.write().unwrap_or_else(|e| e.into_inner()))
+}
+
+impl PrefetchHeld {
+    /// In the child of the fork: nobody will bring the files not read yet,
+    /// so the loader reads them itself.
+    pub fn child(self) {
+        std::mem::forget(self.0);
+        // SAFETY: the child has one thread.
+        unsafe {
+            crate::jit::reset(&PREFETCHING, std::sync::RwLock::new(()));
+            crate::jit::reset(&PREFETCH_CV, std::sync::Condvar::new());
+        }
+        if let Some(p) = PREFETCH.lock().unwrap().as_mut() {
+            p.ready.retain(|_, r| r.is_some());
+        }
+    }
+}
 static LOADED: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -1174,6 +1218,7 @@ pub fn start_prefetch(program: Option<&str>) {
                 q.remove(0)
             };
             let (prog, k) = k;
+            let _working = PREFETCHING.read().unwrap_or_else(|e| e.into_inner());
             let kernel = is_kernel_file(&k.0);
             let r = if prog {
                 load_code(&k.0, &k.1, kernel).map(|u| Ok(Ready::Code(u)))
@@ -1370,6 +1415,17 @@ pub fn compile_kernel(file: &Path) -> Result<Value, String> {
 static HOME_CANON: std::sync::LazyLock<PathBuf> =
     std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
 
+/// The arguments `path env live?` of `%rvm-compile-file`: the path, the
+/// environment as the cache names it, and the load path now.
+fn to_compile(who: &str, a: &[Value]) -> Result<(String, String, Vec<String>), Error> {
+    let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type(who, 1, "string", a[0]))?;
+    let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
+    let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
+    let path_now = globals().lookup("%load-path").map(string_list).unwrap_or_default();
+    let env = env_on_path(Path::new(&path), env, &path_now);
+    Ok((path, env, path_now))
+}
+
 pub fn register(b: &mut Builder) {
     use crate::prim;
     prim!(b, "%search-load-path", 1, 1, 0, |_c, a| {
@@ -1437,17 +1493,32 @@ pub fn register(b: &mut Builder) {
     // the program so that its functions can be replaced and keep their
     // arguments (export.scm); the library is always compiled for speed.
     prim!(b, "%rvm-compile-file", 3, 3, 0, |_c, a| {
-        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-compile-file", 1, "string", a[0]))?;
-        let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
-        let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
-        let path_now = globals().lookup("%load-path").map(string_list).unwrap_or_default();
-        let env = env_on_path(Path::new(&path), env, &path_now);
+        let (path, env, path_now) = to_compile("%rvm-compile-file", a)?;
         let defaults = default_load_path();
         PROGRAM_LOAD_PATH.with(|p| *p.borrow_mut() = path_now.into_iter().filter(|d| !defaults.contains(d)).collect());
         match compile_file(Path::new(&path), &env) {
             Err(e) if e.starts_with(COMPILE_ERROR) => Ok(o::string(&e[COMPILE_ERROR.len()..])),
             r => r.map_err(|e| Error::misc(Some("primitive-load"), "~A", vec![o::string(&e)])),
         }
+    });
+    // (%rvm-export-begin path env live?) => what `%rvm-export-store` needs
+    // once the file that `%rvm-compile-file` would take from the cache
+    // under these arguments is exported; #f if it is there already, or if
+    // it cannot be put there (the exporter exports a file's imports ahead:
+    // export.scm, `export-imports!`).
+    prim!(b, "%rvm-export-begin", 3, 3, 0, |_c, a| {
+        let (path, env, _) = to_compile("%rvm-export-begin", a)?;
+        let Ok((_, st)) = stamp(Path::new(&path), &env) else { return Ok(FALSE) };
+        let there = || cached_export(&st).is_some() || load_code(&st.file, &env, false).is_some();
+        Ok(if !cache_on() || there() || !compiler_ready() { FALSE } else { o::string(&st.line()) })
+    });
+    // (%rvm-export-store path env live? begun text): TEXT is the export.
+    prim!(b, "%rvm-export-store", 5, 5, 0, |_c, a| {
+        let (path, env, _) = to_compile("%rvm-export-store", a)?;
+        if let Ok((_, st)) = stamp(Path::new(&path), &env) {
+            store_export(&st, &o::string_to_rust(a[3]), &o::string_to_rust(a[4]));
+        }
+        Ok(o::UNSPECIFIED)
     });
     // (%rvm-end-stress): GC stress collections stop. The report of an
     // uncaught error (kernel.scm, `%rvm-print-error`) is runtime code run

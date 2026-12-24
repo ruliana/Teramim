@@ -1752,6 +1752,19 @@ principle). Measured on the 4-vCPU cloud VM.
   - `RVM_CACHE_LIMIT` evicts the least recently used entries, but never
     the compiler's own. `rvm --cache show|clear`.
   - Cold starts in parallel processes serialize on a lock file.
+- **Imports are compiled ahead, in parallel** (`export-imports!` in
+  `export/export.scm`, `tests/imports.sh`). The loader starts an exporter
+  for one file, and what that file imports used to be exported on demand,
+  one new process after another. The exporter now reads the import forms
+  first (and quoted module names, for `resolve-interface`), follows them
+  through the files that are not in the cache, and exports each in a fork
+  of itself, one per processor, a file after its imports, the longest way
+  to the end first. Meanwhile it compiles a module for nothing, so that
+  later forks start with the compiler's code compiled. Why forks: a file's
+  expansion changes the process (modules, macros, literals shared between
+  files), and in one process 2 of 35 files compiled to something else.
+  The reading is a hint: what it misses, or what fails, takes the way on
+  demand, which also decides what happens in an import cycle.
 - **`threads.test` hang:** 2,000 full runs, none bad. The isolated
   join-in-`SCM_TICK` case ran 10,000 times, none bad. What looked like
   hangs under stress were out-of-memory kills: each VM thread

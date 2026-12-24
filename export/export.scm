@@ -204,6 +204,265 @@
     (lambda () (catch 'read-error (lambda () (catch 'syntax-error thunk return-error)) return-error))
     return-missing-module))
 
+;;; The imports of a file, compiled ahead of it.
+;;;
+;;; Compiling a file loads the modules it imports, and each of those that
+;;; is not in the code cache would be compiled at that point by another
+;;; exporter (load.rs, `export'), one at a time, each starting cold.  So
+;;; the exporter first reads which modules the file imports, and what these
+;;; import, and compiles the ones that are missing: every file in a fork of
+;;; this process, which has the compiler loaded and its code compiled, as
+;;; many at a time as there are processors, a file after the files it
+;;; imports.  The fork leaves no trace of one file in the next.
+;;;
+;;; A module can also be loaded by a call (`resolve-interface', `@'), so a
+;;; quoted list that names a missing module counts too, but no file waits
+;;; for it.
+;;;
+;;; This is only work done early.  An import that is not found by reading
+;;; (one that a macro makes, say) or does not compile is left to the file
+;;; that imports it: loaded on demand, with its error reported there.
+
+(use-modules (srfi srfi-1)
+             (srfi srfi-9)
+             ((ice-9 threads) #:select (current-processor-count)))
+
+;; The module names FORM imports.
+(define (form-imports form)
+  (define (spec-name spec)              ; NAME or (NAME #:select ...)
+    (match spec
+      (((? pair? name) . _) name)
+      (_ spec)))
+  (define (import-set-name set)         ; R6RS and R7RS
+    (match set
+      (((or 'only 'except 'prefix 'rename 'library) (? pair? set) . _)
+       (import-set-name set))
+      (((or 'for) set . _) (import-set-name set))
+      (('srfi (or (? integer? n) (? srfi-keyword? (= srfi-number n))) . _)
+       `(srfi ,(symbol-append 'srfi- (string->symbol (number->string n)))))
+      ((? list?) (filter symbol? set))  ; (no version)
+      (_ #f)))
+  (define (srfi-keyword? x)             ; (srfi :1), read as a symbol
+    (and (symbol? x) (srfi-number x)))
+  (define (srfi-number x)
+    (let ((s (symbol->string x)))
+      (and (string-prefix? ":" s) (string->number (substring s 1)))))
+  (define (module-imports args)
+    (match args
+      ((#:use-module spec . rest) (cons (spec-name spec) (module-imports rest)))
+      ((_ . rest) (module-imports rest))
+      (_ '())))
+  (match form
+    ((? (negate list?)) '())
+    (('define-module _ . args) (module-imports args))
+    (('use-modules . specs) (map spec-name specs))
+    (('import . sets) (map import-set-name sets))
+    (((or 'library 'define-library) _ . declarations)
+     (append-map form-imports declarations))
+    (_ '())))
+
+;; The lists that FORM quotes, and the modules it names with `@' or
+;; imports further down.
+(define (form-mentions form)
+  (define (data x)
+    (cond ((module-name? x) (list x))
+          ((list? x) (append-map data x))
+          ((pair? x) (append (data (car x)) (data (cdr x))))
+          (else '())))
+  (let walk ((form form))
+    (match form
+      (((or 'quote 'quasiquote) x) (data x))
+      (((or '@ '@@) name _) (list name))
+      ((? list?) (append (form-imports form) (append-map walk form)))
+      (_ '()))))
+
+(define (module-name? x)
+  (and (pair? x) (list? x) (and-map symbol? x)))
+
+;; The names of the modules FILE imports, and of those it mentions.
+(define (file-imports file)
+  (define (names l) (delete-duplicates (filter module-name? l)))
+  (let lp ((forms (readable-forms file)) (imports '()) (mentions '()))
+    (match forms
+      (() (values (names imports) (names mentions)))
+      ((form . rest)
+       (lp rest
+           (append imports (form-imports form))
+           (append (form-mentions form) mentions))))))
+
+;; The forms of FILE up to one that cannot be read.
+(define (readable-forms file)
+  (define forms '())
+  (false-if-exception
+   (call-with-input-file file
+     (lambda (port)
+       (set-port-encoding! port (or (file-encoding port) "UTF-8"))
+       (let lp ()
+         (let ((form (read port)))
+           (unless (eof-object? form)
+             (set! forms (cons form forms))
+             (lp)))))))
+  (reverse forms))
+
+;; The file that importing the module NAME would compile, or #f.
+(define (import-file name)
+  (and (not (module-public-interface* name))
+       (let ((file (%search-load-path (string-join (map symbol->string name) "/"))))
+         (and file
+              (%rvm-module-file? file)
+              (not (%rvm-export-cycle? file))
+              file))))
+(define (module-public-interface* name)
+  (let ((m (resolve-module name #f #:ensure #f)))
+    (and m (module-public-interface m))))
+
+;; A file to compile.  IMPORTS are the jobs it waits for; BELOW is the
+;; most work on a way from it up to the file all this is for.
+(define-record-type <job>
+  (make-job file chain size imports below state)
+  job?
+  (file job-file)
+  (chain job-chain)                     ; RVM_EXPORT_CHAIN on its way here
+  (size job-size)
+  (imports job-imports set-job-imports!)
+  (below job-below set-job-below!)
+  (state job-state set-job-state!))     ; waiting, a process, done, failed
+
+;; The jobs for what FILE imports or mentions and is not in the cache, the
+;; ones with most BELOW first.  A file that imports one it is itself
+;; imported by does not wait for that one.
+(define (missing-imports file chain live?)
+  (define seen (make-hash-table))       ; file -> job, #f: nothing to do
+  (define jobs '())                     ; each before the jobs it waits for
+  (define mentioned '())
+  ;; The jobs for the modules FILE imports.
+  (define (visit file chain above)
+    (call-with-values (lambda () (file-imports file))
+      (lambda (imports mentions)
+        (set! mentioned (append mentions mentioned))
+        (filter-map (lambda (name) (visit-module name chain above)) imports))))
+  (define (visit-module name chain above)
+    (let ((file (import-file name)))
+      (and file
+           (match (hash-get-handle seen file)
+             ((_ . job) (and job (not (memq job above)) job))
+             (#f
+              (let ((job (and (%rvm-export-begin file "guile" live?)
+                              (make-job file (string-append chain "\n" (canonicalize-path file))
+                                        (stat:size (stat file)) '() 0 'waiting))))
+                (hash-set! seen file job)
+                (when job
+                  (set-job-imports! job (visit file (job-chain job) (cons job above)))
+                  (set! jobs (cons job jobs)))
+                job))))))
+  (visit file chain '())
+  (let lp ()
+    (match mentioned
+      ((name . rest)
+       (set! mentioned rest)
+       (visit-module name chain '())
+       (lp))
+      (() #t)))
+  (for-each (lambda (job)
+              (let ((below (+ (job-below job) (job-size job))))
+                (set-job-below! job below)
+                (for-each (lambda (import)
+                            (set-job-below! import (max below (job-below import))))
+                          (job-imports job))))
+            jobs)
+  (stable-sort jobs (lambda (a b) (> (job-below a) (job-below b)))))
+
+(define (export-imports! file live?)
+  (define jobs (missing-imports file (or (getenv "RVM_EXPORT_CHAIN") "") live?))
+  (define processors (min 8 (current-processor-count)))
+  (define (state? . states) (lambda (job) (memq (job-state job) states)))
+  (define (running) (filter (lambda (job) (integer? (job-state job))) jobs))
+  (define (start! job)
+    (let ((pid (false-if-exception (primitive-fork))))
+      (when (eqv? pid 0)
+        (dynamic-wind
+          (const #t)
+          (lambda ()
+            (setenv "RVM_EXPORT_CHAIN" (job-chain job))
+            (dup2 2 1)                  ; the CPS of FILE goes to 1
+            (export-to-cache (job-file job) live?)
+            (primitive-_exit 0))
+          (lambda () (primitive-_exit 1))))
+      (set-job-state! job (or pid 'failed))))
+  (define (wait!)
+    (match (waitpid WAIT_ANY)
+      ((pid . status)
+       (for-each (lambda (job)
+                   (when (eqv? (job-state job) pid)
+                     (set-job-state! job (if (eqv? 0 (status:exit-val status)) 'done 'failed))))
+                 jobs))))
+  (unless (null? jobs)
+    (finish-compiler-manifest!)
+    (let lp ((warm? #f))
+      (for-each (lambda (job)
+                  (when (any (state? 'failed) (job-imports job))
+                    (set-job-state! job 'failed)))
+                (filter (state? 'waiting) jobs))
+      (let ((ready (filter (lambda (job)
+                             (and ((state? 'waiting) job)
+                                  (every (state? 'done) (job-imports job))))
+                           jobs)))
+        (cond
+         ((and (pair? ready) (< (length (running)) processors))
+          (start! (car ready))
+          (lp warm?))
+         ((null? (running)))
+         ((and (not warm?) (pair? (filter (state? 'waiting) jobs)))
+          (warm-up!)
+          (lp #t))
+         (else
+          (wait!)
+          (lp warm?)))))))
+
+;; Export FILE, a module, into the code cache.
+(define (export-to-cache file live?)
+  (let ((begun (%rvm-export-begin file "guile" live?)))
+    (when begun
+      (%rvm-export-store file "guile" live? begun
+                         (call-with-output-string
+                           (lambda (port)
+                             (set! %cps-out port)
+                             (export-file file '(guile) #f live?)))))))
+
+;; Compile a module of ordinary size for nothing, so that the code of the
+;; compiler is compiled itself before the next forks.
+(define (warm-up!)
+  (call-with-input-file (%search-load-path "ice-9/pretty-print.scm")
+    (lambda (port)
+      (match (read port)
+        (('define-module _ . args)
+         (let ((text (call-with-output-string
+                       (lambda (out)
+                         (write `(define-module (rvm warm-up) ,@args) out)
+                         (let lp ()
+                           (let ((form (read port)))
+                             (unless (eof-object? form)
+                               (write form out)
+                               (lp))))))))
+           (emit-program
+            (lower (call-with-input-string text
+                     (lambda (port)
+                       (read-and-compile port #:from 'scheme #:to 'cps
+                                         #:env (make-fresh-user-module)
+                                         #:optimization-level level)))
+                   (opts-for-level level))
+            (%make-void-port "w") #f)))))
+    #:encoding "UTF-8")
+  (hashq-remove! (module-submodules (resolve-module '(rvm) #f)) 'warm-up))
+
+(define (export-program file env-name uses live?)
+  (export-or-return-error
+   file
+   (lambda ()
+     (when (defined? '%rvm-export-begin)
+       (export-imports! file live?))
+     (export-file file env-name uses live?))))
+
 (match (command-line)
   ((_ "--env" env file)
    ;; "guile", "guile-user" or "guile-user ((srfi srfi-1) ...)" (and a
@@ -215,7 +474,6 @@
               (live? (eq? first 'live))
               (name (if live? (read port) first))
               (uses (read port)))
-         (export-or-return-error
-          file (lambda () (export-file file (list name) (if (eof-object? uses) #f uses) live?)))))))
+         (export-program file (list name) (if (eof-object? uses) #f uses) live?)))))
   ((_ file)
-   (export-or-return-error file (lambda () (export-file file '(guile-user) #f #f)))))
+   (export-program file '(guile-user) #f #f)))

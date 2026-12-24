@@ -1328,6 +1328,7 @@ fn reflink(from: &str, to: &str) -> std::io::Result<()> {
 fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
     let pid = crate::interp::thread::exclusive(|| {
         super::threads::wait_started();
+        let prefetch = crate::interp::load::hold_prefetch();
         let jit = crate::jit::pause();
         let (events, forkers) = super::tasks::hold();
         crate::heap::fork(|| {
@@ -1339,6 +1340,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
                 jit.child();
                 events.child();
                 forkers.child();
+                prefetch.child();
             }
             pid
         })
