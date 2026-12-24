@@ -210,6 +210,9 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .compat-table th { font-weight: 600; white-space: nowrap; }
 .compat-table td { color: var(--ink-2); }
 .compat-table td.n { font: 600 1rem var(--mono); color: var(--ink); width: 3.5rem; }
+.pure-more { margin: 2.25rem 0; }
+.pure-table { max-width: 34rem; }
+.pure-table tbody td { font: 600 1rem var(--mono); color: var(--ink); }
 
 /* Limits */
 .limit-list { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-top: 2px solid var(--ink); }
@@ -278,5 +281,5 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
   pre { font-size: 0.8rem; padding: 1rem; }
   pre.copyable { padding-top: 2.9rem; }
   .panel { border-radius: 0 0 8px 8px; }
-  .compat-table td:last-child { display: none; }
+  .compat-table:not(.pure-table) td:last-child { display: none; }
 }

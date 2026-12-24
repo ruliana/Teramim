@@ -1111,23 +1111,41 @@ impl<'a> Unit<'a> {
     }
 
     /// The top-level bindings that some function of the program assigns.
-    /// (A definition stores into what `define!` returns.)
     fn assigned(&self) -> Vec<Top> {
         let mut all: Vec<Top> = Vec::new();
+        let mut add = |top: &Top| {
+            if !all.contains(top) {
+                all.push(top.clone());
+            }
+        };
+        let mut defined: HashSet<Var> = HashSet::default();
         let owners = self.prog.owners();
         for (l, c) in self.prog.conts.iter().enumerate() {
             if let Cont::Kargs { term: Term::Continue { exp: Exp::Primcall { name, args, .. }, .. }, .. } = c
                 && name == "box-set!"
             {
-                self.val(args[0]).for_each_box(&mut |i| {
-                    let top = &self.tops[&owners[l]][i as usize];
-                    if !all.contains(top) {
-                        all.push(top.clone());
-                    }
-                });
+                self.val(args[0]).for_each_box(&mut |i| add(&self.tops[&owners[l]][i as usize]));
+                // Code outside any function looks a variable up by name, in
+                // the module that is current then: it stands for what the
+                // functions here mean by that name.  A definition stores
+                // into what `define!` returns; a second store is a `set!`.
+                if let Some(Exp::Primcall { name, args: of, .. }) = self.expression(args[0])
+                    && (name == "lookup" || name == "lookup-bound" || name == "define!" && !defined.insert(args[0]))
+                    && let Some(Exp::Const(sym)) = self.expression(of[1])
+                {
+                    self.tops.values().flatten().filter(|t| sym.sym() == Some(&t.name)).for_each(&mut add);
+                }
             }
         }
         all
+    }
+
+    /// The expression that `v` is bound to, if there is only one.
+    fn expression(&self, v: Var) -> Option<&Exp> {
+        match &self.defs.get(&v)?[..] {
+            [Def::Exp(_, e)] => Some(e),
+            _ => None,
+        }
     }
 
     fn summary(&mut self, l: Label, kentry: Option<Label>) -> Summary {
