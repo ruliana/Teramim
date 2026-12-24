@@ -154,10 +154,9 @@ const CHILD_STACK: usize = 256 << 20;
 
 pub fn spawn(thunk: Value) -> R<Value> {
     crate::object::hashtab::enable_locking();
-    let root = o::root(thunk);
     // The new thread starts in a global heap of its own, not below this
-    // thread's heap: what it is handed is published to it.
-    crate::heap::publish(thunk);
+    // thread's heap: what it is handed is published to it (`root` does).
+    let root = o::root(thunk);
     // Registration may wait for a pause to end: a blocking region.
     let t = vt::blocking_sched(Thread::new_child);
     if crate::interp::det::on() {

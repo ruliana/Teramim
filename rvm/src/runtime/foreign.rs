@@ -660,7 +660,6 @@ thread_local! {
 }
 
 fn set_pending(key_args: Value) {
-    crate::heap::publish(key_args);
     if let Some(old) = PENDING.with(|p| p.replace(Some(o::root(key_args)))) {
         o::unroot(old);
     }
@@ -1004,10 +1003,6 @@ fn procedure_to_pointer(rt: Value, proc_: Value, ats: Value) -> R<Value> {
     }
     if let Some(&t) = types.iter().find(|&&t| !valid(t, false)) {
         return Err(Error::wrong_type_pos(who, 3, t));
-    }
-    // Any thread may run the callback.
-    for v in [rt, proc_, ats] {
-        crate::heap::publish(v);
     }
     let index = {
         let mut cbs = CALLBACKS.lock().unwrap();

@@ -738,7 +738,7 @@ pub fn dispatch_site(g: Value, d: Value, nargs: usize, arg: &impl Fn(usize) -> V
 #[cold]
 #[inline(never)]
 fn refill(g: Value, d: Value, table: Value, off: usize, a: Value, site: &SiteCell) {
-    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
     let m = o::get(table, off + 2);
     let c = o::get(table, off + 3);
     if !(o::get(table, off + 1) == Value::fix(1)
@@ -759,17 +759,15 @@ fn refill(g: Value, d: Value, table: Value, off: usize, a: Value, site: &SiteCel
     let Some(row) = (0..SITE_ROWS).find(|r| e[2 + 2 * r] == FALSE) else {
         // Megamorphic: straight to the dispatcher from now on.
         site[1].store(Value::fix(SITE_FILLS).0, Relaxed);
-        site[0].store(empty_entry().0, Release);
+        o::set_root_word(&site[0], empty_entry());
         return;
     };
     e[2 + 2 * row] = m;
     e[3 + 2 * row] = c;
     let e = o::vector(&e);
-    // Any thread may read it from now on.
-    crate::heap::publish(e);
     let fills = Value(site[1].load(Relaxed)).fix_val();
     site[1].store(Value::fix(fills + 1).0, Relaxed);
-    site[0].store(e.0, Release);
+    o::set_root_word(&site[0], e);
 }
 
 pub fn register_dispatch(b: &mut Builder) {

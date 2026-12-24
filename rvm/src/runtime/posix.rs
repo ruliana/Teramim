@@ -797,7 +797,6 @@ pub fn register(b: &mut Builder) {
     b.begin_extension("scm_init_fdes_finalizers");
     prim!(b, "add-fdes-finalizer!", 2, 2, 0, |c, a| {
         let fd = super::c_int(a[0])?;
-        crate::heap::publish(a[1]);
         FDES_FINALIZERS.lock().unwrap().entry(fd).or_default().push(o::root(a[1]));
         Ok(UNSPECIFIED)
     });

@@ -439,7 +439,7 @@ fn ticker_thread() {
             let mut q = k.intr.queue.lock().unwrap();
             let thunk = k.thunk.get();
             if !q.iter().any(|r| r.get() == thunk) {
-                q.push(o::root(thunk));
+                q.push(k.thunk.again());
                 drop(q);
                 k.intr.mark(QUEUED);
             }
@@ -455,10 +455,7 @@ pub fn register(b: &mut Builder) {
         }
         let intr = match a.get(1) {
             Some(&t) if t != o::UNDEFINED => {
-                let i = super::threads::interrupt_of(t, "system-async-mark")?;
-                // The thunk crosses to another thread's heap.
-                crate::heap::publish(a[0]);
-                i
+                super::threads::interrupt_of(t, "system-async-mark")?
             }
             _ => me().map(|t| t.intr).ok_or_else(|| Error::misc(Some("system-async-mark"), "not a VM thread", vec![]))?,
         };
@@ -513,7 +510,6 @@ pub fn register(b: &mut Builder) {
         let period = int_arg(a[0], "%tick-start!", 1)?.max(1_000) as u64;
         let t = me().ok_or_else(|| Error::misc(Some("%tick-start!"), "not a VM thread", vec![]))?;
         let clock = super::sys::thread_clock();
-        crate::heap::publish(a[1]);
         let id = TICK_ID.fetch_add(1, SeqCst);
         let mut g = TICKERS.lock().unwrap();
         g.push(Ticker {

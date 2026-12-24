@@ -45,8 +45,8 @@ tera -c '(display 42)'  # evaluate an expression
 
 - **Fix: programs with futures or `par-map` could crash.** Memory was
   corrupted when code inside them used a string port, for example
-  through `(format #f ...)`. 1.1.1, 1.1.2 and 1.1.3 have this bug:
-  upgrade from them. Leaving a future through a continuation or a
+  through `(format #f ...)`, or loaded GOOPS. 1.1.1, 1.1.2 and 1.1.3
+  have this bug: upgrade from them. Leaving a future through a continuation or a
   signal handler could also hang.
 - **Fix the bug and go on.** After an error at the REPL, `,retry` runs
   the failed call again with your new definition, and `,return` goes on
