@@ -3160,6 +3160,8 @@
           (else
            (loop (+ done 1) look (f (car l) acc) (cdr l))))))
 
-;; Once boot-9 has run.
+;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
+;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
-  (if %autopar? (set! map (%map/auto map))))
+  (if %autopar?
+      (variable-set! (module-variable the-root-module 'map) (%map/auto map))))
