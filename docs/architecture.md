@@ -888,6 +888,9 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   (`language/cps/cse.scm`, `rvm/lower-effects.scm`). The structure is
   then unused and goes. A packed vector is a bytevector whose
   `NAME-ref` makes a record this way.
+- **`#:pure`** is not checked in calls: the proof (`%effect-of`, 10.6)
+  follows the definitions as they are, and at the definition later ones
+  may be missing. `check-spec` asks when the tests run.
 - **Measured** (x86-64, 1M points of two numbers, against a vector of
   SRFI 9 records): sum 10 to 3 ms, update of a field 35 to 4 ms, 8
   bytes a point instead of 40.
@@ -905,8 +908,9 @@ speculative-compilation plan, 2026-12-21)
   clause for the argument count with its slots renamed above the frame
   (`frame_len` + at most 1024 slots, covered by the stack margin), its
   returns turned into a move and a jump, its own calls inlined the same
-  way (depth 6). Primitives with a short form become `PrimFast`; other
-  pure primitives a `PrimCall`. The moves that set up the call's frame
+  way (depth 6; a closure not inside itself, but another closure of the
+  same code is: two `mapping` steps in one pipeline). Primitives with a
+  short form become `PrimFast`; other pure primitives a `PrimCall`. The moves that set up the call's frame
   are dropped when the inlined code can read the sources directly.
 - **Stopping inlined code.** Inlined code calls only what it inlines (a
   tail call excepted: made for real from the call site) and has no polls
