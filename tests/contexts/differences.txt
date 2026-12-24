@@ -36,3 +36,6 @@ i18n-locales.scm par
 
 # `exit' ends only the thread that calls it.
 custom-port-wait.scm thread
+
+# `load' evaluates it: %pure? proves less, and says so with an address.
+purity-output.scm thread future par async
