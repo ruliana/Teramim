@@ -51,10 +51,11 @@ for f in "$@"; do
     tail -n +2 "$rec" >"$tmp/expected"; e1=$(head -1 "$rec")
   else
     guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
-    # Guile's futures can deadlock (docs/guile-bugs.md): limit and retry.
+    # Guile's futures can deadlock (docs/guile-bugs.md) or, rarely, crash:
+    # limit and retry (124 is the limit, more is a signal).
     for try in 1 2 3 4 5; do
       timeout 120 guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
-      [ $e1 -ne 124 ] && break
+      [ $e1 -lt 124 ] && break
     done
   fi
   if [ -n "$RECORD" ]; then

@@ -50,18 +50,19 @@ jobs:
           retention-days: ${{ env.KEEP_DAYS }}
   bootstrap:
     # Stage 3: the image compiles itself once more, and the result must be
-    # byte-identical.
+    # byte-identical. By a build tree, as stages 0 to 2: the image holds the
+    # paths of the sources.
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
       - uses: actions/download-artifact@v4
         with:
           name: bootstrap-image
           path: /tmp/boot
-      - name: Libraries
-        run: sudo apt-get install -y -qq libunistring-dev
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
