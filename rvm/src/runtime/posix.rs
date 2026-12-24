@@ -275,8 +275,13 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
             }
             n += 1;
         }
+        // A stream with no descriptor (-1: a string port) is /dev/null.
         for i in 0..3 {
-            libc::posix_spawn_file_actions_adddup2(&mut fa, fds[i], slots[i]);
+            if fds[i] < 0 {
+                libc::posix_spawn_file_actions_addopen(&mut fa, slots[i], c"/dev/null".as_ptr(), libc::O_RDWR, 0);
+            } else {
+                libc::posix_spawn_file_actions_adddup2(&mut fa, fds[i], slots[i]);
+            }
         }
         for i in 0..3 {
             libc::posix_spawn_file_actions_adddup2(&mut fa, slots[i], i as i32);

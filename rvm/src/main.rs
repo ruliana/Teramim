@@ -290,7 +290,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         }
         Err(e) => {
             eprintln!("{}", e);
-            exit(2)
+            exit(1)
         }
     };
     let mut opts = passes::Options::from_env();
@@ -303,7 +303,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     for (i, unit) in units.into_iter().enumerate() {
         let thunk = interp::load::program_unit(unit, &mut writer, opts).unwrap_or_else(|e| {
             eprintln!("compile error: {}", e);
-            exit(2)
+            exit(1)
         });
         // Store once the last unit is compiled (the program may exit).
         if i + 1 == n {

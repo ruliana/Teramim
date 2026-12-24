@@ -1,0 +1,32 @@
+# PROGRAM CONTEXT...  # why its output is not compared there.
+# The program runs all the same, and must not crash (run.py).
+
+# Four copies share what a process has one of: signals and their handlers,
+asyncs-order.scm par  # signals
+asyncs-signals.scm par async  # signals; prints processor time that the handler uses
+futures-escape.scm par  # one alarm for all
+restart-frames.scm par  # signals
+signal-old-handler.scm par future  # the main thread, which waits, runs the handler
+# a file or a port number with a fixed name,
+blocking-calls.scm par
+char-io-short-paths.scm par
+nil-options.scm par
+ports-gc.scm par
+ports-shared.scm par
+ports.scm par
+read-line-runs.scm par
+repl-server-http.scm par
+# a module, a binding of (guile), the random state, a counter of names.
+imports-late.scm par
+load-modules.scm par  # prints a generated name
+random.scm par
+redefine.scm par
+root-names.scm par
+xref.scm par
+
+# glibc's newlocale gives another errno when threads call it at once (Guile
+# prints the same).
+i18n-locales.scm par
+
+# `exit' ends only the thread that calls it.
+custom-port-wait.scm thread

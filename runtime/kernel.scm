@@ -1562,29 +1562,90 @@
   (set-object-properties! obj (assq-set! (object-properties obj) key val))
   val)
 
+(define (%extension-procedure init name)
+  (cdr (assq name (%extension-bindings init))))
+(define %box-cas! (%extension-procedure "scm_init_atomic" 'atomic-box-compare-and-swap!))
+(define %make-box (%extension-procedure "scm_init_atomic" 'make-atomic-box))
+(define %box-ref (%extension-procedure "scm_init_atomic" 'atomic-box-ref))
+(define %box-set! (%extension-procedure "scm_init_atomic" 'atomic-box-set!))
+(define %broadcast (%extension-procedure "scm_init_ice_9_threads" 'broadcast-condition-variable))
+(define %wait (%extension-procedure "scm_init_ice_9_threads" 'wait-condition-variable))
+(define %make-condition (%extension-procedure "scm_init_ice_9_threads" 'make-condition-variable))
+(define %unlock (%extension-procedure "scm_init_ice_9_threads" 'unlock-mutex))
+(define %make-mutex (%extension-procedure "scm_init_ice_9_threads" 'make-mutex))
+(define %lock (%extension-procedure "scm_init_ice_9_threads" 'lock-mutex))
+
+;; A promise holds one atomic box with its state, a pair:
+;;   (#t . VALUE)          done
+;;   (#f . THUNK)          not started
+;;   (THREAD . THUNK)      THREAD is running THUNK
+;; One word changes, so no thread sees half of a change.  As in
+;; promises.c, one thread runs the thunk and the others wait for it; the
+;; thread itself may force the promise again.
 (define %promise-vtable
-  (make-vtable "pwpw"
+  (make-vtable "pw"
                (lambda (p port)
                  (%put-string "#<promise " port)
-                 (write (struct-ref p 1) port)
+                 (write (cdr (%box-ref (struct-ref p 0))) port)
                  (%put-string ">" port))))
 (set-struct-vtable-name! %promise-vtable 'promise)
 (define (make-promise thunk)
   (if (not (thunk? thunk))
       (scm-error 'wrong-type-arg "make-promise" "Wrong type argument in position ~A: ~S"
                  (list 1 thunk) (list thunk)))
-  (make-struct/no-tail %promise-vtable #f thunk))
+  (make-struct/no-tail %promise-vtable (%make-box (cons #f thunk))))
 (define (promise? x) (and (struct? x) (eq? (struct-vtable x) %promise-vtable)))
+;; Threads that wait for a promise wait here, whichever it is.
+(define %promise-mutex (%make-mutex))
+(define %promise-change (%make-condition))
+(define %promise-waiters (%make-box 0))
+(define (%promise-waiters-add! n)
+  (let ((old (%box-ref %promise-waiters)))
+    (if (not (eq? (%box-cas! %promise-waiters old (+ old n)) old))
+        (%promise-waiters-add! n))))
+(define (%promise-set! box state)
+  (%box-set! box state)
+  (if (not (eq? (%box-ref %promise-waiters) 0))
+      (begin
+        (%lock %promise-mutex)
+        (%broadcast %promise-change)
+        (%unlock %promise-mutex))))
+(define (%promise-wait box state)
+  (dynamic-wind
+    (lambda () (%lock %promise-mutex) (%promise-waiters-add! 1))
+    (lambda ()
+      ;; (After the count: `%promise-set!' looks at it after the state.)
+      (if (eq? (%box-ref box) state)
+          (%wait %promise-change %promise-mutex)))
+    (lambda () (%promise-waiters-add! -1) (%unlock %promise-mutex))))
+(define (%promise-run box thunk)
+  (let* ((v (thunk))
+         (state (%box-ref box)))
+    ;; The thunk may have forced the promise: the first value stays.
+    (if (eq? (car state) #t)
+        (cdr state)
+        (begin (%promise-set! box (cons #t v)) v))))
 (define (force p)
   (if (not (promise? p))
       (scm-error 'wrong-type-arg "force" "Wrong type argument in position ~A: ~S"
-                 (list 1 p) (list p))
-      (if (struct-ref p 0)
-          (struct-ref p 1)
-          (let ((v ((struct-ref p 1))))
-            (if (struct-ref p 0)
-                (struct-ref p 1)
-                (begin (struct-set! p 0 #t) (struct-set! p 1 v) v))))))
+                 (list 1 p) (list p)))
+  (let ((box (struct-ref p 0)))
+    (let retry ()
+      (let* ((state (%box-ref box))
+             (owner (car state)))
+        (cond
+         ((eq? owner #t) (cdr state))
+         ((eq? owner #f)
+          (let ((running (cons (current-thread) (cdr state))))
+            (if (eq? (%box-cas! box state running) state)
+                (dynamic-wind
+                  (lambda () #f)
+                  (lambda () (%promise-run box (cdr state)))
+                  ;; Left without a value: another thread may start it.
+                  (lambda () (if (eq? (%box-ref box) running) (%promise-set! box state))))
+                (retry))))
+         ((eq? owner (current-thread)) (%promise-run box (cdr state)))
+         (else (%promise-wait box state) (retry)))))))
 
 (define (with-fluids* fluids values thunk)
   (if (null? fluids)

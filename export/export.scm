@@ -168,7 +168,8 @@
 
 (define %loaded-before (loaded-module-files))
 
-;; A read or syntax error is the program's, not the exporter's: it goes
+;; A read or syntax error, or an import of a module that does not
+;; exist, is the program's, not the exporter's: it goes
 ;; back to the loader as data, `(KEY . ARGS)' after a "; rvm-error" line,
 ;; with exit status 3, and the loader raises it again (kernel.scm,
 ;; `%compile-file'), where the error report can read the source.
@@ -193,7 +194,14 @@
       (newline %cps-out)
       (force-output %cps-out)
       (primitive-exit 3)))
-  (catch 'read-error (lambda () (catch 'syntax-error thunk return-error)) return-error))
+  ;; boot-9's `resolve-interface'.
+  (define (return-missing-module key . args)
+    (match args
+      ((_ "~A ~S" ("no code for module" . _) . _) (apply return-error key args))
+      (_ (apply throw key args))))
+  (catch 'misc-error
+    (lambda () (catch 'read-error (lambda () (catch 'syntax-error thunk return-error)) return-error))
+    return-missing-module))
 
 (match (command-line)
   ((_ "--env" env file)

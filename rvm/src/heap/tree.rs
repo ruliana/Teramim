@@ -1684,7 +1684,13 @@ pub fn safepoint(tls: *mut u8) {
     if DISABLED.load(SeqCst) > 0 {
         // Collections wait for the last `gc-enable`.
     } else if GLOBAL_REQ.load(SeqCst) {
-        global_collect();
+        // By this thread or another: a collection has run once `(gc)`
+        // returns.
+        let before = COLLECTIONS.load(SeqCst);
+        while GLOBAL_REQ.load(SeqCst) && COLLECTIONS.load(SeqCst) == before {
+            global_collect();
+            hs().park_at_poll();
+        }
     } else if PAR.load(Relaxed) {
         let m = vm_mutator(tls as usize);
         collapse(m);
@@ -1817,7 +1823,7 @@ fn global_collect() {
     EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP), Relaxed);
     EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
-    COLLECTIONS.fetch_add(1, Relaxed);
+    COLLECTIONS.fetch_add(1, SeqCst);
     PAUSE_NS.fetch_add(end - start, Relaxed);
     // `after-gc-hook` runs as an async of the collecting thread.
     crate::runtime::asyncs::after_gc();

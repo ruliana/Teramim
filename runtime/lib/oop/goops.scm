@@ -1662,10 +1662,13 @@ function."
   (lambda (x)
     (syntax-case x ()
       ((define-generic name) (symbol? (syntax->datum #'name))
+       ;; The module's binding, not `name': inside a body that is the
+       ;; variable being defined, which has no value yet.
        #'(define name
-           (if (and (defined? 'name) (is-a? name <generic>))
-               (make <generic> #:name 'name)
-               (ensure-generic (if (defined? 'name) name #f) 'name)))))))
+           (let ((old (and (defined? 'name) (module-ref (current-module) 'name))))
+             (if (is-a? old <generic>)
+                 (make <generic> #:name 'name)
+                 (ensure-generic old 'name))))))))
 
 (define-syntax define-extended-generic
   (lambda (x)
