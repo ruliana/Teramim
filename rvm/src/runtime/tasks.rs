@@ -547,7 +547,7 @@ pub fn register(b: &mut Builder) {
     // --- dynamic states (fluids.c, dynstack.c)
     prim!(b, "current-dynamic-state", 0, 0, ALLOCATES, |c, a| Ok(current_dynamic_state()));
     prim!(b, "dynamic-state?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], *T_DYNSTATE.get().unwrap()))));
-    prim!(b, "set-current-dynamic-state", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "set-current-dynamic-state", 1, 1, 0, |c, a| {
         Ok(swap_dynamic_state(me(), dynstate_arg(a[0], "set-current-dynamic-state")?))
     });
     // The other half of with-dynamic-state (kernel.scm) is a control
@@ -568,7 +568,7 @@ pub fn register(b: &mut Builder) {
         start()?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "%task-fork", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%task-fork", 1, 1, 0, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("make-future", 1, "procedure", a[0]));
         }
@@ -748,16 +748,8 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // --- automatic parallelism (10.6) ---
-    // Whether calling the procedure has no effect but its result: its
-    // effect summary over the call graph has no write, I/O, control
-    // capture or unknown callee, and no primitive generic has methods.
-    prim!(b, "%pure?", 1, 1, 0, |c, a| {
-        if !o::is_closure(a[0]) || crate::runtime::goops::EXTENDED.load(Relaxed) {
-            return Ok(FALSE);
-        }
-        let e = crate::code::effects(o::closure_code(a[0]));
-        Ok(Value::bool(e & crate::passes::effects::IMPURE == 0))
-    });
+    // Whether calling the procedure now has no effect (passes::effects).
+    prim!(b, "%pure?", 1, 1, ALLOCATES, |c, a| Ok(Value::bool(crate::passes::effects::effects_of(a[0]) == 0)));
     // The joiner gives up on a fork: it never runs, or if a thief runs
     // it, the thief gets an async that throws `%task-cancelled` if it
     // still runs that fork (`%task-cancelled?`).

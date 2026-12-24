@@ -11,7 +11,7 @@ use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
 use std::ffi::CString;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static T_REGEXP: OnceLock<u16> = OnceLock::new();
 
@@ -25,15 +25,6 @@ fn rx_of(v: Value, who: &str) -> R<*mut Regex> {
     } else {
         Err(Error::wrong_type(who, 1, "regexp", v))
     }
-}
-
-/// The C library decodes multibyte text by LC_CTYPE; Guile installs the
-/// environment's locale at start-up.
-fn install_locale() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
-        libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
-    });
 }
 
 fn error_message(code: i32, rx: *const Regex) -> String {
@@ -160,7 +151,6 @@ pub fn register(b: &mut Builder) {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("make-regexp", 1, "string", a[0]));
         }
-        install_locale();
         let mut cflags = REG_EXTENDED;
         for (i, f) in a[1..].iter().enumerate() {
             let f = super::int_arg(*f, "make-regexp", i + 2)?;

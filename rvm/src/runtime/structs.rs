@@ -306,7 +306,7 @@ pub fn register(b: &mut Builder) {
         let printer = a.get(1).copied().unwrap_or(FALSE);
         make_structv(standard_vtable(), &[layout, printer], "make-vtable")
     });
-    prim!(b, "struct-ref", 2, 2, 0, |c, a| {
+    prim!(b, "struct-ref", 2, 2, ALLOCATES, |c, a| {
         let s = struct_arg(a[0], "struct-ref", 1)?;
         let i = field_index(s, a[1], "struct-ref")?;
         if field_unboxed(s, i) {
@@ -323,7 +323,7 @@ pub fn register(b: &mut Builder) {
         set_field(s, i, a[2]);
         Ok(a[2])
     });
-    prim!(b, "struct-ref/unboxed", 2, 2, 0, |c, a| {
+    prim!(b, "struct-ref/unboxed", 2, 2, ALLOCATES, |c, a| {
         let s = struct_arg(a[0], "struct-ref/unboxed", 1)?;
         let i = field_index(s, a[1], "struct-ref/unboxed")?;
         if !field_unboxed(s, i) {
@@ -346,8 +346,8 @@ pub fn register(b: &mut Builder) {
         set_field(s, i, a[2]);
         Ok(a[2])
     });
-    prim!(b, "struct-vtable", 1, 1, 0, |c, a| Ok(vtable_of(struct_arg(a[0], "struct-vtable", 1)?)));
-    prim!(b, "struct-vtable-name", 1, 1, 0, |c, a| {
+    prim!(b, "struct-vtable", 1, 1, ALLOCATES, |c, a| Ok(vtable_of(struct_arg(a[0], "struct-vtable", 1)?)));
+    prim!(b, "struct-vtable-name", 1, 1, ALLOCATES, |c, a| {
         if !is_vtable(a[0]) {
             return Err(Error::wrong_type("struct-vtable-name", 1, "vtable", a[0]));
         }

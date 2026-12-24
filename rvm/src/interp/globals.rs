@@ -193,20 +193,32 @@ pub fn register(b: &mut Builder) {
     });
     // Top-level resolution for runtime/kernel.scm itself (see
     // passes::toplevel::KERNEL_MODE): everything is in the root module.
-    prim!(b, "%rvm-root-variable", 2, 3, ALLOCATES, |c, a| Ok(globals().variable(a[1])));
-    prim!(b, "%rvm-root-module-variable", 4, 4, ALLOCATES, |c, a| Ok(globals().variable(a[1])));
+    prim!(b, "%rvm-root-variable", 2, 3, 0, |c, a| Ok(globals().variable(a[1])));
+    prim!(b, "%rvm-root-module-variable", 4, 4, 0, |c, a| Ok(globals().variable(a[1])));
     prim!(b, "%get-pre-modules-obarray", 0, 0, PURE, |c, a| Ok(globals().obarray()));
+    prim!(b, "%set-module-root!", 1, 1, 0, |c, a| {
+        crate::passes::effects::MODULE_ROOT.get_or_init(|| object::root(a[0]));
+        Ok(object::UNSPECIFIED)
+    });
+    // `%pure?` trusts this: see `effects::declare`.
+    prim!(b, "%calls-only!", 2, 2, 0, |c, a| {
+        if !object::is_closure(a[0]) {
+            return Err(Error::wrong_type("%calls-only!", 1, "closure", a[0]));
+        }
+        crate::passes::effects::declare(a[0], runtime::structs::index(a[1], 256, "%calls-only!")?);
+        Ok(a[0])
+    });
     prim!(b, "%module-system-booted?", 0, 0, PURE, |c, a| Ok(Value::bool(globals().booted())));
     prim!(b, "make-variable", 1, 1, ALLOCATES, |c, a| Ok(object::variable(a[0], object::FALSE)));
     prim!(b, "make-undefined-variable", 0, 0, ALLOCATES, |c, a| Ok(object::variable(UNDEFINED, object::FALSE)));
     prim!(b, "variable?", 1, 1, PURE, |c, a| Ok(Value::bool(object::is_variable(a[0]))));
-    prim!(b, "variable-bound?", 1, 1, 0, |c, a| {
+    prim!(b, "variable-bound?", 1, 1, ALLOCATES, |c, a| {
         if !object::is_variable(a[0]) {
             return Err(Error::wrong_type("variable-bound?", 1, "variable", a[0]));
         }
         Ok(Value::bool(object::get(a[0], 0) != UNDEFINED))
     });
-    prim!(b, "variable-ref", 1, 1, 0, |c, a| {
+    prim!(b, "variable-ref", 1, 1, ALLOCATES, |c, a| {
         if !object::is_variable(a[0]) {
             return Err(Error::wrong_type("variable-ref", 1, "variable", a[0]));
         }

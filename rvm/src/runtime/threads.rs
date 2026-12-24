@@ -510,9 +510,9 @@ pub fn register(b: &mut Builder) {
     init_main();
 
     // `current-thread` is also a CPS primcall, so it is in the root too.
-    prim!(b, "current-thread", 0, 0, PURE, |c, a| Ok(current_thread()));
+    prim!(b, "current-thread", 0, 0, 0, |c, a| Ok(current_thread()));
     b.begin_extension("scm_init_ice_9_threads");
-    prim!(b, "current-thread", 0, 0, PURE, |c, a| Ok(current_thread()));
+    prim!(b, "current-thread", 0, 0, 0, |c, a| Ok(current_thread()));
     prim!(b, "%call-with-new-thread", 1, 1, BLOCKS, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("call-with-new-thread", 1, "procedure", a[0]));
@@ -524,7 +524,7 @@ pub fn register(b: &mut Builder) {
         Ok(TRUE)
     });
     prim!(b, "thread?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_THREAD)))));
-    prim!(b, "all-threads", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "all-threads", 0, 0, 0, |c, a| {
         let v: Vec<Value> = ALL.lock().unwrap().iter().map(|&w| Value(w)).collect();
         Ok(o::list(&v))
     });
@@ -591,7 +591,7 @@ pub fn register(b: &mut Builder) {
         b.begin_extension("scm_init_atomic");
         prim!(b, "make-atomic-box", 1, 1, ALLOCATES, |c, a| Ok(o::alloc_object(ty(&T_ABOX), 1, a[0])));
         prim!(b, "atomic-box?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_ABOX)))));
-        prim!(b, "atomic-box-ref", 1, 1, 0, |c, a| {
+        prim!(b, "atomic-box-ref", 1, 1, ALLOCATES, |c, a| {
             let bx = abox_arg(a[0], "atomic-box-ref")?;
             Ok(Value(abox_slot(bx).load(std::sync::atomic::Ordering::SeqCst)))
         });

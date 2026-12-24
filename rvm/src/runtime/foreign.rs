@@ -1029,7 +1029,7 @@ pub fn register(b: &mut Builder) {
     });
 
     b.begin_extension("scm_init_foreign");
-    prim!(b, "pointer?", 1, 1, 0, |c, a| Ok(if is_pointer(a[0]) { TRUE } else { FALSE }));
+    prim!(b, "pointer?", 1, 1, ALLOCATES, |c, a| Ok(if is_pointer(a[0]) { TRUE } else { FALSE }));
     prim!(b, "make-pointer", 1, 2, ALLOCATES, |c, a| {
         let addr = super::to_ulong(a[0])?;
         let p = if a.len() > 1 {
@@ -1130,8 +1130,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%ffi-valid-type?", 2, 2, 0, |c, a| {
         Ok(if is_struct_type(a[0]) || valid_type(a[0], a[1].is_true()) { TRUE } else { FALSE })
     });
-    prim!(b, "procedure->pointer", 3, 3, ALLOCATES, |c, a| procedure_to_pointer(a[0], a[1], a[2]));
-    prim!(b, "%ffi-call", 5, 5, ALLOCATES | super::BLOCKS, |c, a| {
+    prim!(b, "procedure->pointer", 3, 3, 0, |c, a| procedure_to_pointer(a[0], a[1], a[2]));
+    prim!(b, "%ffi-call", 5, 5, super::BLOCKS, |c, a| {
         let f = ptr_arg(a[0], "pointer->procedure", 2)?;
         let ats = super::proper_list(a[2], "pointer->procedure", 3)?;
         let args = super::proper_list(a[4], "pointer->procedure", 1)?;
@@ -1168,7 +1168,7 @@ pub fn register(b: &mut Builder) {
     b.end_extension();
 
     b.begin_extension("scm_init_system_foreign_library");
-    prim!(b, "dlopen", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "dlopen", 2, 2, 0, |c, a| {
         let flags = super::c_int(a[1])?;
         let h = if !a[0].is_true() {
             unsafe { libc::dlopen(std::ptr::null(), flags) }
@@ -1190,7 +1190,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "dlsym", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "dlsym", 2, 2, 0, |c, a| {
         let h = ptr_arg(a[0], "dlsym", 1)?;
         let name = std::ffi::CString::new(super::system::str_arg(a[1], "dlsym", 2)?).unwrap_or_default();
         unsafe { libc::dlerror() };

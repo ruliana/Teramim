@@ -263,21 +263,15 @@ proptest! {
         let b = rvm_with(&src, &par_env(workers, true, 0, 1, false));
         if let Err(e) = same(&src, &a, "no stress", &b, "stress") { prop_assert!(false, "{}\nstderr: {}", e, b.stderr); }
     }
-}
 
-#[cfg(feature = "check")]
-proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), max_shrink_iters: 100, .. ProptestConfig::default() })]
-
-    /// P13 (instrumented build, `--features check`): no function the effect
-    /// analysis flags pure writes, does I/O or captures control while
-    /// running generated programs; the output still matches Guile.
+    /// P13: a procedure that `%pure?` calls pure changes nothing, prints
+    /// nothing and answers the same again; one made of pure parts is
+    /// called pure.
     #[test]
-    fn p13_pure_functions_have_no_effects(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
+    fn p13_pure_procedures_have_no_effects(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
         let mut c = Choices::new(&bytes);
         let src = purity_program(&mut c);
-        let (g, gn) = flat_model(&src);
-        let r = rvm(&src, &[("RVM_P13", "1"), ("RVM_JIT", "0")]);
-        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+        let r = rvm(&src, &[]);
+        prop_assert!(r.stdout == "done", "{}\n{}\nstderr: {}", src, r.stdout, r.stderr);
     }
 }

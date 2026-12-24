@@ -1111,20 +1111,38 @@ when pairs lost their header).
 
 ### 10.6 Purity inference and automatic parallelism
 
-- **Effect summary per function**, stored in the code table: writes,
-  reads of mutable memory, I/O and control capture. Divergence is not
-  tracked. Computed bottom-up over the call graph from Guile's effects
-  analysis (the exporter registers effects for our abstract primcalls
-  since 2026-12-07) and the primitive flags. An unknown callee is impure.
-- **Top-level bindings:** a call through a global is only analyzable if
-  the binding never changes. The exporter compiles units as
-  non-declarative, so this is our own whole-program pass: a top-level
-  variable defined once and never assigned is immutable. Since M6 a
-  redefinition or assignment through `eval` invalidates the effect
-  summaries that depend on it (compiled code holds none, so nothing is
-  recompiled).
-- **Arithmetic** counts as pure only where operand types are proven
-  numeric, because GOOPS can extend `+` to user code.
+- **What `(%pure? f)` promises:** calling `f` now, with any arguments,
+  writes nothing that existed before the call, does no input or output,
+  captures no control and changes no dynamic state. Raising an error,
+  reading mutable memory and running forever are allowed. Clocks, `random`,
+  `gensym` and the current thread count as effects: a second call answers
+  differently. `#t` is a promise; `#f` means "not proven". (Which
+  procedures have no effect is undecidable, so some `#f` are needless.)
+- **A summary per clause of each function** (`passes/effects.rs`), made
+  when the unit is compiled and stored with its code: the objects it
+  writes to and the calls it makes, in terms of its parameters, captured
+  variables, top-level bindings and the objects it allocates. Writing to
+  an object of its own is no effect. Whatever is not listed as harmless
+  is an effect: a new operation, a primitive without flags.
+- **The answer is computed when asked:** the walk over the calls starts
+  from the procedure and reads what each captured variable and top-level
+  binding holds at that moment, so `(lambda (l) (map g l))` is pure when
+  `g` is. No answer is kept, so a redefinition, `module-define!` or a new
+  method leaves nothing stale. A name that is not resolved yet is looked
+  up in the module tables without running Scheme; where only running code
+  can tell (a module binder, an unbound name) the answer is `#f`. The walk
+  gives up after 500 functions.
+- **GOOPS:** a generic function is as pure as its methods; a primitive
+  that methods extend (`+`, `equal?`) counts as pure if they are.
+  Generics of user-defined generic classes, and methods that call
+  `next-method`, are not looked into.
+- **By declaration:** `(%calls-only! f i)` states that `f` has no effect
+  but those of calling its argument `i`. It is for procedures of the
+  runtime that relink or fill objects of their own in ways the analysis
+  cannot follow: the merge of `sort`, the parallel `vector-map`, the
+  string searches with a predicate.
+- **Primitives** answer by their flags (`PURE`, `ALLOCATES`), which
+  `tests/diff/pure-primitives.scm` checks against what they do.
 - **Use:** `vector-map` and array kernels over a pure function, and the
   body of `par-map`, become latent forks. Lists are parallelized only through an explicit
   `par-map`; splitting a list is O(n).
@@ -1172,7 +1190,7 @@ Nothing on a hot path takes a lock or writes shared memory.
 |-----|----------|------|
 | P11 | Generated parallel programs print the same as their sequential form, for any worker count, under a seeded scheduler and with heartbeat intervals down to one poll | M5.2 |
 | P12 | Random fork, join, allocate, mutate, publish and collect sequences leave the heap tree equal to a flat model heap (extends P5) | M5.3 |
-| P13 | A function flagged pure performs no write, I/O or capture in an instrumented build, over generated programs | M3.2 |
+| P13 | A procedure that `%pure?` calls pure leaves the program's state and output as they were and answers the same again, also after a redefinition; one made of pure parts is called pure; over generated programs | M3.2 |
 | P14 | `eq?` and `eq?`-keyed tables give the same answers with publish-by-copy forced on every store | M5.3 |
 | P15 | Same output with local-collection stress on (collect at every poll) | M5.3 |
 
@@ -1324,8 +1342,7 @@ found in the fidelity check:
   is compiled in only with the `forwarding` feature.
 - G5: the effect summary is computed on CPS before top-level lowering;
   callees through top-level bindings are resolved when the summary is
-  asked for. Top-level immutability is tracked by name over all units, not
-  per module; mutation through the reflective module API is not tracked.
+  asked for.
 - M3.3: buffers of up to 512 bytes keep their bytes inline (no finalizer,
   movable); larger ones live off the GC heap, 64-byte aligned, freed by a
   finalizer, and request a collection every 64 MiB. The residency word is
@@ -1554,12 +1571,9 @@ recompile dependents (10.6).
   source vectors. 58 of 76 files of a fixpoint check were identical;
   the other 18 differ only in the order of case dispatch, which follows
   symbol hashes.
-- **Redefinition (10.6):** memoizing a `define` or `set!` of a top-level
-  variable records it in the facts of the whole-program pass; a binding
-  that stops being immutable drops every memoized effect summary that
-  depends on a top-level variable, so `%pure?` (auto-parallelism)
-  recomputes them. Compiled code holds no purity facts, so nothing is
-  recompiled.
+- **Redefinition (10.6):** compiled code holds no purity facts, so
+  nothing is recompiled; `%pure?` (auto-parallelism) reads the bindings
+  each time it is asked.
 - **Guile test-suite** (reference: Guile's evaluator, as `check-guile`
   runs it, 40,096 pass lines; procedure printing, addresses, file
   descriptors and temporary names normalized): 38,991 match, up from

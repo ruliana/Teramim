@@ -11,8 +11,6 @@ name = "tera"
 path = "src/main.rs"
 
 [features]
-# Extra run-time checks for tests (max stack depth tracking).
-check = []
 # Count allocations by object type; report on stderr at exit.
 alloc-stats = []
 # ThreadSanitizer build (tests/tsan.sh): the system allocator, which
