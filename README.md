@@ -60,6 +60,10 @@ tera -c '(display 42)'  # evaluate an expression
   several threads, methods added to `abs`, `sqrt`, `quotient`, `sin` and
   others, R6RS fixnum and flonum procedures with four arguments or more,
   and `define-generic` in a procedure that runs twice.
+- **Fix: a slow first run.** Four compiler modules were missing from the
+  image, so the first program with a `case` on five symbols, for
+  example, took about 9 s. It now takes about 3 s, and 0.2 s after any
+  other program has run.
 - **Fix: false errors in loops.** `(if (symbol? p) (symbol->string p) p)`
   in a loop could convert before the test and raise an error. A loop
   with `(if (>= t 0) (sqrt t))` could fail to compile.
