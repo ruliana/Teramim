@@ -80,7 +80,13 @@ impl Default for Ctx {
 }
 
 /// Primitive flags (section 8.3, rule 4).
+/// No effect besides the result, or an error: it writes nothing that
+/// existed before, reads no clock or other outside state, and calling it
+/// again, not at all or in another order changes nothing. `%pure?` relies
+/// on it, so a primitive with neither this flag nor `ALLOCATES` counts as
+/// having every effect (tests/diff/pure-primitives.scm lists the others).
 pub const PURE: u8 = 1;
+/// As `PURE`, and the result may be a new object.
 pub const ALLOCATES: u8 = 2;
 pub const BLOCKS: u8 = 4;
 /// Handled by the interpreter's call path (apply, values, continuations).

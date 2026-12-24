@@ -85,12 +85,12 @@ pub fn register(b: &mut Builder) {
         Ok(make(&items))
     });
     prim!(b, "weak-vector?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is(a[0], ty()))));
-    prim!(b, "weak-vector-length", 1, 1, 0, |_c, a| Ok(o::get(arg(a[0], "weak-vector-length")?, 0)));
-    prim!(b, "weak-vector-ref", 2, 2, 0, |_c, a| {
+    prim!(b, "weak-vector-length", 1, 1, ALLOCATES, |_c, a| Ok(o::get(arg(a[0], "weak-vector-length")?, 0)));
+    prim!(b, "weak-vector-ref", 2, 2, ALLOCATES, |_c, a| {
         let wv = arg(a[0], "weak-vector-ref")?;
         Ok(at(wv, index(wv, a[1], "weak-vector-ref")?))
     });
-    prim!(b, "weak-vector-set!", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "weak-vector-set!", 3, 3, 0, |_c, a| {
         let wv = arg(a[0], "weak-vector-set!")?;
         ht::insert(o::get(wv, 1), Value::fix(index(wv, a[1], "weak-vector-set!")? as i64), a[2])?;
         Ok(UNSPECIFIED)

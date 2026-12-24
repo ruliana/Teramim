@@ -4,7 +4,7 @@
 //!
 //! A unit's functions are position independent once three kinds of
 //! reference are made symbolic:
-//! - function ids (`CallK`, `TailCallK`, `Code`, `EffInfo::callees`, the
+//! - function ids (`CallK`, `TailCallK`, `Code`, the effect summaries, the
 //!   closures of constant functions) are stored relative to the unit's
 //!   base id;
 //! - heap constants are stored as recipes: the literal's s-expression, a
@@ -32,10 +32,11 @@ use super::bytecode::*;
 use super::{EffInfo, Func, KwSpec, StackMaps};
 use crate::ir::sexp::Sexp;
 use crate::object::{self, Value};
+use crate::passes::effects::{Abs, Act, Clause, Scope, Summary, Top};
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Mutex;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32};
+use std::sync::atomic::{AtomicPtr, AtomicU32};
 
 /// How to rebuild one heap constant.
 #[derive(Clone, Debug)]
@@ -336,7 +337,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode5";
+const MAGIC: &[u8; 8] = b"rvmcode6";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -409,7 +410,7 @@ impl Writer {
     /// Add one compiled unit: its functions (ids `base..base+n`, in
     /// order), its entry id and the recipes recorded while compiling.
     /// Returns false if some heap constant has no recipe.
-    pub fn unit(&mut self, funcs: &[Func], entry: u32, recipes: &HashMap<u64, Recipe>) -> bool {
+    pub fn unit(&mut self, funcs: &[Func], summaries: &[Summary], entry: u32, recipes: &HashMap<u64, Recipe>) -> bool {
         let base = funcs.first().map_or(0, |f| f.id);
         let mut u = UnitW {
             recipes,
@@ -424,7 +425,7 @@ impl Writer {
         let mut at: Vec<u32> = Vec::new();
         for (k, f) in funcs.iter().enumerate() {
             at.push(blob.b.len() as u32);
-            if f.id != base + k as u32 || put_func(&mut u, &mut blob, f).is_none() {
+            if f.id != base + k as u32 || put_func(&mut u, &mut blob, f).is_none() || put_summary(&u, &mut blob, &summaries[k]).is_none() {
                 return false;
             }
         }
@@ -607,16 +608,98 @@ fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
     for &e in f.entries.iter() {
         w.uv(e as u64);
     }
-    w.u8(f.eff.local);
-    w.uv(f.eff.callees.len() as u64);
-    for &c in f.eff.callees.iter() {
-        w.uv(u.rel(c)? as u64);
+    Some(())
+}
+
+fn put_abs(u: &UnitW, w: &mut W, a: &Abs) -> Option<()> {
+    let mut at = |tag: u8, i: u32| {
+        w.u8(tag);
+        w.uv(i as u64);
+    };
+    match a {
+        Abs::Unknown => w.u8(0),
+        Abs::Data => w.u8(1),
+        Abs::Fresh => w.u8(2),
+        Abs::FreshList => w.u8(3),
+        Abs::Myself => w.u8(4),
+        Abs::Nil => w.u8(13),
+        Abs::Rest | Abs::Unset => return None,
+        Abs::Box(i) => at(14, *i),
+        Abs::Prim(n) => {
+            w.u8(5);
+            w.str(n);
+        }
+        Abs::Code(f) => at(6, u.rel(*f)?),
+        Abs::Top(i) => at(7, *i),
+        Abs::Result(i) => at(8, *i),
+        Abs::Param(i) => at(9, *i),
+        Abs::Slot(i) => at(10, *i),
+        Abs::Made(f, slots) => {
+            match f {
+                Some(f) => at(11, u.rel(*f)?),
+                None => w.u8(12),
+            }
+            put_all(u, w, slots)?;
+        }
     }
-    w.uv(f.eff.tops.len() as u64);
-    for (cell, name) in f.eff.tops.iter() {
-        let Some(Recipe::Cell(key)) = u.recipes.get(&cell.0) else { return None };
-        w.str(key);
-        w.str(name);
+    Some(())
+}
+
+fn put_all(u: &UnitW, w: &mut W, xs: &[Abs]) -> Option<()> {
+    w.uv(xs.len() as u64);
+    xs.iter().try_for_each(|x| put_abs(u, w, x))
+}
+
+fn put_summary(u: &UnitW, w: &mut W, s: &Summary) -> Option<()> {
+    w.uv(s.clauses.len() as u64);
+    for c in &s.clauses {
+        w.uv(c.req as u64);
+        w.uv(c.opt as u64);
+        w.u8(c.rest as u8 | (c.kw as u8) << 1);
+        w.u8(c.local);
+        w.uv(c.generics as u64);
+        w.uv((c.generics >> 64) as u64);
+        w.uv(c.acts.len() as u64);
+        for a in &c.acts {
+            match a {
+                Act::Write(t) => {
+                    w.u8(0);
+                    put_abs(u, w, t)?;
+                }
+                Act::SetCdr(t, v) => {
+                    w.u8(1);
+                    put_abs(u, w, t)?;
+                    put_abs(u, w, v)?;
+                }
+                Act::Call(p, args) => {
+                    w.u8(2);
+                    put_abs(u, w, p)?;
+                    put_all(u, w, args)?;
+                }
+                Act::CallK(f, me, args) => {
+                    w.u8(3);
+                    w.uv(u.rel(*f)? as u64);
+                    put_abs(u, w, me)?;
+                    put_all(u, w, args)?;
+                }
+            }
+        }
+    }
+    w.uv(s.tops.len() as u64);
+    for t in &s.tops {
+        w.str(&t.key);
+        w.str(&t.name);
+        match &t.scope {
+            Scope::Cell(k) => {
+                w.u8(0);
+                w.str(k);
+            }
+            Scope::Named(m, public) => {
+                w.u8(1 + *public as u8);
+                w.uv(m.len() as u64);
+                m.iter().for_each(|n| w.str(n));
+            }
+        }
     }
     Some(())
 }
@@ -656,9 +739,75 @@ struct FuncD {
     dbg: Box<[u8]>,
     maps: StackMaps,
     entries: Box<[u32]>,
-    local: u8,
-    callees: Box<[u32]>,
-    tops: Vec<(String, String)>,
+    summary: Summary,
+}
+
+fn get_abs(r: &mut Rd, nfuns: u32, depth: usize) -> R<Abs> {
+    if depth > 16 {
+        return Err("effects too deep");
+    }
+    Ok(match r.u8()? {
+        0 => Abs::Unknown,
+        1 => Abs::Data,
+        2 => Abs::Fresh,
+        3 => Abs::FreshList,
+        4 => Abs::Myself,
+        5 => Abs::Prim(crate::passes::effects::static_name(&r.str()?)),
+        6 => Abs::Code(get_function(r, nfuns)?),
+        7 => Abs::Top(r.u32()?),
+        8 => Abs::Result(r.u32()?),
+        9 => Abs::Param(r.u32()?),
+        10 => Abs::Slot(r.u32()?),
+        11 => Abs::Made(Some(get_function(r, nfuns)?), get_all(r, nfuns, depth)?),
+        12 => Abs::Made(None, get_all(r, nfuns, depth)?),
+        13 => Abs::Nil,
+        14 => Abs::Box(r.u32()?),
+        _ => return Err("bad effects"),
+    })
+}
+
+fn get_function(r: &mut Rd, nfuns: u32) -> R<u32> {
+    let f = r.u32()?;
+    if f < nfuns { Ok(f) } else { Err("bad callee") }
+}
+
+fn get_all(r: &mut Rd, nfuns: u32, depth: usize) -> R<Vec<Abs>> {
+    (0..r.len()?).map(|_| get_abs(r, nfuns, depth + 1)).collect()
+}
+
+fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
+    let mut clauses = Vec::new();
+    for _ in 0..r.len()? {
+        let (req, opt, flags, local) = (r.u32()?, r.u32()?, r.u8()?, r.u8()?);
+        let generics = r.uv()? as u128 | (r.uv()? as u128) << 64;
+        let mut acts = Vec::new();
+        for _ in 0..r.len()? {
+            acts.push(match r.u8()? {
+                0 => Act::Write(get_abs(r, nfuns, 0)?),
+                1 => Act::SetCdr(get_abs(r, nfuns, 0)?, get_abs(r, nfuns, 0)?),
+                2 => Act::Call(get_abs(r, nfuns, 0)?, get_all(r, nfuns, 0)?),
+                3 => Act::CallK(get_function(r, nfuns)?, get_abs(r, nfuns, 0)?, get_all(r, nfuns, 0)?),
+                _ => return Err("bad effects"),
+            });
+        }
+        clauses.push(Clause { req, opt, rest: flags & 1 != 0, kw: flags & 2 != 0, local, generics, acts });
+    }
+    let mut tops = Vec::new();
+    for _ in 0..r.len()? {
+        let (key, name) = (r.str()?, r.str()?);
+        let scope = match r.u8()? {
+            0 => Scope::Cell(r.str()?),
+            t => Scope::Named((0..r.len()?).map(|_| r.str()).collect::<R<_>>()?, t == 2),
+        };
+        tops.push(Top { key, scope, name });
+    }
+    let known = |a: &Abs| !matches!(a, Abs::Top(i) | Abs::Result(i) | Abs::Box(i) if *i as usize >= tops.len());
+    let ok = clauses.iter().flat_map(|c| &c.acts).all(|a| match a {
+        Act::Write(t) => t.all(&known),
+        Act::SetCdr(t, v) => t.all(&known) && v.all(&known),
+        Act::Call(p, args) | Act::CallK(_, p, args) => p.all(&known) && args.iter().all(|x| x.all(&known)),
+    });
+    if ok { Ok(Summary { clauses, tops }) } else { Err("bad binding") }
 }
 
 /// A decoded value reference: heap recipe index + 1 in the high bits with
@@ -827,20 +976,7 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
     for _ in 0..ne {
         entries.push(r.u32()?);
     }
-    let local = r.u8()?;
-    let nc = r.len()?;
-    let mut callees = Vec::with_capacity(nc);
-    for _ in 0..nc {
-        let c = r.u32()?;
-        if c >= nfuns {
-            return Err("bad callee");
-        }
-        callees.push(c);
-    }
-    let mut tops = Vec::new();
-    for _ in 0..r.len()? {
-        tops.push((r.str()?, r.str()?));
-    }
+    let summary = get_summary(r, nfuns)?;
     Ok(FuncD {
         name,
         props,
@@ -857,9 +993,7 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         dbg,
         maps,
         entries: entries.into(),
-        local,
-        callees: callees.into(),
-        tops,
+        summary,
     })
 }
 
@@ -999,6 +1133,9 @@ impl LazyUnit {
             let keys = keys.into_iter().map(|(v, s)| Ok((self.val(v)?, s))).collect::<R<_>>()?;
             kwargs.push(KwSpec { keys, allow_other, rest_slot });
         }
+        let mut summary = f.summary;
+        summary.map_functions(&|c| c + base);
+        let eff = EffInfo::new(summary, &mut |k| self.env.cache_cell(k));
         Ok(Func {
             id,
             name: self.val(f.name)?,
@@ -1019,13 +1156,7 @@ impl LazyUnit {
             counter: AtomicU32::new(0),
             entries: f.entries,
             cps: None,
-            eff: EffInfo {
-                local: f.local,
-                callees: f.callees.iter().map(|c| c + base).collect(),
-                tops: f.tops.into_iter().map(|(k, n)| (self.env.cache_cell(&k), n)).collect(),
-            },
-            eff_memo: std::sync::atomic::AtomicU64::new(0),
-            observed: AtomicU8::new(0),
+            eff,
         })
     }
 }

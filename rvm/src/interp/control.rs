@@ -118,7 +118,7 @@ pub fn register(b: &mut Builder) {
             Ok(continuation_of_frame(a[0], h, a[2], a[3]).unwrap_or(FALSE))
         }),
         // (The inline instruction itself.)
-        fluid_ref: b.add("fluid-ref", 1, 1, 0, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
+        fluid_ref: b.add("fluid-ref", 1, 1, crate::runtime::ALLOCATES, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
         fluid_set: b.add("fluid-set!", 2, 2, 0, |_, a| {
             if !o::is_fluid(a[0]) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", a[0]));
@@ -126,8 +126,8 @@ pub fn register(b: &mut Builder) {
             o::fluid_set(a[0], a[1]);
             Ok(o::UNSPECIFIED)
         }),
-        make_fluid: b.add("make-fluid", 0, 1, 0, |_, a| Ok(o::make_fluid(a.first().copied().unwrap_or(FALSE)))),
-        make_prompt_tag: b.add("make-prompt-tag", 0, 1, 0, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
+        make_fluid: b.add("make-fluid", 0, 1, crate::runtime::ALLOCATES, |_, a| Ok(o::make_fluid(a.first().copied().unwrap_or(FALSE)))),
+        make_prompt_tag: b.add("make-prompt-tag", 0, 1, crate::runtime::ALLOCATES, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
         fluid_ref_star: b.add("fluid-ref*", 2, 2, c, never),
         suspendable: {
             b.begin_extension("scm_init_ice_9_control");

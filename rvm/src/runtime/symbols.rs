@@ -28,7 +28,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::intern(&s))
     });
-    prim!(b, "gensym", 0, 1, ALLOCATES, |_c, a| {
+    prim!(b, "gensym", 0, 1, 0, |_c, a| {
         let prefix = match a.first() {
             Some(&p) if o::is_string(p) => o::string_to_rust(p),
             // libguile appends the counter with string-append.

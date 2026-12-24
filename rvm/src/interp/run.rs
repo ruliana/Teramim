@@ -11,6 +11,7 @@ use crate::code::{self, Func};
 use crate::ir::cps::Program;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::passes::Options;
+use crate::passes::effects::{self, Summary};
 use crate::runtime::{self, CONTROL, Error};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -39,7 +40,7 @@ fn load_program_inner(
 ) -> Result<Value, String> {
     let mut prog = prog;
     let t0 = std::time::Instant::now();
-    let eff = crate::passes::effects::analyze(&prog);
+    let mut eff = effects::analyze(&prog);
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] passes {:?}", t0.elapsed());
@@ -58,22 +59,17 @@ fn load_program_inner(
         .iter()
         .filter_map(|f| f.cps.as_ref().map(|(_, l)| (*l, f.id)))
         .collect();
+    let mut summaries = Vec::with_capacity(funcs.len());
     for f in funcs.iter_mut() {
-        let Some((_, l)) = f.cps.as_ref() else { continue };
-        if let Some(s) = eff.get(l) {
-            use crate::backend::Env;
-            f.eff = code::EffInfo {
-                local: s.local,
-                callees: s.callees.iter().filter_map(|c| fid.get(c).copied()).collect(),
-                tops: s.tops.iter().map(|(k, n)| (env.cache_cell(k), n.clone())).collect(),
-            };
-        } else {
-            f.eff.local = crate::passes::effects::UNKNOWN;
-        }
+        use crate::backend::Env;
+        let mut s = f.cps.as_ref().and_then(|(_, l)| eff.remove(l)).unwrap_or_else(Summary::unknown);
+        s.map_functions(&|l| fid[&l]);
+        f.eff = code::EffInfo::new(s.clone(), &mut |k| env.cache_cell(k));
+        summaries.push(s);
     }
     if let Some(w) = cache.as_mut() {
         let rec = code::cache::stop_recording();
-        if !w.unit(&funcs, entry, &rec) {
+        if !w.unit(&funcs, &summaries, entry, &rec) {
             w.ok = false;
         }
     }
@@ -506,10 +502,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                 err_pc = dpc;
                                 break 'run Error::wrong_num_args(p);
                             }
-                            #[cfg(feature = "check")]
-                            if pd.flags & CONTROL != 0 {
-                                fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
-                            }
                             if pd.flags & CONTROL != 0 {
                                 t.fp = fp;
                                 t.func = func;
@@ -542,8 +534,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                     t.native_nargs = nargs;
                                     t.can_native = true;
                                 }
-                                #[cfg(feature = "check")]
-                                fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
                                 let r = runtime::call_prim(&mut t.ctx, pd, p, args);
                     t.can_native = false;
                                 t.fp = sfp;
@@ -730,11 +720,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     I::Enter => {
                         if bump(&fun.counter) == threshold && jit_on {
                             crate::jit::tier_up(func, unsafe { st.add(fp) }, pc as u32 - 1);
-                        }
-                        #[cfg(feature = "check")]
-                        {
-                            t.max_sp = t.max_sp.max(fp);
-                            t.fresh.retain(|x| x.0 < fp);
                         }
                         if t.poll.load(Relaxed) != 0 {
                             t.fp = fp;
@@ -1048,10 +1033,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     I::Op2 { op, d, a, b } => {
                         let r = tryv!(ops::op2(op, get!(a), get!(b)));
-                        #[cfg(feature = "check")]
-                        if op == O2::Cons {
-                            t.fresh.push((fp, Value(r)));
-                        }
                         setraw!(d, r);
                     }
                     I::OpI { op, d, a, imm } => {
@@ -1059,17 +1040,9 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         setraw!(d, r);
                     }
                     I::Set2 { op, a, b } => {
-                        #[cfg(feature = "check")]
-                        // A write to a pair this call made is no effect of
-                        // the function (`passes::effects`, WRITE).
-                        if op != O2Set::CacheSet && !t.fresh.contains(&(fp, get!(a))) {
-                            fun.observed.fetch_or(crate::passes::effects::WRITE, Relaxed);
-                        }
                         tryv!(ops::set2(op, get!(a), get!(b)))
                     }
                     I::Set3 { op, a, b, c } => {
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::WRITE, Relaxed);
                         tryv!(ops::set3(op, get!(a), get!(b), get!(c)))
                     }
                     I::SetI { op, a, b, imm } => tryv!(ops::seti(op, get!(a), imm, get!(b))),
@@ -1088,9 +1061,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     },
                     I::PrimCall { d, id, f, nargs: n } => {
                         let pd = &reg.prims[id as usize];
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::prim_effects(pd.flags), Relaxed);
-
                         let n = n as usize;
                         if n < pd.min || n > pd.max {
                             fail!(Error::wrong_num_args(reg.objects[id as usize]));
@@ -1107,9 +1077,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fail!(control::throw_error(key, param, &args));
                     }
                     I::Prompt { tag, escape, handler } => {
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
-
                         let id = t.fresh_id();
                         t.cx.dynstack.push(Entry {
                             kind: DS_PROMPT,
@@ -1125,9 +1092,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         control::unwind_one(t);
                     }
                     I::Wind { a, b } => {
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
-
                         let id = t.fresh_id();
                         t.cx.dynstack.push(Entry {
                             kind: DS_WIND,
@@ -1140,9 +1104,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         });
                     }
                     I::PushFluid { a, b } => {
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
-
                         let fl = get!(a);
                         if !o::is_fluid(fl) {
                             fail!(Error::wrong_type("with-fluids", 1, "fluid", fl));
@@ -1161,9 +1122,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         });
                     }
                     I::PushState { a } => {
-                        #[cfg(feature = "check")]
-                        fun.observed.fetch_or(crate::passes::effects::CAPTURE, Relaxed);
-
                         tryv!(crate::runtime::tasks::push_dynamic_state(t, get!(a), fp));
                     }
                     I::PopFluid => {

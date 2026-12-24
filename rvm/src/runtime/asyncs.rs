@@ -11,7 +11,7 @@
 //! its `Interrupt`: pending work, the thread's poll flag, and how to wake
 //! it when it sleeps in an interruptible wait.
 
-use super::{Builder, Error, R, ALLOCATES, BLOCKS, int_arg};
+use super::{Builder, Error, R, BLOCKS, int_arg};
 use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -473,7 +473,7 @@ pub fn register(b: &mut Builder) {
     // thunk, a signal number, the symbol `gc` (run after-gc-hook), the
     // symbol `task-cancel` (a fork was cancelled), the symbol
     // `out-of-memory` (over the heap allocation limit), or #f.
-    prim!(b, "%rvm-next-async", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "%rvm-next-async", 0, 0, 0, |c, a| {
         let Some(t) = me() else { return Ok(FALSE) };
         if blocked(t) {
             return Ok(FALSE);
@@ -554,7 +554,7 @@ pub fn register(b: &mut Builder) {
     // (a handler), and the flags.
     // (%sigaction signum how flags thread): how 0, 1, #t (deliver to
     // THREAD's asyncs) or #f (as found at start-up).
-    prim!(b, "%sigaction", 1, 4, ALLOCATES, |c, a| {
+    prim!(b, "%sigaction", 1, 4, 0, |c, a| {
         let who = "sigaction";
         let sig = sig_arg(a[0], who)?;
         // SAFETY: sigaction(2) on zeroed, then filled, structures.
@@ -602,14 +602,14 @@ pub fn register(b: &mut Builder) {
         let bit = 1 << (sig_arg(a[0], "%take-signal!")? - 1);
         Ok(Value::bool(me().is_some_and(|t| t.intr.signals.fetch_and(!bit, SeqCst) & bit != 0)))
     });
-    prim!(b, "getitimer", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "getitimer", 1, 1, 0, |c, a| {
         let mut v: libc::itimerval = unsafe { std::mem::zeroed() };
         if unsafe { libc::getitimer(super::c_int(a[0])? as _, &mut v) } != 0 {
             return Err(super::system::sys_error("getitimer", std::io::Error::last_os_error(), vec![]));
         }
         Ok(itimer_pair(&v))
     });
-    prim!(b, "setitimer", 5, 5, ALLOCATES, |c, a| {
+    prim!(b, "setitimer", 5, 5, 0, |c, a| {
         let who = "setitimer";
         let tv = |s: Value, u: Value, p: usize| -> R<libc::timeval> {
             // scmsigs.c: microseconds past a second carry into the seconds.

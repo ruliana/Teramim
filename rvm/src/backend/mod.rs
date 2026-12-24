@@ -39,6 +39,18 @@ pub trait Env {
     fn the_module(&self) -> Value;
 }
 
+/// The prelude's name for a Guile primitive that it implements in Scheme:
+/// boot-9 rebinds the plain names in the root module to wrappers that call
+/// back into the primitive.
+pub fn prelude_name(name: &str) -> &str {
+    match name {
+        "abort-to-prompt" => "%rvm-abort-to-prompt",
+        "call-with-current-continuation" | "call/cc" => "%rvm-call/cc",
+        "call-with-values" => "%rvm-call-with-values",
+        n => n,
+    }
+}
+
 /// Compile a program; returns its functions (ids starting at `base`) and
 /// the function id of its entry thunk.
 pub fn compile_program(
@@ -512,8 +524,6 @@ impl<'a> FnC<'a> {
             entries: entries.into(),
             cps: Some((self.prog.clone(), self.info.kfun)),
             eff: Default::default(),
-            eff_memo: std::sync::atomic::AtomicU64::new(0),
-            observed: std::sync::atomic::AtomicU8::new(0),
         })
     }
 
@@ -1182,16 +1192,7 @@ impl<'a> FnC<'a> {
                     // Guile primitives the prelude implements in Scheme
                     // (abort-to-prompt, call/cc, ...): read the top-level
                     // variable when the code runs.
-                    // Use the prelude's own name: boot-9 rebinds the
-                    // plain names in the root module to wrappers that
-                    // call back into the primitive.
-                    let name = match name.as_str() {
-                        "abort-to-prompt" => "%rvm-abort-to-prompt",
-                        "call-with-current-continuation" | "call/cc" => "%rvm-call/cc",
-                        "call-with-values" => "%rvm-call-with-values",
-                        n => n,
-                    };
-                    let var = self.env.toplevel_var(object::intern(name));
+                    let var = self.env.toplevel_var(object::intern(prelude_name(name)));
                     self.konst(d, var);
                     self.emit(I::Op1 {
                         op: O1::VarRefChecked,

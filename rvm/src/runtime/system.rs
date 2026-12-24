@@ -411,7 +411,7 @@ pub fn register(b: &mut Builder) {
         o::fluid_set(a[0], UNDEFINED);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "fluid-bound?", 1, 1, 0, |c, a| {
+    prim!(b, "fluid-bound?", 1, 1, ALLOCATES, |c, a| {
         if !o::is_fluid(a[0]) {
             return Err(Error::wrong_type("fluid-bound?", 1, "fluid", a[0]));
         }
@@ -445,10 +445,10 @@ pub fn register(b: &mut Builder) {
     fn syn(v: Value, who: &str) -> R<Value> {
         if is_syntax(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "syntax object", v)) }
     }
-    prim!(b, "syntax-expression", 1, 1, 0, |c, a| Ok(o::get(syn(a[0], "syntax-expression")?, 0)));
-    prim!(b, "syntax-wrap", 1, 1, 0, |c, a| Ok(o::get(syn(a[0], "syntax-wrap")?, 1)));
-    prim!(b, "syntax-module", 1, 1, 0, |c, a| Ok(o::get(syn(a[0], "syntax-module")?, 2)));
-    prim!(b, "syntax-sourcev", 1, 1, 0, |c, a| Ok(o::get(syn(a[0], "syntax-sourcev")?, 3)));
+    prim!(b, "syntax-expression", 1, 1, ALLOCATES, |c, a| Ok(o::get(syn(a[0], "syntax-expression")?, 0)));
+    prim!(b, "syntax-wrap", 1, 1, ALLOCATES, |c, a| Ok(o::get(syn(a[0], "syntax-wrap")?, 1)));
+    prim!(b, "syntax-module", 1, 1, ALLOCATES, |c, a| Ok(o::get(syn(a[0], "syntax-module")?, 2)));
+    prim!(b, "syntax-sourcev", 1, 1, ALLOCATES, |c, a| Ok(o::get(syn(a[0], "syntax-sourcev")?, 3)));
     prim!(b, "syntax-source", 1, 1, ALLOCATES, |c, a| {
         let v = o::get(syn(a[0], "syntax-source")?, 3);
         if !o::is_vector(v) || o::len_of(v) < 3 {
@@ -483,10 +483,10 @@ pub fn register(b: &mut Builder) {
         if is_macro(v) { Ok(v) } else { Err(Error::wrong_type(who, 1, "syntax transformer", v)) }
     }
     prim!(b, "macro?", 1, 1, PURE, |c, a| Ok(Value::bool(is_macro(a[0]))));
-    prim!(b, "macro-name", 1, 1, 0, |c, a| Ok(o::get(mac(a[0], "macro-name")?, 0)));
-    prim!(b, "macro-type", 1, 1, 0, |c, a| Ok(o::get(mac(a[0], "macro-type")?, 1)));
-    prim!(b, "macro-binding", 1, 1, 0, |c, a| Ok(o::get(mac(a[0], "macro-binding")?, 2)));
-    prim!(b, "macro-transformer", 1, 1, 0, |c, a| {
+    prim!(b, "macro-name", 1, 1, ALLOCATES, |c, a| Ok(o::get(mac(a[0], "macro-name")?, 0)));
+    prim!(b, "macro-type", 1, 1, ALLOCATES, |c, a| Ok(o::get(mac(a[0], "macro-type")?, 1)));
+    prim!(b, "macro-binding", 1, 1, ALLOCATES, |c, a| Ok(o::get(mac(a[0], "macro-binding")?, 2)));
+    prim!(b, "macro-transformer", 1, 1, ALLOCATES, |c, a| {
         let bnd = o::get(mac(a[0], "macro-transformer")?, 2);
         Ok(if o::is_procedure(bnd) { bnd } else { FALSE })
     });
@@ -508,7 +508,7 @@ pub fn register(b: &mut Builder) {
 
     // --- source properties (srcprop.c)
     prim!(b, "supports-source-properties?", 1, 1, PURE, |c, a| Ok(Value::bool(supports_source_props(a[0]))));
-    prim!(b, "source-properties", 1, 1, 0, |c, a| {
+    prim!(b, "source-properties", 1, 1, ALLOCATES, |c, a| {
         Ok(srcprops_alist(table_ref(tables().srcprops, a[0])))
     });
     prim!(b, "set-source-properties!", 2, 2, 0, |c, a| {
@@ -517,11 +517,11 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "source-property", 2, 2, 0, |c, a| {
+    prim!(b, "source-property", 2, 2, ALLOCATES, |c, a| {
         let p = srcprops_alist(table_ref(tables().srcprops, a[0]));
         Ok(assq(p, a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
-    prim!(b, "set-source-property!", 3, 3, ALLOCATES, |c, a| {
+    prim!(b, "set-source-property!", 3, 3, 0, |c, a| {
         if supports_source_props(a[0]) {
             let p = table_ref(tables().srcprops, a[0]);
             let p = if p == FALSE { NIL } else { p };
@@ -542,7 +542,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "cons-source", 3, 3, ALLOCATES, |c, a| {
+    prim!(b, "cons-source", 3, 3, 0, |c, a| {
         let p = o::cons(a[1], a[2]);
         let props = table_ref(tables().srcprops, a[0]);
         if props != FALSE {
@@ -568,7 +568,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(assq(properties(a[0]), a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
-    prim!(b, "set-procedure-property!", 3, 3, ALLOCATES, |c, a| {
+    prim!(b, "set-procedure-property!", 3, 3, 0, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("set-procedure-property!", 1, "procedure", a[0]));
         }
@@ -590,7 +590,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "procedure-name", 1, 1, 0, |c, a| {
+    prim!(b, "procedure-name", 1, 1, ALLOCATES, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("procedure-name", 1, "procedure", a[0]));
         }
@@ -602,10 +602,10 @@ pub fn register(b: &mut Builder) {
         }
         Ok(assq(properties(a[0]), sym("documentation")).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });
-    prim!(b, "procedure-source", 1, 1, 0, |c, a| Ok(FALSE));
+    prim!(b, "procedure-source", 1, 1, ALLOCATES, |c, a| Ok(FALSE));
 
     // --- process interface
-    prim!(b, "getenv", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "getenv", 1, 1, 0, |c, a| {
         let k = str_arg(a[0], "getenv", 1)?;
         Ok(std::env::var(&k).map(|v| o::string(&v)).unwrap_or(FALSE))
     });
@@ -627,9 +627,9 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "getuid", 0, 0, PURE, |c, a| Ok(Value::fix(unsafe { libc_getuid() } as i64)));
-    prim!(b, "geteuid", 0, 0, PURE, |c, a| Ok(Value::fix(unsafe { libc_geteuid() } as i64)));
-    prim!(b, "getpid", 0, 0, PURE, |c, a| Ok(Value::fix(std::process::id() as i64)));
+    prim!(b, "getuid", 0, 0, 0, |c, a| Ok(Value::fix(unsafe { libc_getuid() } as i64)));
+    prim!(b, "geteuid", 0, 0, 0, |c, a| Ok(Value::fix(unsafe { libc_geteuid() } as i64)));
+    prim!(b, "getpid", 0, 0, 0, |c, a| Ok(Value::fix(std::process::id() as i64)));
     prim!(b, "program-arguments", 0, 0, 0, |c, a| Ok(tables().args.get()));
     prim!(b, "command-line", 0, 0, 0, |c, a| Ok(tables().args.get()));
     prim!(b, "set-program-arguments", 1, 1, 0, |c, a| {
@@ -655,7 +655,7 @@ pub fn register(b: &mut Builder) {
         eprintln!("{}", crate::heap::gc_stats());
         Ok(UNSPECIFIED)
     });
-    prim!(b, "gc-stats", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "gc-stats", 0, 0, 0, |c, a| {
         // gc.c: times in internal time units (nanoseconds here), sizes in
         // bytes. The heap has no free list to report.
         let [time, size, total, since] = crate::heap::counters();
@@ -724,14 +724,14 @@ pub fn register(b: &mut Builder) {
         Some((req, opt, rest)) => o::list(&[Value::fix(req as i64), Value::fix(opt as i64), Value::bool(rest)]),
         None => FALSE,
     }));
-    prim!(b, "%get-stack-size", 0, 0, PURE, |c, a| Ok(Value::fix(0)));
-    prim!(b, "%make-guardian", 0, 0, ALLOCATES, |c, a| Ok(o::weak::make_guardian()));
-    prim!(b, "%guardian-add!", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "%get-stack-size", 0, 0, 0, |c, a| Ok(Value::fix(0)));
+    prim!(b, "%make-guardian", 0, 0, 0, |c, a| Ok(o::weak::make_guardian()));
+    prim!(b, "%guardian-add!", 2, 2, 0, |c, a| {
         o::weak::guard(a[0], a[1]);
         Ok(UNSPECIFIED)
     });
     prim!(b, "%guardian-pop!", 1, 1, 0, |c, a| Ok(o::weak::guardian_pop(a[0]).unwrap_or(FALSE)));
-    prim!(b, "%guardian-counts", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%guardian-counts", 1, 1, 0, |c, a| {
         let (reachable, unreachable) = o::weak::guardian_counts(a[0]);
         Ok(o::cons(Value::fix(reachable as i64), Value::fix(unreachable as i64)))
     });
@@ -745,11 +745,11 @@ pub fn register(b: &mut Builder) {
         }
     });
     prim!(b, "system-file-name-convention", 0, 0, PURE, |c, a| Ok(sym("posix")));
-    prim!(b, "getcwd", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "getcwd", 0, 0, 0, |c, a| {
         let d = std::env::current_dir().map_err(|e| sys_error("getcwd", e, vec![]))?;
         Ok(o::string(&d.to_string_lossy()))
     });
-    prim!(b, "canonicalize-path", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "canonicalize-path", 1, 1, 0, |c, a| {
         let p = str_arg(a[0], "canonicalize-path", 1)?;
         let r = std::fs::canonicalize(&p).map_err(|e| sys_error("canonicalize-path", e, vec![a[0]]))?;
         Ok(o::string(&r.to_string_lossy()))
@@ -788,7 +788,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string(&base))
     });
-    prim!(b, "stat", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "stat", 1, 2, 0, |c, a| {
         let m = if o::is_string(a[0]) {
             std::fs::metadata(str_arg(a[0], "stat", 1)?)
         } else {
@@ -801,21 +801,21 @@ pub fn register(b: &mut Builder) {
             Err(e) => Err(sys_error("stat", e, vec![a[0]])),
         }
     });
-    prim!(b, "current-time", 0, 0, PURE, |c, a| {
+    prim!(b, "current-time", 0, 0, 0, |c, a| {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         Ok(Value::fix(t as i64))
     });
-    prim!(b, "get-internal-real-time", 0, 0, PURE, |c, a| {
+    prim!(b, "get-internal-real-time", 0, 0, 0, |c, a| {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         Ok(Value::fix(t as i64))
     });
-    prim!(b, "get-internal-run-time", 0, 0, PURE, |c, a| {
+    prim!(b, "get-internal-run-time", 0, 0, 0, |c, a| {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: fills `ts`; the clock exists on every platform we run on.
         unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
@@ -825,19 +825,6 @@ pub fn register(b: &mut Builder) {
     prim!(b, "self-evaluating?", 1, 1, PURE, |c, a| {
         let v = a[0];
         Ok(Value::bool(!(o::is_pair(v) || o::is_symbol(v) || v == NIL)))
-    });
-    // (%rvm-note-mutation! name defined?): `eval' assigns (#f) or defines
-    // (#t) the top-level NAME (passes::effects::note_mutations).
-    prim!(b, "%rvm-note-mutation!", 2, 2, 0, |c, a| {
-        let Some(name) = o::string_or_symbol(a[0]) else {
-            return Err(Error::wrong_type("%rvm-note-mutation!", 1, "symbol", a[0]));
-        };
-        if !a[1].is_true() {
-            crate::passes::effects::note_mutations(vec![name], vec![]);
-        } else {
-            crate::passes::effects::note_mutations(vec![], vec![name]);
-        }
-        Ok(UNSPECIFIED)
     });
     prim!(b, "%unsupported-primcall", 1, 1, 0, |c, a| Err(Error::unsupported(&format!(
         "primcall {}",

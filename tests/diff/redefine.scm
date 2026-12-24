@@ -1,6 +1,6 @@
-;;; Redefinition through eval invalidates purity facts (docs/architecture.md
-;;; 10.6, M6).  rvm-only: %pure? is rvm's auto-parallelism query.  A
-;;; callee through a top-level binding counts once the call site resolved it.
+;;; Redefinition through eval changes what `%pure?' answers
+;;; (docs/architecture.md 10.6).  rvm-only: %pure? is rvm's
+;;; auto-parallelism query.
 (use-modules (system base compile))
 (define (show x) (write x) (newline))
 (define m (make-fresh-user-module))

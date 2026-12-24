@@ -278,12 +278,12 @@ pub fn register(b: &mut Builder) {
     prim!(b, "assq-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eq_)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
     prim!(b, "assv-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eqv)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
     prim!(b, "assoc-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], equal)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
-    prim!(b, "assq-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], eq_));
-    prim!(b, "assv-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], eqv));
-    prim!(b, "assoc-set!", 3, 3, ALLOCATES, |_c, a| aset(a[0], a[1], a[2], equal));
-    prim!(b, "assq-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], eq_));
-    prim!(b, "assv-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], eqv));
-    prim!(b, "assoc-remove!", 2, 2, ALLOCATES, |_c, a| arem(a[0], a[1], equal));
+    prim!(b, "assq-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], eq_));
+    prim!(b, "assv-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], eqv));
+    prim!(b, "assoc-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], equal));
+    prim!(b, "assq-remove!", 2, 2, 0, |_c, a| arem(a[0], a[1], eq_));
+    prim!(b, "assv-remove!", 2, 2, 0, |_c, a| arem(a[0], a[1], eqv));
+    prim!(b, "assoc-remove!", 2, 2, 0, |_c, a| arem(a[0], a[1], equal));
     // --- the remaining c[ad]{3,4}r ---
     prim!(b, "caaar", 1, 1, PURE, |_c, a| cxr(a[0], "aaa", "caaar"));
     prim!(b, "caadr", 1, 1, PURE, |_c, a| cxr(a[0], "aad", "caadr"));

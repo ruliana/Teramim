@@ -142,10 +142,15 @@ there are workers."
     ((f v) (run f (list v)))
     ((f . vs) (run f vs))))
 
+;; A loop over a pure procedure is pure in its turn, except the one that
+;; stores: the vectors and tasks a run makes are its own.
+(define (%pure-auto . args)
+  (%calls-only! (apply %auto args) 0))
+
 ;; (rnrs base) and (scheme base): vectors of unequal lengths go to the
 ;; sequential loop, which raises (R6RS) or does what Guile does.
-(define (vector-map/auto seq) (%auto seq #t #f 'vector))
-(define (vector-for-each/auto seq) (%auto seq #t #f 'none))
-(define (srfi-43-vector-map/auto seq) (%auto seq #f #t 'vector))
+(define (vector-map/auto seq) (%pure-auto seq #t #f 'vector))
+(define (vector-for-each/auto seq) (%pure-auto seq #t #f 'none))
+(define (srfi-43-vector-map/auto seq) (%pure-auto seq #f #t 'vector))
 (define (srfi-43-vector-map!/auto seq) (%auto seq #f #t 'store))
-(define (srfi-43-vector-for-each/auto seq) (%auto seq #f #t 'none))
+(define (srfi-43-vector-for-each/auto seq) (%pure-auto seq #f #t 'none))

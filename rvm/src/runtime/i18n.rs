@@ -269,7 +269,7 @@ pub fn register(b: &mut Builder) {
     super::define_extension_value("scm_init_i18n", "%global-locale", o::alloc_immortal_object(ty(), 1, Value(0)));
 
     prim!(b, "locale?", 1, 1, PURE, |c, a| Ok(Value::bool(is_locale(a[0]))));
-    prim!(b, "make-locale", 2, 3, ALLOCATES, |c, a| {
+    prim!(b, "make-locale", 2, 3, 0, |c, a| {
         let mask = category_mask(a[0], "make-locale")?;
         let name = cstring(a[1], "make-locale", 2)?;
         let base = match a.get(2) {

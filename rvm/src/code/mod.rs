@@ -10,7 +10,7 @@ use crate::ir::cps::{Label, Program};
 use crate::object::Value;
 use bytecode::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 /// Which frame slots hold values at one program point.
 #[derive(Default, Clone)]
@@ -122,96 +122,48 @@ pub struct Func {
     /// Retained CPS (section 6, item 3): the program and this function's
     /// `kfun` label.
     pub cps: Option<(Arc<Program>, Label)>,
-    /// Own effects and callees (G5, `passes::effects`).
+    /// What it does besides computing (`passes::effects`).
     pub eff: EffInfo,
-    /// The full effect summary, once known, below the `EPOCH` it is for.
-    pub eff_memo: AtomicU64,
-    /// Effects seen while running (feature `check`, property P13).
-    #[cfg_attr(not(feature = "check"), allow(dead_code))]
-    pub observed: AtomicU8,
 }
 
-/// A function's own effects and callees, resolved to the code table.
+/// A function's effects (`passes::effects::Summary`), with functions as
+/// code ids and top-level references as cache cells.
 #[derive(Default)]
 pub struct EffInfo {
-    pub local: u8,
-    pub callees: Box<[u32]>,
-    /// Callees fetched from top-level bindings: the unit's cache cell
-    /// (holds the variable once resolved) and the binding's name.
-    pub tops: Box<[(Value, String)]>,
+    pub clauses: Box<[crate::passes::effects::Clause]>,
+    pub tops: Box<[TopRef]>,
 }
 
-/// Counts the times a binding stopped being immutable, from 1. A summary
-/// from an earlier epoch may depend on that binding: it no longer counts.
-static EPOCH: AtomicU64 = AtomicU64::new(1);
-
-fn memo(f: &Func, epoch: u64) -> Option<u8> {
-    let m = f.eff_memo.load(Ordering::Relaxed);
-    (m >> 8 == epoch).then_some(m as u8)
+pub struct TopRef {
+    /// Holds the variable once the reference ran.
+    pub cell: Value,
+    pub scope: ScopeRef,
+    pub name: Box<str>,
 }
 
-/// The effect summary of function `id` over its call graph (10.6). A
-/// callee through a mutable top-level binding, or one not resolved yet, is
-/// unknown (impure). Memoized once no binding is left unresolved, for the
-/// epoch that began before it looked at any.
-#[allow(dead_code)] // P13 (feature `check`) now, the M5 scheduler later.
-pub fn effects(id: u32) -> u8 {
-    use crate::passes::effects::*;
-    let epoch = EPOCH.load(Ordering::Acquire);
-    let f = full(id);
-    if let Some(m) = memo(f, epoch) {
-        return m;
-    }
-    let mut seen = rustc_hash::FxHashSet::default();
-    let mut stack = vec![id];
-    let mut acc = 0u8;
-    let mut final_ = true;
-    while let Some(x) = stack.pop() {
-        if !seen.insert(x) {
-            continue;
-        }
-        let g = full(x);
-        if let Some(m) = memo(g, epoch) {
-            acc |= m;
-            continue;
-        }
-        acc |= g.eff.local;
-        stack.extend(g.eff.callees.iter().copied());
-        for (cell, name) in g.eff.tops.iter() {
-            let var = crate::object::get(*cell, 0);
-            if !crate::object::is_variable(var) {
-                acc |= UNKNOWN;
-                final_ = false;
-                continue;
-            }
-            if !immutable(name) {
-                acc |= UNKNOWN;
-                continue;
-            }
-            let v = crate::object::get(var, 0);
-            if crate::object::is_closure(v) {
-                stack.push(crate::object::closure_code(v));
-            } else if v.is_heap() && crate::object::type_of(v) == crate::object::T_PRIM {
-                let reg = crate::runtime::registry();
-                acc |= prim_effects(reg.prims[crate::object::prim_id(v) as usize].flags);
-            } else {
-                acc |= UNKNOWN;
-                final_ = false;
-            }
-        }
-        if acc & IMPURE == IMPURE {
-            break;
-        }
-    }
-    if final_ {
-        f.eff_memo.store(epoch << 8 | acc as u64, Ordering::Relaxed);
-    }
-    acc
+pub enum ScopeRef {
+    Cell(Value),
+    Named(Vec<String>, bool),
 }
 
-/// Drop every memoized effect summary: a binding stopped being immutable.
-pub fn invalidate_effects() {
-    EPOCH.fetch_add(1, Ordering::Release);
+impl EffInfo {
+    /// `cell` finds the unit's cache cell of a key.
+    pub fn new(s: crate::passes::effects::Summary, cell: &mut dyn FnMut(&str) -> Value) -> EffInfo {
+        use crate::passes::effects::Scope;
+        let tops = s
+            .tops
+            .into_iter()
+            .map(|t| TopRef {
+                cell: cell(&t.key),
+                scope: match t.scope {
+                    Scope::Cell(k) => ScopeRef::Cell(cell(&k)),
+                    Scope::Named(m, public) => ScopeRef::Named(m, public),
+                },
+                name: t.name.into(),
+            })
+            .collect();
+        EffInfo { clauses: s.clauses.into(), tops }
+    }
 }
 
 impl Func {
@@ -350,7 +302,5 @@ fn empty(code: Box<[I]>) -> &'static Func {
         entries: Box::new([]),
         cps: None,
         eff: EffInfo::default(),
-        eff_memo: AtomicU64::new(0),
-        observed: AtomicU8::new(0),
     }))
 }

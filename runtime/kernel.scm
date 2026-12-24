@@ -153,11 +153,18 @@
 (define (%rvm-toplevel-box module name bound?)
   (%rvm-lookup module name bound?))
 
+(define %module-root-set? #f)
 (define (%rvm-resolve-module name public?)
   (if (not (%module-system-booted?))
       #f
-      (let ((mod ((variable-ref (hashq-ref (%get-pre-modules-obarray) 'resolve-module))
-                  name #:ensure #f)))
+      (let* ((resolve (variable-ref (hashq-ref (%get-pre-modules-obarray) 'resolve-module)))
+             (mod (resolve name #:ensure #f)))
+        ;; `%pure?' looks modules up without running Scheme. (The first
+        ;; `resolve-module' of boot-9 knows (guile) alone.)
+        (if (not (or %module-root-set? (equal? name '(guile))))
+            (begin
+              (set! %module-root-set? #t)
+              (%set-module-root! (resolve '() #f #:ensure #f))))
         (if (not mod)
             (scm-error 'misc-error #f "Module named ~s does not exist"
                        (list name) #f))
@@ -1279,6 +1286,8 @@
           ((null? b) (%append-reverse! acc a))
           ((less (car b) (car a)) (lp a (cdr b) (cons (car b) acc)))
           (else (lp (cdr a) b (cons (car a) acc))))))
+;; `%pure?' cannot see that the pairs relinked here are the merge's own.
+(%calls-only! %merge-lists 2)
 (define (%append-reverse! rev tail)
   (if (pair? rev)
       (let ((next (cdr rev))) (set-cdr! rev tail) (%append-reverse! next rev))
@@ -1442,6 +1451,15 @@
            (tok-end (lp (- i 1) #f (cons (substring s (+ i 1) tok-end) acc)))
            (else (lp (- i 1) #f acc))))
         (%string-tokenize s cs start end))))
+;; `%char-pred' and the default predicates hide from `%pure?' that these
+;; call nothing but their predicate.
+(%calls-only! string-any-c-code 0)
+(%calls-only! string-every-c-code 0)
+(%calls-only! string-count 1)
+(%calls-only! string-trim 1)
+(%calls-only! string-trim-right 1)
+(%calls-only! string-trim-both 1)
+(%calls-only! string-tokenize 1)
 (define (string-for-each proc s . r)
   (if (and (pair? r) (string? (car r)))
       ;; R7RS multi-string form.

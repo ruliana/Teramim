@@ -1855,14 +1855,14 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // strports.c: string ports hold UTF-8.
-    prim!(b, "open-input-string", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "open-input-string", 1, 1, 0, |_c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("open-input-string", 1, "string", a[0]));
         }
         let text = o::string_to_rust(a[0]);
         Ok(new_memory_port(F_IN | K_STRING, bv::from_bytes(text.as_bytes(), 0), text.len(), Some("UTF-8"), default_conv()))
     });
-    prim!(b, "open-output-string", 0, 0, ALLOCATES, |_c, a| {
+    prim!(b, "open-output-string", 0, 0, 0, |_c, a| {
         Ok(new_memory_port(F_OUT | K_STRING, FALSE, 0, Some("UTF-8"), default_conv()))
     });
     prim!(b, "get-output-string", 1, 1, ALLOCATES, |c, a| {
@@ -1873,7 +1873,7 @@ pub fn register(b: &mut Builder) {
         flush(c, p)?;
         Ok(o::string(&decode_bytes(p, contents(p))?))
     });
-    prim!(b, "%make-void-port", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "%make-void-port", 1, 1, 0, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
         let enc = default_encoding();
         Ok(new_port(K_VOID | mode_flags(&m, "%make-void-port")?, FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
@@ -1955,7 +1955,7 @@ pub fn register(b: &mut Builder) {
     });
     // (%rvm-fdopen fd mode name): fdopen for the kernel (fdopen itself is
     // in (ice-9 ioext)).
-    prim!(b, "%rvm-fdopen", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-fdopen", 3, 3, 0, |_c, a| {
         let fd = int_arg(a[0], "fdopen", 1)?;
         let mode = o::string_or_symbol(a[1]).unwrap_or_default();
         Ok(new_file_port(mode_flags(&mode, "fdopen")?, fd as i32, a[2]))
@@ -1987,20 +1987,20 @@ pub fn register(b: &mut Builder) {
             None => FALSE,
         })
     });
-    prim!(b, "%rvm-open-ports", 0, 0, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-open-ports", 0, 0, 0, |_c, a| {
         let ports: Vec<Value> = ht::handles(PORTS.get().unwrap().get()).iter().map(|&h| o::get(h, 0)).filter(|&p| is_port(p)).collect();
         Ok(o::list(&ports))
     });
 
     // The Scheme ports with output to write (`flush-all-ports`).
-    prim!(b, "%rvm-scheme-ports-pending", 0, 0, ALLOCATES, |_c, a| Ok(o::list(&scheme_ports_pending())));
+    prim!(b, "%rvm-scheme-ports-pending", 0, 0, 0, |_c, a| Ok(o::list(&scheme_ports_pending())));
     // --- Scheme ports (runtime/kernel.scm)
     // (%rvm-make-scheme-port mode procs encoding conversion): `procs` is
     // #(type-name read write seek close truncate input-waiting?
     // random-access? (read-size . write-size) close-on-gc? print
     // read-wait-fd write-wait-fd); `encoding` is a string, #f for
     // ISO-8859-1 or #t for the default.
-    prim!(b, "%rvm-make-scheme-port", 4, 4, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-make-scheme-port", 4, 4, 0, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
         let mut fl = K_SCHEME | mode_flags(&m, "make-port")?;
         if o::get(a[1], 7) != FALSE {
@@ -2034,7 +2034,7 @@ pub fn register(b: &mut Builder) {
     // (%rvm-port-fill-target port need grow?): where the next read of
     // the stream goes, (bytevector start . count), or #f when the read
     // buffer holds `need` bytes or the stream ended.
-    prim!(b, "%rvm-port-fill-target", 3, 3, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-port-fill-target", 3, 3, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-fill-target", 1)?;
         let (min, grow) = (int_arg(a[1], "%rvm-port-fill-target", 2)?.max(1) as usize, a[2].is_true());
         let s = span(rbuf(p));
@@ -2061,7 +2061,7 @@ pub fn register(b: &mut Builder) {
     // buffered output taken from the buffer, one pair per call of the
     // write procedure; up to the last flush mark, or all of it with
     // `all?`. #f when there is none.
-    prim!(b, "%rvm-port-pending", 2, 2, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-port-pending", 2, 2, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-pending", 1)?;
         let Span { b, cur, end, .. } = span(wbuf(p));
         let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
@@ -2111,12 +2111,12 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // Text and bytes of the port's encoding, for soft ports.
-    prim!(b, "%rvm-port-decode", 4, 4, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-port-decode", 4, 4, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-decode", 1)?;
         let (start, count) = bv_range(a, 2, bv::len(a[1]), "%rvm-port-decode")?;
         Ok(o::string(&decode_bytes(p, &bv::bytes(a[1])[start..start + count])?))
     });
-    prim!(b, "%rvm-port-encode", 2, 2, ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-port-encode", 2, 2, 0, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-encode", 1)?;
         let mut out = Vec::new();
         for ch in o::string_chars(a[1]) {
@@ -2270,7 +2270,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // libguile's scm_drain_input: the read-ahead, as a string.
-    prim!(b, "drain-input", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "drain-input", 1, 1, 0, |_c, a| {
         let p = in_arg(a[0], "drain-input", 1)?;
         let s = span(rbuf(p));
         let text = decode_bytes(p, s.held())?;
@@ -2418,7 +2418,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::get(p, AUX_BUF))
     });
-    prim!(b, "expand-port-read-buffer!", 2, 3, ALLOCATES, |_c, a| {
+    prim!(b, "expand-port-read-buffer!", 2, 3, 0, |_c, a| {
         let p = in_arg(a[0], "expand-port-read-buffer!", 1)?;
         let size = int_arg(a[1], "expand-port-read-buffer!", 2)?;
         if size < span(rbuf(p)).bytes.len() as i64 {
@@ -2473,7 +2473,7 @@ pub fn register(b: &mut Builder) {
     });
     // (port-decode-char port bv start count): the character the bytes
     // are, or #f when they only begin one.
-    prim!(b, "port-decode-char", 4, 4, PURE, |_c, a| {
+    prim!(b, "port-decode-char", 4, 4, 0, |_c, a| {
         let p = in_arg(a[0], "port-decode-char", 1)?;
         let bytes = bv_arg(a[1], "port-decode-char", 2)?;
         let (start, count) = bv_range(a, 2, bv::len(bytes), "port-decode-char")?;
@@ -2516,7 +2516,7 @@ pub fn register(b: &mut Builder) {
         }
         kernel_proc("%rvm-stream-write").ok_or_else(|| Error::unsupported("port-write before the kernel is loaded"))
     });
-    prim!(b, "port-read-wait-fd", 1, 1, PURE, |_c, a| {
+    prim!(b, "port-read-wait-fd", 1, 1, 0, |_c, a| {
         let p = in_arg(a[0], "port-read-wait-fd", 1)?;
         match kind(p) {
             K_FILE => Ok(o::get(p, STREAM)),
@@ -2524,7 +2524,7 @@ pub fn register(b: &mut Builder) {
             _ => Ok(FALSE),
         }
     });
-    prim!(b, "port-write-wait-fd", 1, 1, PURE, |_c, a| {
+    prim!(b, "port-write-wait-fd", 1, 1, 0, |_c, a| {
         let p = out_arg(a[0], "port-write-wait-fd", 1)?;
         match kind(p) {
             K_FILE => Ok(o::get(p, STREAM)),
@@ -2600,7 +2600,7 @@ pub fn register(b: &mut Builder) {
     // (%dead-port-pop!): the next port that was collected while open and
     // is to be closed, or #f. A revealed file port stays open and
     // guarded (finalize_port in ports.c).
-    prim!(b, "%dead-port-pop!", 0, 0, ALLOCATES, |_c, _a| {
+    prim!(b, "%dead-port-pop!", 0, 0, 0, |_c, _a| {
         let g = DEAD_PORTS.get().unwrap().get();
         let mut revealed = Vec::new();
         let mut next = FALSE;
@@ -2733,8 +2733,8 @@ pub fn register(b: &mut Builder) {
         let p = open_port_arg(a[0], "ftell", 1)?;
         super::numbers::from_i128(seek_port(c, p, 0, 1)? as i128)
     });
-    prim!(b, "fileno", 1, 1, PURE, |_c, a| Ok(o::get(file_port_arg(a[0], "fileno", 1)?, STREAM)));
-    prim!(b, "isatty?", 1, 1, PURE, |_c, a| {
+    prim!(b, "fileno", 1, 1, 0, |_c, a| Ok(o::get(file_port_arg(a[0], "fileno", 1)?, STREAM)));
+    prim!(b, "isatty?", 1, 1, 0, |_c, a| {
         // SAFETY: isatty on the port's descriptor.
         Ok(Value::bool(is_port(a[0]) && kind(a[0]) == K_FILE && unsafe { libc::isatty(fd_of(a[0])) } == 1))
     });
@@ -2782,7 +2782,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "fdopen", 2, 2, ALLOCATES, |_c, a| {
+    prim!(b, "fdopen", 2, 2, 0, |_c, a| {
         let fd = super::c_int(a[0])?;
         let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("fdopen", 2, "string", a[1]))?;
         let fl = mode_flags(&mode, "fdopen")?;
@@ -2817,7 +2817,7 @@ pub fn register(b: &mut Builder) {
         o::set(p, STREAM, Value::fix(to as i64));
         Ok(TRUE)
     });
-    prim!(b, "fdes->ports", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "fdes->ports", 1, 1, 0, |_c, a| {
         let fd = super::c_int(a[0])?;
         let ports: Vec<Value> = ht::handles(PORTS.get().unwrap().get())
             .iter()
@@ -2832,13 +2832,13 @@ pub fn register(b: &mut Builder) {
     // ISO-8859-1 with the `error` strategy.
     b.begin_extension("scm_init_r6rs_ports");
     prim!(b, "eof-object", 0, 0, PURE, |_c, a| Ok(EOF));
-    prim!(b, "open-bytevector-input-port", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "open-bytevector-input-port", 1, 2, 0, |_c, a| {
         let src = bv_arg(a[0], "open-bytevector-input-port", 1)?;
         Ok(new_memory_port(F_IN | K_BVIN, bv::from_bytes(bv::bytes(src), 0), bv::len(src), None, C_ERROR))
     });
-    prim!(b, "%open-bytevector-output-port", 0, 0, ALLOCATES, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
+    prim!(b, "%open-bytevector-output-port", 0, 0, 0, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
     // The bytes written so far; the port starts over (R6RS).
-    prim!(b, "%bytevector-output-port-extract!", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%bytevector-output-port-extract!", 1, 1, 0, |c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;
         flush(c, p)?;
         let out = bv::from_bytes(contents(p), 0);
