@@ -146,6 +146,11 @@ pub fn alloc_immortal_words(words: usize) -> *mut u64 {
     p as *mut u64
 }
 
+/// Whether `v` was made by `alloc_immortal_words`.
+pub fn is_immortal(v: Value) -> bool {
+    backend::is_immortal(v)
+}
+
 /// Write barrier for storing `x` into payload word `i` of `obj`.
 #[inline(always)]
 pub fn write_barrier(obj: Value, i: usize, x: Value) {

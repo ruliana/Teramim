@@ -21,10 +21,16 @@
 //! Whatever is not listed as harmless counts as an effect: an unknown
 //! operation, a primitive without `PURE` or `ALLOCATES`, a value the
 //! analysis cannot follow.
+//!
+//! The same walk tells whether a pure procedure's answer depends on its
+//! arguments alone. What else it can see comes from its captured
+//! variables, top-level bindings and primitives that read the state, so
+//! each of them must hold, or be, something that never changes.
 
 use crate::ir::cps::*;
 use crate::ir::sexp::{NIL as EMPTY, Sexp};
 use crate::object::{self as o, Value};
+use crate::passes::captures::{self, Capture, Captures};
 use crate::passes::toplevel::{box_key, key_text};
 use crate::runtime::{self, goops};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -115,6 +121,14 @@ impl Abs {
     /// Whether `f` holds for this value and everything in it.
     pub fn all(&self, f: &dyn Fn(&Abs) -> bool) -> bool {
         f(self) && self.parts().all(|x| x.all(f))
+    }
+
+    fn for_each_box(&self, f: &mut dyn FnMut(u32)) {
+        match self {
+            Abs::Box(i) => f(*i),
+            Abs::Either(xs) => xs.iter().for_each(|x| x.for_each_box(f)),
+            _ => {}
+        }
     }
 
     fn depth(&self) -> usize {
@@ -218,6 +232,8 @@ pub enum Kind {
     Object,
     /// The empty list.
     Nil,
+    /// Any argument (for an optional parameter).
+    Given,
 }
 
 /// The effects of one clause of a function. A clause with a rest list is
@@ -269,13 +285,15 @@ pub struct Top {
 pub struct Summary {
     pub clauses: Vec<Clause>,
     pub tops: Vec<Top>,
+    /// What its closures' slots hold, where not a variable's value.
+    pub captures: Vec<(u32, Capture)>,
 }
 
 impl Summary {
     /// A function nothing is known about.
     pub fn unknown() -> Summary {
         let clause = Clause { rest: true, local: Some(UNKNOWN), returns: vec![Abs::Unknown], ..Clause::default() };
-        Summary { clauses: vec![clause], tops: Vec::new() }
+        Summary { clauses: vec![clause], ..Summary::default() }
     }
     /// Rename the functions it mentions.
     pub fn map_functions(&mut self, f: &dyn Fn(u32) -> u32) {
@@ -340,6 +358,34 @@ fn fresh_result(name: &str) -> Abs {
 
 /// Primitives whose result a question works out (`Walk::result`).
 const COMPUTED: &[&str] = &["values", "apply", "throw", "struct-ref", "+", "%printer-of", "%port-or-current"];
+
+/// Primitives without effects whose answer is not made of their arguments
+/// and what these hold: they read the state of the program, the thread or
+/// the process, or where objects are in memory.
+const STATEFUL: &[&str] = &[
+    // The dynamic state.
+    "fluid-ref", "fluid-bound?", "current-module", "current-dynamic-state", "current-input-port", "current-output-port",
+    "current-error-port", "current-warning-port", "current-load-port", "%rvm-current-input-port",
+    "%rvm-current-output-port", "%rvm-current-error-port", "%port-or-current",
+    // The locale.
+    "char-locale-ci<?", "char-locale-ci=?", "char-locale-ci>?", "char-locale-downcase", "char-locale-titlecase",
+    "char-locale-upcase", "char-locale<?", "char-locale>?", "string-locale-ci<?", "string-locale-ci=?",
+    "string-locale-ci>?", "string-locale-downcase", "string-locale-titlecase", "string-locale-upcase", "string-locale<?",
+    "string-locale>?", "%locale-string->inexact", "%locale-string->integer", "%rvm-locale-encoding", "nl-langinfo",
+    "strerror", "gai-strerror", "strftime", "strptime",
+    // Where objects are (so also the order of a table's entries), and what
+    // the collector clears.
+    "hashq", "hashv", "%hash-handles", "scm->pointer", "make-weak-key-hash-table",
+    "make-weak-value-hash-table", "make-doubly-weak-hash-table", "make-weak-vector", "weak-vector",
+    "list->weak-vector", "weak-vector-ref",
+    // Memory outside the heap.
+    "dereference-pointer", "pointer->string", "%pointer->bytevector",
+    // What the runtime keeps about modules and itself.
+    "source-properties", "source-property", "generic-capability?", "%primitive-generic-ref", "%extension-bindings",
+    "%get-pre-modules-obarray", "%goops-class-names", "%module-system-booted?", "%stack-frames", "%frame-continuation",
+    "%frame-data", "%frame-live-slots", "%rvm-live-file", "%task-workers", "current-processor-count", "%pure?",
+    "%effect-of", "syntax-session-id",
+];
 
 /// `name` for good: a primitive's own, or one of the few others (what the
 /// kernel's Scheme defines under a primitive's name).
@@ -457,6 +503,7 @@ struct Unit<'a> {
     vals: HashMap<Var, Abs>,
     /// The top-level references of each function.
     tops: HashMap<Label, Vec<Top>>,
+    captures: Captures<'a>,
 }
 
 /// The least value above both.
@@ -514,6 +561,7 @@ impl<'a> Unit<'a> {
             escapes: HashSet::default(),
             vals: HashMap::default(),
             tops: HashMap::default(),
+            captures: Captures::new(prog),
         };
         let owners = prog.owners();
         for (l, c) in prog.conts.iter().enumerate() {
@@ -868,6 +916,8 @@ impl<'a> Unit<'a> {
             (Abs::Rest, "null?") if no_rest => Some(*kt),
             (Abs::Rest, "pair?") if no_rest => Some(*kf),
             (Abs::Param(i), op) => match (when.filter(|w| w.1 == *i)?.0, op) {
+                (_, "undefined?") => Some(*kf),
+                (Kind::Given, _) => None,
                 (Kind::False, "false?") => Some(*kt),
                 (Kind::False, "eq-constant?") if param.is_false() => Some(*kt),
                 (Kind::Nil, "null?") => Some(*kt),
@@ -895,6 +945,7 @@ impl<'a> Unit<'a> {
                     "eq-constant?" => &[Kind::Object],
                     "null?" | "pair?" => &[Kind::Nil],
                     "string?" | "char?" => &[Kind::Procedure],
+                    "undefined?" => &[Kind::Given],
                     _ => &[],
                 };
                 for kind in kinds {
@@ -905,7 +956,7 @@ impl<'a> Unit<'a> {
             }
         });
         // (A procedure is an object: what holds for it comes first.)
-        found.sort_by_key(|w| w.0 == Kind::Object);
+        found.sort_by_key(|w| (w.0 == Kind::Object, w.0 == Kind::Given));
         found
     }
 
@@ -977,7 +1028,7 @@ impl<'a> Unit<'a> {
                                 c.local = Some(static_name(n));
                             } else if n == "call-thunk/no-inline" {
                                 acts.insert(Act::Call(self.val(args[0]), Vec::new()));
-                            } else if !HARMLESS.contains(&n) {
+                            } else if !HARMLESS.contains(&n) || STATEFUL.contains(&n) {
                                 acts.insert(Act::Call(Abs::Prim(static_name(n)), vals(args)));
                             }
                         }
@@ -1029,6 +1080,26 @@ impl<'a> Unit<'a> {
         all
     }
 
+    /// The top-level bindings that some function of the program assigns.
+    /// (A definition stores into what `define!` returns.)
+    fn assigned(&self) -> Vec<Top> {
+        let mut all: Vec<Top> = Vec::new();
+        let owners = self.prog.owners();
+        for (l, c) in self.prog.conts.iter().enumerate() {
+            if let Cont::Kargs { term: Term::Continue { exp: Exp::Primcall { name, args, .. }, .. }, .. } = c
+                && name == "box-set!"
+            {
+                self.val(args[0]).for_each_box(&mut |i| {
+                    let top = &self.tops[&owners[l]][i as usize];
+                    if !all.contains(top) {
+                        all.push(top.clone());
+                    }
+                });
+            }
+        }
+        all
+    }
+
     fn summary(&mut self, l: Label, kentry: Option<Label>) -> Summary {
         let mut clauses = Vec::new();
         let mut at = kentry;
@@ -1051,17 +1122,15 @@ impl<'a> Unit<'a> {
                     if *rest && !kw {
                         clauses.extend(self.variants(*kbody, true).into_iter().map(|c| shape(false, c)));
                     }
-                    clauses.extend(self.variants(*kbody, false).into_iter().map(|c| shape(*rest, c)));
+                    // (A keyword is not given to an optional parameter.)
+                    let sure = |c: &Clause| !kw || !matches!(c.when, Some((Kind::Given, _)));
+                    clauses.extend(self.variants(*kbody, false).into_iter().filter(sure).map(|c| shape(*rest, c)));
                     at = *kalt;
                 }
                 _ => clauses.extend(self.variants(k, false)),
             }
         }
-        // (One with nothing but local effects names no bindings.)
-        let named =
-            |c: &Clause| !c.acts.is_empty() || c.returns.iter().any(|r| !r.all(&|x| !matches!(x, Abs::Top(_) | Abs::Box(_))));
-        let tops = if clauses.iter().any(named) { self.tops.remove(&l).unwrap_or_default() } else { Vec::new() };
-        Summary { clauses, tops }
+        Summary { clauses, tops: self.tops.remove(&l).unwrap_or_default(), captures: self.captures.of(l) }
     }
 }
 
@@ -1088,18 +1157,22 @@ fn top_of(op: &str, param: &Sexp, fun: Label) -> Option<Top> {
     Some(Top { key, scope: Scope::Named(module, public), name })
 }
 
-/// The summary of every function of a program (before `passes::toplevel`).
-pub fn analyze(prog: &Program) -> HashMap<Label, Summary> {
+/// The summary of every function of a program (before `passes::toplevel`),
+/// and the top-level bindings that the program assigns (`set!`).
+pub fn analyze(prog: &Program) -> (HashMap<Label, Summary>, Vec<Top>) {
     let mut u = Unit::new(prog);
     u.solve();
-    prog.conts
+    let assigned = u.assigned();
+    let summaries = prog
+        .conts
         .iter()
         .enumerate()
         .filter_map(|(l, c)| match c {
             Cont::Kfun { kentry, .. } => Some((l as Label, u.summary(l as Label, *kentry))),
             _ => None,
         })
-        .collect()
+        .collect();
+    (summaries, assigned)
 }
 
 // ------------------------------------------------------- question time half
@@ -1161,6 +1234,7 @@ impl Real {
             Kind::Procedure => matches!(v, Real::Made(Some(_), _)) || matches!(v, Real::Val(p) if o::is_procedure(Value(*p))),
             Kind::Nil => *v == Real::Nil || *v == Real::Val(o::NIL.0),
             Kind::Object => matches!(v, Real::Fresh) || v.is(Kind::Procedure),
+            Kind::Given => true,
         })
     }
 
@@ -1224,6 +1298,11 @@ struct Step {
 
 #[derive(Default)]
 struct Walk {
+    /// Reading what can change counts as an effect.
+    reads: bool,
+    /// The variables that loaded code assigns, and the names of the ones
+    /// it could not find yet, once asked for.
+    assigned: Option<(HashSet<u64>, HashSet<String>)>,
     seen: HashSet<Call>,
     /// Calls to look at, with their steps.
     todo: Vec<(Call, usize)>,
@@ -1253,9 +1332,10 @@ pub enum Effect {
 
 /// The effect of calling `proc` with any arguments, now: the first one
 /// found, after the calls that lead to it (procedures, or names). Gives up
-/// after `limit` steps.
-pub fn effect_of(proc: Value, limit: usize) -> Option<(Vec<Value>, Effect)> {
-    let mut w = Walk { limit, cycle: usize::MAX, ..Walk::default() };
+/// after `limit` steps. With `reads`, reading anything that can change,
+/// other than the arguments and what they hold, is an effect too.
+pub fn effect_of(proc: Value, limit: usize, reads: bool) -> Option<(Vec<Value>, Effect)> {
+    let mut w = Walk { reads, limit, cycle: usize::MAX, ..Walk::default() };
     w.call(&Real::Val(proc.0), None, Vec::new());
     while w.effect.is_none()
         && let Some((f, at)) = w.todo.pop()
@@ -1311,7 +1391,7 @@ impl Walk {
         let (id, nargs, _, args) = f;
         let nargs = *nargs;
         let such = |kind: Kind| -> u64 { args.iter().take(64).enumerate().map(|(i, a)| (a.is(kind) as u64) << i).sum() };
-        let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil].map(such);
+        let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given].map(such);
         let limit = if nargs.is_some() { 1 } else { usize::MAX };
         crate::code::full(*id)
             .eff
@@ -1380,6 +1460,58 @@ impl Walk {
                 self.stop(Effect::Because(format!("unknown variable {}", t.name)));
             }
         }
+        if self.reads && self.effect.is_none() {
+            self.sources(f);
+        }
+    }
+
+    /// What the function sees besides its arguments must never change: the
+    /// top-level bindings it reads and the variables it captured. (Those of
+    /// a closure made during the call were looked at where they came from.)
+    fn sources(&mut self, f: &Call) {
+        for t in &crate::code::full(f.0).eff.tops {
+            if self.assigned().1.contains(&*t.name) || !bound(t).iter().all(|&v| self.keeps(v)) {
+                return self.stop(Effect::Because(format!("reads {}", t.name)));
+            }
+        }
+        let Real::Val(me) = f.2 else { return };
+        if o::is_closure(Value(me)) {
+            for i in 0..o::len_of(Value(me)) - 1 {
+                let v = o::get(Value(me), 1 + i);
+                let slot = crate::code::full(o::closure_code(Value(me))).eff.captures.iter().find(|c| c.0 as usize == i);
+                if !self.captured(v, slot.map_or(&Capture::Value, |c| &c.1)) {
+                    return self.stop(Effect::Because(format!("reads a captured variable: {}", crate::printer::to_string(v, true))));
+                }
+            }
+        }
+    }
+
+    /// Whether `v`, in a closure, is or holds only what never changes.
+    fn captured(&mut self, v: Value, c: &Capture) -> bool {
+        match c {
+            // (A module's variable has a name. Without one it is a box, of a
+            // local variable that is assigned.)
+            Capture::Value => is_constant(v) || o::is_variable(v) && o::get(v, 1) != o::FALSE && self.keeps(v),
+            // (Not filled in yet, it holds a constant that stands for that.)
+            Capture::Box => {
+                ![o::UNSPECIFIED, o::keyword(o::intern(captures::UNSET))].contains(&o::get(v, 0)) && self.keeps(v)
+            }
+            Capture::Parts(parts) => {
+                parts.iter().enumerate().all(|(i, c)| o::get(v, i) != o::FALSE && self.captured(o::get(v, i), c))
+            }
+        }
+    }
+
+    fn assigned(&mut self) -> &(HashSet<u64>, HashSet<String>) {
+        self.assigned.get_or_insert_with(assigned)
+    }
+
+    /// Whether the variable `v` holds what never changes and no loaded
+    /// code assigns it.
+    fn keeps(&mut self, v: Value) -> bool {
+        o::get(v, 0) != o::UNDEFINED
+            && is_constant(o::get(v, 0))
+            && !self.assigned().0.contains(&v.0)
     }
 
     fn write(&mut self, op: &'static str, target: &Real) {
@@ -1463,6 +1595,9 @@ impl Walk {
         let p = &runtime::registry().prims[id as usize];
         goops::extensions(generic_bit(p.name)).for_each(|g| self.generic(g, None, &[]));
         match (p.name, nargs) {
+            (name, _) if self.reads && STATEFUL.contains(&name) && !(name == "%port-or-current" && args == [Real::Fresh]) => {
+                self.stop(Effect::Operation(name))
+            }
             ("values", _) => {}
             ("apply", Some(n)) if n > 1 => {
                 let (f, nargs, args) = spread(args);
@@ -1503,10 +1638,7 @@ impl Walk {
                             let (f, nargs, args) = spread(args);
                             self.result(&f, nargs, args)
                         }
-                        ("%printer-of", Some(3)) => match &self.printers {
-                            Some(p) => p.clone(),
-                            None => self.printers.insert(printers(&args[2])).clone(),
-                        },
+                        ("%printer-of", Some(2)) => self.printers.get_or_insert_with(printers).clone(),
                         ("%port-or-current", Some(1)) if args[0] == Real::Fresh => Real::Fresh,
                         ("+", Some(2)) => match (args[0].fixnum(), args[1].fixnum()) {
                             (Some(a), Some(b)) => a
@@ -1654,6 +1786,37 @@ impl Walk {
     }
 }
 
+/// Whether `v` never changes, nor what it holds. (To change a literal is
+/// an error, though pairs do not check it.) What a procedure reads matters
+/// where it is called.
+fn is_constant(v: Value) -> bool {
+    !v.is_heap()
+        || crate::heap::is_immortal(v) && !o::is_variable(v)
+        || !o::is_pair(v) && o::header(v) & (o::F_DEEP | o::F_RO) != 0
+        || o::is_procedure(v)
+        || o::is_fluid(v)
+        || runtime::regex::is_regexp(v)
+        || runtime::structs::is_vtable(v)
+}
+
+/// The top-level bindings that loaded code assigns.
+static ASSIGNED: std::sync::Mutex<Vec<crate::code::TopRef>> = std::sync::Mutex::new(Vec::new());
+
+pub fn add_assigned(tops: Box<[crate::code::TopRef]>) {
+    ASSIGNED.lock().unwrap().extend(tops);
+}
+
+fn assigned() -> (HashSet<u64>, HashSet<String>) {
+    let (mut found, mut names) = (HashSet::default(), HashSet::default());
+    for t in ASSIGNED.lock().unwrap().iter() {
+        match &bound(t)[..] {
+            [] => drop(names.insert(t.name.to_string())),
+            vs => found.extend(vs.iter().map(|v| v.0)),
+        }
+    }
+    (found, names)
+}
+
 /// The call that `apply` makes with these arguments.
 fn spread(mut args: Vec<Real>) -> (Real, Option<usize>, Vec<Real>) {
     let last = args.pop().unwrap();
@@ -1668,15 +1831,13 @@ fn applied(v: Value) -> Option<Real> {
     (applicable && !o::is(o::get(v, 1), o::T_STRUCT)).then(|| Real::Val(o::get(v, 1).0))
 }
 
-/// What `%printer-of` (kernel.scm) returns for some object: `generics`
-/// holds the ones that GOOPS instances use.
-fn printers(generics: &Real) -> Real {
+/// What `%printer-of` (kernel.scm) returns for some object.
+fn printers() -> Real {
     if runtime::ports::custom_printers() {
         return Real::Unknown;
     }
-    let printers = runtime::structs::printers().into_iter().map(|p| Real::Val(p.0));
-    let generics = [0, 1].map(|i| generics.held(Place::Vector(i)));
-    Real::one_of(printers.chain(generics).chain([Real::False]))
+    let printers = runtime::structs::printers().into_iter().chain(runtime::structs::print_generics());
+    Real::one_of(printers.map(|p| Real::Val(p.0)).chain([Real::False]))
 }
 
 /// Procedures that are looked at in place of others, by the word of
@@ -1714,6 +1875,11 @@ fn builtin(name: &str) -> Option<Value> {
 /// The variable of a top-level reference that ran, if it is bound.
 fn loaded(t: &crate::code::TopRef) -> Option<Value> {
     Some(o::get(t.cell, 0)).filter(|&v| o::is_variable(v) && o::get(v, 0) != o::UNDEFINED)
+}
+
+/// `loaded` or `variables`.
+fn bound(t: &crate::code::TopRef) -> Vec<Value> {
+    loaded(t).map_or_else(|| variables(t), |v| vec![v])
 }
 
 /// The variable of a top-level reference: the one its cache cell holds,

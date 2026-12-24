@@ -40,7 +40,7 @@ fn load_program_inner(
 ) -> Result<Value, String> {
     let mut prog = prog;
     let t0 = std::time::Instant::now();
-    let mut eff = effects::analyze(&prog);
+    let (mut eff, assigned) = effects::analyze(&prog);
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] passes {:?}", t0.elapsed());
@@ -60,16 +60,17 @@ fn load_program_inner(
         .filter_map(|f| f.cps.as_ref().map(|(_, l)| (*l, f.id)))
         .collect();
     let mut summaries = Vec::with_capacity(funcs.len());
+    use crate::backend::Env;
     for f in funcs.iter_mut() {
-        use crate::backend::Env;
         let mut s = f.cps.as_ref().and_then(|(_, l)| eff.remove(l)).unwrap_or_else(Summary::unknown);
         s.map_functions(&|l| fid[&l]);
         f.eff = code::EffInfo::new(s.clone(), &mut |k| env.cache_cell(k));
         summaries.push(s);
     }
+    effects::add_assigned(code::top_refs(assigned.clone(), &mut |k| env.cache_cell(k)));
     if let Some(w) = cache.as_mut() {
         let rec = code::cache::stop_recording();
-        if !w.unit(&funcs, &summaries, entry, &rec) {
+        if !w.unit(&funcs, &summaries, &assigned, entry, &rec) {
             w.ok = false;
         }
     }
