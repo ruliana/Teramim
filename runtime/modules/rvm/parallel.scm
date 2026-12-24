@@ -60,33 +60,33 @@
            (%join fork)))))
 
 ;; The results of chunks LO..HI-1, in order, up to the first one that
-;; raises; that one goes to FAILED, with the arguments of its throw.
+;; raises; the last pair is then the arguments of its throw, after a mark.
 ;; Nothing here or in a run stores into an object older than what it
 ;; stores: a heartbeat gives the task a new heap, and an object that one
 ;; of an older heap refers to is published, with all it refers to.
-(define (%run-chunks run failed lo hi)
+(define %raised (list 'raised))
+(define (%run-chunks run lo hi)
   (if (= (- hi lo) 1)
       (catch #t
         (lambda () (list (run lo)))
         (lambda args
           ;; (The fork this runs in was cancelled: not this loop's affair.)
           (when (eq? (car args) '%task-cancelled) (apply throw args))
-          (failed lo args)
-          '()))
+          (cons %raised args)))
       (let* ((mid (ash (+ lo hi) -1))
-             (right (make-future (lambda () (%run-chunks run failed mid hi))))
+             (right (make-future (lambda () (%run-chunks run mid hi))))
              (left (catch #t
                      (lambda ()
                        (%task-beat!)
-                       (%run-chunks run failed lo mid))
+                       (%run-chunks run lo mid))
                      (lambda args
                        (%task-cancel! right)
                        (apply throw args)))))
-        (if (= (length left) (- mid lo))
-            (append left (%join right))
+        (if (memq %raised left)
             (begin
               (%task-cancel! right)
-              left)))))
+              left)
+            (append left (%join right))))))
 
 ;; How many chunks for N elements that take LEFT microseconds, and where
 ;; chunk K starts.
@@ -103,18 +103,16 @@ return the list of ((MAKE-RUN AT COUNT) K), in order, up to the first
 chunk that raises. A run has no effects."
   (let* ((count (%count left n))
          (run (make-run (%at n count) count))
-         (failure #f)
-         (failed (lambda (k args)
-                   (unless (and failure (< (car failure) k))
-                     (set! failure (cons k args)))))
-         (done (%run-chunks run failed 0 count)))
-    ;; A chunk that finishes now has nothing wrong with it: what stopped
-    ;; it came from outside (an async: a signal handler).
-    (when (and failure
-               (= (car failure) (length done))
-               (catch #t (lambda () (run (car failure)) #t) (lambda args #f)))
-      (apply throw (cdr failure)))
-    done))
+         (done (%run-chunks run 0 count))
+         (raised (memq %raised done)))
+    (if (not raised)
+        done
+        (let ((done (list-head done (- (length done) (length raised)))))
+          ;; A chunk that finishes now has nothing wrong with it: what
+          ;; stopped it came from outside (an async: a signal handler).
+          (when (catch #t (lambda () (run (length done)) #t) (lambda args #f))
+            (apply throw (cdr raised)))
+          done))))
 
 ;; (RUN K) in a list; what it raised instead, in a vector.
 (define (%attempt run k)
@@ -271,6 +269,6 @@ what `%loop-clock' answered."
 
 ;; (Not under stock Guile, which loads this file for its interface when it
 ;; compiles a program for rvm.)
-(when (defined? '%parallel-chunks)
-  (set! (@@ (guile) %parallel-chunks) parallel-chunks)
-  (set! (@@ (guile) %in-chunks) in-chunks))
+(when (defined? '%engine)
+  (hashq-set! (@@ (guile) %engine) 'parallel-chunks parallel-chunks)
+  (hashq-set! (@@ (guile) %engine) 'in-chunks in-chunks))

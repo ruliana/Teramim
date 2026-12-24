@@ -2985,22 +2985,26 @@
   (let ((left (quotient (* us n) done)))
     (and (>= left 300) (%loop-long! f) (> n 1) left)))
 
-;; `parallel-chunks', for a loop that only calls F.  (rvm parallel) sets
-;; it once it is there; until then loops go on in order, the ones that
-;; loading it runs too.
-(define %parallel-chunks #f)
-(define %in-chunks #f)
-(define (%parallel? f)
-  (and (%pure? f)
-       (begin
-         (if (not %parallel-chunks)
-             (begin
-               (set! %parallel-chunks (lambda (left n make-run) '()))
-               (set! %in-chunks (lambda (left n make-run proc) (proc (lambda (k) #f))))
-               (resolve-interface '(rvm parallel))))
-         #t)))
+;; `parallel-chunks' and `in-chunks', which (rvm parallel) puts here when
+;; it is there.  It loads when the first loop needs it; until then loops go
+;; on in order, the ones that loading it runs too.  (A table has a lock, a
+;; variable has not: loops on several cores may come here at once.)
+(define %engine (make-hash-table))
+(define (%engine-ref name in-order)
+  (or (hashq-ref %engine name)
+      (begin
+        (if (not (hashq-ref %engine 'loading))
+            (begin
+              (hashq-set! %engine 'loading #t)
+              (resolve-interface '(rvm parallel))))
+        (hashq-ref %engine name in-order))))
 (define (%pure-chunks f left n make-run)
-  (if (%parallel? f) (%parallel-chunks left n make-run) '()))
+  (if (%pure? f)
+      ((%engine-ref 'parallel-chunks (lambda (left n make-run) '())) left n make-run)
+      '()))
+(define (%in-chunks left n make-run proc)
+  ((%engine-ref 'in-chunks (lambda (left n make-run proc) (proc (lambda (k) #f))))
+   left n make-run proc))
 
 ;; The same for a loop that has to do something with each result in order,
 ;; which `map' has not: 'in-order if it is not worth it, #f if it is too
@@ -3012,7 +3016,7 @@
     (and us
          (let* ((n (and (>= (* us 1000) (* done %worth-ns)) (count)))
                 (left (and n (%long-rest f us done n))))
-           (if (and left (%parallel? f)) left 'in-order)))))
+           (if (and left (%pure? f)) left 'in-order)))))
 
 ;;; `map'
 

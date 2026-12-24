@@ -711,8 +711,10 @@ pub fn register(b: &mut Builder) {
         // Store the result before the merge: until then only this
         // thread's stack refers to it. The store needs no barrier (the
         // merge puts both in one heap) unless the future is published.
+        // Release: `heap::pin` of what holds the future, as a captured
+        // continuation, may follow it to the result before the merge.
         if !heap::is_published(a[0]) {
-            o::set_raw(a[0], F_VALUE, a[1].0);
+            o::slot(a[0], F_VALUE).store(a[1].0, Release);
         } else {
             o::set(a[0], F_VALUE, a[1]);
         }

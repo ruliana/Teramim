@@ -49,6 +49,4 @@ on, is a list of the result of chunk K. It is #f where the loop must go on
 in order, from element (AT K): that chunk raises an error, there are no
 more, or PROC was entered again through a continuation. PROC may have
 effects, if a run does not see them."
-  ;; (The engine loads when first used.)
-  (if (not %in-chunks) (resolve-interface '(rvm parallel)))
   (%in-chunks left n make-run proc))

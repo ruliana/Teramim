@@ -1212,7 +1212,9 @@ pub fn pin(x: Value, above: i64) {
         }
         batch.push((h as usize, a));
         let mut visit = |p: *mut u64| {
-            let w = unsafe { (*(p as *const AtomicU64)).load(Relaxed) };
+            // (Acquire: another task may have made what it finds here, see
+            // `%task-finish!`.)
+            let w = unsafe { (*(p as *const AtomicU64)).load(Acquire) };
             if Value(w).is_heap() && in_region(w as usize) {
                 stack.push(w);
             }
