@@ -70,10 +70,10 @@ fn root_len(v: Value, et: Et) -> usize {
     }
 }
 
-/// The elements of a rank-1 array, in order.
+/// The elements of a rank-1 array on a vector, in order.
 pub fn rank1_items(v: Value) -> Option<Vec<Value>> {
     let h = handle(v).ok()?;
-    if h.rank() != 1 {
+    if h.rank() != 1 || !o::is_vector(h.root) {
         return None;
     }
     let d = h.dims[0];
@@ -639,7 +639,7 @@ pub fn register(b: &mut Builder) {
     });
     o::register_literal_ctor("array", literal);
 
-    prim!(b, "array?", 1, 2, PURE, |c, a| Ok(Value::bool(is_array(a[0]))));
+    prim!(b, "array?", 1, 1, PURE, |c, a| Ok(Value::bool(is_array(a[0]))));
     prim!(b, "typed-array?", 2, 2, PURE, |c, a| {
         Ok(Value::bool(handle(a[0]).map(|h| type_sym(h.et) == a[1]).unwrap_or(false)))
     });

@@ -59,7 +59,8 @@ for f in "$@"; do
     [ $e3 -eq $e1 ] && cmp -s "$tmp/expected" "$tmp/warm" || break
   done
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ] \
-     && cmp -s "$tmp/expected" "$tmp/warm" && [ $e1 -eq $e3 ]; then
+     && cmp -s "$tmp/expected" "$tmp/warm" && [ $e1 -eq $e3 ] \
+     && ! grep -aEf tests/crash-lines "$tmp/err" "$tmp/actual" "$tmp/warm"; then
     pass=$((pass+1))
   else
     fail=$((fail+1))

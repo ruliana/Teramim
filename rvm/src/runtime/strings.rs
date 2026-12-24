@@ -83,13 +83,12 @@ fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) 
     // UTF-8 bytes order as code points do, so the plain comparison is
     // one of bytes.
     let folded = |s: Value| o::string_iter(s, 0, o::string_len(s)).map(unicode::fold);
-    for (i, &s) in a.iter().enumerate() {
-        str_arg(s, who, i + 1)?;
-        if i > 0 {
-            let ord = if ci { folded(a[i - 1]).cmp(folded(s)) } else { o::with_utf8(a[i - 1], |x| o::with_utf8(s, |y| x.cmp(y))) };
-            if !ok(ord) {
-                return Ok(FALSE);
-            }
+    // Pair by pair up to the answer, as `chars::chain`.
+    for (i, w) in a.windows(2).enumerate() {
+        let (x, y) = (str_arg(w[0], who, i + 1)?, str_arg(w[1], who, i + 2)?);
+        let ord = if ci { folded(x).cmp(folded(y)) } else { o::with_utf8(x, |x| o::with_utf8(y, |y| x.cmp(y))) };
+        if !ok(ord) {
+            return Ok(FALSE);
         }
     }
     Ok(TRUE)
@@ -129,12 +128,12 @@ pub fn register(b: &mut Builder) {
         let (start, end) = range_arg(a, 1, o::string_len(sv))?;
         concat_parts(&[(sv, start, end)])
     });
-    prim!(b, "string=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string=?", false, |o| o.is_eq()));
-    prim!(b, "string<?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string<?", false, |o| o.is_lt()));
-    prim!(b, "string>?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string>?", false, |o| o.is_gt()));
-    prim!(b, "string<=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string<=?", false, |o| o.is_le()));
-    prim!(b, "string>=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string>=?", false, |o| o.is_ge()));
-    prim!(b, "string-ci=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci=?", true, |o| o.is_eq()));
+    prim!(b, "string=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string=?", false, |o| o.is_eq()));
+    prim!(b, "string<?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string<?", false, |o| o.is_lt()));
+    prim!(b, "string>?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string>?", false, |o| o.is_gt()));
+    prim!(b, "string<=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string<=?", false, |o| o.is_le()));
+    prim!(b, "string>=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string>=?", false, |o| o.is_ge()));
+    prim!(b, "string-ci=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci=?", true, |o| o.is_eq()));
     prim!(b, "string", 0, VARIADIC, ALLOCATES, |_c, a| {
         let mut out = Vec::new();
         for (i, &c) in a.iter().enumerate() {
@@ -369,10 +368,10 @@ pub fn register(b: &mut Builder) {
     cmp13!("string-ci>", true, |o| o == Ord_::Greater);
     cmp13!("string-ci<=", true, |o| o != Ord_::Greater);
     cmp13!("string-ci>=", true, |o| o != Ord_::Less);
-    prim!(b, "string-ci<?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<?", true, |o| o == Ord_::Less));
-    prim!(b, "string-ci>?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>?", true, |o| o == Ord_::Greater));
-    prim!(b, "string-ci<=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<=?", true, |o| o != Ord_::Greater));
-    prim!(b, "string-ci>=?", 1, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>=?", true, |o| o != Ord_::Less));
+    prim!(b, "string-ci<?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<?", true, |o| o == Ord_::Less));
+    prim!(b, "string-ci>?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>?", true, |o| o == Ord_::Greater));
+    prim!(b, "string-ci<=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci<=?", true, |o| o != Ord_::Greater));
+    prim!(b, "string-ci>=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci>=?", true, |o| o != Ord_::Less));
     macro_rules! length13 {
         ($name:expr, $back:expr, $ci:expr) => {
             prim!(b, $name, 2, 6, PURE, |_c, a| Ok(Value::fix(common(a, $name, $back, $ci)?.0 as i64)))

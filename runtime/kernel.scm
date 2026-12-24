@@ -1267,7 +1267,10 @@
   (let lp ((l l) (acc '()))
     (if (pair? l)
         (lp (cdr l) (if (pred (car l)) (cons (car l) acc) acc))
-        (reverse! acc))))
+        (if (null? l)
+            (reverse! acc)
+            (scm-error 'wrong-type-arg "filter" "Wrong type argument in position ~A (expecting list): ~S"
+                       (list 2 l) (list l))))))
 (define (filter! pred l) (filter pred l))
 
 (define (%merge-lists a b less)
@@ -1891,7 +1894,7 @@
   (cons (cons 'pipe2 pipe) (%extension-bindings "init_fibers_epoll")))
 
 (define* (parse-path path #:optional (tail '()))
-  (if (string? path)
+  (if path
       (let lp ((parts (reverse (string-split path #\:))) (acc tail))
         (if (null? parts) acc (lp (cdr parts) (cons (car parts) acc))))
       tail))
@@ -2671,7 +2674,7 @@
              (lp (+ i 1) (- j 1) (copy-bit j (copy-bit i n bj) bi))))))
    (define* (integer->list n #:optional (len (integer-length n)))
      (let lp ((i 0) (acc '()))
-       (if (= i len) acc (lp (+ i 1) (cons (logbit? i n) acc)))))
+       (if (>= i len) acc (lp (+ i 1) (cons (logbit? i n) acc)))))
    (define (list->integer l)
      (let lp ((l l) (n 0))
        (if (null? l) n (lp (cdr l) (+ (* 2 n) (if (car l) 1 0))))))

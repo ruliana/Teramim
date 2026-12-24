@@ -19,5 +19,10 @@ if [ -e "$out/STOP" ]; then
 fi
 # macOS: also what only the platform answers differently (see the file).
 darwin=; [ "$(uname)" = Darwin ] && darwin="--known $here/known-differences-darwin.txt"
+# A crash in a child process or a thread fails too, whatever test it is in:
+# known-differences.txt lists answers, not crashes.
+if grep -aEf "$here/../crash-lines" "$out"/*.out "$out"/*.err; then
+  echo "crashed (the lines above)"; crashed=1
+fi
 python3 "$here/gsuite.py" compare "$here/reference.txt" "$out" \
-  --known "$here/known-differences.txt" $darwin --missing "$out/missing.txt" ${1:+--files "$@"}
+  --known "$here/known-differences.txt" $darwin --missing "$out/missing.txt" ${1:+--files "$@"} && [ -z "$crashed" ]
