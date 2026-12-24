@@ -136,12 +136,14 @@ fn pin_cell(a: usize) -> (&'static AtomicU64, u64) {
 #[inline(always)]
 fn is_pinned(a: usize) -> bool {
     let (c, m) = pin_cell(a);
-    c.load(Relaxed) & m != 0
+    c.load(Acquire) & m != 0
 }
 
+/// (Release, for `merge`: who finds `a` without its pin finds the heap it
+/// is in now.)
 fn unpin(a: usize) {
     let (c, m) = pin_cell(a);
-    c.fetch_and(!m, Relaxed);
+    c.fetch_and(!m, Release);
 }
 
 #[inline(always)]
@@ -866,12 +868,8 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
         pi.blocks.append(&mut ci.blocks);
         pi.avail.append(&mut ci.avail);
-        if pr.depth.load(Relaxed) == 0 {
-            // Global heaps hold no pins (see `pin`): what lands in one is
-            // only collected globally, and a store of a local object into
-            // it pins by depth.
-            unpin_all(&mut ci.pinned);
-        } else {
+        let global = pr.depth.load(Relaxed) == 0;
+        if !global {
             pi.pinned.append(&mut ci.pinned);
         }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
@@ -882,6 +880,15 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         pr.children.fetch_add(c.children.load(SeqCst), SeqCst);
         pr.children.fetch_sub(1, SeqCst);
         c.uf.store(pr as *const HeapRec as *mut HeapRec, SeqCst);
+        if global {
+            // Global heaps hold no pins (see `pin`): what lands in one is
+            // only collected globally, and a store of a local object into
+            // it pins by depth. That needs the depth of the global heap, so
+            // the pins go last: to another thread that stores into one of
+            // these objects, it is pinned or global.
+            race_point();
+            unpin_all(&mut ci.pinned);
+        }
         pr
     };
     let p = pr as *const HeapRec as *mut HeapRec;

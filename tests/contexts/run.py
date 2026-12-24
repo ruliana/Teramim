@@ -10,7 +10,7 @@ differences.txt names the programs whose output is not compared in a
 context, with the reason. They run all the same: a crash or a failed heap
 check fails in every program.
 """
-import concurrent.futures, glob, os, signal, subprocess, sys
+import concurrent.futures, glob, os, re, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -54,6 +54,8 @@ def run(program, context):
 
 
 def copies(out):
+    # (An address, as in #<variable 10010ef98 ...>, is the run's.)
+    out = re.sub(rb"(#<[^\s<>]+) [0-9a-f]{8,}\b", rb"\1 ADDRESS", out)
     return set(out.split(b"\f")[:-1]) or {out}
 
 

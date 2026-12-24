@@ -56,6 +56,8 @@ jobs:
         run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
+      - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
+        run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
       - name: Deterministic scheduler replays (RVM_DET_SEED)
         run: tests/stress/det-replay.sh
       - name: Fibers library test-suite (fetched at the bundled commit)
