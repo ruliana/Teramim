@@ -26,6 +26,10 @@ redefine.scm par
 root-names.scm par
 xref.scm par
 
+# In the child, a mutex that another copy's thread held stays locked (POSIX;
+# Guile leaves such a fork unspecified). fork-threads.scm forks from threads.
+fork-line-buffer.scm par
+
 # glibc's newlocale gives another errno when threads call it at once (Guile
 # prints the same).
 i18n-locales.scm par

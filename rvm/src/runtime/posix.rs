@@ -1323,22 +1323,20 @@ fn reflink(from: &str, to: &str) -> std::io::Result<()> {
 
 /// Runs `f` (fork(2) or clone(2)) with the other threads stopped where
 /// the collector can scan them; the child continues on this thread alone.
+/// Every lock is taken once they are stopped: a thread that waits for one
+/// does not stop.
 fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
-    let jit = crate::jit::pause();
     let pid = crate::interp::thread::exclusive(|| {
         super::threads::wait_started();
+        let jit = crate::jit::pause();
         let lock = crate::AllocatorForkLock::take();
         let pid = f();
         if pid == 0 {
             lock.child();
+            jit.child();
         }
         pid
     });
-    if pid == Some(0) {
-        jit.child();
-    } else {
-        drop(jit);
-    }
     match pid {
         None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),
         Some(-1) => Err(errno_err(who, args)),
