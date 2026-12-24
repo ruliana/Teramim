@@ -5,6 +5,7 @@
   #:use-module (system base language)
   #:use-module (system repl common)
   #:use-module (rvm compile)
+  #:use-module ((teramim repl) #:select (exclusively))
   #:use-module (ice-9 threads)
   #:use-module ((srfi srfi-1) #:select (length+))
   #:export (name-value cut-text before-compile-hook))
@@ -53,7 +54,7 @@
 ;; time, because the history counts.
 (define history-lock (make-mutex))
 (define (name-value val)
-  (with-mutex history-lock
+  (exclusively history-lock
     (with-output-to-string (lambda () (run-hook before-print-hook val)))))
 
 ;;; What a terminal shows of a value: what `write' prints, but at most

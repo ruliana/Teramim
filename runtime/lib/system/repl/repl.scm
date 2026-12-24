@@ -1,8 +1,10 @@
 ;;; Read-Eval-Print Loop
 ;;;
-;;; Guile 3.0.12's module (module/system/repl/repl.scm), with two changes
+;;; Guile 3.0.12's module (module/system/repl/repl.scm), with three changes
 ;;; for Teramim: read, syntax and meta-command errors print as Teramim's
-;;; error report, and an expression that an error ended has no values.
+;;; error report, an expression that an error ended has no values, and an
+;;; interrupt (an async) that comes between two steps of the loop waits for
+;;; the next one.
 
 ;; Copyright (C) 2001, 2009, 2010, 2011, 2013,
 ;;   2014 Free Software Foundation, Inc.
@@ -27,7 +29,7 @@
 (define-module (system repl repl)
   #:use-module (system base language)
   #:use-module (system repl error-handling)
-  #:use-module ((teramim repl) #:select (forget-last-source!))
+  #:use-module ((teramim repl) #:select (forget-last-source! interruptible))
   #:use-module (system repl common)
   #:use-module (system repl command)
   #:use-module (ice-9 control)
@@ -107,8 +109,10 @@
 (define (prompting-meta-read repl)
   (catch #t
     (lambda ()
-      (repl-reader (lambda () (repl-prompt repl))
-                   (meta-reader (repl-language repl) (current-module))))
+      (interruptible
+       (lambda ()
+         (repl-reader (lambda () (repl-prompt repl))
+                      (meta-reader (repl-language repl) (current-module))))))
     (lambda (key . args)
       (case key
         ((quit)
@@ -153,7 +157,13 @@
 (define (run-repl repl)
   (run-repl* repl prompting-meta-read))
 
+;; Asyncs are blocked but for reading, a command and an evaluation, which
+;; are inside a catch: an interrupt anywhere else would end the loop.
 (define (run-repl* repl prompting-meta-read)
+  (call-with-blocked-asyncs
+   (lambda () (run-loop repl prompting-meta-read))))
+
+(define (run-loop repl prompting-meta-read)
   (define (with-stack-and-prompt thunk)
     (call-with-prompt (default-prompt-tag)
                       (lambda () (start-stack #t (thunk)))
@@ -171,8 +181,7 @@
             ((eqv? exp *unspecified*))  ; read error or comment, pass
             ((eq? exp meta-command-token)
              (catch #t
-               (lambda ()
-                 (meta-command repl))
+               (lambda () (interruptible (lambda () (meta-command repl))))
                (lambda (k . args)
                  (if (eq? k 'quit)
                      (abort args)
@@ -188,7 +197,7 @@
              (call-with-error-handling
               (lambda ()
                 (catch 'quit
-                  (lambda ()
+                  (lambda () (interruptible (lambda ()
                     (call-with-values
                         (lambda ()
                           (% (let ((thunk
@@ -210,7 +219,7 @@
                         (run-hook before-print-with-exp-hook exp l)
                         (for-each (lambda (v)
                                     (repl-print repl v))
-                                  l))))
+                                  l))))))
                   (lambda (k . args)
                     (abort args))))
               #:on-error (repl-option-ref repl 'on-error)

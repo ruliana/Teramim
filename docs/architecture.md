@@ -2029,6 +2029,11 @@ and 66.
   times and on any thread. For this each entry of the dynamic stack knows
   the frame that made it. The call goes through the variable that held
   the function when the error happened, so it finds a new definition.
+- **Interrupts at the REPL.** An interrupt runs an error handler where it
+  lands, and the handler opens a prompt there. So the loop, the error
+  handler and what holds a lock of the REPL (`exclusively`) run with
+  asyncs blocked; reading, a command, an evaluation and a reload let them
+  in (`interruptible`, `(teramim repl)`), each inside a catch.
 - **Reload and save** (`(teramim definitions)`). The loader notes the
   program's files (`%note-live-file!`). Of each file the REPL keeps the
   forms that run now. A reload compares them with the text on disk and

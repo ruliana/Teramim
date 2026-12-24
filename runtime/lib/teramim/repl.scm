@@ -16,13 +16,42 @@
   #:use-module (system vm frame)
   #:use-module ((teramim errors) #:select (own-frame-index))
   #:use-module ((system repl debug) #:select (stack->vector))
-  #:export (current-client
+  #:export (exclusively interruptible
+            current-client
             add-source! forget-last-source! sources
             repl-error error-name error-owner error-key error-frames
             error-report error-summary error-index
             error-frame-index error-retry error-return
             error-restart set-error-restart! current-error
             open-error! close-error! close-errors-of! open-errors find-error))
+
+;;; An interrupt runs an error handler where it lands, and the handler may
+;;; open a prompt there.  So it must not land where a lock is held or
+;;; where nothing catches it: the REPL works with asyncs blocked and lets
+;;; them in for reading and for the program's code.
+
+(define (interruptible thunk)
+  "Call THUNK with asyncs let in, however deep they are blocked."
+  (let ((depth ((@@ (guile) %rvm-block-asyncs!) 0)))
+    (dynamic-wind
+      (lambda () ((@@ (guile) %rvm-block-asyncs!) (- depth)))
+      thunk
+      (lambda () ((@@ (guile) %rvm-block-asyncs!) depth)))))
+
+(define-syntax-rule (exclusively lock body ...)
+  (call-with-blocked-asyncs
+   (lambda ()
+     (dynamic-wind
+       (lambda () (take lock))
+       (lambda () body ...)
+       (lambda () (unlock-mutex lock))))))
+
+;; What holds the lock may run a program (a reload): waiting for it can be
+;; interrupted.
+(define (take lock)
+  (unless (lock-mutex lock (+ (current-time) 1))
+    (interruptible (lambda () #t))
+    (take lock)))
 
 (define lock (make-mutex))
 
@@ -34,13 +63,13 @@
 (define texts '())
 
 (define (add-source! file text)
-  (with-mutex lock
+  (exclusively lock
     (set! texts (assoc-set! texts file (cons text (or (assoc-ref texts file) '()))))))
 
 ;; The last text of FILE was no expression: keep only its line breaks,
 ;; so that the lines after it keep their numbers.
 (define (forget-last-source! file)
-  (with-mutex lock
+  (exclusively lock
     (let ((l (assoc-ref texts file)))
       (when (pair? l)
         (set! texts (assoc-set! texts file
@@ -48,7 +77,7 @@
 
 ;; File name -> its whole text.
 (define (sources)
-  (with-mutex lock
+  (exclusively lock
     (map (lambda (e) (cons (car e) (string-concatenate-reverse (cdr e)))) texts)))
 
 ;;; Errors.  The report is made when the error happens, while the source
@@ -162,7 +191,7 @@
 (define kept 10)
 
 (define (open-error! e)
-  (with-mutex lock
+  (exclusively lock
     (set! count (+ count 1))
     (set-error-name! e (string-append "e" (number->string count)))
     (let ((old (filter (lambda (x) (equal? (error-owner x) (error-owner e))) errors)))
@@ -171,9 +200,9 @@
     (set! errors (cons e errors))))
 
 (define (close-error! e)
-  (with-mutex lock (set! errors (delq e errors))))
+  (exclusively lock (set! errors (delq e errors))))
 (define (close-errors-of! owner)
-  (with-mutex lock
+  (exclusively lock
     (set! errors (remove (lambda (e) (equal? (error-owner e) owner)) errors))))
 (define (open-errors) errors)
 (define (find-error name)
