@@ -6,6 +6,7 @@ asyncs-order.scm par  # signals
 asyncs-signals.scm par async  # signals; prints processor time that the handler uses
 auto-parallel-alarm.scm par  # one alarm for all
 futures-escape.scm par  # one alarm for all
+late-imports.scm par  # defines a module, which all copies share; Guile fails there too
 loops.scm par  # one alarm for all
 restart-frames.scm par  # signals
 signal-in-finalizer.scm par  # signals
