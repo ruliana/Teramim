@@ -15,7 +15,6 @@ pub struct Env {
     /// goes) takes no more memory.
     entries: FxHashSet<&'static CStr>,
     /// The array we made, and how many entries it can hold.
-    #[cfg(not(target_os = "macos"))]
     array: (usize, usize),
 }
 
@@ -25,7 +24,6 @@ pub fn with<T>(f: impl FnOnce(&mut Env) -> T) -> T {
     let mut env: MutexGuard<Option<Env>> = ENV.lock().unwrap_or_else(|e| e.into_inner());
     f(env.get_or_insert_with(|| Env {
         entries: FxHashSet::default(),
-        #[cfg(not(target_os = "macos"))]
         array: (0, 0),
     }))
 }
@@ -105,20 +103,6 @@ impl Env {
         }
     }
 
-    /// Darwin's functions take a lock that its `getenv` takes too.
-    #[cfg(target_os = "macos")]
-    fn change(&mut self, entry: &'static CStr) {
-        // SAFETY: C strings that are never freed.
-        unsafe {
-            if entry.to_bytes().contains(&b'=') {
-                libc::putenv(entry.as_ptr() as *mut c_char);
-            } else {
-                libc::unsetenv(entry.as_ptr());
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
     fn change(&mut self, entry: &'static CStr) {
         let slots = self.slots();
         let (text, new) = (entry.to_bytes(), entry.as_ptr() as *mut c_char);
