@@ -18,6 +18,7 @@ ports-gc.scm par  # another copy opens the number of a descriptor that was close
 repl-server-http.scm par  # stops the servers of all copies
 # a module, a binding of (guile), the random state, a counter of names.
 imports-late.scm par
+late-imports.scm par
 random.scm par
 redefine.scm par
 root-names.scm par
