@@ -455,7 +455,8 @@ Status values:
 - **Cause:** a declarative file becomes one `letrec*`, and `fix-letrec`
   binds a variable whose init has not run to a void.
 - **rvm:** raises `unbound-variable`: `fix-letrec` checks the references
-  that may come before the init (`tests/diff/define-order.scm`).
+  that may come before the init (`tests/diff/define-order.scm`), in code
+  for this machine only (`tests/diff/other-target.scm`).
 
 ## G48. On macOS `(web client)` trusts nobody (confirmed)
 

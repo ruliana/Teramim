@@ -145,7 +145,7 @@ jobs:
         with:
           path: /tmp/tera-ecosystem
           key: ecosystem-${{ hashFiles('tests/ecosystem/**') }}
-      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt)
+      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt, Nyacc, Goblins)
         run: tests/ecosystem/run.sh
       - name: Geiser in Emacs (evaluate, compile, documentation, callers)
         run: |

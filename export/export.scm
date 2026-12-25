@@ -34,7 +34,7 @@
      (language cps specialize-numbers) (language cps rotate-loops)
      (language cps licm)
      (language tree-il peval)
-     (language tree-il fix-letrec))))
+     (language tree-il fix-letrec) (language tree-il letrectify))))
 
 (use-modules (ice-9 match)
              (rvm lower))
