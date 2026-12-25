@@ -19,15 +19,15 @@
 //! each a header line `KIND\tENV\tPATH\tLENGTH` and LENGTH bytes. KIND is
 //! `src` (a Guile module source; PATH relative to the Guile data
 //! directory), `home` (a source of this repository; PATH relative to it),
-//! `cps` (exported CPS of PATH, `guile:` or `home:` prefixed, started in
+//! then `cps` (exported CPS of PATH, `guile:` or `home:` prefixed, started in
 //! module ENV; boot files first, in manifest order), `prog` (likewise,
 //! a file of the exporter's manifest), `mod` (likewise, another module of
 //! the library) or `exp` (`export/export.scm`, the
 //! exporter's program).
 
 use super::load::{self, home};
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 struct Entry {
@@ -37,27 +37,53 @@ struct Entry {
     data: Vec<u8>,
 }
 
-fn read_image(path: &Path) -> Result<Vec<Entry>, String> {
-    let f = std::fs::File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
-    let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(f).read_to_end(&mut bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
-    let mut rest = bytes
-        .strip_prefix(b"rvm-image 1\n".as_slice())
-        .ok_or_else(|| format!("{}: not an rvm image", path.display()))?;
-    let mut out = Vec::new();
-    while !rest.is_empty() {
-        let nl = rest.iter().position(|&b| b == b'\n').ok_or("truncated image")?;
-        let head = std::str::from_utf8(&rest[..nl]).map_err(|e| e.to_string())?;
-        let f: Vec<&str> = head.split('\t').collect();
-        if f.len() != 4 {
-            return Err(format!("bad image entry: {}", head));
-        }
-        let len: usize = f[3].parse().map_err(|_| "bad length")?;
-        let data = rest.get(nl + 1..nl + 1 + len).ok_or("truncated image")?.to_vec();
-        out.push(Entry { kind: f[0].into(), env: f[1].into(), path: f[2].into(), data });
-        rest = &rest[nl + 1 + len..];
+/// The entries of an image, one at a time: a whole image is 300 MB.
+struct Entries {
+    path: String,
+    from: std::io::BufReader<flate2::read::GzDecoder<std::fs::File>>,
+}
+
+fn read_image(path: &Path) -> Result<Entries, String> {
+    let name = path.display().to_string();
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {}", name, e))?;
+    let mut entries = Entries { path: name, from: std::io::BufReader::new(flate2::read::GzDecoder::new(f)) };
+    if entries.line()?.as_deref() != Some("rvm-image 1") {
+        return Err(format!("{}: not an rvm image", entries.path));
     }
-    Ok(out)
+    Ok(entries)
+}
+
+impl Entries {
+    /// The next line, without its end; None at the end of the image.
+    fn line(&mut self) -> Result<Option<String>, String> {
+        let mut line = Vec::new();
+        self.from.read_until(b'\n', &mut line).map_err(|e| format!("{}: {}", self.path, e))?;
+        match line.pop() {
+            None => Ok(None),
+            Some(b'\n') => String::from_utf8(line).map(Some).map_err(|e| format!("{}: {}", self.path, e)),
+            Some(_) => Err(format!("{}: truncated image", self.path)),
+        }
+    }
+
+    fn entry(&mut self) -> Result<Option<Entry>, String> {
+        let Some(head) = self.line()? else { return Ok(None) };
+        let bad = || format!("{}: bad image entry: {}", self.path, head);
+        let [kind, env, path, len] = head.split('\t').collect::<Vec<_>>()[..] else { return Err(bad()) };
+        let len: u64 = len.parse().map_err(|_| bad())?;
+        let mut data = Vec::new();
+        self.from.by_ref().take(len).read_to_end(&mut data).map_err(|e| format!("{}: {}", self.path, e))?;
+        if data.len() as u64 != len {
+            return Err(format!("{}: truncated image", self.path));
+        }
+        Ok(Some(Entry { kind: kind.into(), env: env.into(), path: path.into(), data }))
+    }
+}
+
+impl Iterator for Entries {
+    type Item = Result<Entry, String>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.entry().transpose()
+    }
 }
 
 fn write_image(path: &Path, entries: &[Entry]) -> Result<(), String> {
@@ -197,6 +223,7 @@ fn build(out: &Path) -> Result<(), String> {
 /// where `Layout` looks for them. The packager's step (tools/install.sh).
 fn unpack(image: &Path, prefix: &Path) -> Result<(), String> {
     for e in read_image(image)? {
+        let e = e?;
         let p = match e.kind.as_str() {
             "src" => prefix.join("share/tera/guile").join(&e.path),
             "lib" => prefix.join("lib/tera/guile").join(&e.path),
@@ -215,18 +242,26 @@ fn unpack(image: &Path, prefix: &Path) -> Result<(), String> {
 /// source on disk is the one the image was made from. `note` goes into
 /// the message, after the directory.
 pub fn install(image: &Path, note: &str) -> Result<(), String> {
-    let entries = read_image(image)?;
-    let srcs: BTreeMap<&str, &[u8]> =
-        entries.iter().filter(|e| e.kind == "src").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
-    let homes: BTreeMap<&str, &[u8]> =
-        entries.iter().filter(|e| e.kind == "home").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
     let (mut boot, mut prog, mut installed, mut skipped) = (Vec::new(), Vec::new(), 0, 0);
-    for e in entries.iter().filter(|e| matches!(e.kind.as_str(), "cps" | "prog" | "mod" | "exp")) {
-        let file = untag(&e.path);
-        // The image's CPS is valid only for the source it was made from.
-        let want = if let Some(r) = e.path.strip_prefix("guile:") { srcs.get(r) } else { homes.get(&e.path[5..]) };
-        let have = std::fs::read(&file).ok();
-        if want.is_none() || have.as_deref() != want.copied() {
+    // The image's CPS is valid only for the source it was made from. The
+    // sources come first: those that are the same on disk.
+    let mut same = HashSet::new();
+    for e in read_image(image)? {
+        let e = e?;
+        let of = match e.kind.as_str() {
+            "src" => format!("guile:{}", e.path),
+            "home" => format!("home:{}", e.path),
+            "cps" | "prog" | "mod" | "exp" => e.path.clone(),
+            _ => continue,
+        };
+        let file = untag(&of);
+        if matches!(e.kind.as_str(), "src" | "home") {
+            if std::fs::read(&file).is_ok_and(|have| have == e.data) {
+                same.insert(of);
+            }
+            continue;
+        }
+        if !same.contains(&of) {
             skipped += 1;
             continue;
         }
@@ -260,7 +295,7 @@ fn restage(input: &Path, out: &Path) -> Result<(), String> {
     // SAFETY: `rvm --image` runs before any other thread starts.
     unsafe { std::env::set_var("RVM_CACHE", &tmp) };
     install(input, "")?;
-    let entries = read_image(input)?;
+    let entries = read_image(input)?.collect::<Result<Vec<_>, _>>()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // Each entry is re-exported by its own child process; run them on
     // all cores. Order in the output follows the input.

@@ -13,31 +13,34 @@ use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::passes::Options;
 use crate::passes::effects::{self, Summary};
 use crate::runtime::{self, CONTROL, Error};
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// `load_program`, also adding the compiled unit to a code-cache writer.
-pub fn load_program_into(
+/// A compiled unit that no code refers to yet: its functions and the id of
+/// its entry thunk.
+pub struct Compiled(Vec<Func>, u32);
+
+/// Compile a unit, also adding it to a code-cache writer.
+pub fn compile_unit(
     prog: Program,
     opts: Options,
     mut cache: Option<&mut code::cache::Writer>,
-) -> Result<Value, String> {
+) -> Result<Compiled, String> {
     crate::ir::sexp::Sexp::new_literal_unit();
     if cache.is_some() {
         code::cache::start_recording();
     }
-    let r = load_program_inner(prog, opts, &mut cache);
+    let r = compile_inner(prog, opts, &mut cache);
     if cache.is_some() {
         code::cache::stop_recording();
     }
     r
 }
 
-fn load_program_inner(
+fn compile_inner(
     prog: Program,
     opts: Options,
     cache: &mut Option<&mut code::cache::Writer>,
-) -> Result<Value, String> {
+) -> Result<Compiled, String> {
     let mut prog = prog;
     let t0 = std::time::Instant::now();
     let (mut eff, assigned) = effects::analyze(&prog);
@@ -45,7 +48,6 @@ fn load_program_inner(
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] passes {:?}", t0.elapsed());
     }
-    let prog = Arc::new(prog);
     let nfuns = prog
         .conts
         .iter()
@@ -53,16 +55,13 @@ fn load_program_inner(
         .count();
     let base = code::table().reserve(nfuns);
     let mut env = CompileEnv::default();
-    let (mut funcs, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
-    // Function ids follow the order of `kfun` labels (backend::compile_program).
-    let fid: rustc_hash::FxHashMap<u32, u32> = funcs
-        .iter()
-        .filter_map(|f| f.cps.as_ref().map(|(_, l)| (*l, f.id)))
-        .collect();
+    let (mut funcs, labels, entry) = backend::compile_program(&prog, base, &mut env, opts)?;
+    drop(prog);
+    let fid: rustc_hash::FxHashMap<u32, u32> = labels.iter().zip(&funcs).map(|(&l, f)| (l, f.id)).collect();
     let mut summaries = Vec::with_capacity(funcs.len());
     use crate::backend::Env;
-    for f in funcs.iter_mut() {
-        let mut s = f.cps.as_ref().and_then(|(_, l)| eff.remove(l)).unwrap_or_else(Summary::unknown);
+    for (f, l) in funcs.iter_mut().zip(&labels) {
+        let mut s = eff.remove(l).unwrap_or_else(Summary::unknown);
         s.map_functions(&|l| fid[&l]);
         f.eff = code::EffInfo::new(s.clone(), &mut |k| env.cache_cell(k));
         summaries.push(s);
@@ -74,6 +73,11 @@ fn load_program_inner(
             w.ok = false;
         }
     }
+    Ok(Compiled(funcs, entry))
+}
+
+/// Install a compiled unit and return its entry thunk.
+pub fn install(Compiled(funcs, entry): Compiled, opts: Options) -> Value {
     let ids: Vec<u32> = funcs.iter().map(|f| f.id).collect();
     for f in funcs {
         code::table().install(f);
@@ -82,7 +86,7 @@ fn load_program_inner(
     for id in ids.into_iter().filter(|_| opts.dump) {
         backend::dump(code::get(id));
     }
-    Ok(o::immortal_closure(entry))
+    o::immortal_closure(entry)
 }
 
 /// Call `proc` with `args` from the host; returns its values.

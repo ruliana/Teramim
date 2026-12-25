@@ -6,10 +6,8 @@ pub mod bytecode;
 pub mod cache;
 pub mod debug;
 
-use crate::ir::cps::{Label, Program};
 use crate::object::Value;
 use bytecode::*;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 /// Which frame slots hold values at one program point.
@@ -122,9 +120,6 @@ pub struct Func {
     pub calm: AtomicU32,
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
     pub entries: Box<[u32]>,
-    /// Retained CPS (section 6, item 3): the program and this function's
-    /// `kfun` label.
-    pub cps: Option<(Arc<Program>, Label)>,
     /// What it does besides computing (`passes::effects`).
     pub eff: EffInfo,
 }
@@ -307,7 +302,6 @@ fn empty(code: Box<[I]>) -> &'static Func {
         quick: Default::default(),
         calm: Default::default(),
         entries: Box::new([]),
-        cps: None,
         eff: EffInfo::default(),
     }))
 }

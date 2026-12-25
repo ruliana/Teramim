@@ -540,7 +540,7 @@ important it is.
 | Heap interface: allocation fast path, write barrier, roots, handles, weak references, finalizer queue | Kernel | Inlined into the interpreter and into every primitive |
 | Thread state and the safepoint protocol | Kernel | R6; modeled in `Safepoint.tla` |
 | Primitive registry (the table, not its rows) | Kernel | The interpreter calls through it and the compiler reads it |
-| CPS reader, CPS store, pass manager, bytecode backend | Kernel | Nothing runs without them |
+| CPS reader, pass manager, bytecode backend | Kernel | Nothing runs without them |
 | Liveness analysis and slot allocation | Kernel | Stack maps depend on them, so GC correctness does |
 | The collector itself (the heap tree) | Neither: kernel code behind the heap interface | Barriers and allocation are inlined, so it cannot be a run-time plugin |
 | Numeric tower beyond fixnum and flonum (bignums, rationals, complex) | Plugin | Reached only through arithmetic slow paths |
@@ -552,7 +552,7 @@ important it is.
 | Bytevectors, SRFI-4, array buffers | Plugin | A registered type with a finalizer |
 | Array engine: expression graph, kernel backends, GPU | Plugin, with its own plugins (`KernelBackend`) | 8.4 |
 | Optimization passes (escape analysis, specialization) | Plugin | Entries in the pass list |
-| JIT (section 9), kernel compiler | Plugin | Extra consumers of the CPS store that add entries to the code table |
+| JIT (section 9), kernel compiler | Plugin | Add entries to the code table |
 | JIT groundwork J1 to J6 (section 9) | Kernel | Frame, thread-state and code-table contracts that native code relies on |
 | Module system, exceptions, `dynamic-wind` wrappers, `boot-9.scm`, prelude | Scheme code | Runs on the primitives; not Rust at all |
 | Allocation counters, per-pass dumps, test harness | Plugin or tool | Never on the default hot path |
@@ -614,10 +614,9 @@ flowchart TD
     subgraph K["KERNEL"]
         subgraph KC["compiler core (dataflow)"]
             ir["ir: reader + parser"]
-            store[("CPS store<br/>per function, retained")]
             pm["pass manager<br/>+ liveness, slot allocation"]
             backend["backend: stack maps, bytecode"]
-            ir --> store --> pm --> backend
+            ir --> pm --> backend
         end
         code[("code table<br/>shared, append-only")]
         subgraph KV["VM core (not dataflow)"]
@@ -649,8 +648,7 @@ flowchart TD
     end
 
     P ==>|"register types, primitives, passes"| REG
-    arrays -.->|"CPS by function id"| store
-    jit -.->|"reads CPS, adds native code"| code
+    jit -.->|"adds native code"| code
 
     scheme["Scheme code: prelude, boot-9.scm,<br/>modules, exceptions"] -->|"compiled like user code"| text
 ```
@@ -661,7 +659,7 @@ when build time or reuse demands it.
 | Component | Kernel or plugin | Owns | Interface | Extension point |
 |-----------|------------------|------|-----------|-----------------|
 | `export` (Scheme) | Outside (runs on Guile) | Guile-side lowering | CPS text format, primitive name list | New Guile release: this file only |
-| `ir` | Kernel | CPS types, parser, per-function CPS store | `Function` values; store lookup by function id | New consumers read the store |
+| `ir` | Kernel | CPS types, parser | `Program` values, dropped once compiled | A compiler that needs a function's CPS later reads it from the code cache |
 | `passes` | Manager, solver, liveness: kernel. Other passes: plugins | Fixpoint solver, analyses, CPS-to-CPS transforms | `Pass: Function -> Function`; `Analysis: Function -> Facts` | Add a pass to the list |
 | `backend` | Kernel | Slot allocation, stack maps, bytecode emission | `Function -> Code` | Another emitter reuses the slots and stack maps (JIT, section 9) |
 | `code` | Kernel | Shared function table, constants, stack maps | Append, lookup by id; concurrent | New code kinds (native, kernel) |
@@ -700,7 +698,7 @@ How each requirement lands:
 | R4 GC | `heap`, `object`, `backend` | Heap tree; stack maps from liveness |
 | R5 allocation avoidance | `passes` | Escape analysis and scalar replacement as passes on the shared solver |
 | R6 threads | `interp`, `code`, `heap` | Per-thread struct, shared append-only code table, TLABs, safepoints |
-| R7 SIMD/GPU | `ir`, `arrays` | Retained CPS store; buffers; expression graph |
+| R7 SIMD/GPU | `ir`, `arrays` | Buffers; expression graph |
 | R8 differential tests | `driver`, `passes` | Same CLI as `guile`; per-pass dumps |
 | R10 verification | `tests/`, `spec/` | Program generator and properties (7.2); TLA+ specs (7.3) |
 | R11 JIT | `jit` plugin, `code`, `interp` | Stencils on VM frames; entry-point swap in the code table (section 9) |
@@ -713,7 +711,7 @@ The one place where dataflow is the runtime model.
 
 - **Nodes:** `source(buffer)`, `map(fn, inputs...)`, `reduce(fn, init,
   input)`, `scan`, `broadcast`, `gather`. Each node has an element type and
-  a shape. `fn` is a function id into the CPS store.
+  a shape. `fn` is a function id.
 - **Lazy:** an array operation returns a node, not a buffer. The graph is
   forced when Scheme reads an element, prints the array, or passes it to
   code that is not an array operation.

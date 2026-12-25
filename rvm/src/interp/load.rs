@@ -1397,12 +1397,21 @@ fn compile_ready(ready: Ready, file: Option<(&Path, &str, bool)>) -> Result<Valu
                 Some(_) if code_cache_on() => Some(crate::code::cache::Writer::new()),
                 _ => None,
             };
-            for prog in progs {
-                thunk = super::run::load_program_into(prog, opts, w.as_mut())
-                    .map_err(|e| format!("compile error: {}", e))?;
-            }
+            let units = progs
+                .into_iter()
+                .map(|p| super::run::compile_unit(p, opts, w.as_mut()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("compile error: {}", e))?;
             if let (Some(w), Some((f, env, kernel))) = (w, file) {
                 store_code(f, env, kernel, w);
+                // From the cache only the functions that run take memory.
+                if let Some(u) = load_code(f, env, kernel) {
+                    drop(units);
+                    return compile_ready(Ready::Code(u), file);
+                }
+            }
+            for u in units {
+                thunk = super::run::install(u, opts);
             }
         }
     }
@@ -1461,7 +1470,7 @@ pub fn program_unit(r: Ready, w: &mut Option<crate::code::cache::Writer>, opts: 
         Ready::Code((mut u, src)) => crate::code::cache::instantiate(u.pop().ok_or("empty unit")?, src),
         Ready::Cps(mut p) => {
             let p = p.pop().ok_or("empty unit")?;
-            super::run::load_program_into(p, opts, w.as_mut())
+            Ok(super::run::install(super::run::compile_unit(p, opts, w.as_mut())?, opts))
         }
     }
 }
