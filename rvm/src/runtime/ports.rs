@@ -1867,7 +1867,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // strports.c: string ports hold UTF-8.
-    prim!(b, "open-input-string", 1, 1, 0, |_c, a| {
+    prim!(b, "open-input-string", 1, 1, ALLOCATES, |_c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("open-input-string", 1, "string", a[0]));
         }
@@ -2847,11 +2847,11 @@ pub fn register(b: &mut Builder) {
     // ISO-8859-1 with the `error` strategy.
     b.begin_extension("scm_init_r6rs_ports");
     prim!(b, "eof-object", 0, 0, PURE, |_c, a| Ok(EOF));
-    prim!(b, "open-bytevector-input-port", 1, 2, 0, |_c, a| {
+    prim!(b, "open-bytevector-input-port", 1, 2, ALLOCATES, |_c, a| {
         let src = bv_arg(a[0], "open-bytevector-input-port", 1)?;
         Ok(new_memory_port(F_IN | K_BVIN, bv::from_bytes(bv::bytes(src), 0), bv::len(src), None, C_ERROR))
     });
-    prim!(b, "%open-bytevector-output-port", 0, 0, 0, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
+    prim!(b, "%open-bytevector-output-port", 0, 0, ALLOCATES, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
     // The bytes written so far; the port starts over (R6RS).
     prim!(b, "%bytevector-output-port-extract!", 1, 1, 0, |c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;

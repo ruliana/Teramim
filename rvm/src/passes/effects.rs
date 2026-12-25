@@ -48,6 +48,7 @@ pub enum Abs {
     /// `#f`.
     False,
     Int(i32),
+    Char(char),
     /// An object this call allocated.
     Fresh,
     /// A list whose every pair this call allocated.
@@ -82,6 +83,9 @@ pub enum Abs {
     ReturnedK(u32, Box<Abs>, Vec<Abs>),
     /// What a place in an object holds.
     Held(Box<Abs>, Place),
+    /// It, or anything that it holds, at any depth: what a loop over it
+    /// comes by.
+    Within(Box<Abs>),
 }
 
 /// A place in an object.
@@ -94,6 +98,8 @@ pub enum Place {
     Box,
     Vector(u32),
     Struct(u32),
+    /// Any but the ones of a pair: an index that is not known, a key.
+    Some,
 }
 
 /// How deep values nest; what is deeper in one is `Unknown`. (A function
@@ -113,7 +119,7 @@ impl Abs {
         let (one, more): (Option<&Abs>, &[Abs]) = match self {
             Abs::Made(_, slots) | Abs::Either(slots) => (None, slots),
             Abs::Returned(p, args) | Abs::ReturnedK(_, p, args) => (Some(p), args),
-            Abs::Held(x, _) | Abs::Optional(_, x) => (Some(x), &[]),
+            Abs::Held(x, _) | Abs::Optional(_, x) | Abs::Within(x) => (Some(x), &[]),
             _ => (None, &[]),
         };
         one.into_iter().chain(more)
@@ -132,8 +138,20 @@ impl Abs {
         }
     }
 
+    /// (`Within` does not count: what is held too deep becomes one.)
     fn depth(&self) -> usize {
-        self.parts().map(|x| 1 + x.depth()).max().unwrap_or(0)
+        match self {
+            Abs::Within(x) => x.depth(),
+            _ => self.parts().map(|x| 1 + x.depth()).max().unwrap_or(0),
+        }
+    }
+
+    /// What it was found in.
+    fn origin(&self) -> &Abs {
+        match self {
+            Abs::Held(x, _) | Abs::Within(x) => x.origin(),
+            x => x,
+        }
     }
 
     fn size(&self) -> usize {
@@ -149,6 +167,7 @@ impl Abs {
                 xs.iter_mut().for_each(|x| x.cut(depth - 1));
             }
             Abs::Held(x, _) | Abs::Optional(_, x) if depth > 0 => x.cut(depth - 1),
+            Abs::Held(..) if self.origin().depth() == 0 => *self = Abs::Within(Box::new(self.origin().clone())),
             _ if self.depth() > 0 => *self = Abs::Unknown,
             _ => {}
         }
@@ -185,7 +204,7 @@ impl Abs {
                 p.for_each(f);
                 args.iter_mut().for_each(|x| x.for_each(f));
             }
-            Abs::Held(x, _) | Abs::Optional(_, x) => x.for_each(f),
+            Abs::Held(x, _) | Abs::Optional(_, x) | Abs::Within(x) => x.for_each(f),
             _ => {}
         }
     }
@@ -195,8 +214,13 @@ impl Abs {
         match self {
             // Every pair of a list of this call's own is.
             Abs::FreshList | Abs::Nil | Abs::Rest if p == Place::Cdr => Abs::FreshList,
-            Abs::Param(_) | Abs::Optional(..) | Abs::Either(_) | Abs::Myself | Abs::Slot(_) | Abs::Top(_) | Abs::Returned(..)
-            | Abs::ReturnedK(..) | Abs::Held(..) => Abs::Held(Box::new(self), p),
+            Abs::Either(xs) => xs.into_iter().map(|x| x.held(p)).fold(None, |a, x| Some(join(a, x))).unwrap(),
+            Abs::Held(ref x, _) if matches!(**x, Abs::Within(_)) => Abs::Held(x.clone(), p),
+            Abs::Box(i) if p == Place::Box => Abs::Top(i),
+            // (It raises.)
+            Abs::False | Abs::Int(_) | Abs::Char(_) => Abs::Data,
+            Abs::Made(None, _) | Abs::Param(_) | Abs::Optional(..) | Abs::Myself | Abs::Slot(_) | Abs::Top(_) | Abs::Returned(..)
+            | Abs::ReturnedK(..) | Abs::Held(..) | Abs::Within(_) => Abs::Held(Box::new(self), p),
             _ => Abs::Unknown,
         }
     }
@@ -204,7 +228,7 @@ impl Abs {
     /// What calling it with `args` returns.
     fn returned(self, args: Vec<Abs>) -> Abs {
         match self {
-            Abs::Prim(n) if COMPUTED.contains(&n) => Abs::Returned(Box::new(self), args),
+            Abs::Prim(n) if COMPUTED.contains(&n) || found_in(n).is_some() => Abs::Returned(Box::new(self), args),
             // (Some of these names are the kernel's Scheme procedures.)
             Abs::Prim(n) if runtime::registry().by_name.contains_key(n) => fresh_result(n),
             Abs::Unknown | Abs::Code(_) | Abs::Fresh => Abs::Unknown,
@@ -262,6 +286,7 @@ pub enum Kind {
     Nil,
     /// Any argument (for an optional parameter).
     Given,
+    Char,
 }
 
 /// The effects of one clause of a function. A clause with a rest list is
@@ -350,6 +375,8 @@ fn has_effect(flags: u8) -> bool {
 
 /// What stops a proof at a call of something the analysis cannot see.
 const UNKNOWN: &str = "unknown procedure";
+/// And at a call of what the caller gives.
+const GIVEN: &str = "a procedure it is given";
 
 /// Primitives that only write to one of their arguments: its index, and
 /// whether they write to every pair of it (else to the object alone).
@@ -364,8 +391,14 @@ fn written_argument(name: &str) -> Option<(usize, bool)> {
         "vector-move-left!" | "vector-move-right!" => (3, false),
         // Output, which is a write to the port (one that is this call's
         // own keeps it in memory: `fresh_result`).
-        "newline" | "put-char" | "put-string" | "close-port" | "close-output-port" => (0, false),
+        "newline" | "put-char" | "put-string" | "close-port" | "close-output-port" | "set-port-encoding!"
+        | "set-port-conversion-strategy!" => (0, false),
         "write-char" | "%print-simple" | "%print-simple-force" | "%put-string" => (1, false),
+        "put-u8" | "put-bytevector" | "%bytevector-output-port-extract!" => (0, false),
+        // Input moves the port on, in the same way.
+        "read-char" | "peek-char" | "%rvm-read-line" | "get-u8" | "lookahead-u8" | "get-bytevector-n"
+        | "get-bytevector-some" | "close-input-port" => (0, false),
+        "unread-char" | "unread-string" => (1, false),
         "reverse!" => (0, true),
         _ => return None,
     })
@@ -376,16 +409,30 @@ fn fresh_result(name: &str) -> Abs {
     match name {
         "make-vector" | "vector" | "vector-copy" | "list->vector" | "make-string" | "string" | "string-copy" | "list->string"
         | "string-append" | "make-bytevector" | "bytevector-copy" | "make-hash-table" | "make-atomic-box" | "make-bitvector"
-        | "open-output-string" => {
-            Abs::Fresh
-        }
-        "list" | "reverse" | "reverse!" | "list-copy" | "vector->list" | "string->list" | "make-list" => Abs::FreshList,
+        | "open-output-string" | "open-input-string" | "open-bytevector-input-port" | "%open-bytevector-output-port" => Abs::Fresh,
+        "make-prompt-tag" | "list" | "reverse" | "reverse!" | "list-copy" | "vector->list" | "string->list" | "make-list" => Abs::FreshList,
         _ => Abs::Unknown,
     }
 }
 
 /// Primitives whose result a question works out (`Walk::result`).
 const COMPUTED: &[&str] = &["values", "apply", "throw", "struct-ref", "+", "%printer-of", "%port-or-current"];
+
+/// Primitives that find something in an argument: its index, where in it or
+/// in what it holds, and the argument they return if they find nothing.
+fn found_in(name: &str) -> Option<(usize, Option<Place>, usize)> {
+    const FALSE: usize = usize::MAX;
+    Some(match name {
+        "vector-ref" | "struct-ref" => (0, Some(Place::Some), FALSE),
+        "hashq-ref" | "hashv-ref" | "hash-ref" => (0, Some(Place::Some), 2),
+        "assq" | "assv" | "assoc" => (1, Some(Place::Car), FALSE),
+        "assq-ref" | "assv-ref" | "assoc-ref" => (0, Some(Place::Cdr), FALSE),
+        "list-ref" => (0, Some(Place::Car), FALSE),
+        "list-tail" | "last-pair" => (0, None, FALSE),
+        "memq" | "memv" | "member" => (1, None, FALSE),
+        _ => return None,
+    })
+}
 
 /// Primitives without effects whose answer is not made of their arguments
 /// and what these hold: they read the state of the program, the thread or
@@ -406,6 +453,8 @@ const STATEFUL: &[&str] = &[
     "hashq", "hashv", "%hash-handles", "scm->pointer", "make-weak-key-hash-table",
     "make-weak-value-hash-table", "make-doubly-weak-hash-table", "make-weak-vector", "weak-vector",
     "list->weak-vector", "weak-vector-ref",
+    // The process.
+    "getenv",
     // Memory outside the heap.
     "dereference-pointer", "pointer->string", "%pointer->bytevector",
     // What the runtime keeps about modules and itself.
@@ -458,22 +507,15 @@ const HARMLESS: &[&str] = &[
     "fcos", "ftan", "fasin", "facos", "fatan", "fatan2", "uadd", "usub", "umul", "sadd", "ssub", "smul", "uadd/immediate",
     "usub/immediate", "umul/immediate", "sadd/immediate", "ssub/immediate", "smul/immediate", "ulogand",
     "ulogand/immediate", "ulogior", "ulogxor", "ulogsub", "ursh", "ulsh", "srsh", "ursh/immediate", "ulsh/immediate",
-    "srsh/immediate",
+    "srsh/immediate", "wind", "unwind", "push-fluid", "pop-fluid",
 ];
 
-/// Primcalls that change the dynamic state or capture control.
-const CONTROL_OPS: &[&str] = &[
-    "wind",
-    "unwind",
-    "push-fluid",
-    "pop-fluid",
-    "push-dynamic-state",
-    "pop-dynamic-state",
-    "fluid-set!",
-    "abort-to-prompt",
-    "call-with-current-continuation",
-    "call/cc",
-];
+/// Primcalls that change the dynamic state or capture control. (A prompt,
+/// `wind`, `push-fluid` and what ends their extent do neither, once the call
+/// is over: compiled code pairs them. The unwinders that a jump runs are
+/// also called where nothing jumps, by `dynamic-wind`.)
+const CONTROL_OPS: &[&str] =
+    &["push-dynamic-state", "pop-dynamic-state", "fluid-set!", "call-with-current-continuation", "call/cc"];
 
 /// The primitive generics behind an operation, a bit each: GOOPS methods
 /// can extend them, and then it may run user code.
@@ -553,7 +595,9 @@ fn join(a: Option<Abs>, b: Abs) -> Abs {
             Abs::ReturnedK(f, Box::new(join(Some(*p), *q)), join_all(xs, ys))
         }
         (Some(Abs::Optional(i, x)), Abs::Optional(j, y)) if i == j => Abs::Optional(i, Box::new(join(Some(*x), *y))),
-        (Some(Abs::Data | Abs::False | Abs::Int(_)), Abs::Data | Abs::False | Abs::Int(_)) => Abs::Data,
+        (Some(Abs::Data | Abs::False | Abs::Int(_) | Abs::Char(_)), Abs::Data | Abs::False | Abs::Int(_) | Abs::Char(_)) => {
+            Abs::Data
+        }
         (Some(Abs::Unknown), _) | (_, Abs::Unknown) => Abs::Unknown,
         (Some(a), Abs::Either(bs)) => bs.into_iter().fold(a, |a, b| join(Some(a), b)),
         (Some(Abs::Either(mut all)), b) => {
@@ -568,10 +612,32 @@ fn join(a: Option<Abs>, b: Abs) -> Abs {
                 }
             }
             all.push(b);
-            if all.len() > MAX_EITHER { Abs::Unknown } else { Abs::Either(all) }
+            if all.len() > MAX_EITHER {
+                all = gathered(all);
+            }
+            match all.len() {
+                1 => all.pop().unwrap(),
+                n if n > MAX_EITHER => Abs::Unknown,
+                _ => Abs::Either(all),
+            }
         }
+        (Some(Abs::Within(x)), b) if b.origin() == &*x => Abs::Within(x),
+        (Some(a), Abs::Within(x)) if a.origin() == &*x => Abs::Within(x),
         (Some(a), b) => Abs::Either(vec![a, b]),
     }
+}
+
+/// Fewer values that stand for all of these: one for the ones that were
+/// found in the same.
+fn gathered(all: Vec<Abs>) -> Vec<Abs> {
+    let mut some: Vec<Abs> = Vec::new();
+    for x in all {
+        match some.iter_mut().find(|y| y.origin() == x.origin()) {
+            Some(y) => *y = Abs::Within(Box::new(x.origin().clone())),
+            None => some.push(x),
+        }
+    }
+    some
 }
 
 fn join_all(xs: Vec<Abs>, ys: Vec<Abs>) -> Vec<Abs> {
@@ -808,6 +874,7 @@ impl<'a> Unit<'a> {
         Some(match e {
             Exp::Const(c) if *c == EMPTY => Abs::Nil,
             Exp::Const(c) if c.is_false() => Abs::False,
+            Exp::Const(Sexp::Char(c)) => Abs::Char(*c),
             Exp::Const(c) => c.int().and_then(|i| i.try_into().ok()).map_or(Abs::Data, Abs::Int),
             Exp::Unspecified => Abs::Data,
             Exp::Prim(n) => Abs::Prim(static_name(n)),
@@ -867,11 +934,9 @@ impl<'a> Unit<'a> {
                 let n = param.int().and_then(|i| i.try_into().ok()).map_or(Abs::Unknown, Abs::Int);
                 Abs::Prim("+").returned(vec![self.vals.get(&args[0])?.clone(), n])
             }
+            "vector-ref" | "struct-ref" => self.held(args[0], Place::Some)?,
             "struct-ref/immediate" => self.held(args[0], Place::Struct(int(param) as u32))?,
-            "box-ref" => match self.vals.get(&args[0])? {
-                Abs::Box(i) => Abs::Top(*i),
-                _ => self.held(args[0], Place::Box)?,
-            },
+            "box-ref" => self.held(args[0], Place::Box)?,
             "cached-toplevel-box" | "cached-module-box" | "lookup-bound-public" | "lookup-bound-private" | "cache-ref" => {
                 match top_of(name, param, owner) {
                     Some(top) => {
@@ -885,7 +950,7 @@ impl<'a> Unit<'a> {
                 }
             }
             n if HARMLESS.contains(&n) => Abs::Unknown,
-            n => fresh_result(n),
+            n => Abs::Prim(static_name(n)).returned(self.known(args)?),
         })
     }
 
@@ -949,6 +1014,8 @@ impl<'a> Unit<'a> {
             (Abs::Param(i), op) => match (when.filter(|w| w.1 == *i)?.0, op) {
                 (_, "undefined?") => Some(*kf),
                 (Kind::Given, _) => None,
+                (Kind::Char, "char?") => Some(*kt),
+                (Kind::Char, op) => Some(*kf).filter(|_| op == "string?"),
                 (Kind::False, "false?") => Some(*kt),
                 (Kind::False, "eq-constant?") if param.is_false() => Some(*kt),
                 (Kind::Nil, "null?") => Some(*kt),
@@ -975,7 +1042,7 @@ impl<'a> Unit<'a> {
                     "false?" => &[Kind::False, Kind::Object],
                     "eq-constant?" => &[Kind::Object],
                     "null?" | "pair?" => &[Kind::Nil],
-                    "string?" | "char?" => &[Kind::Procedure],
+                    "string?" | "char?" => &[Kind::Procedure, Kind::Char],
                     "undefined?" => &[Kind::Given],
                     _ => &[],
                 };
@@ -1018,9 +1085,8 @@ impl<'a> Unit<'a> {
             let Cont::Kargs { term, .. } = cont else { return };
             let vals = |vs: &[Var]| vs.iter().map(|&v| self.val(v)).collect::<Vec<_>>();
             match term {
-                Term::Prompt { .. } => c.local = Some("call-with-prompt"),
                 Term::Branch { op, .. } => c.generics |= generic_bits(op),
-                Term::Switch { .. } | Term::Throw { .. } => {}
+                Term::Switch { .. } | Term::Throw { .. } | Term::Prompt { .. } => {}
                 Term::Continue { k, exp } => {
                     if matches!(self.prog.conts[*k as usize], Cont::Ktail) {
                         let r = match exp {
@@ -1056,6 +1122,10 @@ impl<'a> Unit<'a> {
                                 if !(n == "set-car!" || n == "vector-set!/immediate") || !self.makes_env(args[0]) {
                                     acts.insert(Act::Write(static_name(n.trim_end_matches("/immediate")), self.val(args[0])));
                                 }
+                            } else if n == "abort-to-prompt" {
+                                // The prompt of a tag made in the call is
+                                // in it too.
+                                acts.insert(Act::Write("abort-to-prompt", self.val(args[0])));
                             } else if CONTROL_OPS.contains(&n) {
                                 c.local = Some(static_name(n));
                             } else if n == "call-thunk/no-inline" {
@@ -1069,6 +1139,9 @@ impl<'a> Unit<'a> {
                 }
             }
         });
+        if returns.len() > MAX_RETURNS {
+            returns = gathered(returns);
+        }
         if returns.len() > MAX_RETURNS || returns.contains(&Abs::Unknown) {
             returns = vec![Abs::Unknown];
         }
@@ -1231,6 +1304,11 @@ pub fn analyze(prog: &Program) -> (HashMap<Label, Summary>, Vec<Top>) {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Real {
     Unknown,
+    /// Unknown, and an argument of the procedure asked about, or in one.
+    Given,
+    /// Something these objects hold now, at any depth, or one of them; if a
+    /// place is named, something that is at such a place.
+    Within(Rc<[u64]>, Option<Place>),
     Data,
     False,
     Fresh,
@@ -1283,6 +1361,7 @@ impl Real {
             Kind::Nil => *v == Real::Nil || *v == Real::Val(o::NIL.0),
             Kind::Object => matches!(v, Real::Fresh) || v.is(Kind::Procedure),
             Kind::Given => true,
+            Kind::Char => matches!(v, Real::Val(c) if Value(*c).is_char()),
         })
     }
 
@@ -1316,18 +1395,28 @@ impl Real {
             Place::Car | Place::Box => 0,
             Place::Cdr => 1,
             Place::Vector(i) | Place::Struct(i) => i as usize,
+            Place::Some => return self.within(Some(p)),
         };
         match self {
+            Real::Given => Real::Given,
+            Real::Within(roots, _) => Real::Within(roots.clone(), Some(p)),
             Real::OneOf(vs) => Real::one_of(vs.iter().map(|v| v.held(p))),
             Real::FreshList | Real::Nil if p == Place::Cdr => Real::FreshList,
             Real::Made(None, slots) => slots.get(index).cloned().unwrap_or(Real::Unknown),
+            // (To look for it raises.)
+            Real::False => Real::never(),
+            Real::Val(v) if !Value(*v).is_heap() => Real::never(),
             Real::Val(v) => {
                 let v = Value(*v);
                 let at = match p {
                     Place::Car | Place::Cdr => o::is_pair(v).then_some(index),
                     Place::Box => o::is_variable(v).then_some(0),
                     Place::Vector(_) => (o::is_vector(v) && index < o::len_of(v)).then_some(index),
-                    Place::Struct(_) => (o::is_struct(v) && index < runtime::structs::size(v)).then_some(1 + index),
+                    Place::Struct(_) => {
+                        let holds = o::is_struct(v) && index < runtime::structs::size(v);
+                        (holds && !runtime::structs::field_unboxed(v, index)).then_some(1 + index)
+                    }
+                    Place::Some => None,
                 };
                 match at.map(|i| o::get(v, i)) {
                     Some(x) if x != o::UNDEFINED => Real::Val(x.0),
@@ -1339,8 +1428,102 @@ impl Real {
     }
 }
 
+impl Real {
+    /// Something that it holds, or it; at a place like `p`, if any.
+    fn within(&self, p: Option<Place>) -> Real {
+        match self {
+            Real::Val(v) if Value(*v).is_heap() => Real::Within(Rc::new([*v]), p),
+            // (It holds nothing: whatever looks there finds nothing or raises.)
+            Real::Val(_) | Real::False | Real::Nil if p.is_some() => Real::False,
+            Real::Val(_) | Real::Data | Real::False | Real::Nil => Real::Data,
+            Real::Within(roots, _) => Real::Within(roots.clone(), p),
+            Real::Given => Real::Given,
+            Real::OneOf(vs) => Real::one_of(vs.iter().map(|v| v.within(p))),
+            _ => Real::Unknown,
+        }
+    }
+}
+
+/// What `v` holds, and where; None if it cannot be told.
+fn contents(v: Value) -> Option<Vec<(Place, Value)>> {
+    let mut all = Vec::new();
+    if o::is_pair(v) {
+        return Some(vec![(Place::Car, o::get(v, 0)), (Place::Cdr, o::get(v, 1))]);
+    }
+    if !v.is_heap() || o::is_closure(v) {
+        // (Nothing reads what a closure captured.)
+        return Some(all);
+    }
+    if o::is_variable(v) {
+        all.push((Place::Box, o::get(v, 0)));
+    } else if o::is_vector(v) {
+        all.extend((0..o::len_of(v)).map(|i| (Place::Vector(i as u32), o::get(v, i))));
+    } else if o::is_struct(v) {
+        // (A class or record type leads to all there is.)
+        if runtime::structs::is_vtable(v) {
+            return None;
+        }
+        let boxed = (0..runtime::structs::size(v)).filter(|&i| !runtime::structs::field_unboxed(v, i));
+        all.extend(boxed.map(|i| (Place::Struct(i as u32), runtime::structs::field(v, i))));
+    } else if o::hashtab::is_table(v) {
+        if o::hashtab::is_weak_table(v) {
+            return None;
+        }
+        for h in o::hashtab::handles(v) {
+            all.extend([(Place::Car, o::get(h, 0)), (Place::Some, o::get(h, 1)), (Place::Cdr, o::get(h, 1))]);
+        }
+    } else {
+        o::scan_object(v, &mut |p| all.push((Place::Some, Value(unsafe { *p }))));
+    }
+    Some(all)
+}
+
+/// How many objects a question looks through for the procedures they hold.
+const MAX_OBJECTS: usize = 4000;
+/// How many procedures it may be that one place holds.
+const MAX_PROCEDURES: usize = 100;
+
+/// The procedures that `Within` stands for; None if they are too many, or
+/// cannot be told.
+fn procedures(roots: &[u64], place: Option<Place>) -> Option<Rc<[Real]>> {
+    let mut found: Vec<Real> = Vec::new();
+    let mut seen: HashSet<u64> = roots.iter().copied().collect();
+    let mut todo = roots.to_vec();
+    let mut add = |v: Value| {
+        if (o::is_procedure(v) || o::is_struct(v) && o::header(v) & o::F_APPLICABLE != 0) && !found.contains(&Real::Val(v.0)) {
+            found.push(Real::Val(v.0));
+        }
+        found.len() <= MAX_PROCEDURES
+    };
+    if place.is_none() {
+        roots.iter().for_each(|&r| drop(add(Value(r))));
+    }
+    while let Some(v) = todo.pop() {
+        for (at, x) in contents(Value(v))? {
+            let there = match place {
+                None => true,
+                Some(Place::Some) => !matches!(at, Place::Car | Place::Cdr | Place::Box),
+                Some(p) => p == at,
+            };
+            if !x.is_heap() {
+                continue;
+            }
+            if there && !add(x) {
+                return None;
+            }
+            if seen.insert(x.0) {
+                todo.push(x.0);
+            }
+        }
+        if seen.len() > MAX_OBJECTS {
+            return None;
+        }
+    }
+    Some(found.into())
+}
+
 /// Steps before a question is given up, unless the asker says fewer.
-pub const MAX_STEPS: usize = 500;
+pub const MAX_STEPS: usize = 2000;
 /// How deep calls whose results matter nest.
 const MAX_CALLS: usize = 32;
 
@@ -1351,6 +1534,7 @@ type Call = (u32, Option<usize>, Real, Vec<Real>);
 struct Step {
     code: u32,
     proc: Real,
+    args: Vec<Real>,
     from: usize,
 }
 
@@ -1374,6 +1558,12 @@ struct Walk {
     /// What calls return, and the ones being worked out. Those before
     /// `base` are not where their caller returns.
     results: HashMap<Call, Real>,
+    /// What `procedures` found.
+    held: HashMap<(Rc<[u64]>, Option<Place>), Option<Rc<[Real]>>>,
+    /// What `variables` found, by cache cell and name.
+    variables: HashMap<(u64, &'static str), Rc<[Value]>>,
+    /// The generic functions looked at for any arguments.
+    generics: HashSet<u64>,
     /// What prints an object (`printers`), once asked for.
     printers: Option<Real>,
     active: Vec<Call>,
@@ -1391,10 +1581,21 @@ pub enum Effect {
 /// The effect of calling `proc` with any arguments, now: the first one
 /// found, after the calls that lead to it (procedures, or names). Gives up
 /// after `limit` steps. With `reads`, reading anything that can change,
-/// other than the arguments and what they hold, is an effect too.
-pub fn effect_of(proc: Value, limit: usize, reads: bool) -> Option<(Vec<Value>, Effect)> {
+/// other than the arguments and what they hold, is an effect too. The first
+/// arguments come out of `data`: a list or vector each, or anything else if
+/// nothing is known about one.
+pub fn effect_of(proc: Value, limit: usize, reads: bool, data: &[Value]) -> Option<(Vec<Value>, Effect)> {
     let mut w = Walk { reads, limit, cycle: usize::MAX, ..Walk::default() };
-    w.call(&Real::Val(proc.0), None, Vec::new());
+    // (As many as its clauses name; the rest are in lists.)
+    let named = |v: Value| crate::code::full(o::closure_code(v)).eff.clauses.iter().map(|c| c.req + c.opt).max();
+    let named = Some(proc).filter(|&v| o::is_closure(v)).map(|v| named(looked_at(v)).unwrap_or(0));
+    let mut args = vec![Real::Given; named.map_or(16, |n| n as usize).max(data.len())];
+    for (arg, d) in args.iter_mut().zip(data) {
+        if o::is_pair(*d) || o::is_vector(*d) {
+            *arg = Real::Val(d.0).within(Some(if o::is_pair(*d) { Place::Car } else { Place::Some }));
+        }
+    }
+    w.call(&Real::Val(proc.0), None, args);
     while w.effect.is_none()
         && let Some((f, at)) = w.todo.pop()
     {
@@ -1432,13 +1633,45 @@ impl Walk {
         self.stop(Effect::Because(UNKNOWN.into()));
     }
 
-    fn visit(&mut self, id: u32, nargs: Option<usize>, me: Real, args: Vec<Real>, proc: Real) {
+    /// Arguments of a call of a function that is called again on the way,
+    /// where they are something that the ones before hold: a loop over a
+    /// list, say. One question is enough for all it comes by.
+    fn widened(&mut self, before: &[Real], args: &mut [Real]) {
+        for (old, new) in before.iter().zip(args) {
+            if let (Real::Val(a), Real::Val(b)) = (old, &*new)
+                && a != b
+                && Value(*b).is_heap()
+                && contents(Value(*a)).is_some_and(|held| held.iter().any(|x| x.1.0 == *b))
+                && let Real::Within(roots, _) = old.within(None)
+                && self.procedures(&roots, None).is_some()
+            {
+                *new = Real::Within(roots, None);
+            }
+        }
+    }
+
+    /// The arguments of the last call of function `id` that led here.
+    fn earlier(&self, id: u32) -> Option<Vec<Real>> {
+        let mut at = self.at;
+        while let Some(s) = self.path.get(at) {
+            if s.code == id {
+                return Some(s.args.clone());
+            }
+            at = s.from;
+        }
+        None
+    }
+
+    fn visit(&mut self, id: u32, nargs: Option<usize>, me: Real, mut args: Vec<Real>, proc: Real) {
+        if let Some(before) = self.earlier(id) {
+            self.widened(&before, &mut args);
+        }
         let f = (id, nargs, me, args);
         if !self.seen.contains(&f) {
             self.seen.insert(f.clone());
             // (The first step is its own caller.)
             let from = if self.path.is_empty() { usize::MAX } else { self.at };
-            self.path.push(Step { code: id, proc, from });
+            self.path.push(Step { code: id, proc, args: f.3.clone(), from });
             self.todo.push((f, self.path.len() - 1));
         }
     }
@@ -1449,7 +1682,7 @@ impl Walk {
         let (id, nargs, _, args) = f;
         let nargs = *nargs;
         let such = |kind: Kind| -> u64 { args.iter().take(64).enumerate().map(|(i, a)| (a.is(kind) as u64) << i).sum() };
-        let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given].map(such);
+        let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given, Kind::Char].map(such);
         let limit = if nargs.is_some() { 1 } else { usize::MAX };
         crate::code::full(*id)
             .eff
@@ -1514,7 +1747,7 @@ impl Walk {
                 }
             }
             // (Reading a binding for the first time may load a module.)
-            if let Some(t) = s.tops.iter().find(|t| loaded(t).is_none() && variables(t).is_empty()) {
+            if let Some(t) = s.tops.iter().find(|t| loaded(t).is_none() && self.variables(t).is_empty()) {
                 self.stop(Effect::Because(format!("unknown variable {}", t.name)));
             }
         }
@@ -1578,8 +1811,21 @@ impl Walk {
         }
     }
 
+    fn variables(&mut self, t: &'static crate::code::TopRef) -> Rc<[Value]> {
+        self.variables.entry((t.cell.0, &t.name)).or_insert_with(|| variables(t).into()).clone()
+    }
+
+    fn procedures(&mut self, roots: &Rc<[u64]>, place: Option<Place>) -> Option<Rc<[Real]>> {
+        self.held.entry((roots.clone(), place)).or_insert_with(|| procedures(roots, place)).clone()
+    }
+
     fn call(&mut self, proc: &Real, nargs: Option<usize>, args: Vec<Real>) {
         match proc {
+            Real::Given => self.stop(Effect::Because(GIVEN.into())),
+            Real::Within(roots, place) => match self.procedures(roots, *place) {
+                Some(ps) => ps.iter().for_each(|p| self.call(p, nargs, args.clone())),
+                None => self.unknown(),
+            },
             Real::Unknown | Real::Fresh | Real::Code(_) | Real::Made(None, _) => self.unknown(),
             // No procedure: the call raises.
             Real::Data | Real::False | Real::FreshList | Real::Nil | Real::Checked => {}
@@ -1587,7 +1833,9 @@ impl Walk {
             Real::OneOf(ps) => ps.iter().for_each(|p| self.call(p, nargs, args.clone())),
             Real::Val(v) => {
                 let v = Value(*v);
-                if o::is_closure(v) {
+                if is_abort(v) {
+                    self.write("abort-to-prompt", args.first().unwrap_or(&Real::Unknown));
+                } else if o::is_closure(v) {
                     if nargs != Some(1) || !raises(v) {
                         let me = looked_at(v);
                         self.visit(o::closure_code(me), nargs, Real::Val(me.0), args, proc.clone());
@@ -1609,6 +1857,9 @@ impl Walk {
     /// Subclasses of the standard generics choose methods with code of
     /// their own.
     fn generic(&mut self, gf: Value, nargs: Option<usize>, args: &[Real]) {
+        if nargs.is_none() && args.is_empty() && !self.generics.insert(gf.0) {
+            return;
+        }
         let class = |name: &str| {
             let m = named_module(&["oop".into(), "goops".into()], false)?;
             table_ref(o::get(m, 1), o::intern(name)).map(|v| o::get(v, 0))
@@ -1677,13 +1928,18 @@ impl Walk {
     fn result(&mut self, proc: &Real, nargs: Option<usize>, mut args: Vec<Real>) -> Real {
         match proc {
             Real::Unknown | Real::Fresh | Real::Code(_) | Real::Made(None, _) | Real::Checked => Real::Unknown,
+            Real::Given => Real::Given,
+            Real::Within(roots, place) => match self.procedures(roots, *place) {
+                Some(ps) => self.result(&Real::OneOf(ps), nargs, args),
+                None => Real::Unknown,
+            },
             Real::Data | Real::False | Real::FreshList | Real::Nil => Real::never(),
             Real::Made(Some(f), _) => self.returned((*f, nargs, proc.clone(), args)),
             Real::OneOf(ps) => Real::one_of(ps.iter().map(|p| self.result(p, nargs, args.clone())).collect::<Vec<_>>()),
             Real::Val(v) => {
                 let v = Value(*v);
                 if o::is_closure(v) {
-                    if nargs == Some(1) && raises(v) {
+                    if nargs == Some(1) && raises(v) || is_abort(v) {
                         return Real::never();
                     }
                     let me = looked_at(v);
@@ -1707,8 +1963,12 @@ impl Walk {
                         },
                         ("struct-ref", Some(2)) => match args[1].fixnum().and_then(|i| i.try_into().ok()) {
                             Some(i) => args[0].held(Place::Struct(i)),
-                            None => Real::Unknown,
+                            None => args[0].held(Place::Some),
                         },
+                        (name, Some(n)) if let Some((at, place, other)) = found_in(name).filter(|f| f.0 < n) => {
+                            let nothing = args.get(other).cloned().unwrap_or(Real::False);
+                            Real::one_of([args[at].within(place), nothing])
+                        }
                         (name, _) => match fresh_result(name) {
                             Abs::Fresh => Real::Fresh,
                             Abs::FreshList => Real::FreshList,
@@ -1729,7 +1989,10 @@ impl Walk {
     /// What a call of a function returns: the least set of values that its
     /// clauses and, where it returns what a call of itself does, itself
     /// agree with.
-    fn returned(&mut self, f: Call) -> Real {
+    fn returned(&mut self, mut f: Call) -> Real {
+        if let Some(before) = self.active.iter().rev().find(|g| g.0 == f.0).map(|g| g.3.clone()) {
+            self.widened(&before, &mut f.3);
+        }
         if let Some(r) = self.results.get(&f) {
             return r.clone();
         }
@@ -1777,7 +2040,7 @@ impl Walk {
             && o::is(Value(*v), o::T_PRIM)
         {
             let name = runtime::registry().prims[o::prim_id(Value(*v)) as usize].name;
-            if !COMPUTED.contains(&name) && written_argument(name).is_none() {
+            if !COMPUTED.contains(&name) && written_argument(name).is_none() && found_in(name).is_none() {
                 return vec![Real::Unknown; xs.len()];
             }
         }
@@ -1800,12 +2063,13 @@ impl Walk {
             Abs::Data => Real::Data,
             Abs::False => Real::False,
             Abs::Int(i) => Real::Val(Value::fix(*i as i64).0),
+            Abs::Char(c) => Real::Val(Value::chr(*c).0),
             Abs::Fresh => Real::Fresh,
             Abs::FreshList | Abs::Rest => Real::FreshList,
             Abs::Nil => Real::Nil,
             Abs::Code(f) => Real::Code(*f),
             Abs::Prim(n) => builtin(n).map_or(Real::Unknown, |v| Real::Val(v.0)),
-            Abs::Box(i) => match &variables(&crate::code::full(*id).eff.tops[*i as usize])[..] {
+            Abs::Box(i) => match &self.variables(&crate::code::full(*id).eff.tops[*i as usize])[..] {
                 [] => Real::Unknown,
                 vs => Real::one_of(vs.iter().map(|v| Real::Val(v.0))),
             },
@@ -1830,6 +2094,7 @@ impl Walk {
             },
             Abs::Made(g, slots) => Real::Made(*g, self.reals(slots, f).into()),
             Abs::Held(x, p) => self.real(x, f).held(*p),
+            Abs::Within(x) => self.real(x, f).within(None),
             Abs::Returned(p, xs) => {
                 let p = self.real(p, f);
                 let args = self.arguments(&p, xs, f);
@@ -1909,6 +2174,11 @@ pub fn stand_in(proc: Value, model: Value) {
 
 fn looked_at(proc: Value) -> Value {
     STAND_INS.read().unwrap().iter().find(|(p, _)| p.get() == proc).map_or(proc, |(_, m)| m.get())
+}
+
+/// What a call of `abort-to-prompt` calls.
+fn is_abort(f: Value) -> bool {
+    crate::interp::globals::globals().lookup("%rvm-abort-to-prompt") == Some(f)
 }
 
 /// `raise-exception` of one argument never returns: what the handler does

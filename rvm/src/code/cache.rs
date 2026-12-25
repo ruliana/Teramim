@@ -339,7 +339,7 @@ fn get_sexp(r: &mut Rd) -> R<Sexp> {
 
 // ----------------------------------------------------------------- writing
 
-const MAGIC: &[u8; 8] = b"rvmcode8";
+const MAGIC: &[u8; 8] = b"rvmcode9";
 
 /// Serializer for the units of one file.
 pub struct Writer {
@@ -636,6 +636,7 @@ fn put_abs(u: &UnitW, w: &mut W, a: &Abs) -> Option<()> {
         Abs::Top(i) => at(7, *i),
         Abs::False => w.u8(8),
         Abs::Int(i) => at(23, *i as u32),
+        Abs::Char(c) => at(27, *c as u32),
         Abs::Either(xs) => {
             w.u8(24);
             put_all(u, w, xs)?;
@@ -661,7 +662,12 @@ fn put_abs(u: &UnitW, w: &mut W, a: &Abs) -> Option<()> {
                 Place::Box => w.u8(20),
                 Place::Vector(i) => at(21, *i),
                 Place::Struct(i) => at(22, *i),
+                Place::Some => w.u8(25),
             }
+            put_abs(u, w, x)?;
+        }
+        Abs::Within(x) => {
+            w.u8(26);
             put_abs(u, w, x)?;
         }
         Abs::Param(i) => at(9, *i),
@@ -818,7 +824,10 @@ fn get_abs(r: &mut Rd, nfuns: u32, depth: usize) -> R<Abs> {
         7 => Abs::Top(r.u32()?),
         8 => Abs::False,
         24 => Abs::Either(get_all(r, nfuns, depth)?),
+        25 => Abs::Held(inner(r)?, Place::Some),
+        26 => Abs::Within(inner(r)?),
         23 => Abs::Int(r.u32()? as i32),
+        27 => Abs::Char(char::from_u32(r.u32()?).ok_or("bad effects")?),
         9 => Abs::Param(r.u32()?),
         10 => Abs::Slot(r.u32()?),
         11 => Abs::Made(Some(get_function(r, nfuns)?), get_all(r, nfuns, depth)?),
@@ -880,7 +889,7 @@ fn get_summary(r: &mut Rd, nfuns: u32) -> R<Summary> {
         let when = match flags & 4 {
             0 => None,
             _ => {
-                let kinds = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given];
+                let kinds = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given, Kind::Char];
                 Some((*kinds.get(r.u8()? as usize).ok_or("bad effects")?, r.u32()?))
             },
         };

@@ -25,10 +25,13 @@
 (define (%run-stolen g)
   ;; As on a thread of its own: no prompt outside is in reach
   ;; (`%push-task!'), and an async may throw only inside %run's catch
-  ;; (`%task-arm!').
+  ;; (`%task-arm!'). A cancel ends the run at the prompt; only a run that
+  ;; is cancelled too can ask for the result.
   (%push-task!)
   (let* ((thunk (%task-thunk g))
-         (r (%run (lambda () (%task-arm!) (thunk)))))
+         (r (call-with-prompt %task-prompt
+              (lambda () (%run (lambda () (%task-arm!) (thunk))))
+              (lambda (k) %task-escape))))
     (%dynstack-pop!)
     (%task-finish! g r)))
 

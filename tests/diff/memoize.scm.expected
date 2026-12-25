@@ -18,7 +18,7 @@
 
 
 
-;;; WARNING: memoize: not proven to return the same each time: the procedure at memoize.scm:49:32 calls an unknown procedure
+;;; WARNING: memoize: not proven to return the same each time: the procedure at memoize.scm:49:32 calls a procedure it is given
 
 (((1) (1.0) (-0.0) (0.0) ((1)) (()) () ("a") (#\a) (a) (#(1 "a")) (#vu8(1 2))) 12)
 (((1) (1.0) (-0.0) (0.0) ((1)) (()) () ("a") (#\a) (a) (#(1 "a")) (#vu8(1 2))) 0)

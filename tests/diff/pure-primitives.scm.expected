@@ -36,6 +36,7 @@
 %make-dispatcher
 %module-system-booted? *
 %object->string
+%open-bytevector-output-port
 %pointer->bytevector *
 %port-encoding
 %port-or-current *
@@ -303,6 +304,7 @@ gai-strerror *
 gcd
 generic-capability? *
 get-output-string
+getenv *
 gmtime
 hash
 hash-get-handle
@@ -426,6 +428,8 @@ number?
 numerator
 object-address
 odd?
+open-bytevector-input-port
+open-input-string
 open-output-string
 output-port?
 pair?

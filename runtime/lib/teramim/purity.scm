@@ -35,6 +35,7 @@ what PROC returns depends on its arguments alone."
                 ((and (symbol? end) (string-prefix? "%" (symbol->string end))) "")
                 ((symbol? end) (format #f " calls ~S" end))
                 ((equal? end "unknown procedure") " calls an unknown procedure")
+                ((equal? end "a procedure it is given") " calls a procedure it is given")
                 ((string-prefix? "reads " end) (then (short end)))
                 (else (string-append ": " end)))))))
 

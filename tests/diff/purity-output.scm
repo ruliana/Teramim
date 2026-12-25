@@ -1,6 +1,6 @@
 ;;; `%pure?' of code that writes text to a string (docs/architecture.md
 ;;; 10.6).  rvm-only.  Apart from purity.scm because that loads GOOPS,
-;;; whose methods for `write' read slots, which may run any code.
+;;; and what printing calls then depends on the program's classes.
 (use-modules (srfi srfi-9))
 
 (define wrong 0)
@@ -36,8 +36,14 @@
 (use-modules (ice-9 format))
 (yes (lambda (x) (format #f "~5,2f ~a" x x)))
 (no (lambda (x) (format #t "~5,2f" x)) (lambda (x) (format x "~a" 1)))
+;;; With GOOPS the methods of `write' decide, and what computes a slot.
 (use-modules (oop goops))
-(no label)
+(yes label)
+(define-class <quiet> () (n #:allocation #:virtual #:slot-ref (lambda (o) 1) #:slot-set! (lambda (o v) v)))
+(yes label (lambda (o) (slot-ref o 'n)))
+(define-class <counting> ()
+  (n #:allocation #:virtual #:slot-ref (lambda (o) (set! count (+ count 1)) count) #:slot-set! (lambda (o v) v)))
+(no label (lambda (o) (slot-ref o 'n)) (lambda (o) (slot-bound? o 'n)))
 
 (write (list 'wrong wrong))
 (newline)

@@ -771,6 +771,11 @@ followed by its associated value.  If @var{l} does not hold a value for
   (memq (%slot-definition-name slot)
         '(flags instance-finalizer nfields %reserved-6 %reserved-7)))
 
+;; What reads a slot, for `%pure?' (below): one for all the slots that are
+;; fields of the object, and the others.
+(define %getters (make-hash-table))
+(hashq-set! %getters standard-get (standard-get 0))
+
 (define (allocate-slots class slots)
   "Transform the computed list of direct slot definitions @var{slots}
 into a corresponding list of effective slot definitions, allocating
@@ -801,6 +806,7 @@ slots as we go."
                              (bound-check-get g-n-s))
                          (standard-set g-n-s)))))
               (((? procedure? get) (? procedure? set))
+               (hashq-set! %getters get get)
                (values get
                        (lambda (o)
                          (let ((value (get o)))
@@ -1220,7 +1226,20 @@ function."
                           (lambda (slot) slot)
                           (lambda () #f)))
 
-(define (slot-ref obj slot-name)
+;; `%pure?' cannot tell which slot SLOT-NAME is, and of which class: it
+;; may be any there is. (The compiler must not know what the name stands
+;; for, or its calls in this file go past the stand-in.)
+(define-syntax-rule (define-slot-reader (name obj slot-name) doc body ...)
+  (define name
+    (let ((name (lambda (obj slot-name) doc body ...)))
+      (%stand-in! name
+                  (lambda (obj slot-name)
+                    ((hashq-ref %getters slot-name) obj)
+                    (slot-unbound obj)
+                    (slot-missing (car obj) obj slot-name)
+                    (car obj))))))
+
+(define-slot-reader (slot-ref obj slot-name)
   "Return the value from @var{obj}'s slot with the nam var{slot_name}."
   (let ((class (class-of obj)))
     (define (have-slot slot)
@@ -1248,7 +1267,7 @@ function."
 
     (%class-slot-definition class slot-name have-slot no-slot)))
 
-(define (slot-bound? obj slot-name)
+(define-slot-reader (slot-bound? obj slot-name)
   "Return the value from @var{obj}'s slot with the nam var{slot_name}."
   (let ((class (class-of obj)))
     (define (have-slot slot)

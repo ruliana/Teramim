@@ -70,10 +70,7 @@
   (if (= (- hi lo) 1)
       (catch #t
         (lambda () (list (run lo)))
-        (lambda args
-          ;; (The fork this runs in was cancelled: not this loop's affair.)
-          (when (eq? (car args) '%task-cancelled) (apply throw args))
-          (cons %raised args)))
+        (lambda args (cons %raised args)))
       (let* ((mid (ash (+ lo hi) -1))
              (right (make-future (lambda () (%run-chunks run mid hi))))
              (left (catch #t
@@ -119,9 +116,7 @@ chunk that raises. A run has no effects."
 (define (%attempt run k)
   (catch #t
     (lambda () (list (run k)))
-    (lambda args
-      (when (eq? (car args) '%task-cancelled) (apply throw args))
-      (list->vector args))))
+    (lambda args (list->vector args))))
 
 (define (in-chunks left n make-run proc)
   "As `parallel-chunks', for a loop that takes the results one by one, each
@@ -168,17 +163,17 @@ through a continuation. PROC may have effects, if a run does not see them."
 
 ;;; Loops over an index
 
-(define (loop/auto f start n elt put)
+(define (loop/auto f start n elt put . data)
   "(PUT i (ELT i)) for i below N, in order, where ELT calls F and does
 nothing else; a long loop over a pure F calls ELT in parallel. START is
-what `%loop-clock' answered."
+what `%loop-clock' answered, DATA what `%pure?' may know of F's arguments."
   (define (in-order i)
     (when (< i n)
       (put i (elt i))
       (in-order (+ i 1))))
   (define (chunks from left)
     (%pure-chunks
-     f left (- n from)
+     f data left (- n from)
      (lambda (at count)
        (lambda (k)
          ;; The results, last first. (Not stored into a vector made
@@ -233,10 +228,11 @@ what `%loop-clock' answered."
                   ((vector) (make-vector n))
                   ((store) (car vs))
                   (else #f))))
-      (loop/auto f start n (%element f vs index?)
-                 (if out
-                     (lambda (i x) (vector-set! out i x))
-                     (lambda (i x) #f)))
+      (apply loop/auto f start n (%element f vs index?)
+             (if out
+                 (lambda (i x) (vector-set! out i x))
+                 (lambda (i x) #f))
+             (if index? (cons #f vs) vs))
       (if (eq? done 'vector) out *unspecified*)))
   (case-lambda
     ((f v)

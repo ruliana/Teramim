@@ -1107,8 +1107,10 @@ when pairs lost their header).
 
 - **What `(%pure? f)` promises:** calling `f` now, with any arguments,
   writes nothing that existed before the call, does no input or output,
-  captures no control and changes no dynamic state. Raising an error,
-  reading mutable memory and running forever are allowed. Clocks, `random`,
+  jumps to no prompt and changes no binding outside of the call. Raising
+  an error, reading mutable memory and running forever are allowed. So is
+  what ends with the call: a prompt of its own (`let/ec`, `while`), an
+  error it catches, a parameter it binds. Clocks, `random`,
   `gensym` and the current thread count as effects: a second call answers
   differently. `#t` is a promise; `#f` means "not proven". (Which
   procedures have no effect is undecidable, so some `#f` are needless.)
@@ -1132,7 +1134,27 @@ when pairs lost their header).
   method leaves nothing stale. A name that is not resolved yet is looked
   up in the module tables without running Scheme; where only running code
   can tell (a module binder, an unbound name) the answer is `#f`. The walk
-  gives up after 500 functions; `(%pure? f n)` after `n`.
+  gives up after 2000 functions; `(%pure? f n)` after `n`. A function
+  takes two or three microseconds, so a loop allows as many as cost a
+  quarter of the time it still takes.
+- **What was found in a data structure:** `((assq-ref table op) x)`, or a
+  loop over a list of procedures, may call any procedure that is in there.
+  The value is then not one place but "something that this object holds",
+  at a `car`, a field or anywhere (`Within`). At the question every
+  procedure at such a place, in what the object reaches at that moment, is
+  looked at (up to 4000 objects and 100 procedures, else `#f`). One with
+  an effect is enough for a `#f`, whatever the key. A recursion over
+  concrete data is one question for all of it, for the same reason.
+- **A loop's own data:** `(%pure? f #f data ...)` tells that the first
+  arguments are elements of `data`, a list or vector each (`#f` for one
+  that is not). The loops of the runtime do, so `(map run steps)`, where
+  the records in `steps` hold procedures, is as pure as these are.
+- **Handlers and prompts:** a handler runs in the call that installed it,
+  so `catch`, `with-throw-handler` and `with-exception-handler` count as
+  calling both the thunk and the handler, on something unknown.
+  `abort-to-prompt` counts as a write to its tag: no effect if the call
+  made the tag. `raise-continuable` goes on with what a handler returns,
+  maybe one from outside the call: not proven.
 - **`(%effect-of f)` says why not:** the calls that lead to the effect,
   `f` first (procedures, or the names of ones that do not exist yet, `#f`
   for one without a name), then the operation, a symbol, or what stopped
@@ -1163,8 +1185,9 @@ when pairs lost their header).
   its own is no effect, except for what prints the objects: any object may
   hold a record or a GOOPS instance, so every printer there is in the
   program must be pure. `format` to a string is pure in most programs, and
-  not where a record type's printer writes elsewhere or where GOOPS is
-  loaded (its methods for `write` read slots, which may run any code).
+  not where a record type's printer, a method of `write` or the getter of
+  a computed slot has an effect. Reading from a string or bytevector port
+  of its own is a write to that port, too.
   Two things do not count: printing a module without a name gives it one,
   and `(ice-9 format)` prints a report about a bad format string before it
   raises the error.
@@ -1175,7 +1198,13 @@ when pairs lost their header).
   `model` where `f` is called. It is for procedures of the runtime and of
   Guile's library that relink or fill objects of their own in ways the
   analysis cannot follow: the merge of `sort`, the parallel `vector-map`,
-  `string-trim`, `delete-duplicates`, `format`.
+  `string-trim`, `delete-duplicates`, `format`, the vlists that
+  `alist->vhash` fills. A library declares its caches with it: a regular
+  expression that keeps its automaton's states, a table of time zones. The
+  model must return what the procedure may return, and read what it reads.
+  A call inside one file goes straight to the code, without a look at the
+  declaration, unless the name is defined as the value of
+  `(%stand-in! (lambda ...) model)`.
 - **Primitives** answer by their flags (`PURE`, `ALLOCATES`), which
   `tests/diff/pure-primitives.scm` checks against what they do.
 - **Use:** `map` over one list or two (boot-9's and SRFI 1's), the
@@ -2223,9 +2252,10 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Cancellation interrupts:** a fork records the stolen fork its maker
   ran (its parent); a fork is cancelled when it or an ancestor is. A
   cancel of a running fork sends an async to every thread with a task
-  queue; each throws `%task-cancelled` if the fork it runs is cancelled
-  and its thunk is inside the catch of `%run-stolen` (`%task-arm!`), so
-  the throw never lands between the steal and the finish. The same holds
+  queue; each aborts to the prompt of `%run-stolen` (`%task-escape`) if
+  the fork it runs is cancelled and its thunk is inside that prompt
+  (`%task-arm!`), so this never happens between the steal and the finish.
+  It is not a throw: the fork's own `catch` and handlers must not see it. The same holds
   for every async (a signal handler may throw too): between the steal
   and the finish they wait, except inside that catch. An escape from the
   fork stops there as well: `%push-task!` puts a boundary on the dynamic

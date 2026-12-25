@@ -32,14 +32,17 @@ were not shorter took no time."
   (let ((start (%start-clock f x)))
     (and (exact-integer? start) start)))
 
-(define (loop-left start done count f)
+(define (loop-left start done count f . data)
   "Whether a loop that calls F for each element, and has done DONE of them
 since START, should do the rest in parallel. (COUNT) says how many are
-left, or #f if that is unknown; it is only asked of a late loop. The answer
+left, or #f if that is unknown; it is only asked of a late loop. DATA: the
+lists or vectors that hold what F is called with, one for each of its first
+arguments, #f for one that comes from elsewhere. It lets F call a procedure
+that it finds there. The answer
 is how many microseconds the rest takes in order; `in-order' if it should
 stay so, as F is not proven pure or too short; #f if it is too early to
 tell."
-  (%loop-left start done count f))
+  (apply %loop-left start done count f data))
 
 (define (in-chunks left n make-run proc)
   "Do N elements, which take LEFT microseconds, in COUNT chunks. Chunk K
