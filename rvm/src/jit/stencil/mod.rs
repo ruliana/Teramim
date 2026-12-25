@@ -73,7 +73,9 @@ pub struct Hole {
 #[derive(Clone, Copy)]
 pub struct Stencil {
     pub name: &'static str,
+    /// The likely path, `hot` bytes, then the rest.
     pub code: &'static [u8],
+    pub hot: usize,
     /// Its holes as the blob packs them, 8 bytes each (`Stencil::holes`).
     holes: &'static [u8],
     /// Ends with a jump to CONT (1) or TARGET (2), `tables::TAIL_LEN`
@@ -113,9 +115,9 @@ fn stencil(k: usize) -> Stencil {
     let b = tables::BLOB;
     let (n, nh) = (u32_at(b, 0) as usize, u32_at(b, 4) as usize);
     assert!(k < n, "no stencil {}", k);
-    let holes0 = 12 + 16 * n;
+    let holes0 = 12 + 20 * n;
     let code0 = holes0 + 8 * nh;
-    let r = 12 + 16 * k;
+    let r = 12 + 20 * k;
     let (co, ho, cl, hn) = (u32_at(b, r) as usize, u32_at(b, r + 4) as usize, u16_at(b, r + 8) as usize, u16_at(b, r + 10) as usize);
     Stencil {
         name: tables::NAMES[u16_at(b, r + 12) as usize],
@@ -123,6 +125,7 @@ fn stencil(k: usize) -> Stencil {
         holes: &b[holes0 + 8 * ho..holes0 + 8 * (ho + hn)],
         tail: b[r + 14],
         flip: b[r + 15],
+        hot: u32_at(b, r + 16) as usize,
     }
 }
 
@@ -166,6 +169,10 @@ static ARENA: Mutex<Option<Arena>> = Mutex::new(None);
 const ARENA_SIZE: usize = 1 << 30;
 #[cfg(target_arch = "aarch64")]
 const ARENA_SIZE: usize = 128 << 20;
+
+/// After how much code the unlikely parts of the pieces so far are placed.
+/// A test-bit branch of AArch64 goes 32 KiB.
+const RUN: usize = if cfg!(target_arch = "aarch64") { 16 << 10 } else { usize::MAX };
 
 /// Bytes of machine code emitted so far.
 pub fn code_bytes() -> usize {
@@ -1355,19 +1362,28 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
     };
     // Sizes: a trailing jump to the piece that follows is dropped. When it
     // is the branch before that jump that goes there, the two change
-    // places (`flip`) and the jump is dropped all the same.
+    // places (`flip`) and the jump is dropped all the same. The unlikely
+    // parts follow the likely parts of all pieces, or of a run of them.
     let mut size = Vec::with_capacity(np);
     let mut flipped = vec![false; np];
+    let mut runs = Vec::new();
+    let mut run = 0;
     for (i, p) in b.pieces.iter().enumerate() {
         let s = pick(b, p).0;
-        let next = [p.cont, p.target].map(|l| label(l, i) == Some(i + 1));
+        run += s.code.len();
+        let ends = run >= RUN || i + 1 == np;
+        if ends {
+            runs.push(i + 1);
+            run = 0;
+        }
+        let next = [p.cont, p.target].map(|l| !ends && label(l, i) == Some(i + 1));
         let (last, other) = match s.tail {
             1 => (next[0], next[1]),
             2 => (next[1], next[0]),
             _ => (false, false),
         };
         flipped[i] = !last && other && s.flip > 0;
-        size.push(s.code.len() - if last || flipped[i] { tables::TAIL_LEN } else { 0 });
+        size.push(s.hot - if last || flipped[i] { tables::TAIL_LEN } else { 0 });
     }
     let code = b.src.code;
     let ins_ptr = |pc: usize| -> i64 { if pc < code.len() { &code[pc] as *const I as i64 } else { 0 } };
@@ -1398,7 +1414,7 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
     for ((s, sigma), p, len) in std::iter::once(((entry_st, IDENTITY), &entry_piece, entry_st.code.len()))
         .chain(b.pieces.iter().enumerate().map(|(i, p)| (pick(b, p), p, size[i])))
     {
-        for h in s.holes().filter(|h| h.kind == Kind::Lit && (h.off as usize) < len) {
+        for h in s.holes().filter(|h| h.kind == Kind::Lit && !(len..s.hot).contains(&(h.off as usize))) {
             let v = fixed(p, &sigma, h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?.wrapping_add(h.addend);
             if one_insn(v, 0).is_none() && !slot_of.contains_key(&v) {
                 slot_of.insert(v, pool.len());
@@ -1406,7 +1422,20 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
             }
         }
     }
-    let body_len: usize = size.iter().sum();
+    // Where the two parts of each piece go, from the start of the body.
+    let (mut hot, mut cold, mut body_len) = (Vec::with_capacity(np + 1), Vec::with_capacity(np), 0);
+    for &end in &runs {
+        for &len in &size[hot.len()..end] {
+            hot.push(body_len);
+            body_len += len;
+        }
+        for p in &b.pieces[cold.len()..end] {
+            let s = pick(b, p).0;
+            cold.push(body_len);
+            body_len += s.code.len() - s.hot;
+        }
+    }
+    hot.push(body_len);
     // An `ldr literal` reaches 1 MiB: a longer body gets a second copy
     // of the pool before it.
     let pool_len = 8 * pool.len();
@@ -1420,14 +1449,8 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
     // depend on what was compiled before it (measured: ack 4.3 vs 4.7 s
     // from a 16-byte shift).
     let body = (pool_pre.map_or(entry + entry_st.code.len(), |a| a + pool_len) + 63) & !63;
-    let mut addr = Vec::with_capacity(np + 1);
-    let mut a = body;
-    for &s in &size {
-        addr.push(a);
-        a += s;
-    }
-    addr.push(a);
-    let pool_at = (a + 7) & !7;
+    let addr: Vec<usize> = hot.iter().map(|o| body + o).collect();
+    let pool_at = (body + body_len + 7) & !7;
     // A piece past the end (a fall-through off the last pc) never runs.
     let resolve = |i: usize| -> usize { addr[i.min(np)] };
     let loops_at = (pool_at + pool_len + 63) & !63;
@@ -1447,7 +1470,7 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                     (a as *mut i64).add(k).write(v);
                 }
             }
-            cx.patch(entry_st, entry as *mut u8, entry_st.code.len(), false, |sym| match sym {
+            cx.patch(entry_st, entry as *mut u8, (entry as *mut u8).add(entry_st.hot), entry_st.hot, false, |sym| match sym {
                 Sym::BODY => Some(body as i64),
                 s => fixed(&entry_piece, &IDENTITY, s),
             })?;
@@ -1461,7 +1484,7 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                 }
                 let cont = goes(p.cont, i);
                 let target = goes(p.target, i);
-                cx.patch(s, addr[i] as *mut u8, size[i], flipped[i], |sym| match sym {
+                cx.patch(s, addr[i] as *mut u8, (body + cold[i]) as *mut u8, size[i], flipped[i], |sym| match sym {
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
                     Sym::BODY => Some(body as i64),
@@ -1538,30 +1561,35 @@ struct Patch<'a> {
 }
 
 impl Patch<'_> {
-    /// Copy stencil `s` (its first `len` bytes) to `at` and fill its holes.
+    /// Copy stencil `s` (the first `len` bytes of its likely part to `at`,
+    /// the unlikely part to `cold`) and fill its holes.
     /// `flipped`: with its last branch inverted, and CONT and TARGET
     /// exchanged from there on.
-    unsafe fn patch(&mut self, s: Stencil, at: *mut u8, len: usize, flipped: bool, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
-        unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len) };
-        let branch_at = if flipped { s.code.len() - s.flip as usize } else { usize::MAX };
+    unsafe fn patch(&mut self, s: Stencil, at: *mut u8, cold: *mut u8, len: usize, flipped: bool, val: impl Fn(Sym) -> Option<i64>) -> Result<(), String> {
+        unsafe {
+            std::ptr::copy_nonoverlapping(s.code.as_ptr(), at, len);
+            std::ptr::copy_nonoverlapping(s.code.as_ptr().add(s.hot), cold, s.code.len() - s.hot);
+        }
+        let branch_at = if flipped { s.hot - s.flip as usize } else { usize::MAX };
         if flipped {
             unsafe { invert(at.add(branch_at)) };
         }
         for mut h in s.holes() {
-            if h.off as usize >= branch_at {
+            let off = h.off as usize;
+            if (branch_at..s.hot).contains(&off) {
                 h.sym = match h.sym {
                     Sym::CONT => Sym::TARGET,
                     Sym::TARGET => Sym::CONT,
                     sym => sym,
                 };
             }
-            let off = h.off as usize;
-            if off + 4 > len {
+            if off < s.hot && off + 4 > len {
                 continue; // in the dropped trailing jump
             }
+            let p = unsafe { if off < s.hot { at.add(off) } else { cold.add(off - s.hot) } };
             if h.kind == Kind::Reg {
                 // A register field (at bit `addend`) that names a pin.
-                let word = unsafe { at.add(off) } as *mut u32;
+                let word = p as *mut u32;
                 let sh = h.addend as u32;
                 unsafe {
                     let ins = word.read_unaligned();
@@ -1570,8 +1598,12 @@ impl Patch<'_> {
                 }
                 continue;
             }
-            let v = val(h.sym).ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
-            let p = unsafe { at.add(off) };
+            let v = match h.sym {
+                Sym::HOT => Some(at as i64),
+                Sym::COLD => Some(cold as i64),
+                sym => val(sym),
+            };
+            let v = v.ok_or_else(|| format!("{}: no value for hole {:?}", s.name, h.sym))?;
             let x = v.wrapping_add(h.addend);
             let range = |lo: i64, hi: i64, what: &str| -> Result<(), String> {
                 if (lo..=hi).contains(&x) { Ok(()) } else { Err(format!("{}: {:?} = {} does not fit {}", s.name, h.sym, x, what)) }

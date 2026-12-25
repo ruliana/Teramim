@@ -405,10 +405,15 @@ macro_rules! RAISE_AT {
 macro_rules! RAISE {
     ($s:ident) => { RAISE_AT!($s, $s.fp, SM!(FID), SM!(PC)) };
 }
+/// Here the generator starts the part of the stencil that goes out of the
+/// way (`split` in src/main.rs), when the compiler did not see it.
+macro_rules! UNLIKELY {
+    () => { asm!("/* UNLIKELY */", options(nostack, preserves_flags)) };
+}
 /// The generic slow path of the instruction at INS: what the interpreter
 /// does (`helpers::slow`): 0 ok / false, 1 true, 2 error.
 macro_rules! SLOW {
-    ($s:ident) => { H!(H_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64) -> u32) };
+    ($s:ident) => { { UNLIKELY!(); H!(H_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64) -> u32) } };
 }
 macro_rules! SLOWPATH {
     ($s:ident) => { { if SLOW!($s) != 0 { RAISE!($s) } RELOAD!($s); next!($s) } };
@@ -490,6 +495,7 @@ st!(S_jmp, s, { jump!(s) });
 // Safepoint poll (Enter, Loop).
 st!(S_poll, s, {
     if unlikely(LDX!(u32, s.t, T_POLL, 0) != 0) {
+        UNLIKELY!();
         if H!(H_POLL(s.t => T, FPI!(s) => u64, SM!(FID) => u32, SM!(PC) => u32) -> u32) != 0 { RAISE!(s) }
         RELOAD!(s);
     }
@@ -881,8 +887,8 @@ st!(S_recv1, s, {
 // values are moved by the pieces that follow. A wrong count is the
 // helper's.
 macro_rules! recv { ($s:ident, $n:expr) => { H!(H_RECV($s.t => T, FPI!($s) => u64, SM!(FID) => u32, SM!(F) => u32, SM!(I1) => u32, SM!(I2) => u32, $n => u64) -> u32) } }
-st!(S_recv_n, s, { let n = TW!(s, T_NRET); if likely(n == SM!(N)) { next!(s) } if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
-st!(S_recv_n_more, s, { let n = TW!(s, T_NRET); if likely(n >= SM!(N)) { next!(s) } if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_recv_n, s, { let n = TW!(s, T_NRET); if likely(n == SM!(N)) { next!(s) } UNLIKELY!(); if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_recv_n_more, s, { let n = TW!(s, T_NRET); if likely(n >= SM!(N)) { next!(s) } UNLIKELY!(); if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
 st!(S_recv, s, { let r = recv!(s, TW!(s, T_NRET)); if unlikely(r != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
 
 // Tail calls (the arguments are already at the frame base).
@@ -995,7 +1001,8 @@ macro_rules! lsh { ($a:ident, $b:expr) => { {
     guard!(asr(r, $b) == x);
     Some(r | 1) } } }
 op1! {
-    S_varref a { guard!(has(a, T_VARIABLE)); Some(r64(a + 8)) };
+    // No check: the compiler only makes one of a variable (`backend`, box-ref).
+    S_varref a { Some(r64(a + 8)) };
     S_varref_checked a { guard!(has(a, T_VARIABLE)); let r = r64(a + 8); guard!(r != UNDEFINED_V); Some(r) };
     S_vector_length a { guard!(has(a, T_VECTOR)); Some(fix(len(a))) };
     S_struct_vtable a { guard!(has(a, T_STRUCT)); Some(r64(a + 8)) };

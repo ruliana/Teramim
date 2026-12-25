@@ -804,6 +804,14 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   inverted when that makes its last jump the droppable one). No IR, and
   register allocation only for loops (below); memory is the machine code
   plus one small vector.
+- **Likely path first.** The generator cuts each stencil in two: the blocks
+  that follow each other from the entry (the compiler puts the likely side
+  of a branch next; `UNLIKELY!` says so where it does not), and the rest:
+  helper calls, errors, unknown callees, half of the bytes. The JIT places
+  the first parts one after another and the others behind them, so the
+  processor fetches only code that runs. On AArch64 a test-bit branch
+  reaches 32 KiB: there the others follow every 16 KiB of code. Hoot's
+  compiler takes 0.81 of the time it took, 24 small programs 0.93.
 - **Literal pool (AArch64)** after the body; a body over 1 MiB (out of
   `ldr literal` reach) gets a second copy before it.
 - **Pinned slots.** The hottest body slots of a function (static read
