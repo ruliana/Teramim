@@ -410,7 +410,7 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 | `RVM_CACHE_LIMIT` | 512 | Size limit of the cache, MiB. |
 | `RVM_WORKERS` | cores minus one | Worker threads for futures and forks; 0 is the sequential runtime. |
 | `RVM_GC_THREADS` | cores | Threads that mark in a collection; 1 uses less processor time on programs that collect a lot. |
-| `RVM_HEAP_FACTOR` | 2.0 | Heap size after a collection, as a multiple of what is live (at least 1.1). Lower: less memory, more collections. |
+| `RVM_HEAP_FACTOR` | 3.0 | Heap size after a collection, as a multiple of what is live (at least 1.1); past 128 MiB more than what is live, twice what is live. Lower: less memory, more collections. |
 | `RVM_JIT` | on | `0` runs everything in the interpreter (slower, less memory). |
 | `RVM_OPT_LEVEL` | 3 | Guile compiler optimization level (2 is Guile's own default). |
 | `RVM_NO_AUTOPAR` | unset | Set: `map`, `fold`, `vector-map` and the like never run in parallel by themselves. |
