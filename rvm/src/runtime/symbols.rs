@@ -19,14 +19,14 @@ pub fn register(b: &mut Builder) {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string->symbol", 1, "string", a[0]));
         }
-        Ok(o::intern(&o::string_to_rust(a[0])))
+        Ok(o::symbol(&o::string_to_rust(a[0])))
     });
     prim!(b, "symbol-append", 0, super::VARIADIC, ALLOCATES, |_c, a| {
         let mut s = String::new();
         for (i, &x) in a.iter().enumerate() {
             s.push_str(o::symbol_name(x).ok_or_else(|| Error::wrong_type("symbol-append", i + 1, "symbol", x))?);
         }
-        Ok(o::intern(&s))
+        Ok(o::symbol(&s))
     });
     prim!(b, "gensym", 0, 1, 0, |_c, a| {
         let prefix = match a.first() {
@@ -41,7 +41,7 @@ pub fn register(b: &mut Builder) {
         let n = GENSYM.fetch_add(1, Relaxed);
         // Interned, as in Guile (symbol-interned? is #t): code that is
         // written out and read back (compiled macros) must find it again.
-        Ok(o::intern(&format!("{}{}", prefix, n)))
+        Ok(o::symbol(&format!("{}{}", prefix, n)))
     });
     prim!(b, "keyword->symbol", 1, 1, PURE, |_c, a| {
         if !o::is_keyword(a[0]) {
@@ -70,12 +70,12 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "symbol-interned?", 1, 1, PURE, |_c, a| {
         let name = o::symbol_name(a[0]).ok_or_else(|| Error::wrong_type("symbol-interned?", 1, "symbol", a[0]))?;
-        Ok(Value::bool(o::intern(name) == a[0]))
+        Ok(Value::bool(o::interned(name) == Some(a[0])))
     });
     prim!(b, "string-ci->symbol", 1, 1, ALLOCATES, |_c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("string-ci->symbol", 1, "string", a[0]));
         }
-        Ok(o::intern(&o::string_to_rust(a[0]).chars().map(super::unicode::downcase).collect::<String>()))
+        Ok(o::symbol(&o::string_to_rust(a[0]).chars().map(super::unicode::downcase).collect::<String>()))
     });
 }

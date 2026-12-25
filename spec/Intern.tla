@@ -13,14 +13,22 @@
 (* never loses a symbol and a reader that misses falls into the locked     *)
 (* path, which reads the current array.                                    *)
 (*                                                                         *)
+(* A collection stops every thread between two operations and takes the    *)
+(* symbols nothing holds out of the table; a later intern of the name      *)
+(* makes a new symbol. Slots after the gap move into it, so that a probe   *)
+(* still stops at the first empty slot. (A thread that is not stopped      *)
+(* takes the lock for its whole probe: it is a thread that starts at       *)
+(* "lock".)                                                                *)
+(*                                                                         *)
 (* Code mapping (rvm/src/object/mod.rs):                                   *)
-(*   ReadProbe          intern: lock-free probe loop                       *)
-(*   Lock/LockedProbe   intern_slow: lock, re-probe                        *)
-(*   Alloc/Publish      intern_slow: new_immortal, then slot store         *)
+(*   ReadProbe          probe: lock-free loop                              *)
+(*   Lock/LockedProbe   add_symbol: lock, re-probe                         *)
+(*   Alloc/Publish      add_symbol: build_symbol, then slot store          *)
+(*   Collect            sweep_symbols, remove_symbol                       *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Threads, Names, NSlots
+CONSTANTS Threads, Names, NSlots, MaxSyms
 
 VARIABLES
   slot,     \* [1..NSlots -> {0} \cup Syms]: published symbol per slot (0 empty)
@@ -35,7 +43,6 @@ VARIABLES
 
 vars == <<slot, sym, nsyms, lock, pc, want, i, cand, result>>
 
-MaxSyms == NSlots
 Syms == 1..MaxSyms
 
 TypeOK ==
@@ -126,14 +133,36 @@ Publish(t) ==
   /\ pc' = [pc EXCEPT ![t] = "done"]
   /\ UNCHANGED <<sym, nsyms, want, i>>
 
-Next == \E t \in Threads :
-  Start(t) \/ ReadProbe(t) \/ Lock(t) \/ LockedProbe(t) \/ Alloc(t) \/ Publish(t)
+\* A thread lets go of its symbol and may intern another name.
+Drop(t) ==
+  /\ pc[t] = "done"
+  /\ pc' = [pc EXCEPT ![t] = "idle"]
+  /\ result' = [result EXCEPT ![t] = 0]
+  /\ \E n \in Names : want' = [want EXCEPT ![t] = n]
+  /\ UNCHANGED <<slot, sym, nsyms, lock, i, cand>>
+
+Held == {result[t] : t \in Threads}
+Live == {s \in 1..NSlots : slot[s] \in Held \ {0}}
+
+\* Every thread is between two operations. The live symbols stay, in the
+\* same order, without gaps (every name here has the same hash: the probe
+\* starts at slot 1).
+Collect ==
+  /\ \A t \in Threads : pc[t] \in {"idle", "done"}
+  /\ slot' = [s \in 1..NSlots |->
+       IF \E l \in Live : Cardinality({m \in Live : m <= l}) = s
+         THEN slot[CHOOSE l \in Live : Cardinality({m \in Live : m <= l}) = s]
+         ELSE 0]
+  /\ UNCHANGED <<sym, nsyms, lock, pc, want, i, cand, result>>
+
+Next == Collect \/ \E t \in Threads :
+  Start(t) \/ ReadProbe(t) \/ Lock(t) \/ LockedProbe(t) \/ Alloc(t) \/ Publish(t) \/ Drop(t)
 
 Spec == Init /\ [][Next]_vars /\ \A t \in Threads : WF_vars(
   Start(t) \/ ReadProbe(t) \/ Lock(t) \/ LockedProbe(t) \/ Alloc(t) \/ Publish(t))
 
 ----------------------------------------------------------------------------
-\* Safety: one symbol per name, ever. Every returned symbol carries the
+\* Safety: one symbol per name at a time. Every returned symbol carries the
 \* name asked for, and two threads that asked for the same name got the
 \* same symbol.
 OneSymbolPerName ==
@@ -146,6 +175,7 @@ OneSymbolPerName ==
 \* Readers never see a half-built symbol: published slots hold named symbols.
 PublishedComplete == \A s \in 1..NSlots : slot[s] # 0 => sym[slot[s]] # "?"
 
-\* Liveness: every intern returns.
-EveryInternReturns == \A t \in Threads : <>(pc[t] = "done")
+\* Liveness: every intern returns (while there are symbols to allocate).
+EveryInternReturns ==
+  \A t \in Threads : (pc[t] = "read") ~> (pc[t] = "done" \/ nsyms = MaxSyms)
 =============================================================================

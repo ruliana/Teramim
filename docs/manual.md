@@ -484,12 +484,11 @@ own under `$TMPDIR` or `/tmp` serves instead, and the first run says so.
 
 ## Memory that is never returned
 
-Three kinds of memory are kept until the process ends. A program that
+Two kinds of memory are kept until the process ends. A program that
 runs for days and keeps creating them grows.
 
 | What | Size | Guile |
 |---|---|---|
-| A symbol (`string->symbol`, `gensym`, the reader, macro expansion) | about 70 bytes plus the name | collected when unused |
 | Code made at run time (`compile`, `eval` of a new form, `load`) | about 4 KiB for a small `lambda` through `compile` | kept too; Guile 3.0.9 aborts with "Too many root sets" within 8,000 `compile` calls |
 | A thread that ended | about 160 bytes (its interrupt record) | collected |
 

@@ -453,7 +453,7 @@ is checked exhaustively by TLC within stated bounds (for example 3 threads,
 | Spec | Models | Safety | Liveness | Before |
 |------|--------|--------|----------|--------|
 | `Safepoint.tla` | GC requests a stop; threads poll; blocking primitives are "in native" | No mutator runs during a pause; a thread returning from native waits for the pause to end | Every requested pause starts; every thread resumes | M2.3 |
-| `Intern.tla` | Concurrent symbol interning | One symbol per name, ever | Every intern returns | M3.2 |
+| `Intern.tla` | Concurrent symbol interning and collection | One symbol per name at a time | Every intern returns | M3.2 |
 | `CodeTable.tla` | Append-only function table with concurrent readers and redefinition | A reader never sees a partly installed function; ids are never reused | | M3.2 |
 | `Continuation.tla` | A captured slice handed between threads (Fibers) | At most one thread runs a one-shot slice at a time; a multi-shot slice is never mutated in place | | M3.2 |
 | `Residency.tla` | Buffer host/device/version transitions with concurrent readers and writers | No read returns data older than the last completed write | A pending sync completes | M3.3 |
@@ -1310,7 +1310,12 @@ when pairs lost their header).
 ### 10.8 Shared runtime state
 
 Nothing on a hot path takes a lock or writes shared memory.
-- Symbol table: lock-free, in the root heap (`Intern.tla`).
+- Symbol table: lock-free for a running program (`Intern.tla`). A symbol
+  the program makes (`string->symbol`, `gensym`, `read`) is an ordinary
+  heap object, pinned so that every task may find it. The table does not
+  keep it: a global collection takes out the ones nothing holds. A symbol
+  that Rust or code names, a keyword or a top-level variable is kept for
+  good (`object::intern`, `keep_symbol`): those places are no roots.
 - Code table: append-only (`CodeTable.tla`).
 - Top-level variable cells: immortal, resolved to a cell once per site.
 - Dynamic state: per task.
@@ -2468,8 +2473,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
     text). Thread objects are ordinary heap objects now, roots while the
     thread runs (`threads::scan_roots`).
   - *Not fixed, by design or for lack of time* (docs/manual.md, "Memory
-    that is never returned"): symbols and run-time compiled code are
-    immortal; a finished thread leaves its interrupt record (about 160
+    that is never returned"): run-time compiled code is immortal; a finished thread leaves its interrupt record (about 160
     bytes: the task queue, tickers and wake closures hold it without a
     count). Compiling one very large procedure in the JIT takes much
     memory for a moment (`format` from `(ice-9 format)`: 9,425

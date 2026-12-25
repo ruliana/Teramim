@@ -327,7 +327,7 @@ on a shared VM single programs move by 10% or more between runs.
 ## Why not use Teramim
 
 - **Memory.** Peak resident memory is 1.9x Guile's on the r7rs set and
-  1.6x on set B. Symbols and code compiled at run time are never freed.
+  1.6x on set B. Code compiled at run time is never freed.
   Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
   [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
 - **Start-up.** `hello world` takes about 14 ms against Guile's 8 ms
