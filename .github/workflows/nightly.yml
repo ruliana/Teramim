@@ -50,7 +50,7 @@ jobs:
         run: tests/fuzz/tiers.py "$SECONDS_PER_JOB"
       - name: Property tests, many cases
         if: matrix.run == 'properties'
-        run: PROPTEST_CASES=$((SECONDS_PER_JOB / 18)) cargo test --release --manifest-path rvm/Cargo.toml --test props
+        run: PROPTEST_CASES=$((SECONDS_PER_JOB / 18)) tests/unit.sh --test props
       - name: Soak
         if: matrix.run == 'soak'
         run: rvm/target/release/tera tests/soak/soak.scm "$SECONDS_PER_JOB"

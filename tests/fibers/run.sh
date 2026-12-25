@@ -21,12 +21,14 @@ fi
 [ $# -eq 0 ] && set -- $(cd "$src/tests" && ls *.scm | sed 's/\.scm$//')
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 out=${FIBERS_OUT:-/tmp/fibers-tests}; mkdir -p "$out"
+. tests/times.sh
 pass=0; fail=0; skip=0
 for t in "$@"; do
   i=0
   while [ $i -lt "${FIBERS_REPEAT:-1}" ]; do
     i=$((i+1))
     timeout 600 "$RVM" "$src/tests/$t.scm" >"$out/$t.out" 2>&1; rc=$?
+    lap "fibers $t"
     case $rc in
       0) pass=$((pass+1)) ;;
       77) skip=$((skip+1)); break ;;

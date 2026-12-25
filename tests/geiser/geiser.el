@@ -14,8 +14,11 @@
   (require m))
 
 (defvar failed 0)
+(defvar checked (current-time) "When the last check ended.")
 (defun check (name got want)
   "GOT, printed, has to match the regular expression WANT."
+  (message "time %.1f geiser: %s" (float-time (time-since checked)) name)
+  (setq checked (current-time))
   (let ((text (format "%S" got)))
     (if (string-match-p want text)
         (message "ok   %s" name)

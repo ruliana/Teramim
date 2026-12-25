@@ -7,7 +7,8 @@ RVM=${RVM:-$PWD/rvm/target/release/tera}
 export RVM_CACHE=${RVM_CACHE:-$(mktemp -d /tmp/rvm-cache-test-XXXXXX)}
 d=$(mktemp -d /tmp/rvm-cache-src-XXXXXX)
 fail=0
-check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
+. tests/times.sh
+check() { lap "$1"; if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
 mkdir -p "$d/lib"
 cat >"$d/lib/m.scm" <<'X'
 (define-module (lib m) #:export (twice))

@@ -435,20 +435,6 @@ pub fn rvm(src: &str, env: &[(&str, &str)]) -> Outcome {
     run(&mut c)
 }
 
-/// As `guile`, killed after `secs` (exit 124). Guile 3.0.9's futures can
-/// deadlock (docs/guile-bugs.md), so parallel programs need the limit.
-pub fn guile_timeout(src: &str, secs: u32) -> Outcome {
-    let f = write_temp(src);
-    run(Command::new("timeout")
-        .arg("-s")
-        .arg("KILL")
-        .arg(secs.to_string())
-        .arg("guile")
-        .env("GUILE_AUTO_COMPILE", "0")
-        .arg("--no-auto-compile")
-        .arg(&f.0))
-}
-
 /// As `rvm`, killed after `secs` (exit 124): a hang fails the property
 /// instead of blocking the suite.
 pub fn rvm_timeout(src: &str, env: &[(&str, &str)], secs: u32) -> Outcome {

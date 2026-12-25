@@ -38,7 +38,7 @@ def answers(exe, names):
     """{call: answer} for the calls to NAMES, and the crashes. A call that
     takes too much memory or time answers "no end", and the names after it
     go to another process."""
-    found, crashes = {}, []
+    found, crashes, start, chunk = {}, [], time.time(), f"{names[0]} to {names[-1]}"
     while names:
         out = tempfile.NamedTemporaryFile(dir=work.name)
         err = tempfile.NamedTemporaryFile(dir=work.name)
@@ -70,6 +70,7 @@ def answers(exe, names):
             crashes.append(f"no calls: exit {p.returncode} {open(err.name).read()[-500:]}")
             break
         names = names[at + 1:]
+    print(f"time {time.time() - start:.1f} values {chunk}" + (" (Guile)" if exe == GUILE else ""), flush=True)
     return found, crashes
 
 

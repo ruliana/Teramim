@@ -1942,7 +1942,9 @@ fn check_enabled() -> bool {
 /// that refers to them (a store that missed the barrier).
 fn check_local(tp: usize, h: &HeapRec) {
     let me = h as *const HeapRec as *mut HeapRec;
-    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    // The objects seen: for each chunk, a bit for each granule. (The walk
+    // is most of what a program does under the check.)
+    let mut seen: rustc_hash::FxHashMap<usize, Vec<u64>> = Default::default();
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut roots = Vec::new();
     (super::hooks().scan_task)(tp as *mut u8, &mut |p| roots.push(unsafe { *p }));
@@ -1954,9 +1956,12 @@ fn check_local(tp: usize, h: &HeapRec) {
     }
     let mut bad = 0;
     while let Some((a, from)) = stack.pop() {
-        if !seen.insert(a) {
+        let bit = a % CHUNK / GRANULE;
+        let word = &mut seen.entry(a / CHUNK).or_insert_with(|| vec![0; CHUNK / GRANULE / 64])[bit / 64];
+        if *word >> (bit % 64) & 1 != 0 {
             continue;
         }
+        *word |= 1 << (bit % 64);
         if meta(a).kind.load(Relaxed) == K_FREE {
             eprintln!("[check] {:#x} is in a free block, referred to by {:#x}", a, from);
             bad += 1;

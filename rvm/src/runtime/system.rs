@@ -678,26 +678,21 @@ pub fn register(b: &mut Builder) {
         // SAFETY: the calling thread's own VM thread; a blocking
         // primitive's frame pointer is published.
         let t = unsafe { &mut *crate::interp::thread::current() };
-        let old = if t.cx.overflow_limit != 0 { t.cx.overflow_limit } else { t.cx.limit };
+        let old = t.cx.normal_limit();
         let new = old.min(t.fp.saturating_add(words.max(1) as usize));
         if t.cx.overflow_limit != 0 {
             t.cx.overflow_limit = new;
         } else {
-            t.cx.limit = new;
-            t.cx.limit_ptr = t.cx.stack as usize + new * 8;
+            t.cx.use_limit(new);
         }
         Ok(Value::fix(old as i64))
     });
-    prim!(b, "%rvm-restore-stack-limit!", 1, 1, 0, |c, a| {
+    prim!(b, "%rvm-restore-stack-limit!", 1, 1, BLOCKS, |c, a| {
         let limit = super::int_arg(a[0], "call-with-stack-overflow-handler", 1)? as usize;
+        // SAFETY: as in `%rvm-limit-stack!`.
         let t = unsafe { &mut *crate::interp::thread::current() };
-        let old = if t.cx.overflow_limit != 0 { t.cx.overflow_limit } else { t.cx.limit };
-        if t.cx.overflow_limit != 0 {
-            t.cx.overflow_limit = limit;
-        } else {
-            t.cx.limit = limit;
-            t.cx.limit_ptr = t.cx.stack as usize + limit * 8;
-        }
+        let old = t.cx.normal_limit();
+        crate::interp::thread::set_limit(t, t.fp, limit);
         Ok(Value::fix(old as i64))
     });
     // (%rvm-push-allocation-limit! bytes): the calling thread may allocate

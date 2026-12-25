@@ -83,8 +83,18 @@ impl Context {
     /// stack overflow kept free.
     pub fn set_stack(&mut self, stack: *mut u64) {
         self.stack = stack;
-        self.limit = self.stack_words - STACK_MARGIN.min(self.stack_words / 4);
-        self.limit_ptr = stack as usize + self.limit * 8;
+        self.use_limit(self.highest_limit());
+    }
+    fn highest_limit(&self) -> usize {
+        self.stack_words - STACK_MARGIN.min(self.stack_words / 4)
+    }
+    pub fn use_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.limit_ptr = self.stack as usize + limit * 8;
+    }
+    /// The limit when no overflow is being handled.
+    pub fn normal_limit(&self) -> usize {
+        if self.overflow_limit != 0 { self.overflow_limit } else { self.limit }
     }
 }
 
@@ -322,15 +332,29 @@ pub const STACK_MARGIN: usize = 1 << 16;
 
 /// A stack overflow is raised: let its handlers use the margin.
 pub fn enter_overflow(t: &mut Thread) {
-    // Each nested overflow (a handler or an unwinder overflowing again)
-    // gets half of what is left.
-    let room = t.cx.stack_words - t.cx.limit;
-    if room > 4096 {
-        if t.cx.overflow_limit == 0 {
-            t.cx.overflow_limit = t.cx.limit;
-        }
-        t.cx.limit += room / 2;
-        t.cx.limit_ptr = t.cx.stack as usize + t.cx.limit * 8;
+    t.cx.overflow_limit = t.cx.normal_limit();
+    raise_limit(t, t.cx.limit);
+}
+
+/// Move the limit up from `from` by half of the margin that is left there:
+/// each nested overflow (a handler or an unwinder overflowing again) gets
+/// half of what the one before got.
+fn raise_limit(t: &mut Thread, from: usize) {
+    let room = (t.cx.stack_words - from).min(STACK_MARGIN);
+    t.cx.use_limit(if room > 4096 { from + room / 2 } else { from });
+}
+
+/// `limit` is the limit from here on, at frame `fp`. A frame that is past
+/// it unwinds or handles an overflow: it goes on in a margin.
+pub fn set_limit(t: &mut Thread, fp: usize, limit: usize) {
+    // (A continuation can bring the limit of another, larger stack.)
+    let limit = limit.min(t.cx.highest_limit());
+    if fp < limit {
+        t.cx.overflow_limit = 0;
+        t.cx.use_limit(limit);
+    } else {
+        t.cx.overflow_limit = limit;
+        raise_limit(t, fp.max(limit));
     }
 }
 
@@ -340,9 +364,7 @@ pub fn enter_overflow(t: &mut Thread) {
 /// is (a procedure that recurses inside a `catch` lands right below it).
 pub fn leave_overflow(t: &mut Thread, fp: usize) {
     if t.cx.overflow_limit != 0 && fp < t.cx.overflow_limit {
-        t.cx.limit = t.cx.overflow_limit;
-        t.cx.limit_ptr = t.cx.stack as usize + t.cx.limit * 8;
-        t.cx.overflow_limit = 0;
+        set_limit(t, fp, t.cx.overflow_limit);
     }
 }
 

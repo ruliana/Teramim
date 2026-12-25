@@ -30,6 +30,9 @@ first test file with a regression).
   to regenerate `known-differences.txt`
   (`python3 tests/guile-suite/triage.py /tmp/gs/missing.txt`), or when a
   change reaches every file (reader, printer, error messages, compiler).
+- Every test prints `time SECONDS NAME`, and a new test script does too:
+  `. tests/times.sh`, then `lap NAME` after each test. The summary of a CI
+  run lists the slowest; `tests/slowest.py RUN OLDER-RUN` compares two.
 
 ## CI jobs
 
