@@ -47,18 +47,18 @@
 
   <figure class="scoreboard" aria-labelledby="sb-cap">
     <div class="sb-head">
-      <span class="sb-big" data-stat="faster-a">48</span><span class="sb-of">of <span data-stat="count-a">56</span></span>
+      <span class="sb-big" data-stat="faster-a">50</span><span class="sb-of">of <span data-stat="count-a">56</span></span>
     </div>
     <p id="sb-cap" class="sb-cap">r7rs-benchmarks programs run faster than on Guile with its JIT. Each mark is one program, sorted by speed-up.</p>
     <div class="ticks" id="ticks" role="img" aria-label="One mark per benchmark program; marks above the line are faster than Guile, below are slower."></div>
-    <p class="sb-foot"><span class="key up"></span>faster <span class="key down"></span>slower &nbsp;·&nbsp; geometric mean <b data-stat="geo-a">2.25x</b> &nbsp;·&nbsp; <a href="#speed">all numbers</a></p>
+    <p class="sb-foot"><span class="key up"></span>faster <span class="key down"></span>slower &nbsp;·&nbsp; geometric mean <b data-stat="geo-a">2.33x</b> &nbsp;·&nbsp; <a href="#speed">all numbers</a></p>
   </figure>
 </section>
 
 <section class="facts" aria-label="Key facts">
   <a class="fact" href="#compatibility"><b>99.69%</b><span>of Guile's own test suite matches. The rest is listed line by line.</span></a>
-  <a class="fact" href="#speed"><b data-stat="geo-a">2.25x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
-  <a class="fact" href="#limits"><b data-stat="mem-a">2.1x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
+  <a class="fact" href="#speed"><b data-stat="geo-a">2.33x</b><span>faster than Guile's JIT by geometric mean, r7rs set.</span></a>
+  <a class="fact" href="#limits"><b data-stat="mem-a">1.9x</b><span>Guile's peak memory. The worst number here, and it is real.</span></a>
   <a class="fact" href="#install"><b>3</b><span>platforms: Linux x86-64, Linux AArch64, macOS arm64.</span></a>
 </section>
 
@@ -299,9 +299,9 @@ In ice-9/boot-9.scm:
     <div class="plot" id="plot"><noscript><p>The chart needs JavaScript. The numbers are in the <a href="https://github.com/ruliana/teramim#performance">README</a>.</p></noscript></div>
     <div class="tip" id="tip" hidden></div>
     <figcaption>
-      4-vCPU cloud VM, 2026-12-22, wall time including start-up, warm caches, median of 3 runs per program, Teramim 1.1.1.
+      4-vCPU cloud VM, 2026-12-25, wall time including start-up, warm caches, median of 3 runs per program, Teramim's main branch after 1.1.5.
       On a shared VM single programs move by 10% or more between runs. Raw data:
-      <a href="https://github.com/ruliana/teramim/blob/main/bench/baselines/2026-12-22-cloud-vm-4.json">bench/baselines/2026-12-22-cloud-vm-4.json</a>,
+      <a href="https://github.com/ruliana/teramim/blob/main/bench/baselines/2026-12-25-cloud-vm-4.json">bench/baselines/2026-12-25-cloud-vm-4.json</a>,
       which this chart reads directly. Reproduce with <code>bench/harness.py run --set AB</code>.
     </figcaption>
     <details class="table-view">
@@ -345,8 +345,8 @@ In ice-9/boot-9.scm:
     <p>Read this before you switch.</p>
   </div>
   <dl class="limit-list">
-    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">2.1x</span> Guile's on the r7rs set and <span data-stat="mem-b">1.7x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
-    <div><dt>Start-up</dt><dd><code>hello world</code> takes about 12&nbsp;ms against Guile's 8&nbsp;ms. For many short-lived processes, Guile is faster.</dd></div>
+    <div><dt>Memory</dt><dd>Peak resident memory is <span data-stat="mem-a">1.9x</span> Guile's on the r7rs set and <span data-stat="mem-b">1.6x</span> on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
+    <div><dt>Start-up</dt><dd><code>hello world</code> takes about 14&nbsp;ms against Guile's 8&nbsp;ms. For many short-lived processes, Guile is faster.</dd></div>
     <div><dt>No C extensions</dt><dd>There is no libguile, so extensions written against <code>libguile.h</code> do not load. Bindings through <code>(system foreign)</code> work.</dd></div>
     <div><dt>No Guile bytecode</dt><dd><code>.go</code> files are neither loaded nor written. Teramim caches its own compiled form in <code>~/.cache/rvm</code>.</dd></div>
     <div><dt>Young</dt><dd>Guile has decades of use. Teramim was tested against Guile's test suite, differential tests, fuzzers and soak runs, not against years of real programs.</dd></div>
