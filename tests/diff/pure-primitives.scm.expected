@@ -15,7 +15,7 @@
 %extension-bindings *
 %floor/
 %frame-continuation *
-%frame-data *
+%frame-data
 %frame-live-slots *
 %function-debug
 %function-name
