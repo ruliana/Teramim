@@ -1094,10 +1094,15 @@ op2! {
 }
 
 // ---- stores ----------------------------------------------------------------
-// Done inline only when no barrier is needed (K: the flag's address);
-// otherwise the generic path, which runs it.
+// Done inline only when no barrier is needed (K: the gate's address,
+// `heap::barrier_gate`); otherwise the generic path, which runs it.
 #[inline(always)]
-unsafe fn nobarrier() -> bool { core::ptr::read_volatile(BIG!(K) as *const u8) == 0 }
+unsafe fn nobarrier(a: u64, x: u64) -> bool {
+    let gate = BIG!(K) as *const u64;
+    let word = |i| core::ptr::read_volatile(gate.add(i));
+    let at = a.wrapping_sub(word(0));
+    at >= word(1) || !(is_heap(x) || is_pair(x)) || at < word(2) && *((word(3) + at / 16) as *const u8) != 0
+}
 // Release order, as `object::set`: another thread that reads the pointer
 // sees the object behind it filled in.
 #[inline(always)]
@@ -1109,14 +1114,14 @@ macro_rules! stores { ($($n:ident $s:ident $a:ident $b:ident $e:expr;)*) => { $(
     SLOWPATH!($s)
 }); )* } }
 stores! {
-    S_set_car s a b { guard!(nobarrier()); guard!(is_pair(a)); Some(publish(a - 3, b)) };
-    S_set_cdr s a b { guard!(nobarrier()); guard!(is_pair(a)); Some(publish(a + 5, b)) };
-    S_var_set s a b { guard!(nobarrier()); guard!(has(a, T_VARIABLE)); Some(publish(a + 8, b)) };
-    S_vector_set s a b { guard!(nobarrier()); let c = SLOT!(s, C); guard!(has_mut(a, T_VECTOR as u32) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a)); Some(publish(a + 8 + 8 * i, c)) };
-    S_struct_set s a b { guard!(nobarrier()); let c = SLOT!(s, C); guard!(has(a, T_STRUCT) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a).wrapping_sub(1)); Some(publish(a + 16 + 8 * i, c)) };
-    S_vector_set_imm s a b { guard!(nobarrier()); guard!(has_mut(a, T_VECTOR as u32) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
-    S_struct_set_imm s a b { guard!(nobarrier()); guard!(has(a, T_STRUCT) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
-    S_pair_set s a b { guard!(nobarrier()); Some(publish(a.wrapping_add(SM!(I2)), b)) };
+    S_set_car s a b { guard!(nobarrier(a, b)); guard!(is_pair(a)); Some(publish(a - 3, b)) };
+    S_set_cdr s a b { guard!(nobarrier(a, b)); guard!(is_pair(a)); Some(publish(a + 5, b)) };
+    S_var_set s a b { guard!(nobarrier(a, b)); guard!(has(a, T_VARIABLE)); Some(publish(a + 8, b)) };
+    S_vector_set s a b { let c = SLOT!(s, C); guard!(nobarrier(a, c)); guard!(has_mut(a, T_VECTOR as u32) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a)); Some(publish(a + 8 + 8 * i, c)) };
+    S_struct_set s a b { let c = SLOT!(s, C); guard!(nobarrier(a, c)); guard!(has(a, T_STRUCT) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a).wrapping_sub(1)); Some(publish(a + 16 + 8 * i, c)) };
+    S_vector_set_imm s a b { guard!(nobarrier(a, b)); guard!(has_mut(a, T_VECTOR as u32) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
+    S_struct_set_imm s a b { guard!(nobarrier(a, b)); guard!(has(a, T_STRUCT) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
+    S_pair_set s a b { guard!(nobarrier(a, b)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
     // Stores of plain bytes need no barrier.
     S_bv_set8 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 1); Some(*(p as *mut u8) = SLOT!(s, C) as u8) };
     S_bv_set16 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 2); Some((p as *mut u16).write_unaligned(SLOT!(s, C) as u16)) };
@@ -1127,7 +1132,7 @@ stores! {
         let c = SLOT!(s, C); guard!(c & 7 == 4 && c < 0x80 << 3); Some(*(p as *mut u8) = (c >> 3) as u8) };
     // A closure's free variable: the closure stops being deep unless the
     // value is (a deep object that is no closure with free variables).
-    S_free_set s a b { guard!(nobarrier());
+    S_free_set s a b { guard!(nobarrier(a, b));
         const DEEP: u64 = 1 << 19;
         let clear = if is_pair(b) { true } else if is_heap(b) { let h = r64(b); !(h & DEEP != 0 && (h & 0xffff != T_CLOSURE as u64 || h >> 32 == 1)) } else { false };
         if clear { w64(a, r64(a) & !DEEP) }

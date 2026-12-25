@@ -122,7 +122,7 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 /// all. `task_begin(f)` / `task_end(saved, done)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
 pub use tree::{
-    fiber_shared, is_published, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
+    fiber_shared, is_published, note_store, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
 };
 
@@ -165,10 +165,12 @@ pub fn write_barrier(obj: Value, i: usize, x: Value) {
     backend::write_barrier(obj, i, x)
 }
 
-/// Address of a byte that is nonzero when stores need the write barrier
-/// (native code tests it inline).
-pub fn barrier_flag() -> usize {
-    backend::barrier_flag()
+/// Address of four words, `base`, `size`, `skip` and `listed` (`tree::Gate`):
+/// a store of a heap object into an object at offset `o = address - base`
+/// needs the write barrier when `o < size`, unless `o < skip` and byte
+/// `o / 16` at `listed` is set (native code tests it inline).
+pub fn barrier_gate() -> usize {
+    backend::barrier_gate()
 }
 
 /// Process-wide heap set-up. Must run before any allocation.

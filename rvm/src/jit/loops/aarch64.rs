@@ -128,10 +128,6 @@ impl Asm {
     pub fn ld32(&mut self, d: R, base: R, off: i32) {
         self.mem(0xb940_0000, 0xb840_0000, 2, d, base, off);
     }
-    /// The byte at `base`, zero-extended.
-    pub fn ld8(&mut self, d: R, base: R) {
-        self.dnm(0x3940_0000, d, base, 0);
-    }
     /// Stores that make an object visible to other threads: release
     /// order, so that its contents are visible first.
     pub fn publish(&mut self, a: R, base: R, off: i32) {

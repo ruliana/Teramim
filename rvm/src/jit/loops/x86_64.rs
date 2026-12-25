@@ -132,10 +132,6 @@ impl Asm {
     pub fn ld32(&mut self, d: R, base: R, off: i32) {
         self.rm(None, false, &[0x8b], d, base, None, off);
     }
-    /// The byte at `base`, zero-extended.
-    pub fn ld8(&mut self, d: R, base: R) {
-        self.rm(None, false, &[0x0f, 0xb6], d, base, None, 0);
-    }
     /// Stores that make an object visible to other threads (release
     /// order: every store here).
     pub fn publish(&mut self, a: R, base: R, off: i32) {

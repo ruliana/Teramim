@@ -286,14 +286,32 @@ Heap sizing (M4): after a full collection the limit is the pages in use
 plus traced live bytes (MMTk `count_live_bytes_in_gc`) times
 (`RVM_HEAP_FACTOR` - 1, default 1; M9: factor 3 cost 13 to 44% of
 RSS on the GC-heavy programs for 10 to 18% of their time), at least
-8 MiB of headroom (M9: below that the fixed cost of a collection
-shows, above it only RSS grows). When
+2 MiB of headroom (it was 8 MiB while every collection traced the
+modules; see "Early objects" below). When
 the last pause took more than 20% of the mutator time since the previous
 one, the headroom grows in proportion up to `RVM_HEAP_BOOST` (default
 2x), a cheap form of MemBalancer's rule. Pages in use include fragmented
 Immix blocks, which non-moving Immix cannot compact: graphs keeps about
 600 MB resident where Guile needs 58 MB, and mperm and earley run in about
 2.3 GB (Guile: 0.7 and 1.1 GB).
+
+Early objects: a program with little alive of its own still has 640 KiB
+of modules (module tables, procedures, classes), and tracing them was
+nearly all of its collection: 0.5 ms of 0.6. What the first collection
+finds alive in chunk 0, the first 4 MiB of the heap, therefore stays.
+Nothing more is allocated in chunk 0, its objects keep their marks, and
+while the heap is small (under 4 MiB alive) a collection starts from the
+roots and from the early objects that point out of chunk 0. The write
+barrier lists those: it compares the object with a gate, an address and a
+size in memory, which covers chunk 0 in sequential mode and everything in
+parallel mode, so a store costs one path in both. A collection of such a
+heap takes 0.1 ms, which pays for headroom of 2 MiB instead of 8. `(gc)`
+and every collection of a larger heap trace the early objects too, so a
+dead one keeps at most 4 MiB alive. Objects whose type keeps values
+outside the heap (a fiber's stack) are always listed. `RVM_HEAP_CHECK=1`
+walks everything reachable after each collection and reports what was not
+marked. A generational collector for all sizes of heap was built and
+measured before this one: it saved no memory (docs/memory-plan.md).
 
 Free blocks go back to the system (H3 of docs/memory-plan.md): at the end
 of a global collection, blocks that have been free at the end of every
@@ -804,7 +822,8 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   machine's count, default all).
 - **Fast paths inline, the rest through helpers.** Fixnum and flonum
   arithmetic and compares, raw (unboxed) operations, type tests, pairs,
-  vectors and structs (inline store when the barrier flag is off),
+  vectors and structs (inline store when the object is outside the
+  barrier's gate or the value is no heap object),
   characters of ASCII strings, bytevectors (not slices),
   variables, closures, allocation; calls to compiled closures and
   applicable structs. An operation, store or test whose inline path fails

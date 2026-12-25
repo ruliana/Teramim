@@ -1820,7 +1820,7 @@ impl<'a> Gen<'a> {
                 self.put(i, d);
             }
             I::Set3 { op: op @ (O3Set::VectorSet | O3Set::StructSet), a, b, c } => {
-                self.no_barrier(i);
+                self.no_barrier(i, a, c);
                 let ix = self.get(i, b, X[1]);
                 let st = op == O3Set::StructSet;
                 let (r, off) = self.indexed(i, a, b, ix, st, if st { 0xffff } else { 0x1ffff });
@@ -1867,14 +1867,14 @@ impl<'a> Gen<'a> {
                 self.put(i, d);
             }
             I::SetI { op, a, b, imm } => {
-                self.no_barrier(i);
+                self.no_barrier(i, a, b);
                 let st = op == OISet::StructSetImm;
                 let (r, off) = self.field(i, a, st, imm as i32, if st { 0xffff } else { 0x1ffff });
                 let v = self.get(i, b, X[1]);
                 self.a().publish(v, r, off);
             }
             I::Set2 { op, a, b } => {
-                self.no_barrier(i);
+                self.no_barrier(i, a, b);
                 let r = self.get(i, a, X[0]);
                 let l = slow(self);
                 let off = match op {
@@ -2187,13 +2187,38 @@ impl<'a> Gen<'a> {
         g.jcc(Cc::Ne, l);
         g.alui(Op::Add, data, data, 16);
     }
-    /// A collection wants to see stores: the stencil makes them.
-    fn no_barrier(&mut self, i: usize) {
+    /// The write barrier (`heap::barrier_gate`): the stencil makes a store
+    /// of heap object `x` into an object `a` behind the gate.
+    fn no_barrier(&mut self, i: usize, a: S, x: S) {
         let l = self.slow(i);
-        self.a().movi(X[3], crate::heap::barrier_flag() as i64);
-        self.a().ld8(X[3], X[3]);
+        let done = self.a().label();
+        let object = self.a().label();
+        let gate = |g: &mut Self, word: i32| {
+            g.a().movi(X[3], crate::heap::barrier_gate() as i64);
+            g.a().ld(X[3], X[3], 8 * word);
+        };
+        let r = self.get(i, a, X[0]);
+        gate(self, 0);
+        self.a().alu(Op::Sub, X[2], r, X[3]);
+        gate(self, 1);
+        self.a().cmp(X[2], X[3]);
+        self.a().jcc(Cc::Uge, done);
+        let v = self.get(i, x, X[1]);
+        self.a().tsti(v, 7);
+        self.a().jcc(Cc::Eq, object);
+        self.a().alui(Op::Xor, X[0], v, 3);
+        self.a().tsti(X[0], 7);
+        self.a().jcc(Cc::Ne, done);
+        self.a().bind(object);
+        gate(self, 2);
+        self.a().cmp(X[2], X[3]);
+        self.a().jcc(Cc::Uge, l);
+        gate(self, 3);
+        self.a().shi(Sh::Shr, X[2], X[2], 4);
+        self.a().ldx(X[3], X[3], X[2], 8, false);
         self.a().cmpi(X[3], 0);
-        self.a().jcc(Cc::Ne, l);
+        self.a().jcc(Cc::Eq, l);
+        self.a().bind(done);
     }
 }
 
