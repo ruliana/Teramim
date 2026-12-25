@@ -332,6 +332,8 @@ fn op1(op: O1) -> Option<St> {
         O1::Identity => St::mov,
         O1::ScmToS64 => St::scm_to_s64,
         O1::ScmToU64 => St::scm_to_u64,
+        // (Of a fixnum, the same bits as a signed one.)
+        O1::ScmToU64Truncate => St::scm_to_s64,
         O1::ScmToF64 => St::scm_to_f64,
         O1::F64ToScm => St::f64_to_scm,
         O1::S64ToScm => St::s64_to_scm,
@@ -371,6 +373,7 @@ fn op2(op: O2) -> Option<St> {
         O2::Logxor => St::logxor,
         O2::Logsub => St::logsub,
         O2::Rsh => St::rsh,
+        O2::Lsh => St::lsh,
         O2::URsh => St::ursh,
         O2::ULsh => St::ulsh,
         O2::SRsh => St::srsh,
@@ -392,6 +395,9 @@ fn bv_ref(op: O2) -> Option<(St, i64)> {
     })
 }
 
+/// The longest vector or struct that native code fills itself.
+const INLINE_FILL: i64 = 32;
+
 /// (stencil, I1, I2) for an `OpI`.
 fn opi(op: OI, imm: i64) -> Option<(St, i64, i64)> {
     let r = match op {
@@ -406,6 +412,7 @@ fn opi(op: OI, imm: i64) -> Option<(St, i64, i64)> {
         OI::ULshImm => (St::ulshi, imm, 0),
         OI::SRshImm => (St::srshi, imm, 0),
         OI::RshImm => (St::rshi, imm, 0),
+        OI::LshImm if (0..62).contains(&imm) => (St::lshi, imm, 0),
         _ => return None,
     };
     (fits(r.1) && fits(r.2)).then_some(r)
@@ -960,6 +967,27 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 Some(st) => b.next(st, &[(D, sl(d)), (A, sl(a)), (B, sl(y)), (INS, insp)]),
                 None => b.next(St::op_slow, &[(INS, insp)]),
             },
+            I::OpI { op: OI::MakeVectorImm, d, a, imm } if (0..=INLINE_FILL).contains(&imm) => {
+                let hd = o::make_header(o::T_VECTOR, 0, imm as u32);
+                b.next(St::make_vector_imm, &[(D, sl(d)), (A, sl(a)), (N, imm), (K, hd as i64)]);
+            }
+            I::OpI { op: OI::AllocStruct, d, a, imm } if (0..=INLINE_FILL).contains(&imm) => {
+                use crate::runtime::structs::{I_FLAGS, I_UNBOXED};
+                let hd = o::make_header(o::T_STRUCT, 0, 1 + imm as u32);
+                b.next(
+                    St::alloc_struct,
+                    &[
+                        (D, sl(d)),
+                        (A, sl(a)),
+                        (N, imm),
+                        (K, hd as i64),
+                        (K2, FALSE.0 as i64),
+                        (I1, 8 * (2 + I_FLAGS as i64)),
+                        (I2, 8 * (2 + I_UNBOXED as i64)),
+                        (INS, insp),
+                    ],
+                );
+            }
             I::OpI { op, d, a, imm } => match opi(op, imm) {
                 Some((st, i1, i2)) => b.next(st, &[(D, sl(d)), (A, sl(a)), (I1, i1), (KI, i1), (I2, i2), (INS, insp)]),
                 None => b.next(St::op_slow, &[(INS, insp)]),

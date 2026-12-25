@@ -674,6 +674,30 @@ st!(S_make_closure, s, {
         next!(s)
     })
 });
+// N words from P, each V.
+macro_rules! fill { ($p:expr, $n:expr, $v:expr) => { {
+    let mut i = 0;
+    while i < $n { asm!("", options(nostack, preserves_flags)); *$p.add(i as usize) = $v; i += 1; }
+} } }
+// A vector of N elements A (K = header).
+st!(S_make_vector_imm, s, {
+    let n = SMV!(N);
+    alloc_then!(s, p, 1 + n, { *p = BIG!(K); let v = RD!(s, A); fill!(p.add(1), n, v); WR!(s, p as u64); next!(s) })
+});
+// An instance of vtable A with N fields #f (K = header, K2 = #f). I1 and
+// I2: the offsets of a vtable's flags and raw fields. The slow path takes
+// what is no vtable, and vtables of applicable or raw fields.
+st!(S_alloc_struct, s, {
+    let vt = RD!(s, A);
+    if likely(has(vt, T_STRUCT)) {
+        let (meta, flags) = (r64(vt + 8), r64(vt.wrapping_add(SM!(I1))));
+        if likely(has(meta, T_STRUCT) && r64(meta.wrapping_add(SM!(I1))) & (2 << 2) != 0 && flags & (8 << 2 | 3) == 1 && r64(vt.wrapping_add(SM!(I2))) == 1) {
+            let n = SMV!(N);
+            alloc_then!(s, p, 2 + n, { *p = BIG!(K); *p.add(1) = RD!(s, A); let f = BIG!(K2); fill!(p.add(2), n, f); WR!(s, p as u64); next!(s) })
+        }
+    }
+    SLOWPATH!(s)
+});
 st!(S_set_code, s, { w64(SLOT!(s, C).wrapping_add(8), RD!(s, D)); next!(s) });
 
 // ---- calls -----------------------------------------------------------------
@@ -965,6 +989,11 @@ macro_rules! op2 { ($($n:ident $a:ident $b:ident $e:expr;)*) => { $( st!($n, s, 
     if let Some(r) = r { WR!(s, r); next!(s) }
     SLOWPATH!(s)
 }); )* } }
+// A fixnum shifted left, if the result is one too.
+macro_rules! lsh { ($a:ident, $b:expr) => { {
+    let x = $a & !3; let r = lsl(x, $b);
+    guard!(asr(r, $b) == x);
+    Some(r | 1) } } }
 op1! {
     S_varref a { guard!(has(a, T_VARIABLE)); Some(r64(a + 8)) };
     S_varref_checked a { guard!(has(a, T_VARIABLE)); let r = r64(a + 8); guard!(r != UNDEFINED_V); Some(r) };
@@ -1000,6 +1029,7 @@ op1! {
     S_ulshi a Some(lsl(a, SM!(I1)));
     S_srshi a Some(asr(a, SM!(I1)));
     S_rshi a { guard!(is_fix(a)); Some(asr(a, SM!(I1)) & !3 | 1) };
+    S_lshi a { guard!(is_fix(a)); lsh!(a, SM!(I1)) };
 }
 // The address of a character of an ASCII string that is no shared
 // substring (object/mod.rs: the buffer's word 0 is byte length +
@@ -1057,6 +1087,7 @@ op2! {
     S_logxor a b { guard!(both_fix(a, b)); Some((a ^ b) | 1) };
     S_logsub a b { guard!(both_fix(a, b)); Some((a & !b) | 1) };
     S_rsh a b { guard!(is_fix(a)); Some(asr(a, if b < 63 { b } else { 63 }) & !3 | 1) };
+    S_lsh a b { guard!(is_fix(a) && b < 62); lsh!(a, b) };
     S_ursh a b Some(if b < 64 { lsr(a, b) } else { 0 });
     S_ulsh a b Some(if b < 64 { lsl(a, b) } else { 0 });
     S_srsh a b Some(asr(a, if b < 63 { b } else { 63 }));

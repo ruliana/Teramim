@@ -345,11 +345,11 @@ fn raise_limit(t: &mut Thread, from: usize) {
 }
 
 /// `limit` is the limit from here on, at frame `fp`. A frame that is past
-/// it, or close, unwinds or handles an overflow: it goes on in a margin.
+/// it unwinds or handles an overflow: it goes on in a margin.
 pub fn set_limit(t: &mut Thread, fp: usize, limit: usize) {
     // (A continuation can bring the limit of another, larger stack.)
     let limit = limit.min(t.cx.highest_limit());
-    if fp + STACK_MARGIN / 4 < limit {
+    if fp < limit {
         t.cx.overflow_limit = 0;
         t.cx.use_limit(limit);
     } else {
@@ -358,10 +358,12 @@ pub fn set_limit(t: &mut Thread, fp: usize, limit: usize) {
     }
 }
 
-/// Control is back at frame `fp`: once it is well below the normal
-/// limit, restore it.
+/// Control landed in frame `fp`. If that is below the normal limit, the
+/// handlers that ran above it are gone: restore the limit. All of the
+/// room is there again for the next overflow, however near the limit `fp`
+/// is (a procedure that recurses inside a `catch` lands right below it).
 pub fn leave_overflow(t: &mut Thread, fp: usize) {
-    if t.cx.overflow_limit != 0 && fp + STACK_MARGIN / 4 < t.cx.overflow_limit {
+    if t.cx.overflow_limit != 0 && fp < t.cx.overflow_limit {
         set_limit(t, fp, t.cx.overflow_limit);
     }
 }

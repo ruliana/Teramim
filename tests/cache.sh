@@ -22,12 +22,20 @@ cat >"$d/prog.scm" <<X
 X
 check "first run" "$("$RVM" "$d/prog.scm")" 42
 check "cached run" "$("$RVM" "$d/prog.scm")" 42
-# Same size, so only the mtime tells the versions apart.
+# (Of the same size.)
 sleep 1
 sed -i 's/(\* 2 x)/(* 3 x)/' "$d/lib/m.scm"
 check "macro edited: user recompiled" "$("$RVM" "$d/prog.scm")" 63
 sed -i 's/(\* 3 x)/(* 2 x)/' "$d/lib/m.scm"
 check "macro restored" "$("$RVM" "$d/prog.scm")" 42
+# A file written again with the same content (a checkout, a copy) is the
+# same file: its entry stays, and so do those of the files that use it.
+entries() { ls -i "$RVM_CACHE" | grep ' \(m\|prog\)\.scm-' | sort; }
+before=$(entries)
+check "entries to compare" "$(echo "$before" | wc -l)" 4
+touch "$d/lib/m.scm" "$d/prog.scm"
+check "timestamps changed" "$("$RVM" "$d/prog.scm")" 42
+check "timestamps changed: nothing recompiled" "$(entries)" "$before"
 # Size limit: with a 1 MB limit the next write trims everything but
 # rvm's compiler (never evicted), so the program's own entries go.
 before=$(du -sk "$RVM_CACHE" | cut -f1)

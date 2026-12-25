@@ -388,7 +388,7 @@ fn build(tmp: &Path, arch: &Arch) -> Built {
 
 /// AArch64 stencils whose fast path saves x30 all the same: a call is their
 /// common path, or the slow path needs two spare registers.
-const SLOW_ENTRY: [&str; 6] = ["S_arity_kw_alt", "S_arity_opt_rest", "S_make_closure", "S_recv_n", "S_recv_n_more", "S_tail_hpf"];
+const SLOW_ENTRY: [&str; 8] = ["S_arity_kw_alt", "S_arity_opt_rest", "S_make_closure", "S_make_vector_imm", "S_alloc_struct", "S_recv_n", "S_recv_n_more", "S_tail_hpf"];
 
 /// The register fields that name a pin: where the code compiled with the
 /// pins one register over (`rot`) differs, it must differ only by that
