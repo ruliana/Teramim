@@ -30,7 +30,7 @@ use super::spec;
 use super::stencil::Src;
 use crate::code::{Func, bytecode::*};
 use crate::interp::thread::Thread;
-use crate::object::{self as o, FALSE, NIL, Value};
+use crate::object::{self as o, FALSE, NIL, Value, utf8::Entry};
 use machine::{FLOATS, FP, FX, INTS, PINS, T, X};
 use std::collections::BTreeMap;
 use std::mem::offset_of;
@@ -589,7 +589,8 @@ struct Gen<'a> {
     late: Vec<Late>,
 }
 
-/// A generic operation on two flonums.
+/// The less common case of an instruction: one on two flonums, or on
+/// a string whose characters are not found by their index alone.
 struct Late {
     from: Lab,
     back: Lab,
@@ -597,6 +598,14 @@ struct Late {
     kind: LateKind,
 }
 enum LateKind {
+    Flonums(Flonums),
+    StringLength(S),
+    StringRef(S, S),
+    StringSet(S, S, S),
+}
+
+/// A generic operation on two flonums.
+enum Flonums {
     Arith(FOp, S, S),
     Cmp(Cc, S, S, bool, usize),
 }
@@ -1011,8 +1020,8 @@ impl<'a> Gen<'a> {
             let mask = if set && ty != o::T_STRUCT { 0x1ffff } else { 0xffff };
             match ty {
                 o::T_STRING => {
-                    self.string(X[0], mask, no);
-                    self.ascii(data, len, X[0], no);
+                    self.header(X[0], mask, ty, no);
+                    self.plain(data, len);
                 }
                 o::T_VECTOR | o::T_STRUCT => {
                     self.header(X[0], mask, ty, no);
@@ -1452,7 +1461,7 @@ impl<'a> Gen<'a> {
                     let l = slow(self);
                     self.a().jmp(l);
                 } else {
-                    self.flonums(i, LateKind::Arith(FOp::Div, a, b));
+                    self.flonums(i, Flonums::Arith(FOp::Div, a, b));
                 }
             }
             I::AddImm { a, imm, .. } | I::SubImm { a, imm, .. } => {
@@ -1765,12 +1774,6 @@ impl<'a> Gen<'a> {
                 self.tag(X[0], 2, 1);
                 self.put(i, X[0]);
             }
-            I::Op1 { op: O1::StringLength, a, .. } if self.holds(i, a, o::T_STRING).is_some() => {
-                let (_, len) = self.holds(i, a, o::T_STRING).unwrap();
-                self.a().mov(X[0], len);
-                self.tag(X[0], 2, 1);
-                self.put(i, X[0]);
-            }
             I::Op1 { op: O1::VectorLength, a, .. } => {
                 let r = self.get(i, a, X[0]);
                 let l = slow(self);
@@ -1780,13 +1783,14 @@ impl<'a> Gen<'a> {
                 self.put(i, X[0]);
             }
             I::Op1 { op: O1::StringLength, a, .. } => {
-                let r = self.get(i, a, X[0]);
-                let l = slow(self);
-                self.string(r, 0xffff, l);
-                self.a().ld(X[2], r, 8);
-                self.a().ld32(X[0], X[2], 12);
+                let Some((_, len)) = self.holds(i, a, o::T_STRING) else { return self.string_length(i, a) };
+                let (from, back) = self.otherwise(i, LateKind::StringLength(a));
+                self.a().cmpi(len, 0);
+                self.a().jcc(Cc::Eq, from);
+                self.a().mov(X[0], len);
                 self.tag(X[0], 2, 1);
                 self.put(i, X[0]);
+                self.a().bind(back);
             }
             I::Op1 { op: op @ (O1::BvLength | O1::BvPointer), a, .. } => {
                 let r = self.get(i, a, X[0]);
@@ -1842,25 +1846,26 @@ impl<'a> Gen<'a> {
                 self.a().st8x(v, r, X[2], off);
             }
             I::Op2 { op: O2::StringRef, a, b, .. } => {
-                let ix = self.get(i, b, X[1]);
-                let p = self.character(i, a, b, ix, 0xffff);
-                self.a().ldx(X[0], p, X[1], 8, false);
+                let Some((data, len)) = self.holds(i, a, o::T_STRING) else { return self.string_ref(i, a, b) };
+                let (from, back) = self.otherwise(i, LateKind::StringRef(a, b));
+                self.index(i, b);
+                self.a().cmp(X[1], len);
+                self.a().jcc(Cc::Uge, from);
+                self.a().ldx(X[0], data, X[1], 8, false);
                 self.tag(X[0], 3, 4);
                 self.put(i, X[0]);
+                self.a().bind(back);
             }
             I::Set3 { op: _, a, b, c } => {
-                // StringSet: an ASCII character into an ASCII string.
-                let ix = self.get(i, b, X[1]);
-                let p = self.character(i, a, b, ix, 0x1ffff);
-                let l = slow(self);
-                let v = self.get(i, c, X[3]);
-                self.a().alui(Op::Xor, X[0], v, 4);
-                self.a().tsti(X[0], 7);
-                self.a().jcc(Cc::Ne, l);
-                self.a().cmpi(v, 0x80 << 3);
-                self.a().jcc(Cc::Uge, l);
-                self.a().shi(Sh::Shr, X[0], v, 3);
-                self.a().stx(X[0], p, X[1], 8);
+                // StringSet.
+                let Some((data, len)) = self.holds(i, a, o::T_STRING) else { return self.string_set(i, a, b, c) };
+                let (from, back) = self.otherwise(i, LateKind::StringSet(a, b, c));
+                self.index(i, b);
+                self.a().cmp(X[1], len);
+                self.a().jcc(Cc::Uge, from);
+                self.ascii_char(i, c);
+                self.a().stx(X[3], data, X[1], 8);
+                self.a().bind(back);
             }
             I::OpI { op: OI::FreeRef, a, imm, .. } => {
                 let r = self.get(i, a, X[0]);
@@ -2006,11 +2011,11 @@ impl<'a> Gen<'a> {
     }
 
     fn arith(&mut self, i: usize, op: Op, fop: FOp, a: S, b: S) {
-        let kind = LateKind::Arith(fop, a, b);
+        let kind = Flonums::Arith(fop, a, b);
         if self.flonum(i, a, b) {
             self.flonums(i, kind);
         } else {
-            let (from, back) = (self.out.asm.label(), self.out.asm.label());
+            let (from, back) = self.otherwise(i, LateKind::Flonums(kind));
             let (x, y) = self.fixnums(i, a, b, from);
             let l = self.slow(i);
             if op == Op::Mul {
@@ -2023,34 +2028,44 @@ impl<'a> Gen<'a> {
                 self.a().alu_v(op, X[2], x, X[3], l);
             }
             self.put(i, X[2]);
-            self.late.push(Late { from, back, i, kind });
             self.a().bind(back);
         }
     }
 
     fn compare(&mut self, i: usize, c: Cc, a: S, b: S, neg: bool, t: u32) {
-        let kind = LateKind::Cmp(c, a, b, neg, t as usize);
+        let kind = Flonums::Cmp(c, a, b, neg, t as usize);
         if self.flonum(i, a, b) {
             self.flonums(i, kind);
         } else {
-            let (from, back) = (self.out.asm.label(), self.out.asm.label());
+            let (from, back) = self.otherwise(i, LateKind::Flonums(kind));
             let (x, y) = self.fixnums(i, a, b, from);
             self.a().cmp(x, y);
             self.jump_if(i, c, neg, t);
-            self.late.push(Late { from, back, i, kind });
             self.a().bind(back);
         }
     }
 
     fn late(&mut self, l: Late) {
         self.a().bind(l.from);
-        self.flonums(l.i, l.kind);
+        match l.kind {
+            LateKind::Flonums(op) => self.flonums(l.i, op),
+            LateKind::StringLength(a) => self.string_length(l.i, a),
+            LateKind::StringRef(a, b) => self.string_ref(l.i, a, b),
+            LateKind::StringSet(a, b, c) => self.string_set(l.i, a, b, c),
+        }
         self.a().jmp(l.back);
+    }
+    /// Labels of the late case `kind` of `i`: its code, and where that
+    /// goes on.
+    fn otherwise(&mut self, i: usize, kind: LateKind) -> (Lab, Lab) {
+        let (from, back) = (self.out.asm.label(), self.out.asm.label());
+        self.late.push(Late { from, back, i, kind });
+        (from, back)
     }
 
     /// A generic operation when both operands are immediate flonums.
-    fn flonums(&mut self, i: usize, kind: LateKind) {
-        let (LateKind::Arith(_, a, b) | LateKind::Cmp(_, a, b, ..)) = kind;
+    fn flonums(&mut self, i: usize, kind: Flonums) {
+        let (Flonums::Arith(_, a, b) | Flonums::Cmp(_, a, b, ..)) = kind;
         let l = self.slow(i);
         let go = self.out.asm.label();
         if !self.flonum(i, a, b) {
@@ -2070,16 +2085,16 @@ impl<'a> Gen<'a> {
             self.a().tsti(X[2], 2);
             self.a().jcc(Cc::Eq, l);
         }
-        let exact = matches!(kind, LateKind::Cmp(..));
+        let exact = matches!(kind, Flonums::Cmp(..));
         let x = self.double(i, a, FX[0], exact);
         let y = if a == b { x } else { self.double(i, b, FX[1], exact) };
         self.a().bind(go);
         match kind {
-            LateKind::Arith(op, ..) => {
+            Flonums::Arith(op, ..) => {
                 self.a().fop(op, FX[0], x, y);
                 self.encode(i, FX[0], l);
             }
-            LateKind::Cmp(c, _, _, neg, t) => {
+            Flonums::Cmp(c, _, _, neg, t) => {
                 let l = self.to(i, t);
                 self.a().fjump(c, x, y, !neg, l);
             }
@@ -2161,45 +2176,206 @@ impl<'a> Gen<'a> {
         g.alui(Op::Add, d, r, 40);
         g.bind(out);
     }
-    /// `r` is a string that is no shared substring.
-    fn string(&mut self, r: R, mask: i32, l: Lab) {
-        self.header(r, mask, o::T_STRING, l);
-        self.a().ld32(X[3], r, 0);
-        self.a().shi(Sh::Shr, X[3], X[3], 24);
-        self.a().tsti(X[3], 1);
-        self.a().jcc(Cc::Ne, l);
+    /// Where character 0 of the string in X[0] is, and how many
+    /// characters are at their index from there: all of an ASCII string's,
+    /// none (0) of another's.
+    fn plain(&mut self, data: R, len: R) {
+        let (whole, go, ascii) = (self.a().label(), self.a().label(), self.a().label());
+        self.flag(X[0], o::F_SHARED, whole, Cc::Eq);
+        let g = self.a();
+        g.ld(len, X[0], 8);
+        g.ld(data, X[0], 24);
+        g.ld(X[0], X[0], 16);
+        g.ld(X[0], X[0], 8);
+        g.jmp(go);
+        g.bind(whole);
+        g.movi(data, 0);
+        g.ld(X[0], X[0], 8);
+        g.ld32(len, X[0], 12);
+        g.bind(go);
+        g.alu(Op::Add, data, data, X[0]);
+        g.alui(Op::Add, data, data, 16);
+        // Word 1: byte length | character count << 32, equal for ASCII.
+        g.ld32(X[3], X[0], 8);
+        g.ld32(X[0], X[0], 12);
+        g.cmp(X[3], X[0]);
+        g.jcc(Cc::Eq, ascii);
+        g.movi(len, 0);
+        g.bind(ascii);
     }
-    /// Character `ix` (slot `b`) of the ASCII string in slot `a`: where
-    /// the characters are; the index is in X[1].
-    fn character(&mut self, i: usize, a: S, b: S, ix: R, mask: i32) -> R {
-        self.fix(i, b, ix);
+    /// To `l` when the object in `r` has header flag `f` (`c`: Ne) or not (Eq).
+    fn flag(&mut self, r: R, f: u64, l: Lab, c: Cc) {
+        let g = self.a();
+        g.ld32(X[3], r, 0);
+        g.shi(Sh::Shr, X[3], X[3], f.trailing_zeros() as u8);
+        g.tsti(X[3], 1);
+        g.jcc(c, l);
+    }
+    fn string_length(&mut self, i: usize, a: S) {
         let l = self.slow(i);
-        let (p, len) = match self.holds(i, a, o::T_STRING) {
-            Some(h) => h,
-            None => {
-                let r = self.get(i, a, X[0]);
-                self.string(r, mask, l);
-                self.ascii(X[2], X[0], r, l);
-                (X[2], X[0])
+        let r = self.get(i, a, X[0]);
+        self.a().mov(X[0], r);
+        self.header(X[0], 0xffff, o::T_STRING, l);
+        let (whole, go) = (self.a().label(), self.a().label());
+        self.flag(X[0], o::F_SHARED, whole, Cc::Eq);
+        let g = self.a();
+        g.ld(X[0], X[0], 8);
+        g.jmp(go);
+        g.bind(whole);
+        g.ld(X[0], X[0], 8);
+        g.ld32(X[0], X[0], 12);
+        g.bind(go);
+        self.tag(X[0], 2, 1);
+        self.put(i, X[0]);
+    }
+    /// Character X[1] of the string in slot `a`, whatever its form:
+    /// 16 bytes before the character is X[0]. In a wide string it is a
+    /// 32-bit word, and the code goes to `wide`. (`object::View::locate`.)
+    fn locate(&mut self, i: usize, a: S, mask: i32, wide: Lab) {
+        let l = self.slow(i);
+        let r = self.get(i, a, X[0]);
+        self.a().mov(X[0], r);
+        self.header(X[0], mask, o::T_STRING, l);
+        let (whole, ascii) = (self.a().label(), self.a().label());
+        self.flag(X[0], o::F_SHARED, whole, Cc::Eq);
+        let g = self.a();
+        g.ld(X[3], X[0], 8);
+        g.cmp(X[1], X[3]);
+        g.jcc(Cc::Uge, l);
+        g.ld(X[3], X[0], 24);
+        g.alu(Op::Add, X[1], X[1], X[3]);
+        g.ld(X[0], X[0], 16);
+        g.bind(whole);
+        g.ld(X[0], X[0], 8);
+        g.ld32(X[2], X[0], 8);
+        g.ld32(X[3], X[0], 12);
+        g.cmp(X[1], X[3]);
+        g.jcc(Cc::Uge, l);
+        g.cmp(X[2], X[3]);
+        g.jcc(Cc::Eq, ascii);
+        self.flag(X[0], o::F_WIDE, wide, Cc::Ne);
+        // The table entry of the character's block (`utf8::locate`).
+        let g = self.a();
+        g.alui(Op::Add, X[2], X[2], 7);
+        g.alui(Op::And, X[2], X[2], -8);
+        g.alu(Op::Add, X[2], X[2], X[0]);
+        g.shi(Sh::Shr, X[3], X[1], 6);
+        g.alui(Op::Mul, X[3], X[3], size_of::<Entry>() as i32);
+        g.alu(Op::Add, X[2], X[2], X[3]);
+        let at = |field: usize| 16 + field as i32;
+        g.ld32(X[3], X[2], at(offset_of!(Entry, extra)));
+        g.alu(Op::Add, X[0], X[0], X[3]);
+        g.ld(X[3], X[2], at(offset_of!(Entry, hi)));
+        g.shift(Sh::Shr, X[3], X[3], X[1]);
+        g.popcnt(X[3]);
+        g.shi(Sh::Shl, X[3], X[3], 1);
+        g.alu(Op::Sub, X[0], X[0], X[3]);
+        g.ld(X[2], X[2], at(offset_of!(Entry, lo)));
+        g.shift(Sh::Shr, X[2], X[2], X[1]);
+        g.popcnt(X[2]);
+        g.alu(Op::Sub, X[0], X[0], X[2]);
+        g.bind(ascii);
+        g.alu(Op::Add, X[0], X[0], X[1]);
+    }
+    /// The address of character X[1] of the wide buffer X[0], less 16.
+    fn wide(&mut self) {
+        self.a().shi(Sh::Shl, X[1], X[1], 2);
+        self.a().alu(Op::Add, X[0], X[0], X[1]);
+    }
+    /// `string-ref` of any string (`utf8::decode`).
+    fn string_ref(&mut self, i: usize, a: S, b: S) {
+        let l = self.slow(i);
+        let (wide, two, three, check, done) = (self.a().label(), self.a().label(), self.a().label(), self.a().label(), self.a().label());
+        self.index(i, b);
+        self.locate(i, a, 0xffff, wide);
+        // The bits of the first byte, then six of each of the others.
+        let more = |g: &mut Asm, bits: i32, n: i32| {
+            g.alui(Op::And, X[3], X[3], bits);
+            for k in 1..=n {
+                g.shi(Sh::Shl, X[3], X[3], 6);
+                g.ld8(X[2], X[0], 16 + k);
+                g.alui(Op::And, X[2], X[2], 0x3f);
+                g.alu(Op::Or, X[3], X[3], X[2]);
             }
         };
         let g = self.a();
-        g.shi(Sh::Sar, X[1], ix, 2);
-        g.cmp(X[1], len);
+        g.ld8(X[3], X[0], 16);
+        g.cmpi(X[3], 0x80);
+        g.jcc(Cc::Ult, done);
+        g.cmpi(X[3], 0xe0);
+        g.jcc(Cc::Ult, two);
+        g.cmpi(X[3], 0xf0);
+        g.jcc(Cc::Ult, three);
+        more(g, 0x07, 3);
+        g.cmpi(X[3], 0x110000);
         g.jcc(Cc::Uge, l);
-        p
+        g.jmp(check);
+        g.bind(three);
+        more(g, 0x0f, 2);
+        // A reader that races a writer can see bytes that are no character.
+        g.bind(check);
+        g.alui(Op::Sub, X[2], X[3], 0xd800);
+        g.cmpi(X[2], 0x800);
+        g.jcc(Cc::Ult, l);
+        g.jmp(done);
+        g.bind(two);
+        more(g, 0x1f, 1);
+        g.jmp(done);
+        g.bind(wide);
+        self.wide();
+        self.a().ld32(X[3], X[0], 16);
+        self.a().bind(done);
+        self.tag(X[3], 3, 4);
+        self.put(i, X[3]);
     }
-    /// The characters of the string in `r` and their count, if all are
-    /// ASCII. (`len` may be `r`.)
-    fn ascii(&mut self, data: R, len: R, r: R, l: Lab) {
+    /// `string-set!` of any string, when the width of the character stays:
+    /// ASCII for ASCII, or anything in a wide string.
+    fn string_set(&mut self, i: usize, a: S, b: S, c: S) {
+        let l = self.slow(i);
+        let (wide, done) = (self.a().label(), self.a().label());
+        self.index(i, b);
+        self.locate(i, a, 0x1ffff, wide);
         let g = self.a();
-        g.ld(data, r, 8);
-        // Word 1: byte length | character count << 32, equal for ASCII.
-        g.ld32(X[3], data, 8);
-        g.ld32(len, data, 12);
-        g.cmp(X[3], len);
+        g.ld8(X[3], X[0], 16);
+        g.cmpi(X[3], 0x80);
+        g.jcc(Cc::Uge, l);
+        g.mov(X[2], X[0]);
+        g.movi(X[1], 16);
+        self.ascii_char(i, c);
+        self.a().stx(X[3], X[2], X[1], 8);
+        self.a().jmp(done);
+        self.a().bind(wide);
+        self.wide();
+        self.a().mov(X[2], X[0]);
+        self.a().movi(X[1], 16);
+        self.char(i, c);
+        self.a().shi(Sh::Shr, X[3], X[3], 3);
+        self.a().stx(X[3], X[2], X[1], 32);
+        self.a().bind(done);
+    }
+    /// The index in slot `b`, as a number, to X[1].
+    fn index(&mut self, i: usize, b: S) {
+        let ix = self.get(i, b, X[1]);
+        self.fix(i, b, ix);
+        self.a().shi(Sh::Sar, X[1], ix, 2);
+    }
+    /// The character in slot `c`, as a value, to X[3]. (Changes X[0].)
+    fn char(&mut self, i: usize, c: S) {
+        let l = self.slow(i);
+        let v = self.get(i, c, X[3]);
+        let g = self.a();
+        g.mov(X[3], v);
+        g.alui(Op::Xor, X[0], X[3], 4);
+        g.tsti(X[0], 7);
         g.jcc(Cc::Ne, l);
-        g.alui(Op::Add, data, data, 16);
+    }
+    /// The ASCII character in slot `c`, as a byte, to X[3].
+    fn ascii_char(&mut self, i: usize, c: S) {
+        let l = self.slow(i);
+        self.char(i, c);
+        self.a().cmpi(X[3], 0x80 << 3);
+        self.a().jcc(Cc::Uge, l);
+        self.a().shi(Sh::Shr, X[3], X[3], 3);
     }
     /// The write barrier (`heap::barrier_gate`): the stencil makes a store
     /// of heap object `x` into an object `a` behind the gate.

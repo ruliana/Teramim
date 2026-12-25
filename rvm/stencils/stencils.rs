@@ -194,7 +194,7 @@ holes! {
     A B C D F N I1 I2 I3 PC FID FLEN PID IS1 K K2 K3 K4 KI INS SITE KF P0 P1 P2 P3 P4 P5
     T_POLL T_STACK T_FP T_FUNC T_PC T_NRET T_NARGS T_TAIL_FUNC T_NATIVE_LIMIT T_LIMIT_PTR T_ALLOC
     H_SLOW H_POLL H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RET_LIST
-    H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PUSH_STATE H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB
+    H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PUSH_STATE H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB H_STRING_REF H_STRING_SET
 }
 
 // Hole forms, per machine:
@@ -438,7 +438,18 @@ st!(S_slow_join, s, {
     s.nargs = 0; s.x = 0;
     go!(transmute::<u64, Body>(cont), s)
 });
-/// The same for a test: 0 false, 1 true, 2 error.
+/// After a helper that did the instruction, or (0) left it to the slow
+/// path. (`EXIT_ST`: see there.)
+macro_rules! SLOW_UNLESS {
+    ($s:ident, $r:expr) => { {
+        if $r != 0 { RELOAD!($s); next!($s) }
+        EXIT_ST!(u32, $s.t, T_PC, SM!(PC) as u32);
+        $s.nargs = BIG!(INS);
+        $s.x = CONT_AT!();
+        go!(SLOW_JOIN, $s)
+    } };
+}
+/// `SLOWPATH` for a test: 0 false, 1 true, 2 error.
 macro_rules! SLOW_TEST {
     ($s:ident) => { { UNLIKELY!(); let r = H!(H_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64) -> u32); if unlikely(r == 2) { RAISE!($s) } RELOAD!($s); r != 0 } };
 }
@@ -1085,8 +1096,8 @@ op1! {
 }
 // The address of a character of an ASCII string that is no shared
 // substring (object/mod.rs: the buffer's word 0 is byte length +
-// character count << 32, equal only for ASCII); everything else takes the
-// slow path. Buffers are read once, so a concurrent `widen` is harmless.
+// character count << 32, equal only for ASCII); a helper does the others.
+// Buffers are read once, so a concurrent `widen` is harmless.
 macro_rules! ascii_at { ($a:ident, $b:ident) => { {
     guard!(is_fix($b));
     let i = asr($b, 2); let p = r64($a + 8); let w = r64(p + 8);
@@ -1112,7 +1123,6 @@ macro_rules! divop { ($a:ident, $b:ident, $x:ident, $d:ident, $e:expr) => { {
 op2! {
     S_vector_ref a b { guard!(has(a, T_VECTOR) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a)); Some(r64(a + 8 + 8 * i)) };
     S_struct_ref a b { guard!(has(a, T_STRUCT) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a).wrapping_sub(1)); Some(r64(a + 16 + 8 * i)) };
-    S_string_ref a b { guard!(is_heap(a) && r32(a) & (0xffff | F_SHARED) == T_STRING); let p = ascii_at!(a, b); Some((*(p as *const u8) as u64) << 3 | 4) };
     S_bv_ref8 a b { guard!(has(a, SM!(I1) as u16)); let p = bv_at!(a, b, 1); Some(*(p as *const u8) as u64) };
     S_bv_ref16 a b { guard!(has(a, SM!(I1) as u16)); let p = bv_at!(a, b, 2); Some((p as *const u16).read_unaligned() as u64) };
     S_bv_ref32 a b { guard!(has(a, SM!(I1) as u16)); let p = bv_at!(a, b, 4); Some((p as *const u32).read_unaligned() as u64) };
@@ -1144,6 +1154,15 @@ op2! {
     S_ulsh a b Some(if b < 64 { lsl(a, b) } else { 0 });
     S_srsh a b Some(asr(a, if b < 63 { b } else { 63 }));
 }
+
+st!(S_string_ref, s, {
+    let (a, b) = (RD!(s, A), RD!(s, B));
+    let r: Option<u64> = (#[inline(always)] || { guard!(is_heap(a) && r32(a) & (0xffff | F_SHARED) == T_STRING); let p = ascii_at!(a, b); Some((*(p as *const u8) as u64) << 3 | 4) })();
+    if let Some(r) = r { WR!(s, r); next!(s) }
+    UNLIKELY!();
+    let r = H!(H_STRING_REF(a => u64, b => u64, (s.fp as u64).wrapping_add(SM!(D)) as W => W) -> u32);
+    SLOW_UNLESS!(s, r)
+});
 
 // ---- stores ----------------------------------------------------------------
 // Done inline only when no barrier is needed (K: the gate's address,
@@ -1179,9 +1198,6 @@ stores! {
     S_bv_set16 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 2); Some((p as *mut u16).write_unaligned(SLOT!(s, C) as u16)) };
     S_bv_set32 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 4); Some((p as *mut u32).write_unaligned(SLOT!(s, C) as u32)) };
     S_bv_set64 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 8); Some((p as *mut u64).write_unaligned(SLOT!(s, C))) };
-    // An ASCII character into an ASCII string: the width stays.
-    S_string_set s a b { guard!(is_heap(a) && r32(a) & (0x1ffff | F_SHARED) == T_STRING); let p = ascii_at!(a, b);
-        let c = SLOT!(s, C); guard!(c & 7 == 4 && c < 0x80 << 3); Some(*(p as *mut u8) = (c >> 3) as u8) };
     // A closure's free variable: the closure stops being deep unless the
     // value is (a deep object that is no closure with free variables).
     S_free_set s a b { guard!(nobarrier(a, b));
@@ -1190,5 +1206,15 @@ stores! {
         if clear { w64(a, r64(a) & !DEEP) }
         Some(publish(a.wrapping_add(SM!(I2)), b)) };
 }
+// An ASCII character into an ASCII string: the width stays.
+st!(S_string_set, s, {
+    let (a, b, c) = (RD!(s, A), RD!(s, B), SLOT!(s, C));
+    let r: Option<()> = (#[inline(always)] || { guard!(is_heap(a) && r32(a) & (0x1ffff | F_SHARED) == T_STRING); let p = ascii_at!(a, b);
+        guard!(c & 7 == 4 && c < 0x80 << 3); Some(*(p as *mut u8) = (c >> 3) as u8) })();
+    if r.is_some() { next!(s) }
+    UNLIKELY!();
+    let r = H!(H_STRING_SET(a => u64, b => u64, c => u64) -> u32);
+    SLOW_UNLESS!(s, r)
+});
 // A variable box (K2: its header) holding A.
 st!(S_box_new, s, { alloc_then!(s, p, 3, { *p = BIG!(K2); *p.add(1) = RD!(s, A); *p.add(2) = 2; WR!(s, p as u64); next!(s) }) });

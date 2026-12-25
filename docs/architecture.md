@@ -846,7 +846,8 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   arithmetic and compares, raw (unboxed) operations, type tests, pairs,
   vectors and structs (inline store when the object is outside the
   barrier's gate or the value is no heap object),
-  characters of ASCII strings, bytevectors (not slices),
+  characters of ASCII strings (a small helper does the other strings),
+  bytevectors (not slices),
   variables, closures, allocation; calls to compiled closures and
   applicable structs. An operation, store or test whose inline path fails
   calls `h::slow(thread, frame, &instruction)`, which runs the instruction
@@ -2598,7 +2599,8 @@ This plan only guarantees they need no change to the core.
 - **Strings are UTF-8 with a sampled index,** 2026-12-14.
   Replaces the entry above: a string points to a buffer, and the
   buffer is UTF-8. Design, measurements and what was rejected:
-  [utf8-strings.md](utf8-strings.md).
+  [utf8-strings.md](utf8-strings.md). A new index table, 2026-12-25,
+  that machine code reads: loops over accented text stay in registers.
 - **JIT:** Cranelift baseline JIT on VM frames, 2026-12-06; replaced by stencils 2026-12-20. See section 9.
   Template JIT, copy-and-patch and a speculative optimizing JIT were the
   alternatives. Its placement (groundwork in M2, JIT as M2.4) is assumed.

@@ -10,35 +10,37 @@ were UTF-32).
 string            header | buffer
 shared substring  header | length | owner string | start     (characters)
 buffer            header | byte length u32, character count u32 | bytes | table
-table             one 12-byte entry per 64 characters:
-                    base  u32     byte offset of character 64k
-                    sub   8 x u8  offset from base of characters 64k + 8j
+table             one 20-byte entry per 64 characters:
+                    extra u32     continuation bytes up to the end of the block
+                    lo    u64     bit k: continuation bytes of character
+                    hi    u64     64b + k (0 to 3), as two bit planes
 ```
 
 - **The lengths live in the buffer.** A reader loads the buffer once
   and sees lengths that match the bytes, whatever a writer does.
 - **ASCII needs no flag and no table:** a buffer with as many bytes as
   characters is ASCII, and index = offset.
-- **The table exists for buffers that are not ASCII and longer than 64
-  bytes.** It is built with the buffer and stored in it. Shorter
-  strings count from the start.
+- **Every buffer that is not ASCII has the table.** It is built with
+  the buffer and stored in it.
 - **A shared substring keeps character positions,** which stay true
   when the owner's buffer is replaced.
 - **Strings are limited to 4 GiB** (the 32-bit lengths and offsets).
 
 ## Lookup
 
-Character `i`: read `table[i / 64]`, add `sub[(i / 8) % 8]`, skip the
-remaining `i % 8` characters. Those are at most 28 bytes: one 32-byte
-window, a compare that marks the bytes starting a character, and a
-bit-select (`pdep` where the CPU has BMI2, a loop of at most 7 steps
-elsewhere, a byte loop in the last 32 bytes of a buffer and on other
-architectures). `rvm/src/object/utf8.rs`.
+Character `i` starts at byte
+
+```
+i + extra[i / 64] - popcount(lo[i / 64] >> i % 64) - 2 * popcount(hi[i / 64] >> i % 64)
+```
+
+the index plus the continuation bytes before it: all of them up to the
+end of the block, less those of the characters from `i` on. It reads the
+table alone, with no branch and no scan (`rvm/src/object/utf8.rs`).
 
 The other direction, byte offset `p` to character index (`rank`):
-binary search the entries for the last block that starts at or before
-`p`, then its eight group offsets, then count the characters in the
-at most 31 bytes left. `regexp-exec` uses both: it hands `regexec`
+binary search the entries for the block, then count the characters in it
+up to `p`. `regexp-exec` uses both: it hands `regexec`
 the string's own bytes from the start offset and converts the match
 offsets back (`o::with_text`). ASCII strings need neither. A call
 still copies the rest of the string once (`regexec` wants a C string)
@@ -47,9 +49,20 @@ string is not linear; matching every `<[0-9]+>` of a 200,000
 character string went from 3.8 s to 0.25 s (ASCII) and from 10.1 s to
 0.37 s (non-ASCII); Guile 3.0.9 takes 20 s for either.
 
-Native code reads and writes a character of an ASCII string that is
-no shared substring inline (`string_ref`, `string_set` in
-`rvm/stencils/stencils.rs`); every other string calls the runtime.
+Machine code reads every string, whatever its form:
+
+- **A loop in registers** (`rvm/src/jit/loops`) finds out once, on the way
+  in, where character 0 is and how many characters are at their index from
+  there: all of an ASCII string's (a shared substring's too), none of
+  another's. A read compares the index with that count, and one that is not
+  below it takes the lookup above, in the same loop. So ASCII pays nothing
+  for the other strings, and the others never leave the loop.
+- **Other code** (`S_string_ref`, `S_string_set` in
+  `rvm/stencils/stencils.rs`) reads plain ASCII strings inline and calls
+  one small helper for the rest.
+
+Only what is an error, or a write that changes the width of a character,
+goes to the general path of the instruction.
 
 ## Writes
 
@@ -62,8 +75,8 @@ This is Guile's own behaviour (a narrow string is widened by the first
 wide character) with UTF-8 in the place of Latin-1.
 
 A reader that races a multi-byte write can see a mix of old and new
-bytes. The decoder checks bounds and answers U+FFFD for bytes that are
-not a character. Two threads that widen one string at the same time
+bytes: another character, or U+FFFD for bytes that are none. It never
+reads outside the buffer. Two threads that widen one string at the same time
 each install a full copy, and the write of one may be lost. Guile
 promises nothing for unsynchronized writes either.
 
@@ -74,11 +87,13 @@ a pointer stored into a buffer after it was published, and read-only
 strings are deep-immutable objects shared between task heaps
 (section 10). Building it with the buffer keeps buffers immutable in
 structure. Cost: a long non-ASCII string that is never indexed still
-carries 0.19 bytes per character.
+carries 0.31 bytes per character.
 
 ## Measurements
 
-Prototype, 2026-12-14, 4-vCPU cloud VM, nanoseconds per random
+The first layout had a 12-byte entry per 64 characters: the offset of the
+block and one of each group of 8 characters, and a scan of the text for the
+rest. Prototype, 2026-12-14, 4-vCPU cloud VM, nanoseconds per random
 character read including the decode, 100,000-character strings:
 
 | Text | Bytes per char | UTF-32 | 12-byte entry, `pdep` | 12-byte entry, loop | PyPy layout | Swift layout |
@@ -122,6 +137,9 @@ against the binary before the change.
   substrings, shared substrings written through both sides, appends,
   copies and fills against a vector of characters. It has its own
   expected output because Guile fails it (G26 in guile-bugs.md).
+- `tests/diff/string-loops.scm`: reads and writes by index in hot loops,
+  with and without a call in them, of strings of every width and form and
+  of lengths around the block size, and errors in the middle of a loop.
 - `tests/diff/regex-offsets.scm`: match offsets of `regexp-exec` from
   random start offsets against a scan of the characters, on strings of
   every width and of lengths around the block size, whole, shared and
