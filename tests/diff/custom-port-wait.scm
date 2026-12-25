@@ -1,7 +1,7 @@
 ;; A custom port whose `read' or `write' answers #f has nothing to give
 ;; or no room yet: the port waits for the descriptor that `read-wait-fd'
-;; or `write-wait-fd' names and calls again. (gnutls) builds its record
-;; port this way. At the end, an exit value that is no status is success.
+;; or `write-wait-fd' names and calls again. At the end, an exit value that
+;; is no status is success.
 (use-modules (ice-9 custom-ports) (ice-9 threads) (ice-9 match)
              (ice-9 binary-ports) (ice-9 textual-ports)
              ((ice-9 ports internal) #:select (port-read-wait-fd port-write-wait-fd)))

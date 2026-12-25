@@ -1,13 +1,22 @@
 good certificate: hello
-no authority: (invalid signer-not-found)
+no authority: (invalid-certificate localhost signed by no authority in the certificate directory)
 not verified: hello
-another host: host-mismatch
-self-signed: (invalid signer-not-found)
-expired: (expired invalid)
-not yet valid: (invalid not-activated)
+another host: (host-mismatch localhost certificate not valid for name "localhost"; certificate is only valid for DnsName("example.com") or DnsName("*.example.org"))
+another host, not verified: hello
+self-signed: (invalid-certificate localhost CaUsedAsEndEntity)
+expired: (invalid-certificate localhost certificate expired)
+not yet valid: (invalid-certificate localhost certificate not valid yet)
+an address: hello
+a name for an address: (host-mismatch localhost certificate not valid for name "localhost"; certificate is only valid for IpAddress(127.0.0.1))
+no TLS there: TLS: received corrupt message of type InvalidContentType
+no answer: TLS: the peer closed the connection during the handshake
+X.509 certificate of 'localhost' could not be verified:
+  CaUsedAsEndEntity
+
 proxy: CONNECT #t
 through a proxy: hello
 3 MB there and back: #t
+both ways at once: #t
 a waiting thread: slow, collections meanwhile: #t
 8 threads: ((hello hello hello hello hello))
 8 fibers: (slow), together: #t

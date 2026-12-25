@@ -472,7 +472,7 @@ Status values:
 - **Cause:** `(if (logand O_NONBLOCK flags) ...)`: 0 is true in Scheme, so
   `connection-flag/nonblock` is always set.
 - **Effect:** none seen: a blocking socket never answers "try again".
-- **rvm:** the same.
+- **rvm:** not there: its `tls-wrap` is another (`(teramim tls)`).
 
 ## G50. `(web client)` needs /etc/services (confirmed)
 

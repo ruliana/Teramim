@@ -31,6 +31,9 @@ flate2 = "1"
 # The line editor of (ice-9 readline).  buffer-redux: lines typed while
 # the last expression still runs are kept.
 rustyline = { version = "19.0.0", default-features = false, features = ["buffer-redux"] }
+# https (src/runtime/tls.rs). aws-lc-rs, rustls' default, needs only a C
+# compiler here; ring is 2 MB smaller but knows no P-521 certificates.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 [build-dependencies]
 cc = "1"

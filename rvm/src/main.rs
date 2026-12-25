@@ -77,6 +77,7 @@ pub fn init_runtime() {
     runtime::asyncs::register(&mut b);
     runtime::regex::register(&mut b);
     runtime::readline::register(&mut b);
+    runtime::tls::register(&mut b);
     runtime::weakvec::register(&mut b);
     b.finish();
 }

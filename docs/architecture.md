@@ -2095,16 +2095,19 @@ and 66.
   its event); kernel procedures are invisible, as the C functions they
   stand for are in Guile; a hook that leaves non-locally gets the trace
   level it had restored.
-- **`(gnutls)`** is our module (`runtime/lib/gnutls.scm`): the interface
-  of Guile-GnuTLS 5.0.3 over `(system foreign)`, no C of ours. Guile's
-  binding is a C extension against libguile, which cannot load here. The
-  library is opened when the module loads, so the binary does not depend
-  on it. Each C function is one table entry: its result and the kinds of
-  its arguments. A blocking call waits in native code, so the collector
-  and the other threads go on; the record port is a custom port whose
-  `read-wait-fd` is the socket, so fibers wait on it as on any port.
-  Rejected: a TLS library in the binary (rustls), which would serve
-  `(web client)` but only imitate parts of `(gnutls)`.
+- **`(teramim tls)`** is TLS for `(web client)`, on rustls
+  (`rvm/src/runtime/tls.rs`). A connection in Rust turns bytes into bytes
+  and never touches a socket; the Scheme module moves them through the
+  port it was given. So a TLS port waits as any port does, and threads,
+  fibers and the collector need nothing new. After the handshake only
+  writing sends (an answer that TLS owes goes out with the next write),
+  so one fiber can read while another writes. The cryptography is
+  aws-lc-rs, rustls' default: 3.7 MB of binary, and only a C compiler to
+  build. ring would be 2 MB less, but has no P-521 and no post-quantum key
+  exchange.
+  Replaced: `(gnutls)`, Guile-GnuTLS's interface over `(system foreign)`
+  (until 1.1.5). It let programs use `(gnutls)` directly, but `https`
+  needed libgnutls on the machine.
 - **`(ice-9 readline)`** is our module (`runtime/lib/ice-9/readline.scm`)
   with the interface of the Guile manual, over the rustyline crate
   (MIT): line editing, history, completion through

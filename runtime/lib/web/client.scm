@@ -1,12 +1,13 @@
 ;;; Web client
 ;;;
-;;; Guile 3.0.12's module (module/web/client.scm), with two changes for
-;;; Teramim (docs/guile-bugs.md, G48 and G50). The ports of http and https
-;;; are known here (`uri-tcp-port'); Guile asks /etc/services, which
-;;; minimal containers do not have. And on macOS the default of `x509-certificate-directory' is
-;;; /etc/ssl, where Apple keeps its bundle of authorities (cert.pem).
-;;; Guile's default, /etc/ssl/certs, is empty there, so every https
-;;; connection failed with an unknown signer.
+;;; Guile 3.0.12's module (module/web/client.scm), with three changes for
+;;; Teramim. `tls-wrap' uses (teramim tls) instead of (gnutls). The ports of
+;;; http and https are known here (`uri-tcp-port'); Guile asks
+;;; /etc/services, which minimal containers do not have. And on macOS the
+;;; default of `x509-certificate-directory' is /etc/ssl, where Apple keeps
+;;; its bundle of authorities (cert.pem). Guile's default, /etc/ssl/certs,
+;;; is empty there, so every https connection failed with an unknown signer
+;;; (docs/guile-bugs.md, G48 and G50).
 
 ;; Copyright (C) 2011-2018, 2020-2022 Free Software Foundation, Inc.
 
@@ -55,6 +56,7 @@
   #:use-module (srfi srfi-26)
   #:use-module (ice-9 match)
   #:autoload   (ice-9 ftw) (scandir)
+  #:autoload   (teramim tls) (tls-client-port)
   #:export (current-http-proxy
             current-https-proxy
             x509-certificate-directory
@@ -71,24 +73,6 @@
 (define %http-receive-buffer-size
   ;; Size of the HTTP receive buffer.
   65536)
-
-;; Autoload GnuTLS so that this module can be used even when GnuTLS is
-;; not available.  At compile time, this yields "possibly unbound
-;; variable" warnings, but these are OK: they'll be resolved at run time
-;; thanks to 'load-gnutls'.
-
-(define (load-gnutls)
-  "Attempt to load the (gnutls) module.  Throw to 'gnutls-not-available
-if it is unavailable."
-  (catch 'misc-error
-    (lambda ()
-      ;; XXX: Use this hack instead of #:autoload to avoid compilation
-      ;; errors.  See <http://bugs.gnu.org/12202>.
-      (module-use! (resolve-module '(web client))
-                   (resolve-interface '(gnutls))))
-    (lambda _
-      (throw 'gnutls-not-available "(gnutls) module not available")))
-  (set! load-gnutls (const #t)))
 
 (define current-http-proxy
   (make-parameter (let ((proxy (getenv "http_proxy")))
@@ -108,224 +92,51 @@ if it is unavailable."
                           "/etc/ssl"
                           "/etc/ssl/certs"))))
 
-(define (set-certificate-credentials-x509-trust-file!* cred file format)
-  "Like 'set-certificate-credentials-x509-trust-file!', but without the file
-name decoding bug described at
-<https://debbugs.gnu.org/cgi/bugreport.cgi?bug=26948#17>."
-  (let ((data (call-with-input-file file get-bytevector-all)))
-    (set-certificate-credentials-x509-trust-data! cred data format)))
-
-(define (make-credendials-with-ca-trust-files directory)
-  "Return certificate credentials with X.509 authority certificates read from
-DIRECTORY.  Those authority certificates are checked when
-'peer-certificate-status' is later called."
-  (let ((cred  (make-certificate-credentials))
-        (files (match (scandir directory (cut string-suffix? ".pem" <>))
-                 ((or #f ())
-                  ;; Some distros provide nothing but bundles (*.crt) under
-                  ;; /etc/ssl/certs, so look for them.
-                  (or (scandir directory (cut string-suffix? ".crt" <>))
-                      '()))
-                 (pem pem))))
-    (for-each (lambda (file)
-                (let ((file (string-append directory "/" file)))
-                  ;; Protect against dangling symlinks.
-                  (when (file-exists? file)
-                    (set-certificate-credentials-x509-trust-file!*
-                     cred file
-                     x509-certificate-format/pem))))
-              files)
-    cred))
-
-(define (peer-certificate session)
-  "Return the certificate of the remote peer in SESSION."
-  (match (session-peer-certificate-chain session)
-    ((first _ ...)
-     (import-x509-certificate first x509-certificate-format/der))))
-
-(define (assert-valid-server-certificate session server)
-  "Return #t if the certificate of the remote peer for SESSION is a valid
-certificate for SERVER, where SERVER is the expected host name of peer."
-  (define cert
-    (peer-certificate session))
-
-  ;; First check whether the server's certificate matches SERVER.
-  (unless (x509-certificate-matches-hostname? cert server)
-    (throw 'tls-certificate-error 'host-mismatch cert server))
-
-  ;; Second check its validity and reachability from the set of authority
-  ;; certificates loaded via 'set-certificate-credentials-x509-trust-file!'.
-  (match (peer-certificate-status session)
-    (()                                           ;certificate is valid
-     #t)
-    ((statuses ...)
-     (throw 'tls-certificate-error 'invalid-certificate cert server
-            statuses))))
+(define (authorities directory)
+  "Return the PEM text of the X.509 authority certificates in DIRECTORY, a
+bytevector."
+  (define (files suffix)
+    (or (scandir directory (cut string-suffix? suffix <>)) '()))
+  (call-with-values open-bytevector-output-port
+   (lambda (port contents)
+     (for-each (lambda (file)
+                 (let ((file (string-append directory "/" file)))
+                   ;; Protect against dangling symlinks.
+                   (when (file-exists? file)
+                     (let ((data (call-with-input-file file get-bytevector-all
+                                                       #:binary #t)))
+                       (unless (eof-object? data)
+                         (put-bytevector port data)
+                         (newline port))))))
+               (match (files ".pem")
+                 ;; Some distros provide nothing but bundles (*.crt) under
+                 ;; /etc/ssl/certs, so look for them.
+                 (() (files ".crt"))
+                 (pem pem)))
+     (contents))))
 
 (define (print-tls-certificate-error port key args default-printer)
   "Print the TLS certificate error represented by ARGS in an intelligible
 way."
   (match args
-    (('host-mismatch cert server)
+    ((reason _ server (details ...))
      (format port
-             "X.509 server certificate for '~a' does not match: ~a~%"
-             server (x509-certificate-dn cert)))
-    (('invalid-certificate cert server statuses)
-     (format port
-             "X.509 certificate of '~a' could not be verified:~%  ~a~%"
-             server
-             (string-join (map certificate-status->string statuses))))))
+             (match reason
+               ('host-mismatch
+                "X.509 server certificate for '~a' does not match:~%  ~a~%")
+               ('invalid-certificate
+                "X.509 certificate of '~a' could not be verified:~%  ~a~%"))
+             server (string-join details ", ")))))
 
 (set-exception-printer! 'tls-certificate-error
                         print-tls-certificate-error)
 
-(define (wrap-record-port-for-gnutls<3.7.7 record port)
-  "Return a port that wraps RECORD to ensure that closing it also closes PORT,
-the actual socket port, and its file descriptor.  Make sure it does not
-introduce extra buffering (custom ports are buffered by default as of Guile
-3.0.5).
-
-This wrapper is unnecessary with GnuTLS >= 3.7.7, which can automatically
-close SESSION's file descriptor when RECORD is closed."
-  (define (read! bv start count)
-    (define read
-      (catch 'gnutls-error
-        (lambda ()
-          (get-bytevector-n! record bv start count))
-        (lambda (key err proc . rest)
-          ;; When responding to "Connection: close" requests, some servers
-          ;; close the connection abruptly after sending the response body,
-          ;; without doing a proper TLS connection termination.  Treat it as
-          ;; EOF.  This is fixed in GnuTLS 3.7.7.
-          (if (eq? err error/premature-termination)
-              the-eof-object
-              (apply throw key err proc rest)))))
-
-    (if (eof-object? read)
-        0
-        read))
-  (define (write! bv start count)
-    (put-bytevector record bv start count)
-    (force-output record)
-    count)
-  (define (get-position)
-    (port-position record))
-  (define (set-position! new-position)
-    (set-port-position! record new-position))
-  (define (close)
-    (unless (port-closed? port)
-      (close-port port))
-    (unless (port-closed? record)
-      (close-port record)))
-
-  (define (unbuffered port)
-    (setvbuf port 'none)
-    port)
-
-  (unbuffered
-   (make-custom-binary-input/output-port "gnutls wrapped port" read! write!
-                                         get-position set-position!
-                                         close)))
-
 (define* (tls-wrap port server #:key (verify-certificate? #t))
   "Return PORT wrapped in a TLS connection to SERVER.  SERVER must be a DNS
-host name without trailing dot."
-  (define (log level str)
-    (format (current-error-port)
-            "gnutls: [~a|~a] ~a" (getpid) level str))
-
-  (define (gnutls-defined? sym)
-    (module-defined? (resolve-interface '(gnutls)) sym))
-
-  (define (%make-session)
-    ;; If the port is non-blocking, tell GnuTLS
-    (if (logand O_NONBLOCK (fcntl port F_GETFL))
-        (make-session connection-end/client connection-flag/nonblock)
-        (make-session connection-end/client)))
-
-  (load-gnutls)
-
-  (let ((session (%make-session))
-        (ca-certs (x509-certificate-directory)))
-    ;; Some servers such as 'cloud.github.com' require the client to support
-    ;; the 'SERVER NAME' extension.  However, 'set-session-server-name!' is
-    ;; not available in older GnuTLS releases.  See
-    ;; <http://bugs.gnu.org/18526> for details.
-    (if (gnutls-defined? 'set-session-server-name!)
-        (set-session-server-name! session server-name-type/dns server)
-        (format (current-error-port)
-                "warning: TLS 'SERVER NAME' extension not supported~%"))
-
-    (set-session-transport-fd! session (fileno port))
-    (set-session-default-priority! session)
-
-    ;; The "%COMPAT" bit allows us to work around firewall issues (info
-    ;; "(gnutls) Priority Strings"); see <http://bugs.gnu.org/23311>.
-    ;; Explicitly disable SSLv3, which is insecure:
-    ;; <https://tools.ietf.org/html/rfc7568>.
-    (set-session-priorities! session "NORMAL:%COMPAT:-VERS-SSL3.0")
-
-    (set-session-credentials! session
-                              (if verify-certificate?
-                                  (make-credendials-with-ca-trust-files
-                                   ca-certs)
-                                  (make-certificate-credentials)))
-
-    ;; Uncomment the following lines in case of debugging emergency.
-    ;;(set-log-level! 10)
-    ;;(set-log-procedure! log)
-
-    (let loop ((retries 5))
-      (catch 'gnutls-error
-        (lambda ()
-          (handshake session))
-        (lambda (key err proc . rest)
-          (cond ((and
-                  (or (eq? err error/again)
-                      (eq? err error/interrupted))
-                  ;; Guile-GnuTLS >= 4.0.0
-                  (gnutls-defined? 'record-get-direction))
-
-                 (if (= 0 (record-get-direction session))
-                     ((current-read-waiter) port)
-                     ((current-write-waiter) port))
-
-                 ;; These errors are expected and just signal that
-                 ;; GnuTLS was interrupted, so don't count the retry.
-                 (loop retries))
-                ((eq? err error/warning-alert-received)
-                 ;; Like Wget, do no stop upon non-fatal alerts such as
-                 ;; 'alert-description/unrecognized-name'.
-                 (format (current-error-port)
-                         "warning: TLS warning alert received: ~a~%"
-                         (alert-description->string (alert-get session)))
-                 (handshake session))
-                (else
-                 (if (or (fatal-error? err) (zero? retries))
-                     (apply throw key err proc rest)
-                     (begin
-                       ;; We got 'error/again' or similar; try again.
-                       (format (current-error-port)
-                               "warning: TLS non-fatal error: ~a~%"
-                               (error->string err))
-                       (loop (- retries 1)))))))))
-
-    ;; Verify the server's certificate if needed.
-    (when verify-certificate?
-      (catch 'tls-certificate-error
-        (lambda ()
-          (assert-valid-server-certificate session server))
-        (lambda args
-          (close-port port)
-          (apply throw args))))
-
-    (let ((record (session-record-port session)))
-      (setvbuf record 'block)
-      (if (gnutls-defined? 'set-session-record-port-close!) ;GnuTLS >= 3.7.7
-          (let ((close-wrapped-port (lambda (_) (close-port port))))
-            (set-session-record-port-close! record close-wrapped-port)
-            record)
-          (wrap-record-port-for-gnutls<3.7.7 record port)))))
+host name without trailing dot, or an IP address."
+  (tls-client-port port server
+                   (and verify-certificate?
+                        (authorities (x509-certificate-directory)))))
 
 (define (ensure-uri-reference uri-or-string)
   (cond

@@ -1,56 +1,32 @@
-;; https through (web client) and (gnutls), against a server in this
-;; process: which certificates are accepted, threads and the collector
-;; while a connection waits, fibers on non-blocking sockets, a proxy.
-;; Needs libgnutls. Stock Guile has no (gnutls) of its own, so the
-;; expected output is written by hand.
-(use-modules (gnutls) (web client) (web request) (web response) (web uri)
+;; https through (web client), against a server in this process, on
+;; (teramim tls): which certificates are accepted, threads and the
+;; collector while a connection waits, fibers on non-blocking sockets, a
+;; proxy, peers that break off. Stock Guile needs (gnutls), so the expected
+;; output is written by hand.
+(use-modules (teramim tls) (web client) (web request) (web response) (web uri)
              (fibers) (fibers channels) (ice-9 threads) (ice-9 match) (ice-9 textual-ports)
-             (rnrs bytevectors) (srfi srfi-1))
+             (ice-9 binary-ports) (rnrs bytevectors) (srfi srfi-1))
 
 (define (show . items)
   (for-each display items)
   (newline))
 
 ;;; Certificates: an authority, and what it (or nobody) signed.
-(define day 86400)
-(define pem x509-certificate-format/pem)
-(define der x509-certificate-format/der)
-(define (new-key) (generate-x509-private-key pk-algorithm/ecdsa 256 '()))
-(define serial 0)
-(define* (certificate name key #:key issuer issuer-key ca?
-                      (from (- (current-time) day)) (to (+ (current-time) day)))
-  (let ((cert (make-x509-certificate)))
-    (set! serial (1+ serial))
-    (set-x509-certificate-version! cert 3)
-    (set-x509-certificate-serial! cert (u8-list->bytevector (list serial)))
-    (set-x509-certificate-dn-by-oid! cert oid/x520-common-name name)
-    (set-x509-certificate-activation-time! cert from)
-    (set-x509-certificate-expiration-time! cert to)
-    (set-x509-certificate-key! cert key)
-    (set-x509-certificate-ca-status! cert ca?)
-    (set-x509-certificate-key-usage!
-     cert (list (if ca? key-usage/key-cert-sign key-usage/digital-signature)))
-    (sign-x509-certificate! cert (or issuer cert) (or issuer-key key))
-    cert))
-
-(define ca-key (new-key))
-(define ca (certificate "Test authority" ca-key #:ca? #t))
-(define key (new-key))
-(define (signed name . rest)
-  (apply certificate name key #:issuer ca #:issuer-key ca-key rest))
-
+(define (pem name)
+  (call-with-input-file (string-append "tests/diff/aux/https/" name ".pem")
+    get-bytevector-all #:binary #t))
 (define authorities (mkdtemp "/tmp/tera-https-XXXXXX"))
-(define ca-file (string-append authorities "/ca.pem"))
-(call-with-output-file ca-file
-  (lambda (port) (put-string port (utf8->string (export-x509-certificate ca pem)))))
+(define (trust! name)
+  (call-with-output-file (string-append authorities "/" name ".pem")
+    (lambda (port) (put-bytevector port (pem name)))
+    #:binary #t))
+(trust! "authority")
 (define nothing-trusted (string-append authorities "/none"))
 (mkdir nothing-trusted)
 
 ;;; The server: one thread for each connection.
-(define (serve cert proxy?)
-  (let ((listener (socket PF_INET SOCK_STREAM 0))
-        (credentials (make-certificate-credentials)))
-    (set-certificate-credentials-x509-keys! credentials (list cert) key)
+(define (listen-with connection)
+  (let ((listener (socket PF_INET SOCK_STREAM 0)))
     (bind listener AF_INET INADDR_LOOPBACK 0)
     (listen listener 64)
     (call-with-new-thread
@@ -59,41 +35,35 @@
          (match (accept listener)
            ((client . _)
             (call-with-new-thread
-             (lambda ()
-               (false-if-exception (connection client credentials proxy?))))))
+             (lambda () (false-if-exception (connection client))))))
          (loop))))
     (sockaddr:port (getsockname listener))))
 
-(define (connection client credentials proxy?)
-  (setvbuf client 'none)
+(define* (serve name #:key proxy?)
+  (let ((identity (pem name)))
+    (listen-with (lambda (client) (connection client identity proxy?)))))
+
+(define (connection client identity proxy?)
   (when proxy?
+    (setvbuf client 'none)
     (let ((request (read-request client)))
       (show "proxy: " (request-method request) " "
             (string-prefix? "localhost:" (uri->string (request-uri request)))))
     (write-response (build-response) client))
-  (let ((session (make-session connection-end/server)))
-    (set-session-default-priority! session)
-    (set-session-credentials! session credentials)
-    (set-session-transport-fd! session (fileno client))
-    (handshake session)
-    (let* ((port (session-record-port session))
-           (request (read-request port))
-           (body (read-request-body request)))
-      (setvbuf port 'block)
-      (let ((answer (match (split-and-decode-uri-path (uri-path (request-uri request)))
-                      (("slow") (usleep 400000) (string->utf8 "slow"))
-                      (("echo") body)
-                      (_ (string->utf8 "hello")))))
-        (write-response (build-response
-                         #:headers `((content-type . (application/octet-stream))
-                                     (content-length . ,(bytevector-length answer))
-                                     (connection . (close))))
-                        port)
-        (write-response-body (build-response #:port port) answer)
-        (force-output port)
-        (bye session close-request/wr)
-        (close-port port)
-        (close-port client)))))
+  (let* ((port (tls-server-port client identity identity))
+         (request (read-request port))
+         (body (read-request-body request))
+         (answer (match (split-and-decode-uri-path (uri-path (request-uri request)))
+                   (("slow") (usleep 400000) (string->utf8 "slow"))
+                   (("echo") body)
+                   (_ (string->utf8 "hello")))))
+    (write-response (build-response
+                     #:headers `((content-type . (application/octet-stream))
+                                 (content-length . ,(bytevector-length answer))
+                                 (connection . (close))))
+                    port)
+    (write-response-body (build-response #:port port) answer)
+    (close-port port)))
 
 ;;; The client.
 (define (url port path) (string-append "https://localhost:" (number->string port) "/" path))
@@ -107,32 +77,46 @@
     (lambda () expression)
     (lambda (key . args)
       (match (cons key args)
-        (('tls-certificate-error 'invalid-certificate cert server statuses)
-         (sort (map certificate-status->string statuses) string<?))
-        (('tls-certificate-error reason . _) reason)
-        (('gnutls-error error . _) (error->string error))
+        (('tls-certificate-error reason #f server (detail))
+         ;; (The times in some details are the run's.)
+         (list reason server (first (string-split detail #\:))))
+        (('tls-error _ message arguments . _) (apply format #f message arguments))
         (_ (cons key args))))))
 
 (current-https-proxy #f)
 (x509-certificate-directory authorities)
 
-(define good (serve (signed "localhost") #f))
+(define good (serve "localhost"))
 (show "good certificate: " (outcome (get good "")))
 (show "no authority: " (outcome (parameterize ((x509-certificate-directory nothing-trusted))
                                   (get good ""))))
 (show "not verified: " (outcome (parameterize ((x509-certificate-directory nothing-trusted))
                                   (get good "" #:verify-certificate? #f))))
-(show "another host: " (outcome (get (serve (signed "example.com") #f) "")))
-(show "self-signed: " (outcome (get (serve (certificate "localhost" key) #f) "")))
-(show "expired: " (outcome (get (serve (signed "localhost" #:from (- (current-time) (* 9 day))
-                                               #:to (- (current-time) (* 8 day)))
-                                       #f)
-                                "")))
-(show "not yet valid: " (outcome (get (serve (signed "localhost" #:from (+ (current-time) (* 8 day))
-                                                     #:to (+ (current-time) (* 9 day)))
-                                             #f)
-                                      "")))
-(let ((proxy (serve (signed "localhost") #t)))
+(show "another host: " (outcome (get (serve "example") "")))
+(show "another host, not verified: "
+      (outcome (get (serve "example") "" #:verify-certificate? #f)))
+(define self-signed (serve "self-signed"))
+(show "self-signed: " (outcome (get self-signed "")))
+(show "expired: " (outcome (get (serve "expired") "")))
+(show "not yet valid: " (outcome (get (serve "not-yet-valid") "")))
+(let ((port (serve "address")))
+  (show "an address: "
+        (outcome (utf8->string (body-of (format #f "https://127.0.0.1:~a/" port)))))
+  (show "a name for an address: " (outcome (get port ""))))
+;; Peers that are no TLS servers: they say ANSWER and end their side.
+(define (answers answer)
+  (listen-with (lambda (client)
+                 (display answer client)
+                 (shutdown client 1)
+                 (get-bytevector-all client)
+                 (close-port client))))
+(show "no TLS there: " (outcome (get (answers "HTTP/1.1 400 Bad Request\r\n\r\n") "")))
+(show "no answer: " (outcome (get (answers "") "")))
+;; An uncaught one, as Guile prints it.
+(catch 'tls-certificate-error
+  (lambda () (get good "" #:port (open-socket-for-uri (url self-signed ""))))
+  (lambda (key . args) (print-exception (current-output-port) #f key args)))
+(let ((proxy (serve "localhost" #:proxy? #t)))
   (parameterize ((current-https-proxy (string-append "http://localhost:" (number->string proxy))))
     (show "through a proxy: " (outcome (get good "")))))
 
@@ -143,6 +127,27 @@
     (loop (1+ i) (modulo (* x 48271) 2147483647))))
 (show "3 MB there and back: "
       (equal? big (body-of (url good "echo") #:method 'POST #:body big)))
+
+;; Both ways at once: one thread writes while another reads what comes back.
+(let* ((echo (listen-with
+              (lambda (client)
+                (let ((port (tls-server-port client (pem "localhost") (pem "localhost"))))
+                  (let loop ()
+                    (let ((bytes (get-bytevector-some port)))
+                      (unless (eof-object? bytes)
+                        (put-bytevector port bytes)
+                        (force-output port)
+                        (loop))))
+                  (close-port port)))))
+       (socket (socket PF_INET SOCK_STREAM 0))
+       (port (begin
+               (connect socket AF_INET INADDR_LOOPBACK echo)
+               (tls-client-port socket "localhost" (pem "authority"))))
+       (writer (call-with-new-thread
+                (lambda () (put-bytevector port big) (force-output port)))))
+  (show "both ways at once: " (equal? big (get-bytevector-n port (bytevector-length big))))
+  (join-thread writer)
+  (close-port port))
 
 ;; A thread that waits on a connection holds up nobody: another one
 ;; allocates and collects meanwhile.
@@ -182,6 +187,6 @@
   (show "8 fibers: " (delete-duplicates answers) ", together: "
         (< (/ (- (get-internal-real-time) start) internal-time-units-per-second) 2)))
 
-(delete-file ca-file)
+(delete-file (string-append authorities "/authority.pem"))
 (rmdir nothing-trusted)
 (rmdir authorities)
