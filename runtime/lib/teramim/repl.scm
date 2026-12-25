@@ -32,11 +32,7 @@
 
 (define (interruptible thunk)
   "Call THUNK with asyncs let in, however deep they are blocked."
-  (let ((depth ((@@ (guile) %rvm-block-asyncs!) 0)))
-    (dynamic-wind
-      (lambda () ((@@ (guile) %rvm-block-asyncs!) (- depth)))
-      thunk
-      (lambda () ((@@ (guile) %rvm-block-asyncs!) depth)))))
+  ((@@ (guile) %rvm-with-asyncs) ((@@ (guile) %rvm-block-asyncs!) 0) thunk))
 
 (define-syntax-rule (exclusively lock body ...)
   (call-with-blocked-asyncs

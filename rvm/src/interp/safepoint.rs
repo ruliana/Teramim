@@ -100,5 +100,13 @@ pub fn poll_slow(t: &mut Thread) -> bool {
         }
     }
     collect(t);
-    !crate::runtime::asyncs::blocked(t) && t.intr.noticed()
+    if crate::runtime::asyncs::blocked(t) {
+        return false;
+    }
+    // In a guard asyncs wait for its end: every poll until then asks again.
+    if t.intr.pending() && t.cx.in_guard() {
+        t.poll.store(1, Relaxed);
+        return false;
+    }
+    t.intr.noticed()
 }

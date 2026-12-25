@@ -557,9 +557,18 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         return Ctl::Value(Value::fix(t.cx.dynstack.len() as i64));
     }
     if id == ids.pop {
-        return match unwind_one(t) {
-            Some(e) if e.kind == DS_WIND => Ctl::Value(Value(e.b)),
-            _ => Ctl::Value(FALSE),
+        // The unwinder runs in a guard, which takes the entry's place.
+        let next = t.fresh_id();
+        return match t.cx.dynstack.last_mut() {
+            Some(e) if e.kind == DS_WIND && e.a != FALSE => {
+                let unwinder = Value(e.b);
+                (e.id, e.a, e.b) = (next, FALSE, FALSE.0);
+                Ctl::Value(unwinder)
+            }
+            _ => {
+                unwind_one(t);
+                Ctl::Value(FALSE)
+            }
         };
     }
     if id == ids.cont_common {
