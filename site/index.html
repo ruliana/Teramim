@@ -273,7 +273,6 @@ In ice-9/boot-9.scm:
     <li><b>"No" means "not proven".</b> The proof is cautious. A function that calls one of its arguments, for example, is not proven pure, and a warning from <code>memoize</code> does not always mean a mistake.</li>
     <li><b>Short loops stay in order.</b> Below about 0.3&nbsp;ms of work, starting other cores costs more than it saves.</li>
     <li><b>The cache only grows.</b> Results are kept as long as the function is. A lookup takes about 0.1&nbsp;µs, so a function faster than that gets slower.</li>
-    <li><b>You can demand it.</b> <code>#:pure</code> in a <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#specs-tests-and-speed-from-one-line">spec</a> makes the function's test fail if it is not proven pure, and says why.</li>
   </ul>
   <p class="aside">Coming in the next release: <code>(define/memoize (fib n) ...)</code>, which defines a memoized function in one step, and a warning for a variable that code outside any function changes, which 1.1.5 can miss.
     <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#remembering-results">Manual</a> ·

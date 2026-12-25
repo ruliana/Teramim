@@ -41,6 +41,13 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
+## Coming in the next release
+
+- **Removed: specs.** The module `(teramim spec)` of 1.1.4 and 1.1.5
+  (`define/spec`, `define-record/spec`, `define-packed`, `check-spec`) is
+  gone. A program that uses it needs its own copy of the module's
+  [files in 1.1.5](https://github.com/ruliana/teramim/tree/v1.1.5/runtime/lib/teramim).
+
 ## What's new in 1.1.5
 
 - **Fix: memory corruption, crashes and hangs in programs with
@@ -53,9 +60,7 @@ tera -c '(display 42)'  # evaluate an expression
   effects. Results, errors and their order stay Guile's. Short loops run
   in order, as before.
 - **`(teramim memoize)`** remembers what a function returned, and warns
-  when that may be wrong. `#:pure` in a spec makes its test fail if the
-  function is not proven free of effects
-  ([manual](docs/manual.md#specs-tests-and-speed-from-one-line)).
+  when that may be wrong ([manual](docs/manual.md#remembering-results)).
 - **Fix: wrong answers.** Among them: `force` of one promise from
   several threads, methods added to `abs`, `sqrt`, `quotient`, `sin` and
   others, R6RS fixnum and flonum procedures with four arguments or more,
@@ -86,9 +91,7 @@ tera -c '(display 42)'  # evaluate an expression
 - **Editors.** Geiser works. `tera-repl lsp` is a language server, and
   `teramim-vscode.vsix` on the release page is the VS Code extension.
 - **`https`** works in `(web client)`, through the installed GnuTLS.
-- **Specs.** `define/spec` states what a function takes and gives. Calls
-  check it, the compiler uses it, and `check-spec` tests it on generated
-  inputs ([manual](docs/manual.md#specs-tests-and-speed-from-one-line)).
+- **Specs** (`define/spec`), removed after 1.1.5.
 - **Loops without calls or allocation** keep their variables in
   registers.
 - **Compiled files:** `compile-file`, `load-compiled` and
@@ -531,11 +534,7 @@ Teramim is free software under the GNU Lesser General Public License,
 version 3 or (at your option) any later version, the same terms as
 Guile: see [COPYING.LESSER](COPYING.LESSER), which builds on the GNU
 General Public License in [COPYING](COPYING). Copyright (C) 2026 the
-Teramim authors. The files of `(teramim spec)`
-([spec.scm](runtime/lib/teramim/spec.scm),
-[spec/check.scm](runtime/lib/teramim/spec/check.scm) and
-[purity.scm](runtime/lib/teramim/purity.scm)) may also be used under the
-[MIT license](COPYING.MIT), in programs that bring their own copy. Before 2026-12-08 the repository was MIT-licensed.
+Teramim authors. Before 2026-12-08 the repository was MIT-licensed.
 
 Files copied or adapted from Guile keep their original copyright
 notices. Guile's own test suite (GPL) is downloaded by

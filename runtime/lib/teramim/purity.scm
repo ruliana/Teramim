@@ -1,6 +1,3 @@
-;;; Copyright (C) 2026 the Teramim authors
-;;; SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
-;;;
 ;;; (teramim purity) -- what keeps a procedure from being proven pure, as
 ;;; text for a message.  The proof is `%effect-of' (docs/architecture.md
 ;;; 10.6).  Guile proves nothing, and there is never anything to say.
@@ -52,6 +49,5 @@ what PROC returns depends on its arguments alone."
     ((_ file line . column)
      (format #f "the procedure at ~A:~A:~A" (basename (or file "?")) (+ line 1) (+ column 1)))
     (_ "the procedure")))
-;; (A function with a spec is two procedures of that name.)
 (define (drop-name proc calls)
-  (drop-while (cut eq? <> (name proc)) calls))
+  (if (and (pair? calls) (eq? (car calls) (name proc))) (cdr calls) calls))

@@ -16,7 +16,6 @@
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match)
   #:use-module (system vm frame)
-  #:use-module (teramim spec)
   #:export (report-error
             own-frame-index
             lex lx-type lx-start lx-end lx-line lx-col lx-text matching-close
@@ -86,9 +85,6 @@
                (when t (fluid-set! text-cache (acons f t (fluid-ref text-cache))))
                t)))))
 
-;; Any text; the tests make some that looks like a program.
-(define-spec source? string?)
-
 (define (text->lines text)
   (list->vector (string-split text #\newline)))
 
@@ -97,16 +93,14 @@
 (define (next-col col c)
   (if (char=? c #\tab) (* 8 (1+ (quotient col 8))) (1+ col)))
 
-(define/spec (col->index (line source?) (col exact-integer?)) -> exact-integer?
+(define (col->index line col)
   "The index in LINE of visual column COL."
-  #:ensures (lambda (index) (<= 0 index (string-length line)))
   (let lp ((i 0) (v 0))
     (if (or (>= v col) (>= i (string-length line)))
         i
         (lp (1+ i) (next-col v (string-ref line i))))))
 
-(define/spec (index->col (line source?) (idx exact-integer?)) -> exact-integer?
-  #:ensures (lambda (col) (= (col->index line col) (max 0 (min idx (string-length line)))))
+(define (index->col line idx)
   (let lp ((i 0) (v 0))
     (if (or (>= i idx) (>= i (string-length line)))
         (+ v (max 0 (- idx i)))
@@ -132,20 +126,7 @@
 (define (delimiter? c)
   (or (char-whitespace? c) (memv c '(#\( #\) #\[ #\] #\" #\;))))
 
-(define/spec (lex (text source?)) -> (list-of vector?)
-  ;; One after the other, and each where it says.
-  #:ensures (lambda (lexemes)
-              (define lines (text->lines text))
-              (define (line-of index) (string-count text #\newline 0 index))
-              (let lp ((ls lexemes) (at 0))
-                (match ls
-                  (() #t)
-                  ((#(_ start end line col end-line) . rest)
-                   (and (<= at start) (< start end) (<= end (string-length text))
-                        (= line (line-of start)) (= end-line (line-of end))
-                        (= col (index->col (vector-ref lines line)
-                                           (- start (or (and=> (string-rindex text #\newline 0 start) 1+) 0))))
-                        (lp rest end))))))
+(define (lex text)
   (define n (string-length text))
   (define i 0)
   (define line 0)
@@ -358,16 +339,7 @@
           (lp (cdr ls) (max prev-line (lx-end-line l)) acc)))))
 
 ;; What the parens of TEXT say is wrong, and where; #f if they are fine.
-(define/spec (paren-diagnosis (text source?)) -> (or (one-of #f) pair?)
-  ;; Nothing is wrong with what the reader reads.
-  #:ensures (lambda (diagnosis)
-              (or (not diagnosis)
-                  (catch #t
-                    (lambda ()
-                      (call-with-input-string text
-                        (lambda (port) (let lp () (unless (eof-object? (read port)) (lp)))))
-                      #f)
-                    (const #t))))
+(define (paren-diagnosis text)
   (let* ((lexemes (lex text))
          (lines (text->lines text))
          (r (analyze text lexemes))
@@ -852,13 +824,7 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
 ;;; Unbound variables
 
 ;; Damerau-Levenshtein distance; past LIMIT it may be any number past it.
-(define/spec (edit-distance (a string?) (b string?) (limit (between 0 100))) -> exact-integer?
-  #:ensures (lambda (d)
-              (define longest (max (string-length a) (string-length b)))
-              (and (eq? (= d 0) (string=? a b))
-                   (= d (edit-distance b a limit))
-                   (or (> d limit)
-                       (<= (- longest (min (string-length a) (string-length b))) d longest))))
+(define (edit-distance a b limit)
   (let ((n (string-length a)) (m (string-length b)))
     (if (> (abs (- n m)) limit)
         (1+ limit)
