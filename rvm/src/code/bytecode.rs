@@ -270,7 +270,6 @@ pub enum OI {
     RshImm,
     MakeVectorImm,
     FreeRef,
-    PairRef,
     StructRefImm,
     AllocStruct,
 }
@@ -280,7 +279,6 @@ pub enum OI {
 pub enum OISet {
     VectorSetImm,
     FreeSet,
-    PairSet,
     StructSetImm,
 }
 
@@ -489,9 +487,6 @@ pub enum I {
         c: S,
         code: S,
     },
-    MakePairEnv {
-        d: S,
-    },
     /// Call registered primitive `id` with the `nargs` arguments at
     /// `f+1..`; result to `d`.
     PrimCall {
@@ -652,7 +647,7 @@ impl OI {
         match self {
             OI::UAddImm | OI::USubImm | OI::UMulImm | OI::SAddImm | OI::SSubImm | OI::SMulImm | OI::URshImm | OI::ULshImm
             | OI::SRshImm => (Word, Word),
-            OI::MulImm | OI::VectorRefImm | OI::LshImm | OI::RshImm | OI::MakeVectorImm | OI::FreeRef | OI::PairRef
+            OI::MulImm | OI::VectorRefImm | OI::LshImm | OI::RshImm | OI::MakeVectorImm | OI::FreeRef
             | OI::StructRefImm | OI::AllocStruct => (Rep::Value, Rep::Value),
         }
     }
@@ -772,7 +767,7 @@ impl I {
                 f(Read(c, VALUE));
                 f(Read(code, Word));
             }
-            I::MakeClosure { d, .. } | I::MakePairEnv { d } => f(Write(d, VALUE)),
+            I::MakeClosure { d, .. } => f(Write(d, VALUE)),
             I::PrimCall { d, f: at, nargs, .. } => {
                 f(Row { f: at, skip: 1, n: *nargs });
                 f(Write(d, VALUE));
@@ -879,7 +874,6 @@ impl I {
             | I::SetI { .. }
             | I::MakeClosure { .. }
             | I::SetCode { .. }
-            | I::MakePairEnv { .. }
             | I::PrimCall { .. }
             | I::BailCount
             | I::Throw { .. }
@@ -905,7 +899,7 @@ impl I {
 
     /// Whether it only computes: a value for a slot, or a store.
     pub fn computes(&self) -> bool {
-        matches!(self, I::SetCode { .. } | I::Set2 { .. } | I::Set3 { .. } | I::SetI { .. } | I::PrimCall { .. } | I::MakeClosure { .. } | I::MakePairEnv { .. })
+        matches!(self, I::SetCode { .. } | I::Set2 { .. } | I::Set3 { .. } | I::SetI { .. } | I::PrimCall { .. } | I::MakeClosure { .. })
             || self.evaluates()
     }
 
@@ -922,7 +916,6 @@ impl I {
                 | I::Op1 { op: O1::BoxNew | O1::AllocVector, .. }
                 | I::OpI { op: OI::MakeVectorImm | OI::AllocStruct, .. }
                 | I::MakeClosure { .. }
-                | I::MakePairEnv { .. }
         )
     }
 }

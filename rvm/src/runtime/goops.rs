@@ -486,7 +486,7 @@ fn generic_named(name: &str) -> Option<Value> {
 /// read with `get`: if its primitive has a generic (as Guile's
 /// scm_wta_dispatch), the generic and the arguments to call it with.
 pub fn op_generic(i: &crate::code::bytecode::I, e: &Error, get: &dyn Fn(u16) -> Value) -> Option<(Value, Vec<Value>)> {
-    use crate::code::bytecode::{CmpI, B2, I, O1, O2, OI};
+    use crate::code::bytecode::{B2, CmpI, I};
     let (key, _) = e.to_key_args();
     if o::symbol_name(key).as_deref() != Some("wrong-type-arg") {
         return None;
@@ -497,15 +497,9 @@ pub fn op_generic(i: &crate::code::bytecode::I, e: &Error, get: &dyn Fn(u16) -> 
         I::Sub { a, b, .. } => ("-", vec![get(a), get(b)]),
         I::AddImm { a, imm, .. } => ("+", vec![get(a), fx(imm)]),
         I::SubImm { a, imm, .. } => ("-", vec![get(a), fx(imm)]),
-        I::Op2 { op: O2::Mul, a, b, .. } => ("*", vec![get(a), get(b)]),
-        I::OpI { op: OI::MulImm, a, imm, .. } => ("*", vec![get(a), fx(imm)]),
-        I::Op2 { op: O2::Div, a, b, .. } => ("/", vec![get(a), get(b)]),
-        I::Op2 { op: O2::Quo, a, b, .. } => ("quotient", vec![get(a), get(b)]),
-        I::Op2 { op: O2::Rem, a, b, .. } => ("remainder", vec![get(a), get(b)]),
-        I::Op2 { op: O2::Mod, a, b, .. } => ("modulo", vec![get(a), get(b)]),
-        I::Op1 { op: O1::Sqrt, a, .. } => ("sqrt", vec![get(a)]),
-        I::Op1 { op: O1::Abs, a, .. } => ("abs", vec![get(a)]),
-        I::Op1 { op: O1::Inexact, a, .. } => ("exact->inexact", vec![get(a)]),
+        I::Op1 { op, a, .. } => (op.generic()?, vec![get(a)]),
+        I::Op2 { op, a, b, .. } => (op.generic()?, vec![get(a), get(b)]),
+        I::OpI { op, a, imm, .. } => (op.generic()?, vec![get(a), fx(imm)]),
         I::PrimCall { id, f, nargs, .. } => {
             (super::registry().prims[id as usize].name, (1..=nargs).map(|k| get(f + k)).collect())
         }

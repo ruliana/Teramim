@@ -999,8 +999,6 @@ st!(S_prim_call, s, {
 });
 st!(S_throw, s, { H!(H_THROW(s.t => T, FPI!(s) => u64, SM!(FID) => u32, SM!(I1) => u32, SM!(I2) => u32) -> u32); RAISE!(s) });
 st!(S_unreachable, s, { H!(H_ERROR(s.t => T, 3 => u32, 0 => u64) -> ()); RAISE!(s) });
-// A pair of two #f (K): the environment of a letrec cycle.
-st!(S_make_pair_env, s, { alloc_then!(s, p, 2, { *p = BIG!(K); *p.add(1) = BIG!(K); WR!(s, p as u64 | 3); next!(s) }) });
 // Dynamic stack.
 st!(S_prompt, s, { H!(H_PROMPT(s.t => T, FPI!(s) => u64, SM!(FID) => u32, RD!(s, A) => u64, SM!(I1) => u32, SM!(I2) => u32) -> ()); RELOAD!(s); next!(s) });
 st!(S_unwind, s, { H!(H_UNWIND(s.t => T) -> ()); RELOAD!(s); next!(s) });
@@ -1074,7 +1072,6 @@ op1! {
     // Immediates: I1 = imm (or a bound), I2 = a byte offset.
     S_vector_ref_imm a { guard!(has(a, T_VECTOR) && len(a) > SM!(I1)); Some(r64(a.wrapping_add(SM!(I2)))) };
     S_struct_ref_imm a { guard!(has(a, T_STRUCT) && len(a) > SM!(I1)); Some(r64(a.wrapping_add(SM!(I2)))) };
-    S_pair_ref a Some(r64(a.wrapping_add(SM!(I2))));
     S_uaddi a Some(a.wrapping_add(BIG!(KI)));
     S_umuli a Some(a.wrapping_mul(BIG!(KI)));
     S_urshi a Some(lsr(a, SM!(I1)));
@@ -1173,7 +1170,6 @@ stores! {
     S_struct_set s a b { let c = SLOT!(s, C); guard!(nobarrier(a, c)); guard!(has(a, T_STRUCT) && is_fix(b)); let i = asr(b, 2); guard!(i < len(a).wrapping_sub(1)); Some(publish(a + 16 + 8 * i, c)) };
     S_vector_set_imm s a b { guard!(nobarrier(a, b)); guard!(has_mut(a, T_VECTOR as u32) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
     S_struct_set_imm s a b { guard!(nobarrier(a, b)); guard!(has(a, T_STRUCT) && len(a) > SM!(I1)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
-    S_pair_set s a b { guard!(nobarrier(a, b)); Some(publish(a.wrapping_add(SM!(I2)), b)) };
     // Stores of plain bytes need no barrier.
     S_bv_set8 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 1); Some(*(p as *mut u8) = SLOT!(s, C) as u8) };
     S_bv_set16 s a b { guard!(has_mut(a, SM!(I1) as u32)); let p = bv_at!(a, b, 2); Some((p as *mut u16).write_unaligned(SLOT!(s, C) as u16)) };

@@ -415,7 +415,6 @@ fn opi(op: OI, imm: i64) -> Option<(St, i64, i64)> {
         OI::FreeRef => (St::freeref, 8 * (2 + imm), 0),
         OI::VectorRefImm => (St::vector_ref_imm, imm, 8 * (1 + imm)),
         OI::StructRefImm => (St::struct_ref_imm, imm + 1, 8 * (2 + imm)),
-        OI::PairRef => (St::pair_ref, 0, 8 * imm - o::PAIR_TAG as i64),
         OI::UAddImm | OI::SAddImm => (St::uaddi, imm, 0),
         OI::USubImm | OI::SSubImm => (St::uaddi, imm.wrapping_neg(), 0),
         OI::UMulImm | OI::SMulImm => (St::umuli, imm, 0),
@@ -1035,7 +1034,6 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 let st = match op {
                     OISet::VectorSetImm => Some((St::vector_set_imm, imm, 8 * (1 + imm))),
                     OISet::StructSetImm => Some((St::struct_set_imm, imm + 1, 8 * (2 + imm))),
-                    OISet::PairSet => Some((St::pair_set, 0, 8 * imm - o::PAIR_TAG as i64)),
                     OISet::FreeSet => Some((St::free_set, 0, 8 * (2 + imm))),
                 };
                 match st.filter(|&(_, i1, i2)| fits(i1) && fits(i2)) {
@@ -1051,7 +1049,6 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 b.next(St::make_closure, &[(D, sl(d)), (N, nfree as i64), (K, hd as i64), (K2, FALSE.0 as i64)]);
             }
             I::SetCode { c, code: cs } => b.next(St::set_code, &[(C, sl(c)), (D, sl(cs))]),
-            I::MakePairEnv { d } => b.next(St::make_pair_env, &[(D, sl(d)), (K, FALSE.0 as i64)]),
             I::Call { f: fs, nargs } => {
                 let mut v = vec![
                     (F, sl(fs)),

@@ -1868,12 +1868,6 @@ impl<'a> Gen<'a> {
                 self.a().ld(d, r, 8 * (2 + imm as i32));
                 self.put(i, d);
             }
-            I::OpI { op: OI::PairRef, a, imm, .. } => {
-                let r = self.get(i, a, X[0]);
-                let d = self.dst(i, X[0]);
-                self.a().ld(d, r, 8 * imm as i32 - 3);
-                self.put(i, d);
-            }
             I::OpI { op: op @ (OI::VectorRefImm | OI::StructRefImm), a, imm, .. } => {
                 let (r, off) = self.field(i, a, op == OI::StructRefImm, imm as i32, 0xffff);
                 let d = self.dst(i, X[0]);

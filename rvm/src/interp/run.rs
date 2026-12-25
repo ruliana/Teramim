@@ -1056,7 +1056,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         let x = get!(c);
                         o::set_raw(x, 0, raw!(cs));
                     }
-                    I::MakePairEnv { d } => set!(d, o::cons(FALSE, FALSE)),
                     I::BailCount => {}
                     I::PrimFast { d, id, a, b, two, t: tg } => match crate::jit::prim_fast(id, 1 + two as u16, raw!(a), raw!(b)) {
                         Some(v) => setraw!(d, v),

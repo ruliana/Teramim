@@ -14,6 +14,7 @@ use crate::code::bytecode::*;
 use crate::code::debug::{Arity, Dbg};
 use crate::code::{Func, KwSpec, StackMaps};
 use crate::ir::cps::*;
+use crate::ir::ops::{self, Code, Test};
 use crate::ir::sexp::Sexp;
 use crate::object::{self, FALSE, UNSPECIFIED, Value};
 use crate::passes::Options;
@@ -416,6 +417,7 @@ impl<'a> FnC<'a> {
             .collect();
         self.allocate_slots()?;
         if self.opts.check {
+            check::check_reps(self.prog, self.info)?;
             check::check_slots(self.prog, self.info, &self.slot)?;
         }
         for &l in &self.order {
@@ -1187,806 +1189,254 @@ impl<'a> FnC<'a> {
         Ok(true)
     }
 
+    /// Emit a primcall; whether it leaves a value in `d`.
     fn emit_primcall(&mut self, name: &str, param: &Sexp, args: &[Var], d: S) -> R<bool> {
         let a = self.ss(args)?;
-        let arg = |i: usize| -> R<S> {
-            a.get(i)
-                .copied()
-                .ok_or_else(|| format!("{}: missing argument {}", name, i))
+        let arg = |i: usize| -> R<S> { a.get(i).copied().ok_or_else(|| format!("{}: missing argument {}", name, i)) };
+        let imm = || -> R<i64> { ops::index(param).ok_or_else(|| format!("{}: expected an integer param", name)) };
+        let t = self.scratch;
+        let Some(op) = ops::find(name).filter(|_| name != "values" || a.len() == 1) else {
+            return self.emit_prim(name, &a, d);
         };
-        let imm = || -> R<i64> {
-            param
-                .int()
-                .ok_or_else(|| format!("{}: expected integer param", name))
-        };
-        let word = || -> R<u64> {
-            param
-                .word()
-                .ok_or_else(|| format!("{}: expected a 64-bit param", name))
-        };
-        // (kind . index) annotation used by Guile's low-level memory ops.
-        let ann = || -> R<(String, i64)> {
-            let (k, i) = param.pair().ok_or("bad annotation")?;
-            let k = k.sym().ok_or("bad annotation")?.to_string();
-            let i = i.int().ok_or("bad annotation")?;
-            Ok((k, i))
-        };
-        macro_rules! op1 {
-            ($op:ident) => {{
-                self.emit(I::Op1 {
-                    op: O1::$op,
-                    d,
-                    a: arg(0)?,
-                });
-            }};
-        }
-        macro_rules! op2 {
-            ($op:ident) => {{
-                self.emit(I::Op2 {
-                    op: O2::$op,
-                    d,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                });
-            }};
-        }
-        macro_rules! opi {
-            ($op:ident) => {
-                opi!($op, imm()?)
-            };
-            ($op:ident, $imm:expr) => {{
-                self.emit(I::OpI {
-                    op: OI::$op,
-                    d,
-                    a: arg(0)?,
-                    imm: $imm,
-                });
-            }};
-        }
-        macro_rules! set2 {
-            ($op:ident) => {{
-                self.emit(I::Set2 {
-                    op: O2Set::$op,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                });
+        match op.code {
+            Code::Op1(op) => self.emit(I::Op1 { op, d, a: arg(0)? }),
+            Code::Op2(op) => self.emit(I::Op2 { op, d, a: arg(0)?, b: arg(1)? }),
+            Code::Element(op) => self.emit(I::Op2 { op, d, a: arg(0)?, b: arg(2)? }),
+            Code::OpI(op) => match (op, param.int().filter(|&i| Value::fits_fix(i))) {
+                // An immediate beyond the fixnum range (a folded bignum) is
+                // an ordinary constant operand.
+                (OI::MulImm, None) => self.emit_param(O2::Mul, param, d, arg(0)?)?,
+                // As is a count that the program computes.
+                (OI::LshImm, None) => self.emit_param(O2::Lsh, param, d, arg(0)?)?,
+                (OI::RshImm, None) => self.emit_param(O2::Rsh, param, d, arg(0)?)?,
+                _ => self.emit(I::OpI { op, d, a: arg(0)?, imm: imm()? }),
+            },
+            Code::Param(op) => self.emit_param(op, param, d, arg(0)?)?,
+            Code::Set2(op) => {
+                self.emit(I::Set2 { op, a: arg(0)?, b: arg(1)? });
                 return Ok(false);
-            }};
-        }
-        match name {
-            // (primcall values #f x): the identity on one value.
-            "values" if a.len() == 1 => {
-                if a[0] != d {
-                    self.emit(I::Mov(d, a[0]));
-                }
             }
-            // --- raw memory (Guile's low-level object access) ---
-            "word-ref/immediate" => {
-                let (k, i) = ann()?;
-                let op = match (k.as_str(), i) {
-                    ("symbol", 2) => O1::SymbolHash,
-                    ("bytevector", 1) => O1::BvLength,
-                    _ => return Err(format!("word-ref/immediate ({} . {}) unsupported", k, i)),
-                };
-                self.emit(I::Op1 { op, d, a: arg(0)? });
-            }
-            // The raw hash `case` dispatch reads (Guile 3.0.10 on).
-            "symbol-hash" => self.emit(I::Op1 { op: O1::SymbolHash, d, a: arg(0)? }),
-            "pointer-ref/immediate" => {
-                let (k, i) = ann()?;
-                if (k.as_str(), i) != ("bytevector", 2) {
-                    return Err(format!("pointer-ref/immediate ({} . {}) unsupported", k, i));
-                }
-                self.emit(I::Op1 { op: O1::BvPointer, d, a: arg(0)? });
-            }
-            // Raw words, as Guile 3.0.10's high-level primcalls.
-            "bv-length" => self.emit(I::Op1 { op: O1::BvLength, d, a: arg(0)? }),
-            "bv-contents" => self.emit(I::Op1 { op: O1::BvPointer, d, a: arg(0)? }),
-            "string-utf8-length" => {
-                let id = self.env.prim_index(name).ok_or("string-utf8-length: no primitive")?;
-                let f = self.f();
-                self.emit(I::Mov(f + 1, arg(0)?));
-                self.max_out = self.max_out.max(2);
-                self.emit(I::PrimCall { d, id, f, nargs: 1 });
-                self.emit(I::Op1 { op: O1::UntagFixnum, d, a: d });
-            }
-            // (X-ref bv ptr idx): the data pointer is not used, so a
-            // moving collector between the two loads cannot break it.
-            "u8-ref" | "s8-ref" | "u16-ref" | "s16-ref" | "u32-ref" | "s32-ref" | "u64-ref" | "s64-ref"
-            | "f32-ref" | "f64-ref" => {
-                let op = match name {
-                    "u8-ref" => O2::BvU8Ref,
-                    "s8-ref" => O2::BvS8Ref,
-                    "u16-ref" => O2::BvU16Ref,
-                    "s16-ref" => O2::BvS16Ref,
-                    "u32-ref" => O2::BvU32Ref,
-                    "s32-ref" => O2::BvS32Ref,
-                    "u64-ref" => O2::BvU64Ref,
-                    "s64-ref" => O2::BvS64Ref,
-                    "f32-ref" => O2::BvF32Ref,
-                    _ => O2::BvF64Ref,
-                };
-                self.emit(I::Op2 { op, d, a: arg(0)?, b: arg(2)? });
-            }
-            "u8-set!" | "s8-set!" | "u16-set!" | "s16-set!" | "u32-set!" | "s32-set!" | "u64-set!"
-            | "s64-set!" | "f32-set!" | "f64-set!" => {
-                let op = match name {
-                    "u8-set!" => O3Set::BvU8Set,
-                    "s8-set!" => O3Set::BvS8Set,
-                    "u16-set!" => O3Set::BvU16Set,
-                    "s16-set!" => O3Set::BvS16Set,
-                    "u32-set!" => O3Set::BvU32Set,
-                    "s32-set!" => O3Set::BvS32Set,
-                    "u64-set!" => O3Set::BvU64Set,
-                    "s64-set!" => O3Set::BvS64Set,
-                    "f32-set!" => O3Set::BvF32Set,
-                    _ => O3Set::BvF64Set,
-                };
+            Code::SetElement(op) => {
                 self.emit(I::Set3 { op, a: arg(0)?, b: arg(2)?, c: arg(3)? });
                 return Ok(false);
             }
-            "push-dynamic-state" => self.emit(I::PushState { a: arg(0)? }),
-            "pop-dynamic-state" => return self.emit_primcall("%pop-dynamic-state", param, args, d),
-            // --- top level ---
-            "current-module" => {
-                let fl = self.env.the_module();
-                self.konst(d, fl);
-                self.emit(I::Op1 { op: O1::FluidRef, d, a: d });
+            Code::Set3(op) => {
+                self.emit(I::Set3 { op, a: arg(0)?, b: arg(1)?, c: arg(2)? });
+                return self.stored(name, d, arg(2)?);
             }
-            // Per-unit cache cells (passes::toplevel names them).
-            "cache-ref" => {
-                let key = match param {
-                    Sexp::Str(k) => k.to_string(),
-                    _ => return Err("cache-ref: unlowered key".into()),
-                };
-                let cell = self.env.cache_cell(&key);
-                self.konst(d, cell);
-                self.emit(I::Op1 { op: O1::VarRef, d, a: d });
+            Code::SetI(op) => {
+                self.emit(I::SetI { op, a: arg(0)?, b: arg(1)?, imm: imm()? });
+                return self.stored(name, d, arg(1)?);
             }
-            "cache-set!" => {
-                let key = match param {
-                    Sexp::Str(k) => k.to_string(),
-                    _ => return Err("cache-set!: unlowered key".into()),
-                };
-                let cell = self.env.cache_cell(&key);
-                let t = self.scratch;
-                self.konst(t, cell);
-                self.emit(I::Set2 { op: O2Set::CacheSet, a: t, b: arg(0)? });
-                return Ok(false);
-            }
-
-            // --- closures (Guile 3.0.10's closure conversion) ---
-            // Built in the scratch slot: `d` may reuse the code's slot.
-            "make-closure" => {
-                let t = self.scratch;
-                self.emit(I::MakeClosure { d: t, nfree: imm()? as u32 });
-                self.emit(I::SetCode { c: t, code: arg(0)? });
-                if d != t {
-                    self.emit(I::Mov(d, t));
-                }
-            }
-            // Param (index . number of free variables).
-            "closure-ref" => {
-                let i = param.pair().and_then(|(i, _)| i.int()).ok_or("closure-ref: bad param")?;
-                self.emit(I::OpI { op: OI::FreeRef, d, a: arg(0)?, imm: i });
-            }
-            "closure-set!" => {
-                let i = param.pair().and_then(|(i, _)| i.int()).ok_or("closure-set!: bad param")?;
-                self.emit(I::SetI { op: OISet::FreeSet, a: arg(0)?, b: arg(1)?, imm: i });
-                return Ok(false);
-            }
-            "allocate-vector/immediate" => {
-                let t = self.scratch;
-                self.emit(I::Const(t, FALSE));
-                self.emit(I::OpI { op: OI::MakeVectorImm, d, a: t, imm: imm()? });
-            }
-
-            // --- memory ops on Guile-annotated objects ---
-            "allocate-words/immediate" => {
-                let (k, n) = ann()?;
-                match k.as_str() {
-                    "closure" => self.emit(I::MakeClosure {
-                        d,
-                        nfree: (n - 2) as u32,
-                    }),
-                    "pair" => self.emit(I::MakePairEnv { d }),
-                    "vector" => {
-                        let t = self.scratch;
-                        self.emit(I::Const(t, FALSE));
-                        self.emit(I::OpI {
-                            op: OI::MakeVectorImm,
-                            d,
-                            a: t,
-                            imm: n - 1,
-                        });
+            Code::Own(_) => match name {
+                "values" => {
+                    if a[0] != d {
+                        self.emit(I::Mov(d, a[0]));
                     }
-                    _ => return Err(format!("allocate-words/immediate {}", k)),
                 }
-            }
-            "word-set!/immediate" => {
-                let (k, i) = ann()?;
-                match (k.as_str(), i) {
-                    ("closure", 0) | ("vector", 0) => {}
-                    ("closure", 1) => self.emit(I::SetCode {
-                        c: arg(0)?,
-                        code: arg(1)?,
-                    }),
-                    _ => return Err(format!("word-set!/immediate {} {}", k, i)),
+                "string-utf8-length" => {
+                    self.emit_prim(name, &a, d)?;
+                    self.emit(I::Op1 { op: O1::UntagFixnum, d, a: d });
                 }
-                return Ok(false);
-            }
-            "scm-set!/immediate" => {
-                let (k, i) = ann()?;
-                let (o, b) = (arg(0)?, arg(1)?);
-                match k.as_str() {
-                    "closure" => self.emit(I::SetI {
-                        op: OISet::FreeSet,
-                        a: o,
-                        b,
-                        imm: i - 2,
-                    }),
-                    "pair" => self.emit(I::SetI {
-                        op: OISet::PairSet,
-                        a: o,
-                        b,
-                        imm: i,
-                    }),
-                    "vector" => self.emit(I::SetI {
-                        op: OISet::VectorSetImm,
-                        a: o,
-                        b,
-                        imm: i - 1,
-                    }),
-                    "box" => self.emit(I::Set2 {
-                        op: O2Set::VarSet,
-                        a: o,
-                        b,
-                    }),
-                    _ => return Err(format!("scm-set!/immediate {}", k)),
+                "push-dynamic-state" => self.emit(I::PushState { a: arg(0)? }),
+                "pop-dynamic-state" => return self.emit_prim("%pop-dynamic-state", &a, d),
+                // --- top level ---
+                "current-module" => {
+                    let fl = self.env.the_module();
+                    self.konst(d, fl);
+                    self.emit(I::Op1 { op: O1::FluidRef, d, a: d });
                 }
-                return Ok(false);
-            }
-            "scm-ref/immediate" => {
-                let (k, i) = ann()?;
-                let o = arg(0)?;
-                match k.as_str() {
-                    "closure" => self.emit(I::OpI {
-                        op: OI::FreeRef,
-                        d,
-                        a: o,
-                        imm: i - 2,
-                    }),
-                    "pair" => self.emit(I::OpI {
-                        op: OI::PairRef,
-                        d,
-                        a: o,
-                        imm: i,
-                    }),
-                    "vector" => self.emit(I::OpI {
-                        op: OI::VectorRefImm,
-                        d,
-                        a: o,
-                        imm: i - 1,
-                    }),
-                    "box" => self.emit(I::Op1 {
-                        op: O1::VarRefChecked,
-                        d,
-                        a: o,
-                    }),
-                    _ => return Err(format!("scm-ref/immediate {}", k)),
+                // Per-unit cache cells (passes::toplevel names them).
+                "cache-ref" | "cache-set!" => {
+                    let Sexp::Str(key) = param else { return Err(format!("{}: unlowered key", name)) };
+                    let cell = self.env.cache_cell(key);
+                    if name == "cache-ref" {
+                        self.konst(d, cell);
+                        self.emit(I::Op1 { op: O1::VarRef, d, a: d });
+                    } else {
+                        self.konst(t, cell);
+                        self.emit(I::Set2 { op: O2Set::CacheSet, a: t, b: arg(0)? });
+                        return Ok(false);
+                    }
                 }
-            }
-            "load-u64" | "load-s64" => {
-                self.emit(I::Raw(d, word()?));
-            }
-            "load-f64" => {
-                let f = param.as_f64().ok_or("load-f64 param")?;
-                self.emit(I::Raw(d, f.to_bits()));
-            }
-            "load-const/unlikely" => {
-                let v = param.to_literal();
-                self.konst(d, v)
-            }
-
-            // --- pairs, boxes, vectors, strings ---
-            "cons" => op2!(Cons),
-            "car" => op1!(Car),
-            "cdr" => op1!(Cdr),
-            "set-car!" => set2!(SetCar),
-            "set-cdr!" => set2!(SetCdr),
-            "box" => op1!(BoxNew),
-            // Guile 3.0.10's high-level box-ref: its converters emit the
-            // checks.
-            "box-ref" => op1!(VarRef),
-            "box-set!" => set2!(VarSet),
-            "vector-length" => op1!(VectorLength),
-            "vector-ref" => op2!(VectorRef),
-            "vector-ref/immediate" => opi!(VectorRefImm),
-            "vector-set!" => {
-                self.emit(I::Set3 {
-                    op: O3Set::VectorSet,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    c: arg(2)?,
-                });
-                return Ok(false);
-            }
-            "vector-set!/immediate" | "vector-init!" => {
-                self.emit(I::SetI {
-                    op: OISet::VectorSetImm,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    imm: imm()?,
-                });
-                return Ok(false);
-            }
-            "make-vector" => op2!(MakeVector),
-            "make-vector/immediate" => opi!(MakeVectorImm),
-            "allocate-vector" => {
-                if let Some(n) = param.int() {
-                    let t = self.scratch;
+                // Built in the scratch slot: `d` may reuse the code's slot.
+                "make-closure" => {
+                    self.emit(I::MakeClosure { d: t, nfree: imm()? as u32 });
+                    self.emit(I::SetCode { c: t, code: arg(0)? });
+                    if d != t {
+                        self.emit(I::Mov(d, t));
+                    }
+                }
+                // (Its size is an argument without a param.)
+                "allocate-vector" if param.int().is_none() => self.emit(I::Op1 { op: O1::AllocVector, d, a: arg(0)? }),
+                "allocate-vector" | "allocate-vector/immediate" => {
                     self.emit(I::Const(t, FALSE));
-                    self.emit(I::OpI {
-                        op: OI::MakeVectorImm,
-                        d,
-                        a: t,
-                        imm: n,
-                    });
-                } else {
-                    op1!(AllocVector)
+                    self.emit(I::OpI { op: OI::MakeVectorImm, d, a: t, imm: imm()? });
                 }
-            }
-            "string-length" => op1!(StringLength),
-            "string-ref" => op2!(StringRef),
-            "string-set!" => {
-                self.emit(I::Set3 {
-                    op: O3Set::StringSet,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    c: arg(2)?,
-                });
-                return Ok(false);
-            }
-            "char->integer" => op1!(CharToInteger),
-            "integer->char" => op1!(IntegerToChar),
-
-            // --- structs, fluids ---
-            "struct-vtable" => op1!(StructVtable),
-            "%class-of" => op1!(ClassOf),
-            "struct-ref/immediate" => opi!(StructRefImm),
-            "allocate-struct" => opi!(AllocStruct),
-            "struct-init!" => {
-                self.emit(I::SetI {
-                    op: OISet::StructSetImm,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    imm: imm()?,
-                });
-                return Ok(false);
-            }
-            "struct-ref" => op2!(StructRef),
-            "struct-set!/immediate" => {
-                self.emit(I::SetI {
-                    op: OISet::StructSetImm,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    imm: imm()?,
-                });
-                // As struct-set! below: the value is the result.
-                if d != self.scratch {
-                    self.emit(I::Mov(d, arg(1)?));
-                    return Ok(true);
+                "load-u64" | "load-s64" => {
+                    let w = param.word().ok_or_else(|| format!("{}: expected a 64-bit param", name))?;
+                    self.emit(I::Raw(d, w));
                 }
-                return Ok(false);
-            }
-            "struct-set!" => {
-                self.emit(I::Set3 {
-                    op: O3Set::StructSet,
-                    a: arg(0)?,
-                    b: arg(1)?,
-                    c: arg(2)?,
-                });
-                // Guile's struct-set! (a call to the C primitive) returns
-                // the value; r6rs enums rely on it.
-                if d != self.scratch {
-                    self.emit(I::Mov(d, arg(2)?));
-                    return Ok(true);
+                "load-f64" => {
+                    let f = param.as_f64().ok_or("load-f64 param")?;
+                    self.emit(I::Raw(d, f.to_bits()));
                 }
-                return Ok(false);
-            }
-            "fluid-ref" => op1!(FluidRef),
-            "fluid-set!" => set2!(FluidSet),
-            "push-fluid" => {
-                self.emit(I::PushFluid {
-                    a: arg(0)?,
-                    b: arg(1)?,
-                });
-                return Ok(false);
-            }
-            "pop-fluid" => {
-                self.emit(I::PopFluid);
-                return Ok(false);
-            }
-            "wind" => {
-                self.emit(I::Wind {
-                    a: arg(0)?,
-                    b: arg(1)?,
-                });
-                return Ok(false);
-            }
-            "unwind" => {
-                self.emit(I::Unwind);
-                return Ok(false);
-            }
-
-            // --- generic arithmetic ---
-            "add" => self.emit(I::Add {
-                d,
-                a: arg(0)?,
-                b: arg(1)?,
-            }),
-            "sub" => self.emit(I::Sub {
-                d,
-                a: arg(0)?,
-                b: arg(1)?,
-            }),
-            // (- 0 x), as Guile's lower-primcalls has it.
-            "neg" => {
-                let t = self.scratch;
-                self.konst(t, crate::object::Value::fix(0));
-                self.emit(I::Sub { d, a: t, b: arg(0)? });
-            }
-            // An immediate beyond the fixnum range (a folded bignum) is an
-            // ordinary constant operand.
-            "add/immediate" | "sub/immediate" | "mul/immediate"
-                if !param.int().is_some_and(crate::object::Value::fits_fix) =>
-            {
-                let t = self.scratch;
-                let v = param.to_literal();
-                self.konst(t, v);
-                let (a0, b0) = (arg(0)?, t);
-                match name {
-                    "add/immediate" => self.emit(I::Add { d, a: a0, b: b0 }),
-                    "sub/immediate" => self.emit(I::Sub { d, a: a0, b: b0 }),
-                    _ => self.emit(I::Op2 {
-                        op: O2::Mul,
-                        d,
-                        a: a0,
-                        b: b0,
-                    }),
+                "load-const/unlikely" => self.konst(d, param.to_literal()),
+                // --- the dynamic state ---
+                "push-fluid" => {
+                    self.emit(I::PushFluid { a: arg(0)?, b: arg(1)? });
+                    return Ok(false);
                 }
-            }
-            "add/immediate" => self.emit(I::AddImm {
-                d,
-                a: arg(0)?,
-                imm: imm()?,
-            }),
-            "sub/immediate" => self.emit(I::SubImm {
-                d,
-                a: arg(0)?,
-                imm: imm()?,
-            }),
-            "mul/immediate" => opi!(MulImm),
-            "mul" => op2!(Mul),
-            "div" => op2!(Div),
-            "quo" => op2!(Quo),
-            "rem" => op2!(Rem),
-            "mod" => op2!(Mod),
-            "sqrt" => op1!(Sqrt),
-            "abs" => op1!(Abs),
-            "inexact" => op1!(Inexact),
-            "logand" => op2!(Logand),
-            "logand/immediate" => {
-                let t = self.scratch;
-                let v = param.to_literal();
-                self.konst(t, v);
-                self.emit(I::Op2 { op: O2::Logand, d, a: arg(0)?, b: t });
-            }
-            "logior" => op2!(Logior),
-            "logxor" => op2!(Logxor),
-            "logsub" => op2!(Logsub),
-            "lognot" => op1!(Lognot),
-            "lsh" => op2!(Lsh),
-            "rsh" => op2!(Rsh),
-            // A count past an i64 is one the program computes: the general
-            // shift answers it.
-            "lsh/immediate" | "rsh/immediate" if param.int().is_none() => {
-                let t = self.scratch;
-                self.konst(t, param.to_literal());
-                self.emit(I::Op1 { op: O1::ScmToU64, d: t, a: t });
-                let op = if name == "lsh/immediate" { O2::Lsh } else { O2::Rsh };
-                self.emit(I::Op2 { op, d, a: arg(0)?, b: t });
-            }
-            "lsh/immediate" => opi!(LshImm),
-            "rsh/immediate" => opi!(RshImm),
-
-            // --- unboxed ---
-            "scm->f64" => op1!(ScmToF64),
-            "f64->scm" => op1!(F64ToScm),
-            "scm->u64" => op1!(ScmToU64),
-            "scm->u64/truncate" => op1!(ScmToU64Truncate),
-            "scm->s64" => op1!(ScmToS64),
-            "u64->scm" | "u64->scm/unlikely" => op1!(U64ToScm),
-            "s64->scm" | "s64->scm/unlikely" => op1!(S64ToScm),
-            "untag-fixnum" => op1!(UntagFixnum),
-            "tag-fixnum" | "tag-fixnum/unlikely" => op1!(TagFixnum),
-            "untag-char" => op1!(UntagChar),
-            "tag-char" => op1!(TagChar),
-            "u64->s64" | "s64->u64" | "assume-u64" | "assume-s64" => op1!(Identity),
-            "s64->f64" => op1!(S64ToF64),
-            "u64->f64" => op1!(U64ToF64),
-            "fadd/immediate" | "fmul/immediate" | "fsub/immediate" => {
-                let f = param.as_f64().ok_or_else(|| format!("{}: bad param", name))?;
-                let t = self.scratch;
-                self.emit(I::Raw(t, f.to_bits()));
-                let op = match name {
-                    "fadd/immediate" => O2::FAdd,
-                    "fsub/immediate" => O2::FSub,
-                    _ => O2::FMul,
-                };
-                self.emit(I::Op2 {
-                    op,
-                    d,
-                    a: arg(0)?,
-                    b: t,
-                });
-            }
-            "slsh" => op2!(ULsh),
-            "slsh/immediate" => opi!(ULshImm),
-            "fadd" => op2!(FAdd),
-            "fsub" => op2!(FSub),
-            "fmul" => op2!(FMul),
-            "fdiv" => op2!(FDiv),
-            "fsqrt" => op1!(FSqrt),
-            "fabs" => op1!(FAbs),
-            "fneg" => op1!(FNeg),
-            "ffloor" => op1!(FFloor),
-            "fceiling" => op1!(FCeiling),
-            "fsin" => op1!(FSin),
-            "fcos" => op1!(FCos),
-            "ftan" => op1!(FTan),
-            "fasin" => op1!(FAsin),
-            "facos" => op1!(FAcos),
-            "fatan" => op1!(FAtan),
-            "fatan2" => op2!(FAtan2),
-            "uadd" => op2!(UAdd),
-            "usub" => op2!(USub),
-            "umul" => op2!(UMul),
-            "sadd" => op2!(SAdd),
-            "ssub" => op2!(SSub),
-            "smul" => op2!(SMul),
-            "uadd/immediate" => opi!(UAddImm, word()? as i64),
-            "usub/immediate" => opi!(USubImm, word()? as i64),
-            "umul/immediate" => opi!(UMulImm, word()? as i64),
-            "sadd/immediate" => opi!(SAddImm),
-            "ssub/immediate" => opi!(SSubImm),
-            "smul/immediate" => opi!(SMulImm),
-            "ulogand" => op2!(ULogand),
-            "ulogand/immediate" => {
-                let t = self.scratch;
-                self.emit(I::Raw(t, word()?));
-                self.emit(I::Op2 { op: O2::ULogand, d, a: arg(0)?, b: t });
-            }
-            "ulogior" => op2!(ULogior),
-            "ulogxor" => op2!(ULogxor),
-            "ulogsub" => op2!(ULogsub),
-            "ursh" => op2!(URsh),
-            "ulsh" => op2!(ULsh),
-            "srsh" => op2!(SRsh),
-            "ursh/immediate" => opi!(URshImm),
-            "ulsh/immediate" => opi!(ULshImm),
-            "srsh/immediate" => opi!(SRshImm),
-            _ => {
-                // Any registered primitive can be called by name.
-                let id = match self.env.prim_index(name) {
-                    Some(id) => id,
-                    None => {
-                        // Not implemented yet: raise when (if) it runs.
-                        if std::env::var("RVM_WARN_UNSUPPORTED").is_ok() {
-                            eprintln!("warning: unsupported primcall {}", name);
+                "pop-fluid" => {
+                    self.emit(I::PopFluid);
+                    return Ok(false);
+                }
+                "wind" => {
+                    self.emit(I::Wind { a: arg(0)?, b: arg(1)? });
+                    return Ok(false);
+                }
+                "unwind" => {
+                    self.emit(I::Unwind);
+                    return Ok(false);
+                }
+                // --- generic arithmetic ---
+                "add" => self.emit(I::Add { d, a: arg(0)?, b: arg(1)? }),
+                "sub" => self.emit(I::Sub { d, a: arg(0)?, b: arg(1)? }),
+                // (- 0 x), as Guile's lower-primcalls has it.
+                "neg" => {
+                    self.konst(t, Value::fix(0));
+                    self.emit(I::Sub { d, a: t, b: arg(0)? });
+                }
+                "add/immediate" | "sub/immediate" => {
+                    let (add, a) = (name == "add/immediate", arg(0)?);
+                    match param.int().filter(|&i| Value::fits_fix(i)) {
+                        Some(imm) if add => self.emit(I::AddImm { d, a, imm }),
+                        Some(imm) => self.emit(I::SubImm { d, a, imm }),
+                        None => {
+                            self.konst(t, param.to_literal());
+                            self.emit(if add { I::Add { d, a, b: t } } else { I::Sub { d, a, b: t } });
                         }
-                        let id = self
-                            .env
-                            .prim_index("%unsupported-primcall")
-                            .ok_or_else(|| format!("unsupported primcall {}", name))?;
-                        let f = self.f();
-                        let c = object::literal_string(name);
-                        self.konst(f + 1, c);
-                        self.max_out = self.max_out.max(2);
-                        self.emit(I::PrimCall { d, id, f, nargs: 1 });
-                        return Ok(true);
                     }
-                };
-                let f = self.f();
-                let t = self.scratch;
-                let _ = t;
-                for (i, s) in a.iter().enumerate() {
-                    self.emit(I::Mov(f + 1 + i as S, *s));
                 }
-                self.max_out = self.max_out.max(1 + a.len() as u32);
-                self.emit(I::PrimCall {
-                    d,
-                    id,
-                    f,
-                    nargs: a.len() as u16,
-                });
-            }
+                _ => return Err(format!("{}: not lowered", name)),
+            },
         }
         Ok(true)
     }
 
-    fn emit_branch(&mut self, op: &str, param: &Sexp, args: &[Var], t: u32, neg: bool) -> R<()> {
-        let a = self.ss(args)?;
-        if op == "false?" {
-            self.emit(I::BrFalse { neg, a: a[0], t });
-            return Ok(());
+    /// `op` on `a` and the parameter, as an operand.
+    fn emit_param(&mut self, op: O2, param: &Sexp, d: S, a: S) -> R<()> {
+        let t = self.scratch;
+        match op.reps().0 {
+            [_, Rep::Double] => self.emit(I::Raw(t, param.as_f64().ok_or("expected a number as param")?.to_bits())),
+            // (A count past 64 bits: the conversion answers it.)
+            [Rep::Value, Rep::Word] => {
+                self.konst(t, param.to_literal());
+                self.emit(I::Op1 { op: O1::ScmToU64, d: t, a: t });
+            }
+            [_, Rep::Word] => self.emit(I::Raw(t, param.word().ok_or("expected a 64-bit param")?)),
+            _ => self.konst(t, param.to_literal()),
         }
-        let b1 = match op {
-            "null?" => Some(B1::Null),
-            "pair?" => Some(B1::Pair),
-            "nil?" => Some(B1::Nil),
-            "heap-object?" => Some(B1::HeapObject),
-            "fixnum?" => Some(B1::Fixnum),
-            "flonum?" => Some(B1::Flonum),
-            "heap-number?" => Some(B1::HeapNumber),
-            "number?" | "complex?" => Some(B1::Number),
-            "integer?" => Some(B1::Integer),
-            "exact-integer?" => Some(B1::ExactInteger),
-            "vector?" | "mutable-vector?" => Some(B1::Vector),
-            "string?" => Some(B1::String),
-            "symbol?" => Some(B1::Symbol),
-            "keyword?" => Some(B1::Keyword),
-            "char?" => Some(B1::Char),
-            "procedure?" | "program?" => Some(B1::Procedure),
-            "variable?" => Some(B1::Variable),
-            "undefined?" => Some(B1::Undefined),
-            "zero?" => Some(B1::Zero),
-            "struct?" => Some(B1::Struct),
-            "bytevector?" => Some(B1::Bytevector),
-            "fluid?" => Some(B1::Fluid),
-            "bignum?" => Some(B1::Bignum),
-            "fracnum?" => Some(B1::Fracnum),
-            "compnum?" => Some(B1::Compnum),
-            "dynamic-state?" | "frame?"
-            | "weak-table?" | "weak-vector?" | "smob?"
-            | "stringbuf?" => Some(B1::Never),
+        self.emit(I::Op2 { op, d, a, b: t });
+        Ok(())
+    }
+
+    /// The result of a store of `x`: Guile's struct-set! (a call to the C
+    /// primitive) returns the value, and r6rs enums rely on it.
+    fn stored(&mut self, name: &str, d: S, x: S) -> R<bool> {
+        let returns = name.starts_with("struct-set!") && d != self.scratch;
+        if returns {
+            self.emit(I::Mov(d, x));
+        }
+        Ok(returns)
+    }
+
+    /// Call the primitive `name`.
+    fn emit_prim(&mut self, name: &str, args: &[S], d: S) -> R<bool> {
+        let f = self.f();
+        let (id, nargs) = match self.env.prim_index(name) {
+            Some(id) => {
+                for (i, s) in args.iter().enumerate() {
+                    self.emit(I::Mov(f + 1 + i as S, *s));
+                }
+                (id, args.len())
+            }
+            None => {
+                // Not implemented yet: raise when (if) it runs.
+                if std::env::var("RVM_WARN_UNSUPPORTED").is_ok() {
+                    eprintln!("warning: unsupported primcall {}", name);
+                }
+                let id = self.env.prim_index("%unsupported-primcall").ok_or_else(|| format!("unsupported primcall {}", name))?;
+                self.konst(f + 1, object::literal_string(name));
+                (id, 1)
+            }
+        };
+        self.max_out = self.max_out.max(1 + nargs as u32);
+        self.emit(I::PrimCall { d, id, f, nargs: nargs as u16 });
+        Ok(true)
+    }
+
+    fn emit_branch(&mut self, name: &str, param: &Sexp, args: &[Var], t: u32, neg: bool) -> R<()> {
+        let s = self.ss(args)?;
+        let a = s[0];
+        let b = s.get(1).copied().unwrap_or(a);
+        // A comparison with a small constant, and on which side that is.
+        let (left, right) = match args {
+            [x, y] => (self.fix_const(*x), self.fix_const(*y)),
+            _ => (None, None),
+        };
+        let small = |of: CmpI, swapped: CmpI| match (left, right) {
+            (_, Some(imm)) => Some(I::BrCmpI { op: of, neg, a, t, imm }),
+            (Some(imm), None) => Some(I::BrCmpI { op: swapped, neg, a: b, t, imm }),
             _ => None,
         };
-        if let Some(op) = b1 {
-            self.emit(I::Br1 { op, neg, a: a[0], t });
-            return Ok(());
-        }
-        let b2 = match op {
-            "eq?" => {
-                self.emit(I::BrEq {
-                    neg,
-                    a: a[0],
-                    b: a[1],
-                    t,
-                });
-                return Ok(());
+        let ins = match ops::test(name) {
+            Test::False => I::BrFalse { neg, a, t },
+            Test::One(op) => I::Br1 { op, neg, a, t },
+            Test::Two(op) => I::Br2 { op, neg, a, b, t },
+            Test::Eq => I::BrEq { neg, a, b, t },
+            Test::Lt => small(CmpI::Lt, CmpI::Gt).unwrap_or(I::BrLt { neg, a, b, t }),
+            Test::NumEq => small(CmpI::Eq, CmpI::Eq).unwrap_or(I::BrNumEq { neg, a, b, t }),
+            Test::Le => small(CmpI::Le, CmpI::Ge).unwrap_or(I::Br2 { op: B2::Le, neg, a, b, t }),
+            Test::Imm(op) => {
+                let wide = param.word().ok_or_else(|| format!("{}: expected a 64-bit param", name))? as i64;
+                match i32::try_from(wide) {
+                    Ok(imm) => I::BrImm { op, neg, a, t, imm },
+                    // Too wide for the instruction: compare against a register.
+                    Err(_) => {
+                        let r = self.scratch;
+                        self.emit(I::Raw(r, wide as u64));
+                        let (op, a, b) = match op {
+                            BImm::U64Lt => (B2::U64Lt, a, r),
+                            BImm::ImmU64Lt => (B2::U64Lt, r, a),
+                            BImm::U64Eq => (B2::U64Eq, a, r),
+                            BImm::S64Lt => (B2::S64Lt, a, r),
+                            BImm::ImmS64Lt => (B2::S64Lt, r, a),
+                            BImm::S64Eq => (B2::S64Eq, a, r),
+                        };
+                        I::Br2 { op, neg, a, b, t }
+                    }
+                }
             }
-            "eqv?" | "heap-numbers-equal?" => Some(B2::Eqv),
-            "<" | "=" if self.fix_const(args[1]).is_some() || self.fix_const(args[0]).is_some() => {
-                let (x, imm, op) = match (self.fix_const(args[0]), self.fix_const(args[1])) {
-                    (_, Some(i)) => (a[0], i, if op == "<" { CmpI::Lt } else { CmpI::Eq }),
-                    (Some(i), None) => (a[1], i, if op == "<" { CmpI::Gt } else { CmpI::Eq }),
-                    _ => unreachable!(),
-                };
-                self.emit(I::BrCmpI { op, neg, a: x, t, imm });
-                return Ok(());
+            Test::Constant => {
+                let c = param.to_literal();
+                if c.is_heap() {
+                    self.consts.push(c);
+                }
+                I::BrConst { neg, a, t, c }
             }
-            "<=" if self.fix_const(args[1]).is_some() || self.fix_const(args[0]).is_some() => {
-                let (x, imm, op) = match (self.fix_const(args[0]), self.fix_const(args[1])) {
-                    (_, Some(i)) => (a[0], i, CmpI::Le),
-                    (Some(i), None) => (a[1], i, CmpI::Ge),
-                    _ => unreachable!(),
-                };
-                self.emit(I::BrCmpI { op, neg, a: x, t, imm });
-                return Ok(());
-            }
-            "<" => {
-                self.emit(I::BrLt {
-                    neg,
-                    a: a[0],
-                    b: a[1],
-                    t,
-                });
-                return Ok(());
-            }
-            "=" => {
-                self.emit(I::BrNumEq {
-                    neg,
-                    a: a[0],
-                    b: a[1],
-                    t,
-                });
-                return Ok(());
-            }
-            "<=" => Some(B2::Le),
-            "u64-<" => Some(B2::U64Lt),
-            "u64-=" => Some(B2::U64Eq),
-            "s64-<" => Some(B2::S64Lt),
-            "s64-=" => Some(B2::S64Eq),
-            "f64-<" => Some(B2::F64Lt),
-            "f64-<=" => Some(B2::F64Le),
-            "f64-=" => Some(B2::F64Eq),
-            "logtest" => Some(B2::Logtest),
-            _ => None,
-        };
-        if let Some(op) = b2 {
-            self.emit(I::Br2 {
-                op,
-                neg,
-                a: a[0],
-                b: a[1],
-                t,
-            });
-            return Ok(());
-        }
-        let bi = match op {
-            "u64-imm-<" => Some(BImm::U64Lt),
-            "imm-u64-<" => Some(BImm::ImmU64Lt),
-            "u64-imm-=" => Some(BImm::U64Eq),
-            "s64-imm-<" => Some(BImm::S64Lt),
-            "imm-s64-<" => Some(BImm::ImmS64Lt),
-            "s64-imm-=" => Some(BImm::S64Eq),
-            _ => None,
-        };
-        if let Some(op) = bi {
-            let wide = param
-                .word()
-                .ok_or_else(|| format!("{:?}: expected a 64-bit param", op))? as i64;
-            let Ok(imm) = i32::try_from(wide) else {
-                // Too wide for the instruction: compare against a register.
+            // A predicate a plugin implements (hash-table?, syntax?, port?):
+            // call it, then branch on the result.
+            Test::Call => {
+                if self.env.prim_index(name).is_none() {
+                    return Err(format!("unsupported branch op {}", name));
+                }
                 let r = self.scratch;
-                self.emit(I::Raw(r, wide as u64));
-                let (op, x, y) = match op {
-                    BImm::U64Lt => (B2::U64Lt, a[0], r),
-                    BImm::ImmU64Lt => (B2::U64Lt, r, a[0]),
-                    BImm::U64Eq => (B2::U64Eq, a[0], r),
-                    BImm::S64Lt => (B2::S64Lt, a[0], r),
-                    BImm::ImmS64Lt => (B2::S64Lt, r, a[0]),
-                    BImm::S64Eq => (B2::S64Eq, a[0], r),
-                };
-                self.emit(I::Br2 { op, neg, a: x, b: y, t });
-                return Ok(());
-            };
-            self.emit(I::BrImm {
-                op,
-                neg,
-                a: a[0],
-                t,
-                imm,
-            });
-            return Ok(());
-        }
-        if op == "eq-constant?" {
-            let c = param.to_literal();
-            if c.is_heap() {
-                self.consts.push(c);
+                self.emit_prim(name, &s, r)?;
+                I::BrFalse { neg: !neg, a: r, t }
             }
-            self.emit(I::BrConst { neg, a: a[0], t, c });
-            return Ok(());
-        }
-        // A predicate a plugin implements (hash-table?, syntax?, port?):
-        // call it, then branch on the result.
-        if let Some(id) = self.env.prim_index(op) {
-            let f = self.f();
-            let r = self.scratch;
-            for (i, s) in a.iter().enumerate() {
-                self.emit(I::Mov(f + 1 + i as S, *s));
-            }
-            self.max_out = self.max_out.max(1 + a.len() as u32);
-            self.emit(I::PrimCall {
-                d: r,
-                id,
-                f,
-                nargs: a.len() as u16,
-            });
-            self.emit(I::BrFalse { neg: !neg, a: r, t });
-            return Ok(());
-        }
-        Err(format!("unsupported branch op {}", op))
+        };
+        self.emit(ins);
+        Ok(())
     }
 }

@@ -1249,7 +1249,6 @@ impl Out {
                 | I::Op2 { .. }
                 | I::OpI { .. }
                 | I::MakeClosure { .. }
-                | I::MakePairEnv { .. }
                 | I::PrimFast { .. } => {
                     let Some(ri) = ins.renamed(&r) else { why!(g, pc, "{:?}", ins); return None };
                     let j = self.region(ri);

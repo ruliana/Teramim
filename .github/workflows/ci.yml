@@ -330,7 +330,7 @@ jobs:
       - name: Install with the image
         run: tools/install.sh /tmp/checked /tmp/image/stage2.rvi
       - name: Differential tests
-        run: RVM=/tmp/checked/bin/tera DIFF_RECORDED=1 tests/run-diff.sh
+        run: RVM=/tmp/checked/bin/tera RVM_CHECK=1 DIFF_RECORDED=1 tests/run-diff.sh
       - name: Random calls to every primitive (60 s)
         run: TERA=/tmp/checked/bin/tera tests/fuzz/primitives.py 60
   fresh-machine:
