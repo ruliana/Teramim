@@ -377,8 +377,8 @@ impl Target {
 const VARIANTS: usize = 4;
 
 /// The procedures tier 2 saw at call sites (function id, pc), newest
-/// first, FALSE where none: root words, never released (a word per
-/// variant of a site that was inlined).
+/// first, FALSE where none. The words are weak: a closure can hold all of
+/// a program's data, and the code compiled for it checks its shape only.
 fn seen() -> std::sync::MutexGuard<'static, FxHashMap<(u32, u32), &'static [AtomicU64]>> {
     static R: std::sync::OnceLock<Mutex<FxHashMap<(u32, u32), &'static [AtomicU64]>>> = std::sync::OnceLock::new();
     R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
@@ -448,7 +448,7 @@ fn methods(vs: Vec<Target>, nargs: usize) -> Vec<Target> {
 /// Remember the procedures inlined at `pc` of function `id`.
 fn remember(id: u32, pc: usize, ps: &[Value]) {
     let mut s = seen();
-    let w = *s.entry((id, pc as u32)).or_insert_with(|| o::root_words(&[FALSE; VARIANTS]));
+    let w = *s.entry((id, pc as u32)).or_insert_with(|| o::weak::weak_words(VARIANTS));
     for i in 0..VARIANTS {
         let p = ps.get(i).copied().unwrap_or(FALSE);
         o::set_root_word(&w[i], p);
