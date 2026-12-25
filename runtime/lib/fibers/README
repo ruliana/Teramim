@@ -22,7 +22,7 @@ What Teramim changes, each marked with a comment that starts "Teramim:":
   it holds a timer.
 - interrupts.scm: preemption is a tick of the runtime (`%tick-start!`,
   rvm/src/runtime/asyncs.rs), not a Scheme thread per scheduler.
-- fibers.scm: the
+- fibers.scm: (fibers repl) loads with the REPL, not with (fibers); the
   import of (fibers posix-clocks) is gone with its only user; an error
   in the initial thunk of `run-fibers` is raised by `run-fibers` (the
   library prints it and waits forever).

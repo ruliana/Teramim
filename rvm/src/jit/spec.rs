@@ -60,7 +60,7 @@ use std::sync::atomic::Ordering::{Relaxed, Release};
 /// RVM_JIT_DEBUG=3: why tier 2 did not inline a call.
 macro_rules! why {
     ($g:expr, $pc:expr, $($m:tt)*) => {
-        if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+        if super::debug() == 3 {
             eprintln!("spec: not inlined: {} (#{}) pc {}: {}", crate::printer::to_string($g.name, false), $g.id, $pc, format!($($m)*));
         }
     };
@@ -91,7 +91,7 @@ const MAX_BASE: usize = 20_000;
 /// Tier-2 code for `f`, found hot at the poll at `poll` of a frame whose
 /// slots `frame` reads; None when no call can be inlined.
 pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<Src> {
-    if f.code.len() > MAX_BASE || code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS || e.compiles >= COMPILES) {
+    if f.code.len() > MAX_BASE || code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS) {
         return None;
     }
     let live: FxHashSet<S> = match f.maps.at_poll(poll) {
@@ -148,9 +148,9 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
             *t = at[*t as usize];
         }
     }
-    if std::env::var_os("RVM_JIT_DEBUG").is_some() {
+    if super::debug() > 0 {
         eprintln!("spec: {} (#{}): {} calls inlined, {} -> {} instructions", crate::printer::to_string(f.name, false), f.id, sites, n, out.code.len());
-        if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("2") {
+        if super::debug() == 2 {
             for (i, ins) in out.code.iter().enumerate() {
                 let g = out.origin[i];
                 eprintln!("  {:4} {:5}{} {:?}", i, g & !FLAGS, if g & BAIL != 0 { "*" } else if g & INLINED != 0 { "+" } else { " " }, ins);
@@ -171,14 +171,16 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
             }
         }
     }
-    // The miss counter lives as long as the code (a word per compile,
-    // at most COMPILES per function).
-    let misses: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(0)));
     let mut r = rounds();
     let e = r.entry(f.id).or_insert(Round { rounds: 0, compiles: 0, misses: 0, deopted: false });
     if e.compiles > 0 && !out.novel && !e.deopted {
         e.rounds += 1;
     }
+    // Each compile costs four times the misses of the one before, so a
+    // loop that more shapes share than it has variants for soon stops.
+    let pay = MISSES << (2 * e.compiles as u32).min(22);
+    // The miss counter lives as long as the code (a word per compile).
+    let misses: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(MISSES.wrapping_sub(pay))));
     e.compiles += 1;
     e.misses = misses as *const _ as usize;
     e.deopted = false;
@@ -203,14 +205,12 @@ pub unsafe fn ins(p: *const I) -> I {
 /// Bail out of inlined code that raised: the frame goes on at the call
 /// whose inlined code it was, `pc` with the BAIL flag; returns that pc.
 /// Guard misses (`I::BailCount`) after which a function is compiled
-/// again, from the frame that is live then.
+/// again the first time, from the frame that is live then.
 pub const MISSES: u32 = 512;
 /// Times a function is compiled again with nothing new to inline (its
 /// guards miss in ways variants do not tell apart); then it keeps its
 /// own code.
 const ROUNDS: u8 = 3;
-/// Tier-2 compiles of one function in all (machine code is never freed).
-const COMPILES: u16 = 16;
 
 /// A function's tier-2 history.
 struct Round {
@@ -242,7 +242,7 @@ pub extern "C" fn respec(id: u32, misses: u64) {
         return;
     }
     e.misses = 0;
-    if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+    if super::debug() == 3 {
         eprintln!("spec: respec #{}: rounds {} compiles {}", id, e.rounds, e.compiles);
     }
     let f = code::full(id);
@@ -341,7 +341,7 @@ pub unsafe fn materialize(idx: usize, st: *mut u64, fp: usize) -> (usize, u32, u
     }
     let last = frames.last().expect("a deoptimization point has a frame");
     gone().insert((last.func, pc));
-    if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+    if super::debug() == 3 {
         eprintln!("spec: deopt {}: {} frames, on in #{} at pc {}", idx, frames.len(), last.func, pc);
     }
     (fp + last.pos as usize, last.func, pc as usize)
@@ -988,7 +988,7 @@ impl Out {
             if !held.is_empty() {
                 o::root_words(&held);
             }
-            if std::env::var("RVM_JIT_DEBUG").as_deref() == Ok("3") {
+            if super::debug() == 3 {
                 eprintln!("spec: {} (#{}) pc {}: {} variants, {} inlined: {:?}", crate::printer::to_string(f.name, false), f.id, pc, kept.len(), inlined, kept.iter().map(|&p| if o::is_closure(p) { o::closure_code(p) as i64 } else { -1 }).collect::<Vec<_>>());
             }
             Some(conts)
