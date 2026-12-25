@@ -25,6 +25,7 @@
   #:use-module (language cps graphs)
   #:use-module (language cps intmap)
   #:use-module (language cps intset)
+  #:use-module ((system base target) #:select (target-type))
   #:export (fix-letrec))
 
 ;; For a detailed discussion, see "Fixing Letrec: A Faithful Yet
@@ -260,8 +261,13 @@ code to sort letrec* bindings by identifier value."
 
 ;; Those of SYMS that something may read before all INITS have run, and
 ;; what they hold until then.  No init that is a procedure runs any code.
+;; A compiler for another target that takes this pass (Hoot, to WebAssembly)
+;; may have no `throw': its programs get what Guile's pass gives.
 (define (readable-early syms inits)
-  (if (and-map lambda? inits) '() syms))
+  (if (or (and-map lambda? inits)
+          (not (string=? (target-type) %host-type)))
+      '()
+      syms))
 (define (placeholder src early)
   (if (null? early) (make-void src) (make-const src unset)))
 

@@ -452,7 +452,6 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         const KEEP: &[&str] = &[
             "RVM_CACHE",
             "RVM_CACHE_LIMIT",
-            "RVM_NO_CACHE",
             "RVM_NO_CODE_CACHE",
             "RVM_NO_PREFETCH",
             "RVM_GUILE_SRCDIR",
@@ -526,7 +525,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
-        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/dce", "language/cps/specialize-numbers", "language/cps/rotate-loops", "language/cps/licm", "language/tree-il/peval", "language/tree-il/fix-letrec"].iter().fold(h, |h, f| {
+        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/dce", "language/cps/specialize-numbers", "language/cps/rotate-loops", "language/cps/licm", "language/tree-il/peval", "language/tree-il/fix-letrec", "language/tree-il/letrectify"].iter().fold(h, |h, f| {
             fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", home(), f)).unwrap_or_default(), h)
         })
     });
@@ -618,20 +617,12 @@ impl std::str::FromStr for Version {
     }
 }
 
-/// Whether the cache is in use.
-fn cache_on() -> bool {
-    std::env::var_os("RVM_NO_CACHE").is_none()
-}
-
 fn cps_path(st: &Stamp) -> PathBuf {
     cache_dir().join(format!("{}-{:016x}.cps", st.name, st.key))
 }
 
 /// The exported-CPS entry of a file, if it is valid.
 fn cached_export(st: &Stamp) -> Option<String> {
-    if !cache_on() {
-        return None;
-    }
     let look = || {
         // Asked each time: taking the image may change the directory.
         let cached = cps_path(st);
@@ -941,15 +932,14 @@ fn verify_entry(path: &Path) -> Result<(), String> {
 
 // ------------------------------------------------------ compiled-code cache
 
-/// Whether the compiled-code cache is in use: off with `RVM_NO_CACHE`,
-/// `RVM_NO_CODE_CACHE`, and the debugging options that change or inspect
+/// Whether the compiled-code cache is in use: off with
+/// `RVM_NO_CODE_CACHE` and the debugging options that change or inspect
 /// the backend's output.
 fn code_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let o = crate::passes::Options::from_env();
-        cache_on()
-            && std::env::var_os("RVM_NO_CODE_CACHE").is_none()
+        std::env::var_os("RVM_NO_CODE_CACHE").is_none()
             && o.slot_reuse
             && !o.dump
             && !o.check
@@ -1591,7 +1581,7 @@ pub fn register(b: &mut Builder) {
         let (path, env, _) = to_compile("%rvm-export-begin", a)?;
         let Ok((_, st)) = stamp(Path::new(&path), &env) else { return Ok(FALSE) };
         let there = || cached_export(&st).is_some() || load_code(&st.file, &env, false).is_some();
-        Ok(if !cache_on() || there() || !compiler_ready() { FALSE } else { o::string(&st.line()) })
+        Ok(if there() || !compiler_ready() { FALSE } else { o::string(&st.line()) })
     });
     // (%rvm-export-store path env live? begun text): TEXT is the export.
     prim!(b, "%rvm-export-store", 5, 5, 0, |_c, a| {

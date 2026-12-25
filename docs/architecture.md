@@ -1726,7 +1726,11 @@ Deviations, all deliberate:
 - **Programs compile at -O3, declaratively,** like `compile-file`, not
   like `guile FILE`. A program that names a reflective operation
   (`eval`, `module-ref`, `defined?`, `@@` and others) is compiled without
-  sealing its private bindings, so they stay visible by name.
+  sealing its private bindings, so they stay visible by name. A program
+  that only hands a name to a library as data (a quoted list, a syntax
+  object) keeps that one definition; names that are only compared or that
+  an error report carries do not count (`compute-quoted-symbols` in
+  `runtime/modules/language/tree-il/letrectify.scm`).
 - **Frames are a stub.** `make-stack` returns one frame with no
   procedure, arguments or source; `,bt` prints that frame. Signal
   handlers are recorded and never delivered. Guile's bytecode, ELF and
@@ -2472,7 +2476,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Ecosystem (step 3, PR 84).** `tests/ecosystem/run.sh` (CI `test`
   job) runs the own tests of guile-json 4.7.3, guile-lib 0.2.8.1,
   guile-gcrypt 0.4.0, guile-sqlite3 0.1.3 and Haunt 0.3.0: 28 test
-  files, all pass. Fibers has `tests/fibers/run.sh` (11 pass, 1
+  files, all pass; since 2026-12-25 also Nyacc 4.0.0 (12 files) and
+  Goblins 0.19.0 (45 files). Fibers has `tests/fibers/run.sh` (11 pass, 1
   skipped). The SRFI tests Guile ships are in the suite job.
   guile-sqlite3 found that unsigned 64-bit arguments from 2^62 up were
   refused (`to_ulong`, 21 callers). Not run: Haunt building a site

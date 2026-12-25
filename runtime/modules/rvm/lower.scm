@@ -255,7 +255,8 @@
 ;;; module, so `eval', `defined?' or `module-ref' can no longer find them
 ;;; by name.  rvm compiles programs at -O3 (Guile's `guile FILE' uses -O2),
 ;;; so a program that names one of these reflective operations is
-;;; compiled without sealing, as Guile would run it.
+;;; compiled without sealing, as Guile would run it.  (A program that only
+;;; quotes a name keeps that definition: see letrectify.scm.)
 (define %reflective-names
   '(eval primitive-eval local-eval the-environment eval-string compile
     module-ref module-variable module-bound? module-defined? defined?

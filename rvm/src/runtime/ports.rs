@@ -1967,11 +1967,6 @@ pub fn register(b: &mut Builder) {
         flush(c, p)?;
         Ok(o::string(&decode_bytes(p, contents(p))?))
     });
-    prim!(b, "%make-void-port", 1, 1, 0, |_c, a| {
-        let m = o::string_or_symbol(a[0]).unwrap_or_default();
-        let enc = default_encoding();
-        Ok(new_port(K_VOID | mode_flags(&m, "%make-void-port")?, FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
-    });
     // (%rvm-read-line port) => (line . delimiter), as rdelim.c's %read-line.
     prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |c, a| {
         let p = in_port(a, 0, "%read-line")?;
@@ -2239,6 +2234,11 @@ pub fn register(b: &mut Builder) {
             None => b.end_extension(),
         }
         prim!(b, "eof-object?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == EOF)));
+        prim!(b, "%make-void-port", 1, 1, 0, |_c, a| {
+            let m = o::string_or_symbol(a[0]).unwrap_or_default();
+            let enc = default_encoding();
+            Ok(new_port(K_VOID | mode_flags(&m, "%make-void-port")?, FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
+        });
         for name in ["set-port-encoding!", "%set-port-encoding!"] {
             b.add(name, 2, 2, 0, |_c, a| {
                 let p = open_port_arg(a[0], "set-port-encoding!", 1)?;
@@ -2721,6 +2721,12 @@ pub fn register(b: &mut Builder) {
     super::define_extension_value("scm_init_ice_9_ports", "SEEK_SET", Value::fix(0));
     super::define_extension_value("scm_init_ice_9_ports", "SEEK_CUR", Value::fix(1));
     super::define_extension_value("scm_init_ice_9_ports", "SEEK_END", Value::fix(2));
+    // Not on every system, nor in (ice-9 ports) where it is missing.
+    for name in ["SEEK_DATA", "SEEK_HOLE"] {
+        if let Some(v) = super::posix::cvar(name) {
+            super::define_extension_value("scm_init_ice_9_ports", name, Value::fix(v));
+        }
+    }
     let f = FLUIDS.get().unwrap();
     super::define_extension_value("scm_init_ice_9_ports", "%current-input-port-fluid", f.input.get());
     super::define_extension_value("scm_init_ice_9_ports", "%current-output-port-fluid", f.output.get());

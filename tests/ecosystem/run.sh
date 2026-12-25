@@ -4,7 +4,7 @@
 # release (checksum checked), the files its configure script would
 # generate are written with sed, and every test file runs as the
 # library's Makefile runs it.  Nothing of the libraries is shipped.
-# Needs libgcrypt and libsqlite3 (the shared libraries, not the headers).
+# Needs libgcrypt, libsqlite3 and libgnutls (the shared libraries, not the headers).
 # Fibers has its own script: tests/fibers/run.sh.
 # Usage: tests/ecosystem/run.sh [LIBRARY...]   (default: all; RVM names
 # the binary, ECO_SRC the download directory)
@@ -34,7 +34,7 @@ check() {
     log="$out/$name-$(basename "$t").log"
     (cd "$dir" && GUILE_LOAD_PATH="$path" timeout 600 "$RVM" -s "$t" >"$log" 2>&1); rc=$?
     lap "$name $t"
-    if [ $rc -eq 0 ] && ! grep -a -q -E '^# of unexpected failures|[1-9][0-9]* failed|Failed: [1-9]|fail = [1-9]' "$log"; then
+    if [ $rc -eq 0 ] && ! grep -a -q -E '^# of unexpected failures|^(FAIL|ERROR): |[1-9][0-9]* failed|Failed: [1-9]|fail = [1-9]' "$log"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1)); echo "FAIL $name $t (exit $rc)"; tail -5 "$log"
@@ -82,10 +82,42 @@ haunt() {
   check haunt "$src/haunt" "$src/haunt" tests/post.scm tests/utils.scm
 }
 
-[ $# -eq 0 ] && set -- json lib gcrypt sqlite3 haunt
+# The parser generator and its C parser; (foreign arch-info) is a package
+# of its own since nyacc 4.
+nyacc() {
+  fetch nyacc https://download.savannah.gnu.org/releases/nyacc/nyacc-4.0.0.tar.gz \
+    2aef45e5641c2ccd2a7a914da8668fb4e91ccebef12b13497528fcd7b0c76a05 || return 1
+  fetch cdata https://github.com/mwette/guile-cdata/archive/5679bfb1aff3b99ebc887b1326a5e8d2e6ddf292.tar.gz \
+    0e986fa3759ad78433f4b94bfa8c8d89ffd8c3e9f8aa7add20aadf1d12a5f42d || return 1
+  path="$src/nyacc/module:$src/nyacc/test-suite:$src/cdata/module"
+  check nyacc "$src/nyacc/test-suite/nyacc" "$path" \
+    lex-01.test lalr-01.test lang/util.test lang/sx-util.test
+  check nyacc "$src/nyacc/test-suite/nyacc/lang/c99" "$path" \
+    c99-01.test c99-02.test c99-03.test c99-04.test c99-05.test c99-06.test c99-07.test c99-08.test
+}
+
+# Distributed objects over Fibers.  guile-gnutls is a C extension: the
+# (gnutls) here is Teramim's own from before it had TLS built in.  Left out:
+# test-websocket.scm (2 of 3 time out on Guile too) and test-repl.scm (it
+# depends on how fast an error report is written), and the transports that
+# need further packages (guile-noise, guile-bstructs).
+goblins() {
+  fetch goblins https://files.spritely.institute/releases/guile-goblins/guile-goblins-0.19.0.tar.gz \
+    b78867fb549824d0d696791e09a06bb2345cfc511e949cf035ae05f697b0b72f || return 1
+  gnutls=$src/goblins/gnutls.scm
+  [ -f "$gnutls" ] || curl -sSL --retry 3 --max-time 300 -o "$gnutls" \
+    https://raw.githubusercontent.com/ruliana/teramim/9a4c9ec95d706b6b1d08f1af5d2c45629faa28b2/runtime/lib/gnutls.scm || return 1
+  echo "f14977f7c2145813b4f1496fe584749efccfe28da650a4f891a37325d5cf9861  $gnutls" | sha256sum -c --quiet - || return 1
+  export abs_top_srcdir="$src/goblins"
+  check goblins "$src/goblins" "$src/goblins" $(cd "$src/goblins" &&
+    find tests -name 'test-*.scm' ! -name test-websocket.scm ! -name test-repl.scm \
+      ! -name test-noise.scm ! -name 'test-relay*.scm' ! -name test-unix-domain-socket.scm | sort)
+}
+
+[ $# -eq 0 ] && set -- json lib gcrypt sqlite3 haunt nyacc goblins
 for l in "$@"; do
   case $l in
-    json|lib|gcrypt|sqlite3|haunt) $l || { fail=$((fail + 1)); echo "FAIL $l: could not fetch"; } ;;
+    json|lib|gcrypt|sqlite3|haunt|nyacc|goblins) $l || { fail=$((fail + 1)); echo "FAIL $l: could not fetch"; } ;;
     *) echo "unknown library $l"; exit 2 ;;
   esac
 done

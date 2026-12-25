@@ -158,7 +158,7 @@ pub fn compile(f: &Func, src: &Src, pins: &[S]) -> Code {
     if src.code.len() > MAX_CODE || !src.code.iter().any(|i| matches!(i, I::Loop(_))) {
         return out;
     }
-    let found = find(src);
+    let found = find(f, src);
     if found.is_empty() {
         return out;
     }
@@ -181,15 +181,25 @@ fn succs(code: &[I], pc: usize, s: &mut Vec<usize>) {
     }
 }
 
+/// All the successors of the instruction at `pc`.
+fn all_succs(f: &Func, src: &Src, pc: usize, s: &mut Vec<usize>) {
+    succs(src.code, pc, s);
+    match src.code[pc] {
+        I::Switch { table, .. } => s.extend(f.tables[table as usize].iter().map(|&t| src.at(t as usize))),
+        I::Prompt { handler, .. } => s.push(src.at(handler as usize)),
+        _ => {}
+    }
+}
+
 /// The loops to compile: the outermost ones whose every instruction is
 /// supported, each as its pcs in order.
-fn find(src: &Src) -> Vec<Vec<usize>> {
+fn find(f: &Func, src: &Src) -> Vec<Vec<usize>> {
     let code = src.code;
     let mut preds = vec![Vec::new(); code.len() + 1];
     let mut edges: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut s = Vec::new();
     for (pc, ins) in code.iter().enumerate() {
-        succs(code, pc, &mut s);
+        all_succs(f, src, pc, &mut s);
         for &t in &s {
             preds[t].push(pc);
         }
@@ -207,8 +217,18 @@ fn find(src: &Src) -> Vec<Vec<usize>> {
                 todo.extend(&preds[pc]);
             }
         }
-        if ok && set.iter().all(|&pc| supported(&code[pc])) {
-            loops.push(set.into_iter().collect());
+        // The rest of what leads to a back edge is never run.
+        let mut pcs = std::collections::BTreeSet::new();
+        let mut todo = vec![head];
+        while let Some(pc) = todo.pop() {
+            if set.contains(&pc) && pcs.insert(pc) {
+                all_succs(f, src, pc, &mut s);
+                todo.extend(&s);
+            }
+        }
+        let ok = ok && preds[head].iter().any(|pc| *pc >= head && pcs.contains(pc));
+        if ok && pcs.iter().all(|&pc| supported(&code[pc])) {
+            loops.push(pcs.into_iter().collect());
         }
     }
     loops.sort_by_key(|l| std::cmp::Reverse(l.len()));
@@ -360,13 +380,7 @@ fn liveness(f: &Func, src: &Src) -> Live {
         let mut changed = false;
         for pc in (0..code.len()).rev() {
             acc.fill(0);
-            succs(code, pc, &mut s);
-            if let I::Switch { table, .. } = code[pc] {
-                s.extend(f.tables[table as usize].iter().map(|&t| src.at(t as usize)));
-            }
-            if let I::Prompt { handler, .. } = code[pc] {
-                s.push(src.at(handler as usize));
-            }
+            all_succs(f, src, pc, &mut s);
             for &t in &s {
                 for (a, b) in acc.iter_mut().zip(&bits[t * words..]) {
                     *a |= b;
