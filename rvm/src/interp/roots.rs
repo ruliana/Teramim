@@ -4,6 +4,7 @@
 //! the live stack and on a copied slice.
 
 use super::thread::*;
+use crate::object::{Fluids, Value};
 use crate::code::{self, StackMaps, bytecode::*};
 
 /// Walk frame links downward. `h` is the frame pointer of a callee whose
@@ -84,11 +85,11 @@ pub fn walk_slice(base: *mut u64, n: usize, f: &mut dyn FnMut(usize)) {
 pub fn scan_context(cx: &mut Context, top: usize, f: &mut dyn FnMut(*mut u64)) {
     let st = cx.stack;
     visit_frames(st, top, 0, &mut |i| f(unsafe { st.add(i) }));
-    scan_state(cx, f);
+    scan_dynstack(cx, f);
+    cx.fluids.scan(f);
 }
 
-/// The dynamic stack and dynamic state of a context.
-fn scan_state(cx: &mut Context, f: &mut dyn FnMut(*mut u64)) {
+fn scan_dynstack(cx: &mut Context, f: &mut dyn FnMut(*mut u64)) {
     for e in cx.dynstack.iter_mut() {
         f(&mut e.a as *mut _ as *mut u64);
         if e.kind != DS_PROMPT {
@@ -96,11 +97,19 @@ fn scan_state(cx: &mut Context, f: &mut dyn FnMut(*mut u64)) {
             f(&mut e.c as *mut u64);
         }
     }
-    for w in cx.fluids.iter_mut() {
-        if *w != 0 {
-            f(w as *mut u64);
-        }
-    }
+}
+
+/// The dynamic states of a thread, whose fluids are weak: `scan_thread`
+/// visits the values, and `forget_fluids` ends the marking.
+fn states(t: &mut Thread) -> impl Iterator<Item = &mut Fluids> {
+    let saved = t.tasks.iter_mut().flat_map(|s| [&mut s.fluids, &mut s.locals]);
+    [&mut t.cx.fluids, &mut t.locals].into_iter().chain(saved)
+}
+
+/// Take the fluids that did not survive a collection out of a thread's
+/// states.
+pub fn forget_fluids(tp: *mut u8, live: &dyn Fn(Value) -> bool) {
+    states(unsafe { &mut *(tp as *mut Thread) }).for_each(|s| s.forget(live));
 }
 
 /// Visit every root slot of a thread stopped at a safepoint poll.
@@ -124,7 +133,8 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         }
         visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));
     }
-    scan_state(&mut t.cx, f);
+    scan_dynstack(&mut t.cx, f);
+    states(t).for_each(|s| s.scan_values(f));
     f(&mut t.ctx.busy_buffer.0 as *mut u64);
     for w in t.latent.iter_mut() {
         f(w as *mut u64);
@@ -143,13 +153,6 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
         scan_context(&mut s.cx, s.nfp, f);
         if s.fiber != 0 {
             f(&mut s.fiber as *mut u64);
-        }
-    }
-    for s in t.tasks.iter_mut() {
-        for w in s.fluids.iter_mut() {
-            if *w != 0 {
-                f(w as *mut u64);
-            }
         }
     }
 }

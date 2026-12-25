@@ -138,7 +138,8 @@ fn thread_main(s: Start) {
     t.func = u32::MAX;
     super::tasks::thread_exit(&mut t);
     t.cx.dynstack.clear();
-    t.cx.fluids.clear();
+    t.cx.fluids = Default::default();
+    t.locals = Default::default();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     crate::heap::enter_native();
     if crate::interp::det::on() {
@@ -187,9 +188,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
         crate::interp::det::spawned(&t);
     }
     let me = make_thread_object(t.intr);
-    for &w in t.cx.fluids.iter() {
-        crate::heap::publish(Value(w));
-    }
+    t.cx.fluids.publish();
     ALL.lock().unwrap().push(me.0);
     let _ = start.send(Start { t, thunk: root, me });
     Ok(me)

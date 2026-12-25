@@ -267,6 +267,9 @@ pub struct VmHooks {
     /// Visit every root slot of a stopped thread (its stack, dynamic stack
     /// and handles). Called with the thread's opaque pointer.
     pub scan_thread: fn(*mut u8, &mut dyn FnMut(*mut u64)),
+    /// The marking has ended: the thread's dynamic states let go of the
+    /// fluids that are not live.
+    pub forget_fluids: fn(*mut u8, &dyn Fn(Value) -> bool),
     /// Visit process-wide roots (top-level variables, code constants).
     pub scan_globals: fn(&mut dyn FnMut(*mut u64)),
     /// Weak processing, called after the strong closure. Returns true if

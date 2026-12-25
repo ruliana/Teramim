@@ -2328,7 +2328,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   task heap's local budget starts at 1 MiB (was 8 MiB, the same as the
   global floor, so the global budget always ran out first: 149 global
   collections and 0 local ones on bench/par/alloc), the global limit
-  grows by 2 MiB per task heap, and what a local collection frees no
+  grows by 2 MiB per task heap and per further thread that allocated
+  since the last global collection (idle workers do not count), and what a local collection frees no
   longer counts toward the next global one. bench/par/alloc on 4 cores:
   149 global collections (93 ms of stopped world) to 1 global and 1,022
   local; 2.96 s on one core, 0.85 s on four (3.5x; Guile 2.58 / 2.95).
@@ -2348,8 +2349,16 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   of its own. spec/HeapTreeDynamics.tla model-checks the tree's changes of
   shape (abandoned forks, detached heaps); TLC finds the P15 trace without
   the PR 67 guard. A fiber stack reserves 32 MiB of address space (was
-  1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids follow the thread, except a binding a
-  fiber made, which follows the fiber.
+  1 MiB: a signal to 10,000 waiters overflowed it). Thread-local fluids
+  follow the thread, except a binding a fiber made, which follows the
+  fiber.
+- **Dynamic states:** a thread's state is a table from fluid to value
+  (rvm/src/object/fluids.rs) with only the fluids that differ from their
+  default, so a copy (a thread start, `current-dynamic-state`) costs what
+  is set, not every fluid ever made. The thread's own table is weak in the
+  fluids: a collection takes out the dropped ones. (Fluids had numbers
+  that were never reused, and every exception caught makes a fluid: the
+  states grew for as long as the program ran.)
 - **A fiber runs inside its resumer's prompts** (PR 78): an
   `abort-to-prompt` that finds its tag only in the code that resumed the
   running fiber runs the fiber's unwinders, ends the fiber

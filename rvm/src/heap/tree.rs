@@ -247,8 +247,8 @@ struct Pool {
     /// Per chunk: free-block bitmap, or `HUGE` for a chunk inside a huge
     /// object.
     chunks: Vec<u128>,
-    /// Chunks that may have a free block (stale entries are skipped).
-    avail: Vec<u32>,
+    /// No chunk below this one has a free block.
+    low: usize,
     free_blocks: usize,
     /// Per chunk: blocks free at the end of every global collection since
     /// `since` and not taken (`decommit`), and blocks whose pages were
@@ -262,7 +262,7 @@ const HUGE: u128 = 1;
 const ALL_FREE: u128 = !0u128 << META_BLOCKS;
 
 static POOL: Mutex<Pool> =
-    Mutex::new(Pool { chunks: Vec::new(), avail: Vec::new(), free_blocks: 0, idle: Vec::new(), gone: Vec::new(), since: 0 });
+    Mutex::new(Pool { chunks: Vec::new(), low: 0, free_blocks: 0, idle: Vec::new(), gone: Vec::new(), since: 0 });
 /// Blocks handed out and not returned.
 static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
@@ -312,19 +312,16 @@ impl Pool {
         BASE + ci * CHUNK + first * BLOCK
     }
 
-    /// One block.
+    /// The lowest free block. A program that allocates and drops then goes
+    /// over the same pages at every cycle, and those above stay untouched.
     fn block(&mut self) -> usize {
-        while let Some(&ci) = self.avail.last() {
-            let f = self.chunks[ci as usize];
-            if f == HUGE || f == 0 {
-                self.avail.pop();
-                continue;
-            }
-            return self.take(ci as usize, f.trailing_zeros() as usize, 1);
+        while matches!(self.chunks.get(self.low), Some(&(0 | HUGE))) {
+            self.low += 1;
         }
-        let ci = self.grow(1);
-        self.avail.push(ci as u32);
-        self.take(ci, META_BLOCKS, 1)
+        if self.low == self.chunks.len() {
+            self.grow(1);
+        }
+        self.take(self.low, self.chunks[self.low].trailing_zeros() as usize, 1)
     }
 
     /// `n` contiguous blocks within one chunk.
@@ -351,7 +348,6 @@ impl Pool {
             }
         }
         let ci = self.grow(1);
-        self.avail.push(ci as u32);
         self.take(ci, META_BLOCKS, n)
     }
 
@@ -403,7 +399,7 @@ impl Pool {
         self.chunks[ci] |= ((1u128 << n) - 1) << first;
         self.free_blocks += n;
         USED_BLOCKS.fetch_sub(n, Relaxed);
-        self.avail.push(ci as u32);
+        self.low = self.low.min(ci);
     }
 
     fn free_huge(&mut self, addr: usize, n: usize) {
@@ -415,10 +411,8 @@ impl Pool {
         for k in ci..ci + n {
             unsafe { std::ptr::write_bytes((BASE + k * CHUNK) as *mut u8, 0, META_BLOCKS * BLOCK) };
         }
-        for k in ci..ci + n {
-            self.chunks[k] = ALL_FREE;
-            self.avail.push(k as u32);
-        }
+        self.chunks[ci..ci + n].fill(ALL_FREE);
+        self.low = self.low.min(ci);
         self.free_blocks += n * (BLOCKS - META_BLOCKS);
         USED_BLOCKS.fetch_sub(n * (BLOCKS - META_BLOCKS), Relaxed);
     }
@@ -709,6 +703,8 @@ fn vm_mutator(tp: usize) -> &'static mut VmMutator {
 
 /// Bytes handed out since the last global collection, and the limit.
 static SINCE_GLOBAL: AtomicUsize = AtomicUsize::new(0);
+/// Threads that allocated since then and still run.
+static ALLOCATING: AtomicUsize = AtomicUsize::new(0);
 /// Bytes handed out since the process started.
 static TOTAL_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// Bytes found live by the last global collection.
@@ -759,10 +755,13 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
     let par = PAR.load(Relaxed);
+    if l == bytes && h.depth.load(Relaxed) == 0 {
+        ALLOCATING.fetch_add(1, Relaxed);
+    }
     // Every heap allocating at the same time as the first gets 2 MiB more
-    // before a global collection: task heaps and the heaps of the other
-    // threads.
-    let extra = TASK_HEAPS.load(Relaxed) + NTHREADS.load(Relaxed).saturating_sub(1);
+    // before a global collection: task heaps, and those of the other
+    // threads that allocated since the last one (idle workers do not).
+    let extra = TASK_HEAPS.load(Relaxed) + ALLOCATING.load(Relaxed).saturating_sub(1);
     let limit = GLOBAL_BUDGET.load(Relaxed) + extra * LOCAL_MIN * 2;
     if g > limit {
         if !GLOBAL_REQ.swap(true, Relaxed) {
@@ -861,8 +860,6 @@ fn alloc_large(m: &mut VmMutator, h: &HeapRec, bytes: usize) -> *mut u64 {
 // ---------------------------------------------------------------- mutators
 
 static THREADS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-/// `THREADS.len()`, read without the lock.
-static NTHREADS: AtomicUsize = AtomicUsize::new(0);
 static HS: OnceLock<Handshake> = OnceLock::new();
 
 fn hs() -> &'static Handshake {
@@ -1027,7 +1024,6 @@ pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dy
     hs().register(parked, || {
         init();
         THREADS.lock().unwrap().push(tls as usize);
-        NTHREADS.fetch_add(1, Relaxed);
     });
 }
 
@@ -1035,11 +1031,13 @@ pub fn unbind_mutator(tls: *mut u8) {
     let m = vm_mutator(tls as usize);
     hs().unregister(|| {
         THREADS.lock().unwrap().retain(|&t| t != tls as usize);
-        NTHREADS.fetch_sub(1, Relaxed);
         // The thread's global heap (what it shared lives on) joins the
         // main one, so heaps of finished threads do not pile up.
         let base = heap_of(m).owner;
         let root = ROOT.load(SeqCst);
+        if unsafe { (*base).since_gc.load(Relaxed) } > 0 {
+            let _ = ALLOCATING.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+        }
         if base != root {
             add_children(root, 1);
             unsafe { (*base).parent.store(root, SeqCst) };
@@ -2021,6 +2019,9 @@ fn global_collect() {
     (super::hooks().scan_tasks)(&mut |p| mk.visit(unsafe { *p }));
     let mark_start = now_ns();
     close(&mut mk);
+    for &tp in &threads {
+        (super::hooks().forget_fluids)(tp as *mut u8, &|v| super::WeakTracer::is_live(&mk, v));
+    }
     let mark_ns = now_ns() - mark_start;
     if check_enabled() {
         let mut roots = Vec::new();
@@ -2083,6 +2084,7 @@ fn global_collect() {
     pool.cap_free(most / BLOCK);
     drop(pool);
     SINCE_GLOBAL.store(0, Relaxed);
+    ALLOCATING.store(0, Relaxed);
     // The same rule for memory outside the heap, apart: external bytes
     // do not widen the heap's budget, nor heap bytes the external one.
     let ext = EXTERNAL.load(Relaxed);
@@ -2123,6 +2125,7 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
         mk.visit(p);
     }
     close(&mut mk);
+    (super::hooks().forget_fluids)(tp as *mut u8, &|v| super::WeakTracer::is_live(&mk, v));
     if check_enabled() {
         let mut roots = Vec::new();
         (super::hooks().scan_task)(tp as *mut u8, &mut |p| roots.push(unsafe { *p }));
