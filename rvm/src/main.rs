@@ -205,7 +205,7 @@ fn main() {
     runtime::asyncs::block_signals();
     let env = interp::load::env_on_path(Path::new(&file), "guile-user".into(), &interp::load::default_load_path());
     // Export the program while the VM boots (it needs only Guile).
-    let text = std::thread::spawn({
+    let text = std::thread::Builder::new().spawn({
         let (mode, file, env) = (mode, file.clone(), env.clone());
         move || match mode {
             "dump" => interp::load::exported(Path::new(&file), &env)
@@ -214,13 +214,13 @@ fn main() {
             _ => interp::load::program_units(Path::new(&file), &env),
         }
     });
+    let text = started(text);
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
         .stack_size(1 << 30)
-        .spawn(move || vm_main(mode, text, file, env, argv))
-        .unwrap();
-    let code = h.join().unwrap_or(70);
+        .spawn(move || vm_main(mode, text, file, env, argv));
+    let code = started(h).join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
         eprintln!("[gc] {}", heap::gc_stats());
         eprintln!("[jit] {}", jit::stats());
@@ -228,6 +228,14 @@ fn main() {
     #[cfg(feature = "alloc-stats")]
     eprintln!("alloc-stats {}", heap::stats::report());
     exit(code);
+}
+
+/// One of the two threads every run needs.
+fn started<T>(h: std::io::Result<std::thread::JoinHandle<T>>) -> std::thread::JoinHandle<T> {
+    h.unwrap_or_else(|e| {
+        eprintln!("tera: cannot start a thread: {}", e);
+        exit(71)
+    })
 }
 
 fn run_thunk(t: &mut interp::thread::Thread, thunk: object::Value, what: &str) -> Result<(), i32> {

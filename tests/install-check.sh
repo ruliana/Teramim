@@ -67,6 +67,13 @@ check "a script with GUILE_LOAD_PATH" "$(GUILE_LOAD_PATH=$RVM_CACHE/dir "$tera" 
 # the kernel's source file.
 echo '(define (unused) (exact-integer-sqrt 1 2)) (display "ran")' >"$RVM_CACHE/arity.scm"
 check "a wrong argument count is only a warning" "$(RVM_CACHE=$RVM_CACHE/arity "$tera" "$RVM_CACHE/arity.scm" 2>/dev/null)" ran
+# A cache directory that cannot be made: a private one under TMPDIR
+# serves, and the next run finds it filled. Without that one, an error.
+mkdir "$RVM_CACHE/tmp"
+unwritable() { RVM_CACHE=/dev/null/cache TMPDIR=$1 "$tera" -L "$RVM_CACHE/dir" "$RVM_CACHE/main.scm" 2>&1; echo "status $?"; }
+check "no cache directory" "$(unwritable "$RVM_CACHE/tmp" | tail -n 1)" "from -Lstatus 0"
+check "no cache directory, second run" "$(unwritable "$RVM_CACHE/tmp")" "from -Lstatus 0"
+check "no place for a cache" "$(unwritable /dev/null | grep -c -e 'no place for the code cache' -e 'status 2')" 2
 # The tree can be moved: a copy elsewhere runs with a cache of its own.
 moved=$(cd "$(mktemp -d /tmp/tera-moved-XXXXXX)" && pwd -P)
 cp -R "$prefix/." "$moved/"

@@ -195,7 +195,7 @@ pub fn table() -> &'static CodeTable {
         // Zero pages from the kernel (null pointers), resident only once
         // an id in them is installed; never unmapped.
         slots: unsafe {
-            let p = crate::runtime::sys::map_zeroed(MAX_FUNCS * 8, "the code table");
+            let p = crate::runtime::sys::map_zeroed(MAX_FUNCS * 8).expect("the code table");
             std::slice::from_raw_parts(p as *const AtomicPtr<Func>, MAX_FUNCS)
         },
         len: AtomicUsize::new(0),

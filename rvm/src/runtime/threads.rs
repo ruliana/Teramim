@@ -152,13 +152,38 @@ fn thread_main(s: Start) {
 
 const CHILD_STACK: usize = 256 << 20;
 
+/// Threads a process may have. A thread takes about five memory
+/// mappings, and a process out of those fails wherever the next one is
+/// asked for, so the threads get at most five eighths of them.
+fn max_threads() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let maps = std::fs::read_to_string("/proc/sys/vm/max_map_count").ok().and_then(|s| s.trim().parse::<usize>().ok());
+        maps.map_or(usize::MAX, |n| n / 8)
+    })
+}
+
 pub fn spawn(thunk: Value) -> R<Value> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let fails = |e| super::system::sys_error("call-with-new-thread", e, vec![]);
+    if crate::heap::mutators() >= max_threads() {
+        return Err(fails(std::io::Error::from_raw_os_error(libc::EAGAIN)));
+    }
+    // The OS thread first, as it can fail: it waits for what it runs.
+    let (start, started) = std::sync::mpsc::channel();
+    let name = format!("scheme-{}", NEXT.fetch_add(1, Relaxed));
+    spawn_os(std::thread::Builder::new().name(name).stack_size(CHILD_STACK), move || {
+        if let Ok(s) = started.recv() {
+            thread_main(s)
+        }
+    })
+    .map_err(fails)?;
+    // Registration may wait for a pause to end: a blocking region.
+    let t = vt::blocking_sched(Thread::new_child).map_err(fails)?;
     crate::object::hashtab::enable_locking();
     // The new thread starts in a global heap of its own, not below this
     // thread's heap: what it is handed is published to it (`root` does).
     let root = o::root(thunk);
-    // Registration may wait for a pause to end: a blocking region.
-    let t = vt::blocking_sched(Thread::new_child);
     if crate::interp::det::on() {
         crate::interp::det::spawned(&t);
     }
@@ -167,12 +192,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
         crate::heap::publish(Value(w));
     }
     ALL.lock().unwrap().push(me.0);
-    let s = Start { t, thunk: root, me };
-    spawn_os(
-        std::thread::Builder::new().name(format!("scheme-{}", o::get(me, 1).fix_val())).stack_size(CHILD_STACK),
-        move || thread_main(s),
-    )
-    .map_err(|e| Error::misc(Some("call-with-new-thread"), &format!("cannot create thread: {}", e), vec![]))?;
+    let _ = start.send(Start { t, thunk: root, me });
     Ok(me)
 }
 

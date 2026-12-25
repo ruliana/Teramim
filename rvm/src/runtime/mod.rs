@@ -534,9 +534,7 @@ pub fn range_arg(a: &[Value], i: usize, len: usize) -> R<(usize, usize)> {
 /// a request that cannot be met is Guile's `out-of-memory`.
 #[inline]
 pub fn room(n: usize, size: usize) -> R<usize> {
-    /// Below this a failure is the machine's, not the request's.
-    const PROBE: usize = 1 << 24;
-    let fits = n.checked_mul(size).is_some_and(|b| b < PROBE || (b <= isize::MAX as usize / 2 && crate::heap::has_room(b)));
+    let fits = n.checked_mul(size).is_some_and(crate::heap::has_room);
     if fits { Ok(n) } else { Err(Error::out_of_memory()) }
 }
 

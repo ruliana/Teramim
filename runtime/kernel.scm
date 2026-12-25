@@ -1746,6 +1746,12 @@
       (catch #t (lambda () (close-port p)) (lambda _ #f))
       (%close-dead-ports))))
 
+;; `open-file' found no free descriptor.
+(define (%rvm-open-collecting prim about . args)
+  (gc)
+  (%close-dead-ports)
+  (apply %open-file args))
+
 ;; Asyncs (async.c; rvm/src/runtime/asyncs.rs).  The interpreter calls
 ;; `%rvm-run-asyncs' between two instructions of the interrupted
 ;; procedure; whatever it returns is dropped.  One async is taken at a
