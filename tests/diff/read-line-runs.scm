@@ -3,7 +3,8 @@
 ;; outside ASCII and encodings must come out as one character at a time.
 (use-modules (ice-9 rdelim) (ice-9 binary-ports) (rnrs bytevectors))
 
-(define file (string-append (or (getenv "TMPDIR") "/tmp") "/tera-read-line-runs.txt"))
+(define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/tera-read-line-runs-XXXXXX")))
+(define file (string-append dir "/file"))
 
 (define (lines encoding)
   (call-with-input-file file
@@ -64,3 +65,4 @@
     '(substitute escape error)))
  '("ANSI_X3.4-1968" "ISO-8859-15" "ISO-8859-1" "UTF-16BE"))
 (delete-file file)
+(rmdir dir)

@@ -54,7 +54,8 @@
   (newline))
 
 ;; Files: a seekable port, ISO-8859-1, a line-buffered port, read after write.
-(define file (string-append (or (getenv "TMPDIR") "/tmp") "/rvm-char-io-" (number->string (getpid))))
+(define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/rvm-char-io-XXXXXX")))
+(define file (string-append dir "/file"))
 (let ((out (open-output-file file)))
   (copy (open-input-string text) out)
   (close-port out))
@@ -78,6 +79,7 @@
   (write (call-with-input-file file (lambda (p) (get-string-all p))))
   (newline))
 (delete-file file)
+(rmdir dir)
 
 ;; Wrong arguments, closed ports, the wrong direction.
 (let ((in (open-input-string "abc")) (out (open-output-string)))

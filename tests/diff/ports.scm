@@ -57,7 +57,8 @@
   (show (read-char p) (read-char p) (read-char p) (eof-object? (read-char p))))
 
 ;; files: write, read, seek, ftell
-(define f "/tmp/rvm-ports-test.txt")
+(define dir (mkdtemp "/tmp/rvm-ports-XXXXXX"))
+(define f (string-append dir "/text"))
 (call-with-output-file f
   (lambda (p) (display "line one\nline two\nλ three\n" p)))
 (call-with-input-file f
@@ -86,7 +87,7 @@
 (show (with-output-to-string (lambda () (display 42) (write "x"))))
 
 ;; binary file
-(define g "/tmp/rvm-ports-test.bin")
+(define g (string-append dir "/binary"))
 (let ((p (open-file g "wb")))
   (put-bytevector p #vu8(0 255 128 7))
   (close-port p))
@@ -97,4 +98,4 @@
   (close-port p))
 (show (port? (current-output-port)) (input-port? (current-input-port))
       (output-port? (current-error-port)))
-(delete-file f) (delete-file g)
+(delete-file f) (delete-file g) (rmdir dir)

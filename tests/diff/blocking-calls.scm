@@ -13,7 +13,8 @@
   (write (list what (join-thread waiter)))
   (newline))
 
-(define base (string-append "/tmp/tera-blocking-" (number->string (getpid))))
+(define dir (mkdtemp "/tmp/tera-blocking-XXXXXX"))
+(define base (string-append dir "/a"))
 
 (define server (socket PF_UNIX SOCK_STREAM 0))
 (bind server AF_UNIX (string-append base ".sock"))
@@ -35,3 +36,4 @@
   (lambda () (read (open-file fifo "r")))
   (lambda () (let ((p (open-file fifo "w"))) (write 'hello p) (close-port p))))
 (delete-file fifo)
+(rmdir dir)

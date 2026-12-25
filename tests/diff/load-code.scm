@@ -18,8 +18,8 @@
 (show (call-with-values (lambda () (compile '(values 1 2))) list))
 
 ;; A module, compiled to a file.
-(define dir (or (getenv "TMPDIR") "/tmp"))
-(define base (string-append dir "/tera-load-code-" (number->string (getpid))))
+(define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/tera-load-code-XXXXXX")))
+(define base (string-append dir "/code"))
 (define source (string-append base ".scm"))
 (define object (string-append base ".go"))
 (call-with-output-file source
@@ -34,9 +34,10 @@
 (define twice (@ (load-code-test) twice))
 (show (twice 21))
 (show (procedure-documentation twice))
-(show ((load-thunk-from-file object)))
+(show (save-module-excursion (load-thunk-from-file object)))
 (delete-file source)
 (delete-file object)
+(rmdir dir)
 
 ;; Several forms are one unit; the value is the last one's.
 (show (eval-string "(define ev-a 1) (define ev-b (+ ev-a 1)) (list ev-a ev-b)" #:compile? #t))

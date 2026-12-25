@@ -16,7 +16,8 @@
 (collect)
 (write (open? fd1)) (newline)
 
-(define name (string-append (or (getenv "TMPDIR") "/tmp") "/rvm-ports-gc-" (number->string (getpid))))
+(define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/rvm-ports-gc-XXXXXX")))
+(define name (string-append dir "/file"))
 (define (leak-output)
   (let ((p (open-output-file name)))
     (display "written before the port was dropped" p)
@@ -26,6 +27,7 @@
 (write (open? fd2)) (newline)
 (write (call-with-input-file name read-line)) (newline)
 (delete-file name)
+(rmdir dir)
 
 (define (leak-revealed)
   (port->fdes (open-input-file "/dev/null")))
