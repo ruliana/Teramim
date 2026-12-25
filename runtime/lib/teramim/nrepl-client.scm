@@ -162,7 +162,7 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
 ;; JSON is UTF-8, whatever the locale.
 (define (print-json x)
   (set-port-encoding! (current-output-port) "UTF-8")
-  (write-json x (current-output-port))
+  (display (json->string x))
   (newline))
 
 ;;; Commands.

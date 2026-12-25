@@ -1,11 +1,20 @@
 ;;; json.scm -- JSON as the REPL's clients use it (nrepl-client.scm,
-;;; lsp.scm).  A string is a string, a vector an array, an alist from
-;;; strings an object, #t and #f are true and false, and `null' is null.
+;;; lsp.scm).
 (define-module (teramim json)
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
-  #:export (write-json read-json))
+  #:use-module (teramim spec)
+  #:export (json? json->string string->json))
+
+;; An alist from strings is an object, `null' is null.
+(define-spec json?
+  (or (one-of 'null #t #f) exact-integer? (and flonum? finite?) string?
+      (vector-of json?) (list-of (pair-of string? json?))))
+
+(define/spec (json->string (x json?)) -> string?
+  #:ensures (lambda (text) (equal? (call-with-input-string text read-json) x))
+  (call-with-output-string (lambda (port) (write-json x port))))
 
 (define (write-json x port)
   (define (string s)
@@ -37,8 +46,14 @@
       ('null (display "null" port))
       (_ (items x "{" "}" (lambda (e) (string (car e)) (display ":" port) (lp (cdr e))))))))
 
+(define-spec json-text? string?)
+
+;; The value that TEXT is, or an error.
+(define/spec (string->json (text json-text?)) -> json?
+  #:raises 'misc-error
+  (call-with-input-string text read-json))
+
 (define (read-json port)
-  "The value at PORT, or an error."
   (define (fail) (error "this is not JSON"))
   (define (next)
     (match (read-char port)
@@ -52,7 +67,8 @@
     (string-for-each (lambda (c) (unless (eqv? c (next)) (fail))) text)
     value)
   (define (code)
-    (or (string->number (string (next) (next) (next) (next)) 16) (fail)))
+    (let* ((a (next)) (b (next)) (c (next)) (d (next)) (digits (string a b c d)))
+      (if (string-every char-set:hex-digit digits) (string->number digits 16) (fail))))
   (define (text)
     (let lp ((l '()))
       (match (next)
@@ -90,7 +106,9 @@
     (let lp ((l '()))
       (if (and (char? (peek-char port)) (string-index "+-.eE0123456789" (peek-char port)))
           (lp (cons (next) l))
-          (or (string->number (reverse-list->string l) 10) (fail)))))
+          (match (string->number (reverse-list->string l) 10)
+            ((and (not #f) (? finite?) n) n)
+            (_ (fail))))))
   (define (value)
     (skip-space)
     (match (peek-char port)
@@ -108,4 +126,6 @@
       (#\f (word "false" #f))
       (#\n (word "null" 'null))
       (_ (number))))
-  (value))
+  (let ((x (value)))
+    (skip-space)
+    (if (eof-object? (peek-char port)) x (fail))))

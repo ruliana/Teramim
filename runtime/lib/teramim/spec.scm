@@ -1,3 +1,6 @@
+;;; Copyright (C) 2026 the Teramim authors
+;;; SPDX-License-Identifier: LGPL-3.0-or-later OR MIT
+;;;
 ;;; (teramim spec) -- write what a function promises, once.
 ;;;
 ;;;   (define/spec (midpoint (a index?) (b index?)) -> index?
@@ -7,20 +10,31 @@
 ;;;
 ;;;   (check-specs)       ; tries every such function on generated inputs
 ;;;
-;;; (`-> SPEC' may be left out.)  #:pure, on its own, promises that a call
+;;; (`-> SPEC' may be left out.)  #:raises says how else a call may end:
+;;; the key of an exception, or a predicate for it.  #:error PROC makes
+;;; PROC raise what a broken promise raises: it gets the function's name, a
+;;; format string and one argument for it.  #:pure, on its own, promises that a call
 ;;; has no effects.  The tests say so if Teramim cannot prove it, and what
 ;;; is in the way.
 ;;;
+;;; Arguments are written as for `lambda*', each with its spec, and with a
+;;; default after that: #:optional (n index? 0), #:key (port port?),
+;;; #:rest (l (list-of string?)).  One without a spec is anything.  A
+;;; function of several shapes is (define/spec NAME (case-lambda ((ARG ...)
+;;; -> SPEC BODY ...) ...)).
+;;;
 ;;; A spec is a predicate, or a form over specs: (between LO HI) for exact
 ;;; integers, (or SPEC ...), (and SPEC ...), (one-of VALUE ...),
-;;; (list-of SPEC), (vector-of SPEC).  `define-spec' names one.
+;;; (list-of SPEC), (vector-of SPEC), (pair-of SPEC SPEC).  `define-spec'
+;;; names one, which may use its own name for the parts of a list, a
+;;; vector or a pair.
 ;;;
 ;;; What a call checks and what a test checks differ in one point.  A call
 ;;; checks everything that takes constant time: arguments, #:requires, and
 ;;; the result.  The compiler sees these checks, so what follows them is
 ;;; compiled for the types they leave, and a check it can prove is no code
-;;; at all.  The elements of a list or a vector and #:ensures are checked
-;;; by the tests only (teramim spec check).
+;;; at all.  What is in a list, a vector or a pair, and #:ensures, are
+;;; checked by the tests only (teramim spec check).
 ;;;
 ;;; Plain Scheme: the module works on Guile too.
 
@@ -29,9 +43,10 @@
   #:use-module (srfi srfi-9)
   #:use-module ((srfi srfi-9 gnu) #:select (set-record-type-printer!))
   #:use-module (rnrs bytevectors)
+  #:use-module ((ice-9 threads) #:select (make-mutex with-mutex))
   #:export (define/spec define-spec define-record/spec define-packed
             define-generator
-            between one-of list-of vector-of built-by
+            between one-of list-of vector-of pair-of built-by
             flonum? single? check-spec check-specs))
 
 (define-inlinable (flonum? x)
@@ -50,16 +65,18 @@
 (define-form one-of)
 (define-form list-of)
 (define-form vector-of)
+(define-form pair-of)
 (define-form built-by)
 
 (define-syntax spec-value
-  (syntax-rules (and or between one-of list-of vector-of built-by)
+  (syntax-rules (and or between one-of list-of vector-of pair-of built-by)
     ((_ (and s ...)) (list 'and (spec-value s) ...))
     ((_ (or s ...)) (list 'or (spec-value s) ...))
     ((_ (between lo hi)) (list 'between lo hi))
     ((_ (one-of v ...)) (list 'one-of v ...))
     ((_ (list-of s)) (list 'list-of (spec-value s)))
     ((_ (vector-of s)) (list 'vector-of (spec-value s)))
+    ((_ (pair-of a d)) (list 'pair-of (spec-value a) (spec-value d)))
     ((_ (built-by make s ...)) (list 'built-by make (spec-value s) ...))
     ((_ predicate) predicate)))
 
@@ -83,7 +100,7 @@
 ;; takes constant time to see (`outer').
 (define-syntax meets?
   (lambda (stx)
-    (syntax-case stx (and or between one-of list-of vector-of full outer)
+    (syntax-case stx (and or between one-of list-of vector-of pair-of full outer)
       ((_ how (and s ...) x) #'(and (meets? how s x) ...))
       ((_ how (or s ...) x) #'(or (meets? how s x) ...))
       ((_ how (between lo hi) x) #'(and (exact-integer? x) (<= lo x) (<= x hi)))
@@ -96,9 +113,14 @@
               (let loop ((i 0))
                 (or (= i (vector-length x))
                     (and (let ((e (vector-ref x i))) (meets? full s e)) (loop (+ i 1)))))))
-      ((_ how predicate x)
+      ((_ outer (pair-of a d) x) #'(pair? x))
+      ((_ full (pair-of a d) x)
+       #'(and (pair? x) (let ((x1 (car x)) (x2 (cdr x))) (and (meets? full a x1) (meets? full d x2)))))
+      ;; A name: a call, since a spec may have its own name within it.
+      ((_ full predicate x) #'(let ((p predicate)) (p x)))
+      ((_ outer predicate x)
        (let ((s (behind #'predicate 'spec)))
-         (if s #`(meets? how #,s x) #'(predicate x)))))))
+         (if s #`(meets? outer #,s x) #'(predicate x)))))))
 
 ;; (define-spec NAME SPEC): NAME is a predicate for all of SPEC, and
 ;; stands for SPEC where a spec is wanted.
@@ -108,7 +130,6 @@
       ((_ name s)
        (with-syntax ((predicate (derived "" #'name "-predicate")) (dots #'(... ...)))
          #'(begin
-             (define (predicate x) (meets? full s x))
              (define-syntax name
                (let ((t (lambda (stx)
                           (syntax-case stx ()
@@ -117,6 +138,7 @@
                             (_ #'predicate)))))
                  (set-procedure-property! t 'spec #'s)
                  t))
+             (define (predicate x) (meets? full s x))
              (generate! predicate (lambda () (spec-value s)))))))))
 
 ;;; ------------------------------------------------------------------
@@ -129,56 +151,121 @@
 (define-syntax check
   (lambda (stx)
     (syntax-case stx ()
-      ((_ who what s x)
+      ((_ who what s x) #'(check who what s x #f))
+      ((_ who what s x own)
        (with-syntax ((message (string-append (syntax->datum #'what) " is not " (as-text #'s) ": ~S")))
          #'(if (not (meets? outer s x))
-               (throw 'spec-error 'who message (list x) #f)))))))
+               (fail own who message x)))))))
+(define-syntax fail
+  (syntax-rules ()
+    ((_ #f who message x) (throw 'spec-error 'who message (list x) #f))
+    ((_ own who message x) (begin (own 'who message x) (fail #f who message x)))))
 
+(eval-when (expand load eval)
+  (define (marker? x name) (and (identifier? x) (eq? (syntax->datum x) name)))
+  ;; The parameters in FORMALS, (KIND NAME SPEC) each: KIND is
+  ;; `required', `optional', `rest' or the keyword.
+  (define (parameters formals)
+    (let loop ((l formals) (kind 'required))
+      (define (one id spec default more)
+        (cons (list (if (eq? kind 'key) (symbol->keyword (syntax->datum id)) kind)
+                    id
+                    ;; Without a default, one that is not given is #f.
+                    (if (or default (memq kind '(required rest))) spec #`(or (one-of #f) #,spec)))
+              (loop more kind)))
+      (syntax-case l ()
+        (() '())
+        ((#:optional . more) (loop #'more 'optional))
+        ((#:key . more) (loop #'more 'key))
+        ((#:rest . more) (loop #'more 'rest))
+        ((#:allow-other-keys . more) (loop #'more kind))
+        (((id s) . more) (one #'id #'s #f #'more))
+        (((id s e) . more) (memq kind '(optional key)) (one #'id #'s #'e #'more))
+        ((id . more) (identifier? #'id) (one #'id #'(and) #f #'more))
+        (id (identifier? #'id) (list (list 'rest #'id #'(list-of (and))))))))
+  ;; FORMALS as `lambda*' takes them.
+  (define (without-specs formals)
+    (syntax-case formals ()
+      (((id s e) . more) #`((id e) . #,(without-specs #'more)))
+      (((id s) . more) #`(id . #,(without-specs #'more)))
+      ((x . more) #`(x . #,(without-specs #'more)))
+      (x #'x)))
+  ;; What a body starts with: (DOC REQUIRES ENSURES RAISES ERROR PURE? BODY).
+  (define (parts body)
+    (let loop ((body body) (doc #f) (requires #'#t) (ensures #'(lambda (given) #t)) (raises #f) (own #f) (pure? #f))
+      (syntax-case body ()
+        ((#:requires e . rest) (loop #'rest doc #'e ensures raises own pure?))
+        ((#:ensures e . rest) (loop #'rest doc requires #'e raises own pure?))
+        ((#:raises e . rest) (loop #'rest doc requires ensures #'e own pure?))
+        ((#:error e . rest) (loop #'rest doc requires ensures raises #'e pure?))
+        ((#:pure . rest) (loop #'rest doc requires ensures raises own #t))
+        ((text e . rest) (string? (syntax->datum #'text)) (loop #'(e . rest) #'text requires ensures raises own pure?))
+        (_ (list doc requires ensures raises own pure? body))))))
+
+;; A function is one clause, or those of its `case-lambda'.
 (define-syntax define/spec
   (lambda (stx)
-    (define (parts body requires ensures pure?)
-      (syntax-case body ()
-        ((#:requires e . rest) (parts #'rest #'e ensures pure?))
-        ((#:ensures e . rest) (parts #'rest requires #'e pure?))
-        ((#:pure . rest) (parts #'rest requires ensures #t))
-        (_ (list requires ensures pure? body))))
-    (define (arrow? x) (and (identifier? x) (eq? (syntax->datum x) '->)))
-    (define (expand name args specs result body)
-      (with-syntax ((name name) ((arg ...) args) ((s ...) specs) (worker (derived "" name "-checked"))
-                    ((requires ensures pure? body) (parts body #'#t #'(lambda (given) #t) #f))
-                    ((label ...) (map (lambda (a) (string-append "argument " (symbol->string (syntax->datum a)))) args)))
-        (with-syntax ((failed (string-append (as-text #'requires) " does not hold for ~S"))
-                      (call (if result
-                                #`(let ((r (worker arg ...)))
-                                    (check name "the result" #,result r)
-                                    r)
-                                #'(worker arg ...)))
-                      (result (or result #'(and))))
-          #'(begin
-              ;; Checks what it is given.  The body calls this one, under
-              ;; the function's name: a call in tail position stays one.
-              (define worker
-                (let ((name (lambda (arg ...)
-                              (check name label s arg) ...
-                              (if (not requires) (throw 'spec-error 'name failed (list (list arg ...)) #f))
-                              (let ((name worker)) (let () . body)))))
-                  name))
-              ;; Checks what it gives, where it is called: the caller is
-              ;; then compiled for it.
-              (define-inlinable (name arg ...) call)
-              (promise! 'name
-                        (lambda ()
-                          (vector worker (list (cons 'arg (spec-value s)) ...)
-                                  (lambda (arg ...) requires) 'requires
-                                  (lambda (x) (meets? full result x)) 'result
-                                  (lambda (arg ...) ensures) 'ensures
-                                  pure?)))))))
+    ;; Of a clause: its docstring or #f; as a clause of `case-lambda*', a
+    ;; call that checks the result, and one that does not; the definition
+    ;; of its worker; and what the tests need.
+    (define (within name) (derived "" name "-within"))
+    (define (clause name number formals result body)
+      (let ((params (parameters formals)))
+        (with-syntax ((name name) (formals (without-specs formals))
+                      ((kind ...) (map (lambda (p) (datum->syntax name (car p))) params)) ((arg ...) (map cadr params)) ((s ...) (map caddr params))
+                      (worker (derived "" name (if (= number 1) "-checked" (format #f "-checked-~a" number))))
+                      ((doc requires ensures raises own pure? body) (parts body)))
+          (with-syntax ((failed (string-append (as-text #'requires) " does not hold for ~S"))
+                        ((label ...) (map (lambda (p) (string-append "argument " (symbol->string (syntax->datum (cadr p))))) params))
+                        (call (if result
+                                  #`(let ((r (worker arg ...)))
+                                      (check name "the result" #,result r own)
+                                      r)
+                                  #'(worker arg ...)))
+                        (result (or result #'(and))))
+            (list (syntax->datum #'doc)
+                  #'(formals call)
+                  #'(formals (worker arg ...))
+                  ;; Checks what it is given.
+                  #`(define worker
+                      (let ((name (lambda (arg ...)
+                                    (check name label s arg own) ...
+                                    (if (not requires) (fail own name failed (list arg ...)))
+                                    (let ((name #,(within #'name))) (let () . body)))))
+                        name))
+                  #'(vector (case-lambda* (formals (worker arg ...))) (list (cons 'kind (spec-value s)) ...)
+                            (lambda* formals requires) 'requires
+                            (lambda (x) (meets? full result x)) 'result
+                            (lambda* formals ensures) 'ensures
+                            raises pure? worker))))))
+    (define (expand name clauses)
+      (define (each n) (map (lambda (c) (list-ref c n)) clauses))
+      #`(begin
+          ;; The body calls this one, under the function's name: a call in
+          ;; tail position stays one.
+          (define #,(within name) (let ((#,name (case-lambda* #,@(each 2)))) #,name))
+          #,@(each 3)
+          ;; Checks what it gives.  It is small, so the compiler puts it
+          ;; where it is called, and compiles the caller for the result.
+          (define #,name (case-lambda* #,@(each 1)))
+          #,@(let ((doc (or-map car clauses)))
+               (if doc #`((set-procedure-property! #,name 'documentation #,doc)) '()))
+          (promise! '#,name (lambda () (list #,@(each 4))))))
+    (define (clauses name l)
+      (let loop ((l l) (number 1))
+        (syntax-case l ()
+          (() '())
+          (((formals arrow result . body) . more)
+           (marker? #'arrow '->)
+           (cons (clause name number #'formals #'result #'body) (loop #'more (1+ number))))
+          (((formals . body) . more)
+           (cons (clause name number #'formals #f #'body) (loop #'more (1+ number)))))))
     (syntax-case stx ()
-      ((_ (name (arg s) ...) arrow result . body)
-       (arrow? #'arrow)
-       (expand #'name #'(arg ...) #'(s ...) #'result #'body))
-      ((_ (name (arg s) ...) . body)
-       (expand #'name #'(arg ...) #'(s ...) #f #'body)))))
+      ((_ (name . formals) . body)
+       (expand #'name (clauses #'name #'((formals . body)))))
+      ((_ name (case c ...))
+       (and (identifier? #'name) (marker? #'case 'case-lambda))
+       (expand #'name (clauses #'name #'(c ...)))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Records and packed vectors
@@ -322,8 +409,7 @@
 ;;; ------------------------------------------------------------------
 ;;; For the tests
 
-;; Predicate -> thunk of a spec to generate from, or a generator (a
-;; procedure of `draw', see (teramim spec check)).
+;; Predicate -> thunk of a spec to generate from.
 (define generators (make-weak-key-hash-table))
 (define (generate! predicate thunk)
   (hashq-set! generators predicate thunk))
@@ -333,10 +419,14 @@
 (define-syntax-rule (define-generator predicate s)
   (generate! predicate (lambda () (spec-value s))))
 
-;; Function name -> thunk of what `define/spec' says of it, newest first.
+;; (MODULE . FUNCTION), names -> thunk of what `define/spec' says of it,
+;; newest first.
 (define promises '())
+(define promises-lock (make-mutex))     ; threads may load modules
 (define (promise! name thunk)
-  (set! promises (assq-set! promises name thunk)))
+  (let ((key (cons (module-name (current-module)) name)))
+    (with-mutex promises-lock
+      (set! promises (assoc-set! promises key thunk)))))
 
 ;; The tests' code is loaded when a test runs.
 (define-syntax-rule (define-later name)

@@ -27,8 +27,7 @@
 (define output-lock (make-mutex))
 
 (define (tell message)
-  (let ((bytes (string->utf8 (call-with-output-string
-                               (lambda (port) (write-json `(("jsonrpc" . "2.0") ,@message) port))))))
+  (let ((bytes (string->utf8 (json->string `(("jsonrpc" . "2.0") ,@message)))))
     (with-mutex output-lock
       (put-bytevector output (string->utf8 (format #f "Content-Length: ~a\r\n\r\n" (bytevector-length bytes))))
       (put-bytevector output bytes)
@@ -43,7 +42,7 @@
       (#f #f)
       ("" (let ((bytes (get-bytevector-n port length)))
             (and (bytevector? bytes)
-                 (call-with-input-string (utf8->string bytes) read-json))))
+                 (string->json (utf8->string bytes)))))
       (line (lp (if (string-prefix-ci? "content-length:" line)
                     (string->number (string-trim-both (substring line 15)))
                     length))))))

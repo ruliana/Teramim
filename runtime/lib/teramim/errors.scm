@@ -16,6 +16,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match)
   #:use-module (system vm frame)
+  #:use-module (teramim spec)
   #:export (report-error
             own-frame-index
             lex lx-type lx-start lx-end lx-line lx-col lx-text matching-close
@@ -85,6 +86,9 @@
                (when t (fluid-set! text-cache (acons f t (fluid-ref text-cache))))
                t)))))
 
+;; Any text; the tests make some that looks like a program.
+(define-spec source? string?)
+
 (define (text->lines text)
   (list->vector (string-split text #\newline)))
 
@@ -93,14 +97,16 @@
 (define (next-col col c)
   (if (char=? c #\tab) (* 8 (1+ (quotient col 8))) (1+ col)))
 
-(define (col->index line col)
-  ;; The index in LINE (a string) of visual column COL.
+(define/spec (col->index (line source?) (col exact-integer?)) -> exact-integer?
+  "The index in LINE of visual column COL."
+  #:ensures (lambda (index) (<= 0 index (string-length line)))
   (let lp ((i 0) (v 0))
     (if (or (>= v col) (>= i (string-length line)))
         i
         (lp (1+ i) (next-col v (string-ref line i))))))
 
-(define (index->col line idx)
+(define/spec (index->col (line source?) (idx exact-integer?)) -> exact-integer?
+  #:ensures (lambda (col) (= (col->index line col) (max 0 (min idx (string-length line)))))
   (let lp ((i 0) (v 0))
     (if (or (>= i idx) (>= i (string-length line)))
         (+ v (max 0 (- idx i)))
@@ -124,15 +130,33 @@
 (define (lx-paren text l) (string-ref text (1- (lx-end l))))
 
 (define (delimiter? c)
-  (or (char-whitespace? c) (memv c '(#\( #\) #\[ #\] #\{ #\} #\" #\;))))
+  (or (char-whitespace? c) (memv c '(#\( #\) #\[ #\] #\" #\;))))
 
-(define (lex text)
+(define/spec (lex (text source?)) -> (list-of vector?)
+  ;; One after the other, and each where it says.
+  #:ensures (lambda (lexemes)
+              (define lines (text->lines text))
+              (define (line-of index) (string-count text #\newline 0 index))
+              (let lp ((ls lexemes) (at 0))
+                (match ls
+                  (() #t)
+                  ((#(_ start end line col end-line) . rest)
+                   (and (<= at start) (< start end) (<= end (string-length text))
+                        (= line (line-of start)) (= end-line (line-of end))
+                        (= col (index->col (vector-ref lines line)
+                                           (- start (or (and=> (string-rindex text #\newline 0 start) 1+) 0))))
+                        (lp rest end))))))
   (define n (string-length text))
   (define i 0)
   (define line 0)
   (define col 0)
   (define acc '())
   (define (peek k) (and (< (+ i k) n) (string-ref text (+ i k))))
+  ;; The reader's directive at AT: any other #! starts a comment.
+  (define (directive at)
+    (let ((name (substring text at (or (string-skip text (lambda (c) (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-))) at) n))))
+      (and (member name '("r6rs" "fold-case" "no-fold-case" "curly-infix" "curly-infix-and-bracket-lists"))
+           name)))
   (define (bump!)
     (let ((c (string-ref text i)))
       (if (char=? c #\newline)
@@ -161,8 +185,9 @@
                      (bump-n! 2) (if (= depth 1) (loop) (lp (1- depth))))
                     ((and (eqv? (peek 0) #\#) (eqv? (peek 1) #\|)) (bump-n! 2) (lp (1+ depth)))
                     (else (bump!) (lp depth)))))
-           ((and (char=? c #\#) (eqv? (peek 1) #\!)
-                 (let ((c2 (peek 2))) (or (not c2) (char-whitespace? c2) (char=? c2 #\/))))
+           ((and (char=? c #\#) (eqv? (peek 1) #\!) (directive (+ i 2)))
+            => (lambda (name) (bump-n! (+ 2 (string-length name))) (loop)))
+           ((and (char=? c #\#) (eqv? (peek 1) #\!))
             (bump-n! 2)
             (let lp ()
               (cond ((>= i n) (emit! 'unclosed-comment start sline scol) (reverse acc))
@@ -173,7 +198,14 @@
             (bump-n! 3) (skip-atom!) (emit! 'atom start sline scol) (loop))
            ((and (char=? c #\#) (memv (peek 1) '(#\' #\` #\,)))
             (bump-n! 2) (when (eqv? (peek 0) #\@) (bump!)) (loop))
-           ((or (char=? c #\") (char=? c #\|))
+           ((and (char=? c #\#) (eqv? (peek 1) #\{)) ; #{a (symbol}#
+            (bump-n! 2)
+            (let lp ()
+              (cond ((and (eqv? (peek 0) #\}) (eqv? (peek 1) #\#)) (bump-n! 2))
+                    ((< i n) (bump-n! (if (eqv? (peek 0) #\\) 2 1)) (lp))))
+            (emit! 'atom start sline scol)
+            (loop))
+           ((or (char=? c #\") (and (char=? c #\|) (memq 'r7rs-symbols (read-options))))
             (bump!)
             (let lp ()
               (cond ((>= i n) (emit! 'unclosed-string start sline scol) (reverse acc))
@@ -181,8 +213,8 @@
                     ((char=? (string-ref text i) c)
                      (bump!) (emit! (if (char=? c #\") 'string 'atom) start sline scol) (loop))
                     (else (bump!) (lp)))))
-           ((memv c '(#\( #\[ #\{)) (bump!) (emit! 'open start sline scol) (loop))
-           ((memv c '(#\) #\] #\})) (bump!) (emit! 'close start sline scol) (loop))
+           ((memv c '(#\( #\[)) (bump!) (emit! 'open start sline scol) (loop))
+           ((memv c '(#\) #\])) (bump!) (emit! 'close start sline scol) (loop))
            ((memv c '(#\' #\` #\,))
             (bump!) (when (eqv? (peek 0) #\@) (bump!)) (loop))
            (else
@@ -194,7 +226,7 @@
             (loop)))))))
 
 (define (closer-of open-char)
-  (case open-char ((#\() #\)) ((#\[) #\]) ((#\{) #\}) (else #\))))
+  (case open-char ((#\[) #\]) (else #\))))
 
 ;;; ------------------------------------------------------------------
 ;;; Paren analysis.  The parens give the structure the reader sees; the
@@ -326,7 +358,16 @@
           (lp (cdr ls) (max prev-line (lx-end-line l)) acc)))))
 
 ;; What the parens of TEXT say is wrong, and where; #f if they are fine.
-(define (paren-diagnosis text)
+(define/spec (paren-diagnosis (text source?)) -> (or (one-of #f) pair?)
+  ;; Nothing is wrong with what the reader reads.
+  #:ensures (lambda (diagnosis)
+              (or (not diagnosis)
+                  (catch #t
+                    (lambda ()
+                      (call-with-input-string text
+                        (lambda (port) (let lp () (unless (eof-object? (read port)) (lp)))))
+                      #f)
+                    (const #t))))
   (let* ((lexemes (lex text))
          (lines (text->lines text))
          (r (analyze text lexemes))
@@ -414,7 +455,7 @@ check the closing parens of this form.")))))
         (format #f "`~a` closes a `~a`" (lx-paren text c) (lx-paren text o))
         (list (mark o "opened here" 'note)
               (mark c (format #f "expected `~a`" (closer-of (lx-paren text o)))))
-        (list (format #f "`(` closes with `)`, `[` with `]`, `{` with `}`."))))
+        (list (format #f "`(` closes with `)`, `[` with `]`."))))
       (('unclosed-string l)
        ;; A string that runs over lines and holds a line that looks like
        ;; code: its closing quote is probably missing, and the reader
@@ -810,8 +851,14 @@ so the quotes after it pair up the wrong way." (1+ (lx-line suspect)))))
 ;;; ------------------------------------------------------------------
 ;;; Unbound variables
 
-;; Damerau-Levenshtein distance, giving up past LIMIT.
-(define* (edit-distance a b #:optional (limit 4))
+;; Damerau-Levenshtein distance; past LIMIT it may be any number past it.
+(define/spec (edit-distance (a string?) (b string?) (limit (between 0 100))) -> exact-integer?
+  #:ensures (lambda (d)
+              (define longest (max (string-length a) (string-length b)))
+              (and (eq? (= d 0) (string=? a b))
+                   (= d (edit-distance b a limit))
+                   (or (> d limit)
+                       (<= (- longest (min (string-length a) (string-length b))) d longest))))
   (let ((n (string-length a)) (m (string-length b)))
     (if (> (abs (- n m)) limit)
         (1+ limit)
