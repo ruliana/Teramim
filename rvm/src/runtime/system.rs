@@ -605,7 +605,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "procedure-source", 1, 1, ALLOCATES, |c, a| Ok(FALSE));
 
     // --- process interface
-    prim!(b, "getenv", 1, 1, 0, |c, a| {
+    prim!(b, "getenv", 1, 1, ALLOCATES, |c, a| {
         let k = str_arg(a[0], "getenv", 1)?;
         Ok(std::env::var(&k).map(|v| o::string(&v)).unwrap_or(FALSE))
     });

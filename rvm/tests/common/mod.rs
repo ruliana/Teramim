@@ -741,7 +741,7 @@ pub fn purity_program(c: &mut Choices) -> String {
             pure &= p;
             b
         };
-        let k = c.pick(52);
+        let k = c.pick(72);
         let text = match k {
             0 => format!("(+ {} {})", a, sub(c)),
             1 => format!("(let ((x {})) {})", a, sub(c)),
@@ -768,6 +768,30 @@ pub fn purity_program(c: &mut Choices) -> String {
             40 => format!("(let ((v (fresh {}))) (vector-set! v 0 1) (vector-ref v 0))", a),
             41 => format!("(with-default {})", a),
             42 => format!("((pick x (lambda (y) {}) car) (list x))", a),
+            52 => format!("(catch #t (lambda () (if (even? x) {} (error \"e\" x))) (lambda args {}))", a, sub(c)),
+            53 => format!("(with-exception-handler (lambda (e) {}) (lambda () (+ {} (car x))) #:unwind? #t)", a, sub(c)),
+            54 => format!("(parameterize ((gp {})) (+ (gp) {}))", a, sub(c)),
+            55 => format!("(let/ec k (for-each (lambda (y) (if (even? y) (k {}))) (list x 3)) {})", a, sub(c)),
+            56 => format!(
+                "(let ((t (make-prompt-tag))) (call-with-prompt t (lambda () (+ {} (abort-to-prompt t x))) (lambda (k y) (+ y {}))))",
+                a,
+                sub(c)
+            ),
+            57 => format!("(dynamic-wind (lambda () {}) (lambda () {}) (lambda () #f))", a, sub(c)),
+            58 => format!("((assq-ref gops (if (even? x) 'inc 'dec)) {})", a),
+            59 => format!("(string-length (call-with-input-string (number->string {}) read-line))", a),
+            60 => format!("(evaluate (list (if (even? x) 'inc 'dec) (list 'dec {})))", a),
+            61 => format!("(let ((i 0)) (while #t (if (> i 3) (break)) (set! i (+ i 1)) {}) i)", a),
+            62 | 63 if !f.is_empty() => {
+                // One of the procedures so far, out of a table of them all.
+                pure &= f.iter().all(|&p| p);
+                let n = f.len();
+                match k {
+                    62 => format!("((vector-ref tab{} (modulo x {})) {})", n - 1, n, a),
+                    _ => format!("(+ (fold (lambda (f acc) (+ acc (f x))) 0 all{}) {})", n - 1, a),
+                }
+            }
+            62 | 63 => a,
             43..=45 if !f.is_empty() => {
                 let i = c.pick(f.len());
                 pure &= f[i];
@@ -811,6 +835,14 @@ pub fn purity_program(c: &mut Choices) -> String {
                     48 => format!("(begin (format #t \"~a\" {}) 0)", a),
                     49 => format!("(begin (call-with-output-string (lambda (p) (bump {}) (write x p))) 0)", a),
                     50 => format!("(with-default {} bump)", a),
+                    64 => format!("(catch #t (lambda () (error \"e\" {})) (lambda args (bump 1)))", a),
+                    65 => format!("(catch #t (lambda () (error \"e\" {})) (lambda args 1) (lambda args (bump 1)))", a),
+                    66 => format!("(or (false-if-exception (with-throw-handler #t (lambda () (car {})) (lambda args (bump 1)))) 1)", a),
+                    67 => format!("(dynamic-wind (lambda () #f) (lambda () {}) (lambda () (bump 1)))", a),
+                    68 => format!("((cdr (list-ref gbad (modulo x 2))) {})", a),
+                    69 => format!("(begin (vector-set! (vector-ref gcells (modulo x 2)) 0 {}) 0)", a),
+                    70 => format!("(parameterize ((gp bump)) ((gp) {}))", a),
+                    71 => format!("(with-exception-handler (lambda (e) (bump 1)) (lambda () (raise-continuable {})))", a),
                     _ => format!("(begin (set-run! grec (let ((n {})) (lambda (x) n))) 0)", a),
                 }
             }
@@ -819,8 +851,13 @@ pub fn purity_program(c: &mut Choices) -> String {
     }
 
     let mut s = String::from(
-        "(use-modules (srfi srfi-1) (srfi srfi-9) ((rnrs base) #:select (vector-map)))
+        "(use-modules (srfi srfi-1) (srfi srfi-9) (ice-9 control) (ice-9 exceptions) (ice-9 rdelim) ((rnrs base) #:select (vector-map)))
 (define gv (vector 5 6))
+(define gp (make-parameter 0))
+(define gops (list (cons 'inc 1+) (cons 'dec 1-)))
+(define gbad (list (cons 'inc 1+) (cons 'bump (lambda (x) (bump x)))))
+(define gcells (vector (vector 1) (vector 2)))
+(define (evaluate e) (if (pair? e) ((assq-ref gops (car e)) (evaluate (cadr e))) e))
 (define gc 0)
 (define gl (list 1 2))
 (define gh (make-hash-table))
@@ -848,13 +885,14 @@ pub fn purity_program(c: &mut Choices) -> String {
 (define (shake!)
   (vector-fill! gv 11) (set! gc (+ gc 13)) (set-car! gl 17) (set-cdr! gl (list 19)) (hash-set! gh 1 23) (hash-set! gh 2 29)
   (set-cdr! (car galist) 31) (fluid-set! gf 37) (set-run! grec cdr) (count!)
+  (set-cdr! (car gops) (lambda (x) (+ x 41))) (vector-set! (vector-ref gcells 1) 0 43)
   (for-each (lambda (a)
               (unless (equal? (cddr a) (list ((cadr a) 1) ((cadr a) 2)))
                 (display \"WRONG SAME \") (display (car a)) (newline)))
             answers)
   (set! answers '()))
 (define (state)
-  (object->string (list gv gc gl (object-address (run grec)) (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
+  (object->string (list gv gc gl gcells (object-address (run grec)) (sort (map object->string (hash-map->list cons gh)) string<?) galist (fluid-ref gf)
                         (random 1000000 (copy-random-state)))))
 (define (check name f clean?)
   (let* ((before (state)) (pure? (%pure? f)) (answer #f)
@@ -874,7 +912,8 @@ pub fn purity_program(c: &mut Choices) -> String {
         let known: Vec<bool> = bodies.iter().map(|b| b.1).collect();
         let depth = 1 + c.pick(3) as u32;
         bodies.push(body(c, &known, depth));
-        s.push_str(&format!("(define (f{} x) (modulo {} 1000003))\n(define rec{} (rec f{}))\n", i, bodies[i].0, i, i));
+        let all: String = (0..=i).map(|j| format!(" f{}", j)).collect();
+        s.push_str(&format!("(define (f{i} x) (modulo {} 1000003))\n(define rec{i} (rec f{i}))\n(define tab{i} (vector{all}))\n(define all{i} (list{all}))\n", bodies[i].0));
     }
     let checks = |s: &mut String, clean: &dyn Fn(usize) -> bool| {
         for i in 0..n {

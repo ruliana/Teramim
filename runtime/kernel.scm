@@ -168,7 +168,8 @@
               ;; It gives a module without a name one, once: for
               ;; `%pure?' that is no effect, or no code that prints an
               ;; object (it may hold a module) would be pure.
-              (%stand-in! (variable-ref (hashq-ref (%get-pre-modules-obarray) 'module-name)) (lambda (m) '()))))
+              (%stand-in! (variable-ref (hashq-ref (%get-pre-modules-obarray) 'module-name)) (lambda (m) '()))
+              (%stand-in-handlers!)))
         (if (not mod)
             (scm-error 'misc-error #f "Module named ~s does not exist"
                        (list name) #f))
@@ -309,6 +310,25 @@
         ((%compile-file path env))
         (%rvm-eval-file path))))
 
+;; For `%pure?', what boot-9 does with a handler: the handler runs in the
+;; call that installed it, on something unknown. Nobody else sees the fluid
+;; and the prompt that lead there. (`raise-exception' itself, like an error
+;; in a primitive, counts as no effect.)
+(define (%stand-in-handlers!)
+  (define (stand-in! name model)
+    (%stand-in! (variable-ref (hashq-ref (%get-pre-modules-obarray) name)) model))
+  (stand-in! 'with-exception-handler
+             (lambda (handler thunk . options)
+               (if (car handler) (handler (car handler)) (thunk))))
+  (stand-in! 'with-throw-handler
+             (lambda (key thunk handler)
+               (if (car key) (apply handler (car key) (car key)))
+               (thunk)))
+  (stand-in! 'catch
+             (lambda* (key thunk handler #:optional pre-unwind)
+               (if (and pre-unwind (car key)) (apply pre-unwind (car key) (car key)))
+               (if (car key) (apply handler (car key) (car key)) (thunk)))))
+
 ;; Automatic parallelism (docs/architecture.md 10.6): once a module that
 ;; defines the one-vector `vector-map' is loaded, its binding is wrapped
 ;; so that pure procedures run as latent forks ((rvm parallel)); so are
@@ -326,7 +346,20 @@
          (%stand-in! (module-ref (resolve-interface '(ice-9 format)) 'format) simple-format))
         ((string=? name "srfi/srfi-1")
          (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'delete-duplicates)
-                     (lambda* (l #:optional (= equal?)) (= (car l) (car l)) l))))
+                     (lambda* (l #:optional (= equal?)) (= (car l) (car l)) (last-pair l)))
+         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'remove)
+                     (lambda (pred l) (pred (list-ref l 0)) (last-pair l)))
+         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'append-reverse!)
+                     (lambda (l tail) (reverse! l) tail)))
+        ;; These fill a vlist of their own. (`vhash-cons' on another's
+        ;; vlist writes to the block they share.)
+        ((string=? name "ice-9/vlist")
+         (let ((vlist (resolve-interface '(ice-9 vlist))))
+           (%stand-in! (module-ref vlist 'list->vlist) (lambda (l) (vector l)))
+           (%stand-in! (module-ref vlist 'vlist-reverse) (lambda (v) (vector v)))
+           (%stand-in! (module-ref vlist 'vlist-map) (lambda (f v) (vector (f (struct-ref v 0)))))
+           (%stand-in! (module-ref vlist 'alist->vhash)
+                       (lambda* (l #:optional (hash hash)) (hash (car l) (length l)) (vector l))))))
   ;; (system xref) reads who calls whom out of instructions: the ones that
   ;; name a variable, here from `%function-references', in Guile's form.
   (if (string=? name "system/vm/disassembler")
@@ -1726,12 +1759,16 @@
 ;; libguile/exceptions.c, scm_report_out_of_memory.
 (define (%rvm-out-of-memory)
   (throw 'out-of-memory #f "Out of memory" #f #f))
+;; Out of a cancelled fork: to the prompt of `%run-stolen' in (ice-9
+;; futures). Not a throw, which the fork's own code could catch.
+(define %task-prompt (list 'task))
+(define (%task-escape) (%rvm-abort-to-prompt %task-prompt))
 (define (%rvm-run-async next)
   (cond ((procedure? next) (next))
         ((eq? next 'gc) (%close-dead-ports) (run-hook after-gc-hook))
         ;; The fork this thread runs was cancelled (rvm/src/runtime/tasks.rs):
         ;; its run ends here; nobody waits for its result.
-        ((eq? next 'task-cancel) (if (%task-interrupt?) (throw '%task-cancelled)))
+        ((eq? next 'task-cancel) (if (%task-interrupt?) (%task-escape)))
         ;; Over the limit of call-with-heap-allocation-limit.
         ((eq? next 'out-of-memory) (%rvm-out-of-memory))
         (else
@@ -3112,8 +3149,13 @@
               (hashq-set! %engine 'loading #t)
               (resolve-interface '(rvm parallel))))
         (hashq-ref %engine name in-order))))
-(define (%pure-chunks f left n make-run)
-  (if (%pure? f)
+;; Whether F is pure, in a fraction of the LEFT microseconds that a loop
+;; still takes: a step of the proof takes two or three.
+(define (%pure-for? f left data)
+  (apply %pure? f (max 100 (quotient left 10)) data))
+;; (DATA: what F's arguments are elements of, a list or vector each.)
+(define (%pure-chunks f data left n make-run)
+  (if (%pure-for? f left data)
       ((%engine-ref 'parallel-chunks (lambda (left n make-run) '())) left n make-run)
       '()))
 (define (%in-chunks left n make-run proc)
@@ -3125,12 +3167,12 @@
 ;; early to tell. An element that takes less than %WORTH-NS nanoseconds is
 ;; done before its result is handed from one core to another.
 (define %worth-ns 60)
-(define (%loop-left start done count f)
+(define (%loop-left start done count f . data)
   (let ((us (%loop-late start)))
     (and us
          (let* ((n (and (>= (* us 1000) (* done %worth-ns)) (count)))
                 (left (and n (%long-rest f us done n))))
-           (if (and left (%pure? f)) left 'in-order)))))
+           (if (and left (%pure-for? f left data)) left 'in-order)))))
 
 ;;; `map'
 
@@ -3165,7 +3207,7 @@
     (define (in-parallel left n l more ...)
       (let* ((marks #f)
              (chunks (%pure-chunks
-                      f left n
+                      f (list l more ...) left n
                       (lambda (at count)
                         (let ((l (%marks l at count)) (more (%marks more at count)) ...)
                           (set! marks (list l more ...))
@@ -3269,7 +3311,7 @@
   (let loop ((done 0) (look 1) (acc acc) (l l))
     (cond ((not (pair? l)) acc)
           ((= done look)
-           (let ((left (%loop-left start done (lambda () (length l)) f)))
+           (let ((left (%loop-left start done (lambda () (length l)) f l)))
              (cond ((not left)
                     (loop done (* 4 look) acc l))
                    ((eq? left 'in-order) (in-order acc l))

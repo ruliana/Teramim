@@ -25,7 +25,7 @@
 //! `state` is a fixnum changed by compare-and-swap; `value` is the thunk,
 //! then the result thunk (which returns the values or rethrows).
 
-use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R};
+use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, VARIADIC};
 use crate::heap;
 use crate::interp::thread::{self as vt, DS_DYNSTATE, DS_FLUID, Entry, TaskSave, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
@@ -763,13 +763,15 @@ pub fn register(b: &mut Builder) {
     });
     // --- automatic parallelism (10.6) ---
     // Whether calling the procedure now has no effect (passes::effects).
-    // (%pure? f [steps]): no, too, if the answer takes more steps.
-    prim!(b, "%pure?", 1, 2, ALLOCATES, |c, a| {
+    // (%pure? f [steps [data ...]]): no, too, if the answer takes more
+    // steps (#f: than usual); the arguments are elements of DATA, a list
+    // or vector each.
+    prim!(b, "%pure?", 1, VARIADIC, ALLOCATES, |c, a| {
         let limit = match a.get(1) {
-            Some(n) if *n != o::UNDEFINED => super::structs::index(*n, 1 << 40, "%pure?")?.min(MAX_STEPS),
+            Some(n) if *n != o::UNDEFINED && *n != FALSE => super::structs::index(*n, 1 << 40, "%pure?")?.min(MAX_STEPS),
             _ => MAX_STEPS,
         };
-        Ok(Value::bool(effect_of(a[0], limit, false).is_none()))
+        Ok(Value::bool(effect_of(a[0], limit, false, a.get(2..).unwrap_or(&[])).is_none()))
     });
     // (%effect-of f): why `%pure?` says no, or #f if it says yes: the
     // calls that lead to the effect, `f` first (procedures, or the names
@@ -778,7 +780,7 @@ pub fn register(b: &mut Builder) {
     // its answer depends on nothing but its arguments, too.
     prim!(b, "%effect-of", 1, 2, ALLOCATES, |c, a| {
         let reads = a.get(1).is_some_and(|&x| x != o::UNDEFINED && x != FALSE);
-        let Some((calls, effect)) = effect_of(a[0], MAX_STEPS, reads) else { return Ok(FALSE) };
+        let Some((calls, effect)) = effect_of(a[0], MAX_STEPS, reads, &[]) else { return Ok(FALSE) };
         let last = match effect {
             Effect::Operation(name) => o::intern(name),
             Effect::Because(why) => o::string(&why),
@@ -786,8 +788,8 @@ pub fn register(b: &mut Builder) {
         Ok(calls.into_iter().chain([last]).rev().fold(NIL, |l, x| o::cons(x, l)))
     });
     // The joiner gives up on a fork: it never runs, or if a thief runs
-    // it, the thief gets an async that throws `%task-cancelled` if it
-    // still runs that fork (`%task-cancelled?`).
+    // it, the thief gets an async that ends the run (`%task-escape`) if
+    // it still runs that fork (`%task-cancelled?`).
     prim!(b, "%task-cancel!", 1, 1, 0, |c, a| {
         let f = future_arg(a[0], "%task-cancel!")?;
         loop {
@@ -825,7 +827,7 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(cancelled(me())))
     });
     // Inside the catch that runs a stolen fork's thunk (futures.scm
-    // `%run-stolen'): from here on, a cancel may throw.
+    // `%run-stolen'): from here on, a cancel may end the run.
     prim!(b, "%task-arm!", 0, 0, 0, |c, a| {
         let t = me();
         let depth = t.cx.dynstack.len();
@@ -837,14 +839,10 @@ pub fn register(b: &mut Builder) {
         super::asyncs::unblocked(t);
         Ok(UNSPECIFIED)
     });
-    // The `task-cancel' async: whether to throw `%task-cancelled' here,
-    // inside the catch that runs a cancelled fork (asyncs run nowhere
-    // else, `asyncs_wait`). The throw ends the run, so it disarms: a second cancel announced
-    // while the first throw unwinds must not throw again. That throw
-    // would run under raise-exception's skip of the catch's own handler
-    // and reach the handlers the fork inherited from its joiner, whose
-    // prompts are on another thread ("Abort to unknown prompt", raised
-    // to the same handler until the stack overflows).
+    // The `task-cancel' async: whether to leave here (`%task-escape'),
+    // inside the prompt that runs a cancelled fork (asyncs run nowhere
+    // else, `asyncs_wait`). That ends the run, so it disarms: a second
+    // cancel announced while the first one unwinds must not leave again.
     prim!(b, "%task-interrupt?", 0, 0, 0, |c, a| {
         let t = me();
         let cancel = cancelled(t);
