@@ -23,7 +23,7 @@ what differs, what is left out, and the settings.
 
 ## What is left out
 
-Guile's own test-suite passes except for 139 result lines, all in these
+Guile's own test-suite passes except for 142 result lines, all in these
 groups (`tests/guile-suite/known-differences.txt` lists every line):
 
 | Group | Lines | What it means for a program |
@@ -31,7 +31,7 @@ groups (`tests/guile-suite/known-differences.txt` lists every line):
 | Guile bytecode and ELF | 44 | Files Guile compiled and the output of `(system vm assembler)` do not run. What tera compiles has its own form (see "Compiled files"). |
 | Guile object layout | 83 | Code that looks inside libguile's objects sees nothing: `scm->object` of `(system base types)` raises an error; `%string-dump` and stringbuf sharing show nothing of libguile's. |
 | C API and C extensions | 5 | No libguile: extensions written in C against `libguile.h` do not load. `(system foreign)` works: `dynamic-link`, `pointer->procedure`, callbacks, structs. |
-| Guile bugs fixed here | 5 | Tests that expect the bug. |
+| Guile bugs fixed here | 8 | Tests that expect the bug. |
 | VM stack accounting | 2 | Tests of Guile's own stack limit arithmetic. |
 
 Names that are missing from Guile's modules, all about the first two

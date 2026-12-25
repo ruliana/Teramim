@@ -315,24 +315,24 @@ In ice-9/boot-9.scm:
 <section id="compatibility" class="band">
   <div class="sec-head">
     <h2>Compatibility</h2>
-    <p>Guile's test suite has 45,141 result lines that pass on Guile 3.0.12. On Linux, Teramim matches all but 139. CI fails on any new difference.</p>
+    <p>Guile's test suite has 45,141 result lines that pass on Guile 3.0.12. On Linux, Teramim matches all but 142. CI fails on any new difference.</p>
   </div>
   <div class="compat">
-    <div class="compat-num"><b>45,002</b><span>of 45,141 lines match (99.69%)</span></div>
-    <div class="compat-bar" role="img" aria-label="The 139 differences: 83 Guile object layout, 44 Guile bytecode and ELF, 5 C API, 5 Guile bugs fixed here, 2 VM stack accounting.">
-      <span style="--n:83"></span><span style="--n:44"></span><span style="--n:5"></span><span style="--n:5"></span><span style="--n:2"></span>
+    <div class="compat-num"><b>44,999</b><span>of 45,141 lines match (99.69%)</span></div>
+    <div class="compat-bar" role="img" aria-label="The 142 differences: 83 Guile object layout, 44 Guile bytecode and ELF, 5 C API, 8 Guile bugs fixed here, 2 VM stack accounting.">
+      <span style="--n:83"></span><span style="--n:44"></span><span style="--n:5"></span><span style="--n:8"></span><span style="--n:2"></span>
     </div>
     <table class="compat-table">
-      <caption>Where the 139 differences are</caption>
+      <caption>Where the 142 differences are</caption>
       <tbody>
         <tr><td class="n">83</td><th>Guile object layout</th><td>code that looks inside libguile's objects</td></tr>
         <tr><td class="n">44</td><th>Guile bytecode and ELF</th><td>files Guile compiled, and the assembler's output</td></tr>
         <tr><td class="n">5</td><th>C API</th><td>there is no libguile</td></tr>
-        <tr><td class="n">5</td><th>Guile bugs fixed here</th><td>tests that expect the bug</td></tr>
+        <tr><td class="n">8</td><th>Guile bugs fixed here</th><td>tests that expect the bug</td></tr>
         <tr><td class="n">2</td><th>VM stack accounting</th><td>Guile's own stack limit arithmetic</td></tr>
       </tbody>
     </table>
-    <p class="aside">macOS arm64 matches 44,969 lines (99.62%): the same 139 plus 33 where macOS differs from Linux.
+    <p class="aside">macOS arm64 matches 44,966 lines (99.61%): the same 142 plus 33 where macOS differs from Linux.
       <a href="https://github.com/ruliana/teramim/blob/main/tests/guile-suite/known-differences.txt">Full list</a> ·
       <a href="https://github.com/ruliana/teramim/blob/main/docs/guile-bugs.md">59 bugs found in Guile itself</a> ·
       <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Differences a Guile user should know</a></p>
