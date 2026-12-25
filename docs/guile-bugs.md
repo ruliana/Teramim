@@ -618,6 +618,14 @@ Status values:
 - **rvm:** its own stack, and a table of the objects being printed
   (`rvm/src/printer.rs`; `tests/diff/print-nested.scm`).
 
+## G63. `sort` of an array whose first index is not 0 gives a wrong order (confirmed)
+
+- **Guile version:** 3.0.12 (`libguile/sort.c`).
+- **Repro:** `(sort (list->typed-array #t '((5 9)) '(3 1 2 5 4)) <)`.
+- **Result:** `#1@5(2 1 3 4 5)`; `stable-sort` raises "In procedure
+  vector-copy: Too many arguments". **Expected:** `#1@5(1 2 3 4 5)`.
+- **rvm:** the sorted array, from both.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
