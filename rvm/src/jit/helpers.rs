@@ -350,7 +350,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
 }
 
 /// `call_slow`'s status for a call native code could not make itself.
-pub const NOT_CALLED: u32 = u32::MAX;
+pub const NOT_CALLED: u32 = 7;
 
 /// The slow end of the call `*ins` (in a function's code, which never
 /// moves) of the frame at address `fp`: make the call when native code could not
@@ -358,7 +358,9 @@ pub const NOT_CALLED: u32 = u32::MAX;
 /// frame does not fit), and dispatch a tail call the callee handed
 /// back (`TAILCALL`). Returns the call's status; on `RETURN` the values
 /// are where `dispatch` leaves them.
-pub unsafe extern "C" fn call_slow(t: *mut Thread, fp: usize, ins: *const I, st: u32) -> u32 {
+pub unsafe extern "C" fn call_slow(t: *mut Thread, fp: usize, ins: usize) -> u32 {
+    const _: () = assert!(align_of::<I>() == 8);
+    let (ins, st) = ((ins & !7) as *const I, ins as u32 & 7);
     let (fs, nargs, known) = match unsafe { super::spec::ins(ins) } {
         I::Call { f, nargs } => (f, nargs, u32::MAX),
         I::CallK { f, nargs, func } => (f, nargs, func),
@@ -445,6 +447,7 @@ pub unsafe extern "C" fn slow(t: *mut Thread, fp: usize, ins: *const I) -> u32 {
         I::BrLt { a, b, .. } => slow_cmp(fr, true, a, b),
         I::BrNumEq { a, b, .. } => slow_cmp(fr, false, a, b),
         I::BrCmpI { op, a, imm, .. } => slow_cmpi(fr, op, a, imm),
+        I::Recv { f, rest, list } => return recv(t, f, rest, list),
         ins => unreachable!("no slow path for {:?}", ins),
     };
     match r {
@@ -556,12 +559,11 @@ pub unsafe extern "C" fn bind_kw(t: *mut Thread, fp: usize, nargs: usize, func: 
     }
 }
 
-pub unsafe extern "C" fn recv(t: *mut Thread, fp: usize, func: u32, f: u32, rest: u32, list: u32, nret: usize) -> u32 {
+fn recv(t: *mut Thread, f: S, rest: S, list: u32) -> u32 {
     let t = th(t);
-    let fun = code::get(func);
-    let ds = &fun.lists[list as usize];
+    let (fp, nret) = (t.fp, t.nret);
+    let ds = &code::get(t.func).lists[list as usize];
     let n = ds.len();
-    let rest = rest as S;
     if nret < n || (rest == NO_REST && nret != n) {
         return fail(
             t,

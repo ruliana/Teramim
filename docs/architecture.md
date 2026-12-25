@@ -812,6 +812,14 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   processor fetches only code that runs. On AArch64 a test-bit branch
   reaches 32 KiB: there the others follow every 16 KiB of code. Hoot's
   compiler takes 0.81 of the time it took, 24 small programs 0.93.
+- **One copy per function of what every slow path does.** After a helper
+  call the answer is the same everywhere: go on, or leave with an error,
+  an unwind or a tail call. So a slow path puts the address of its
+  continuation in a register and jumps to the function's `S_slow_join`
+  (`S_call_join` after a call, `S_unknown` and `S_unknown_tail` for a
+  callee that is not compiled code). `NOT_CALLED` travels in the low bits
+  of the instruction's address. The machine code of Hoot's compiler went
+  from 54 MB to 35, at the same speed or slightly better.
 - **Literal pool (AArch64)** after the body; a body over 1 MiB (out of
   `ldr literal` reach) gets a second copy before it.
 - **Pinned slots.** The hottest body slots of a function (static read

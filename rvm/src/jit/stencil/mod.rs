@@ -61,6 +61,9 @@ pub enum Kind {
     // pointed at the label itself when in reach, else left as it is.
     B19o,
     B14o,
+    // An address: its page (adrp), and its place in the page (add).
+    AdrP,
+    AddLo,
 }
 
 pub struct Hole {
@@ -98,7 +101,7 @@ impl Stencil {
     /// of use, so the blob's pages stay unread until a stencil is used.
     pub fn holes(&self) -> impl Iterator<Item = Hole> + 'static {
         use Kind::*;
-        const KINDS: [Kind; 16] = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o];
+        const KINDS: [Kind; 18] = [Abs64, Abs32, Abs32S, Rel32, Lit, Ld8, Ld4, Ld2, Ld1, B26, Call, B19, B14, Reg, B19o, B14o, AdrP, AddLo];
         self.holes.chunks_exact(8).map(|h| Hole {
             off: u16_at(h, 0) as u32,
             kind: KINDS[h[2] as usize],
@@ -261,7 +264,6 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_ARITY_FILL => h::arity_fill as usize as i64,
         Sym::H_BIND_KW => h::bind_kw as usize as i64,
         Sym::H_ALLOC => h::alloc as usize as i64,
-        Sym::H_RECV => h::recv as usize as i64,
         Sym::H_RET_LIST => h::ret_list as usize as i64,
         Sym::H_PRIM_CALL => h::prim_call as usize as i64,
         Sym::H_RESPEC => super::spec::respec as usize as i64,
@@ -286,6 +288,8 @@ struct Builder<'a> {
     start: Vec<usize>,
     pc: usize,
     pins: Vec<S>,
+    /// The pieces that others of the function go to by name (`shared`).
+    shared: Vec<(Sym, usize)>,
 }
 
 impl Builder<'_> {
@@ -785,7 +789,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
     let npin = pins();
     let code = src.code;
     let n = code.len();
-    let mut b = Builder { src, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(code, npin) };
+    let mut b = Builder { src, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(code, npin), shared: Vec::new() };
     use Sym::*;
     // Body: stack check, then the loop-head entries.
     b.next(St::prologue, &[]);
@@ -1107,7 +1111,6 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                         (FLEN, 8 * tf.frame_len as i64),
                         (K2, &tf.native_body as *const _ as i64),
                         (N, nargs as i64),
-                        (I2, func as i64),
                         (INS, insp),
                     ],
                 );
@@ -1117,13 +1120,13 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 let ds = &f.lists[list as usize];
                 b.next(
                     if rest == DROP_REST { St::recv_n_more } else { St::recv_n },
-                    &[(F, fs as i64), (I1, rest as i64), (I2, list as i64), (N, ds.len() as i64)],
+                    &[(N, ds.len() as i64), (INS, insp)],
                 );
                 for (i, &d) in ds.iter().enumerate() {
                     b.next(St::mov, &[(D, sl(d)), (A, sl(fs + i as S))]);
                 }
             }
-            I::Recv { f: fs, rest, list } => b.next(St::recv, &[(F, fs as i64), (I1, rest as i64), (I2, list as i64)]),
+            I::Recv { .. } => b.next(St::op_slow, &[(INS, insp)]),
             I::TailCall { f: fs, nargs } | I::TailCallK { f: fs, nargs, .. } => {
                 for i in 0..=nargs {
                     if fs != 0 {
@@ -1169,7 +1172,6 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                         St::tail,
                         &[
                             (N, nargs as i64),
-                            (I2, o::T_CLOSURE as i64),
                             (K2, code::slots() as i64),
                             (I3, OFF_NATIVE_BODY),
                             (C, OFF_FRAME_LEN),
@@ -1207,6 +1209,19 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         }
     }
     b.start[n] = b.pieces.len();
+    // Rare paths of many stencils, once: those that any piece goes to.
+    let slots = [(K2, code::slots() as i64), (I3, OFF_NATIVE_BODY), (C, OFF_FRAME_LEN)];
+    for (sym, st, vals) in [
+        (SLOW_JOIN, St::slow_join, &[][..]),
+        (CALL_JOIN, St::call_join, &[]),
+        (UNKNOWN, St::unknown, &slots),
+        (UNKNOWN_TAIL, St::unknown_tail, &slots),
+    ] {
+        if b.pieces.iter().any(|p| stencil(p.st as usize).holes().any(|h| h.sym == sym)) {
+            b.shared.push((sym, b.pieces.len()));
+            b.put(st, vals, Lbl::None, Lbl::None);
+        }
+    }
     let loops = super::loops::compile(f, src, &b.pins);
     emit(f, &b, &loops)
 }
@@ -1488,7 +1503,10 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
                     Sym::BODY => Some(body as i64),
-                    s => fixed(p, &sigma, s),
+                    s => match b.shared.iter().find(|x| x.0 == s) {
+                        Some(&(_, k)) => Some(addr[k] as i64),
+                        None => fixed(p, &sigma, s),
+                    },
                 })?;
             }
             let code = loops.place(loops_at, |pc| resolve(b.start[pc]))?;
@@ -1679,6 +1697,11 @@ impl Patch<'_> {
                         unsafe { word.write_unaligned((word.read_unaligned() & mask) | f) }
                     }
                 }
+                Kind::AdrP => {
+                    let d = ((x & !0xfff) - (p as i64 & !0xfff)) >> 12;
+                    unsafe { word.write_unaligned((word.read_unaligned() & 0x9f00_001f) | (d as u32 & 3) << 29 | (d as u32 >> 2 & 0x7ffff) << 5) }
+                }
+                Kind::AddLo => unsafe { word.write_unaligned((word.read_unaligned() & 0xffc0_03ff) | (x as u32 & 0xfff) << 10) },
                 Kind::Reg => unreachable!(),
                 Kind::Call => {
                     #[cfg(target_arch = "aarch64")]
