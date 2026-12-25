@@ -32,6 +32,7 @@ pub fn init_heap() {
     heap::init();
     heap::set_hooks(heap::VmHooks {
         scan_thread: interp::roots::scan_thread,
+        forget_fluids: interp::roots::forget_fluids,
         scan_globals: interp::roots::scan_globals,
         process_weak: object::weak::process,
         scan_task: interp::roots::scan_thread,

@@ -136,12 +136,17 @@ pub fn register(b: &mut Builder) {
             id
         },
     };
-    // Collect at the next safepoint poll (GC only runs at polls).
+    // The frame of a blocking primitive is published, as at a poll, so the
+    // collection runs here; without one it runs at the next poll.
     b.add("gc", 0, 0, crate::runtime::BLOCKS, |_, _| {
         if let Some(owed) = crate::heap::owed_to_others() {
             super::thread::blocking(|| std::thread::sleep(owed));
         }
         crate::heap::request_full_collection();
+        let t = super::thread::current();
+        if unsafe { (*t).can_native } {
+            crate::heap::safepoint(t as *mut u8);
+        }
         Ok(o::UNSPECIFIED)
     });
     b.add("gc-disable", 0, 0, 0, |_, _| {

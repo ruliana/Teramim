@@ -4,7 +4,7 @@
 //! constraint 4): a fiber could later own its own stack.
 
 use crate::heap;
-use crate::object::Value;
+use crate::object::{Fluids, Value};
 use crate::runtime::Ctx;
 use std::sync::atomic::AtomicU32;
 
@@ -59,13 +59,13 @@ pub struct Context {
     /// Source of dynamic-stack entry ids.
     pub next_id: u64,
     /// Dynamic state: the fluid values (object::fluid_ref).
-    pub fluids: Vec<u64>,
+    pub fluids: Fluids,
 }
 
 impl Context {
     /// A context over `stack` (`words` long; null: none yet) whose
     /// entry ids start at `next_id`.
-    pub fn new(stack: *mut u64, words: usize, next_id: u64, fluids: Vec<u64>) -> Context {
+    pub fn new(stack: *mut u64, words: usize, next_id: u64, fluids: Fluids) -> Context {
         let mut c = Context {
             stack,
             stack_words: words,
@@ -171,6 +171,8 @@ pub struct Thread {
     pub queue: usize,
     /// Tasks suspended under the stolen fork this thread is running.
     pub tasks: Vec<TaskSave>,
+    /// The values of its thread-local fluids (`object::fluids`).
+    pub locals: Fluids,
     pub steal_rng: u64,
     /// Every poll takes the slow path (heartbeat interval 0).
     pub sticky_poll: bool,
@@ -216,10 +218,12 @@ pub struct FiberSave {
 }
 
 /// What a thread keeps of the task it suspended to run a stolen fork: its
-/// heap (opaque, from `heap::task_begin`) and its dynamic state (roots).
+/// heap (opaque, from `heap::task_begin`), its dynamic state and its
+/// thread-local values (roots).
 pub struct TaskSave {
     pub heap: [usize; 2],
-    pub fluids: Vec<u64>,
+    pub fluids: Fluids,
+    pub locals: Fluids,
     pub latent_base: usize,
     pub latent_head: usize,
     /// The stolen fork.
@@ -245,7 +249,7 @@ pub fn current() -> *mut Thread {
 
 /// Undo `activate` on a thread that is done.
 pub fn deactivate() {
-    crate::object::set_dynamic_state(std::ptr::null_mut());
+    crate::object::set_dynamic_state(std::ptr::null_mut(), std::ptr::null_mut());
     heap::set_current(std::ptr::null_mut());
     CURRENT.with(|c| c.set(std::ptr::null_mut()));
 }
@@ -436,9 +440,9 @@ impl Thread {
     pub fn new_child() -> std::io::Result<Box<Thread>> {
         let mut t = Self::unbound()?;
         let tp = &mut *t as *mut Thread as *mut u8;
-        let fl: *mut Vec<u64> = &mut t.cx.fluids;
+        let fl: *mut Fluids = &mut t.cx.fluids;
         heap::bind_mutator(&mut t.mutator, tp, true, &mut || unsafe {
-            *fl = crate::object::inherit_dynamic_state();
+            *fl = crate::object::copy_dynamic_state();
         });
         t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
         Ok(t)
@@ -456,7 +460,8 @@ impl Thread {
             poll: AtomicU32::new(0),
             in_native: AtomicU32::new(0),
             mutator: heap::Mutator::empty(),
-            cx: Context::new(stack, words, 1, Vec::new()),
+            cx: Context::new(stack, words, 1, Fluids::default()),
+            locals: Fluids::default(),
             fp: 0,
             func: u32::MAX,
             pc: 0,
@@ -529,7 +534,7 @@ impl Thread {
     /// Make this the calling OS thread's VM thread: fluids resolve in its
     /// dynamic state. Call on the thread that runs it, before running.
     pub fn activate(&mut self) {
-        crate::object::set_dynamic_state(&mut self.cx.fluids);
+        crate::object::set_dynamic_state(&mut self.cx.fluids, &mut self.locals);
         heap::set_current(&mut self.mutator);
         CURRENT.with(|c| c.set(self));
     }

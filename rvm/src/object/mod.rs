@@ -15,17 +15,19 @@
 //! a type for its size. Payload words that hold `Value`s are described by
 //! the type's `Scan` entry.
 
+pub mod fluids;
 pub mod hashtab;
 pub mod utf8;
 pub mod weak;
 pub mod value;
 
+pub use fluids::*;
 pub use value::*;
 
 use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- header
@@ -1288,156 +1290,6 @@ pub fn is_struct(v: Value) -> bool {
     is(v, T_STRUCT)
 }
 
-// ---------------------------------------------------------------- fluids
-
-/// A fluid: payload [current value]. Per-thread values arrive with M3.2.
-// ---------------------------------------------------------------- fluids
-//
-// A fluid is [default, index, flags]. Each thread owns a dynamic state:
-// a vector indexed by fluid index, 0 where the thread has no value (the
-// default applies). `with-fluids` saves and restores the thread's raw slot
-// (shallow binding per thread), so threads never see each other's
-// bindings. A new thread starts with a copy of its parent's state, minus
-// thread-local fluids (Guile's semantics).
-
-pub const FLUID_THREAD_LOCAL: i64 = 1;
-static NEXT_FLUID: AtomicU64 = AtomicU64::new(0);
-/// Indices of the thread-local fluids: an immutable list, replaced (and
-/// the old one leaked: a reader may be in it) when one is made, which is
-/// rare. Read without a lock at every fiber switch.
-static THREAD_LOCAL_FLUIDS: AtomicPtr<Vec<usize>> = AtomicPtr::new(std::ptr::null_mut());
-static THREAD_LOCAL_PUSH: Mutex<()> = Mutex::new(());
-
-pub fn thread_local_fluids() -> &'static [usize] {
-    let p = THREAD_LOCAL_FLUIDS.load(Relaxed);
-    if p.is_null() { &[] } else { unsafe { &*p } }
-}
-
-thread_local! {
-    static DYN: Cell<*mut Vec<u64>> = const { Cell::new(std::ptr::null_mut()) };
-}
-
-/// Make `state` the calling OS thread's dynamic state (it must outlive
-/// the thread's use of fluids; VM threads own it in `Thread`).
-pub fn set_dynamic_state(state: *mut Vec<u64>) {
-    DYN.with(|d| d.set(state));
-}
-
-/// A copy of the calling thread's dynamic state for a new thread.
-pub fn inherit_dynamic_state() -> Vec<u64> {
-    let mut v = DYN.with(|d| {
-        let p = d.get();
-        if p.is_null() { Vec::new() } else { unsafe { (*p).clone() } }
-    });
-    for &i in thread_local_fluids() {
-        if i < v.len() {
-            v[i] = 0;
-        }
-    }
-    v
-}
-
-/// Give dynamic state `dst` the thread-local fluid values of `cur`
-/// (unset ones included): they belong to the thread, whatever dynamic
-/// state or fiber it switches to.
-pub fn keep_thread_locals(dst: &mut Vec<u64>, cur: &[u64]) {
-    for &i in thread_local_fluids() {
-        let w = cur.get(i).copied().unwrap_or(0);
-        if i < dst.len() {
-            dst[i] = w;
-        } else if w != 0 {
-            dst.resize(i + 1, 0);
-            dst[i] = w;
-        }
-    }
-}
-
-fn new_fluid(v: Value, init_val: Value, flags: i64) -> Value {
-    let i = NEXT_FLUID.fetch_add(1, Relaxed) as usize;
-    init(v, 0, init_val);
-    init(v, 1, Value::fix(i as i64));
-    init(v, 2, Value::fix(flags));
-    if flags & FLUID_THREAD_LOCAL != 0 {
-        let _g = THREAD_LOCAL_PUSH.lock().unwrap();
-        let mut l = thread_local_fluids().to_vec();
-        l.push(i);
-        THREAD_LOCAL_FLUIDS.store(Box::into_raw(Box::new(l)), SeqCst);
-    }
-    v
-}
-
-pub fn make_fluid(init_val: Value) -> Value {
-    new_fluid(new_obj(T_FLUID, 0, 3), init_val, 0)
-}
-
-pub fn make_thread_local_fluid(init_val: Value) -> Value {
-    new_fluid(new_obj(T_FLUID, 0, 3), init_val, FLUID_THREAD_LOCAL)
-}
-
-pub fn fluid_is_thread_local(fl: Value) -> bool {
-    get(fl, 2).fix_val() & FLUID_THREAD_LOCAL != 0
-}
-
-#[inline(always)]
-pub fn fluid_index(fl: Value) -> usize {
-    (get_raw(fl, 1) >> 2) as usize
-}
-
-/// The calling thread's raw slot for `fl`: 0 when it has no value of its
-/// own.
-#[inline]
-pub fn fluid_raw(fl: Value) -> u64 {
-    let i = fluid_index(fl);
-    DYN.with(|d| {
-        let p = d.get();
-        if p.is_null() {
-            return 0;
-        }
-        let v: &Vec<u64> = unsafe { &*p };
-        v.get(i).copied().unwrap_or(0)
-    })
-}
-
-/// Set the calling thread's raw slot (0 clears it). Without a dynamic
-/// state (before the first VM thread exists) this sets the default.
-#[inline]
-pub fn fluid_set_raw(fl: Value, raw: u64) {
-    let i = fluid_index(fl);
-    DYN.with(|d| {
-        let p = d.get();
-        if p.is_null() {
-            if raw != 0 {
-                set(fl, 0, Value(raw));
-            }
-            return;
-        }
-        let v = unsafe { &mut *p };
-        if i >= v.len() {
-            if raw == 0 {
-                return;
-            }
-            v.resize((i + 1).next_power_of_two().max(16), 0);
-        }
-        v[i] = raw;
-    })
-}
-
-#[inline]
-pub fn fluid_ref(fl: Value) -> Value {
-    match fluid_raw(fl) {
-        0 => get(fl, 0),
-        r => Value(r),
-    }
-}
-
-#[inline]
-pub fn fluid_set(fl: Value, v: Value) {
-    fluid_set_raw(fl, v.0)
-}
-pub fn is_fluid(v: Value) -> bool {
-    is(v, T_FLUID)
-}
-
 // ---------------------------------------------------------------- equality
 
 pub fn eqv(a: Value, b: Value) -> bool {
@@ -1772,13 +1624,6 @@ pub fn scan_roots(f: &mut dyn FnMut(*mut u64)) {
         f(payload(p));
         f(unsafe { payload(p).add(1) });
     }
-}
-
-/// An immortal fluid (it never moves, so code can embed it). Its value
-/// slot is not traced by the collector: the caller must keep it in a
-/// root cell list (`interp::globals`).
-pub fn immortal_fluid(init_val: Value) -> Value {
-    new_fluid(new_immortal(T_FLUID, 0, 3), init_val, 0)
 }
 
 #[cfg(test)]

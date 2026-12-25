@@ -193,7 +193,7 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("%make-fiber", 1, "procedure", a[0]));
         }
         let d = Box::into_raw(Box::new(Data {
-            cx: Context::new(std::ptr::null_mut(), stack_words(), 0, o::inherit_dynamic_state()),
+            cx: Context::new(std::ptr::null_mut(), stack_words(), 0, o::copy_dynamic_state()),
             top: 0,
             started: false,
         }));
@@ -280,9 +280,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     let (sfp, sfunc, spc) = (t.fp, t.func, t.pc);
     // The fiber's context becomes the thread's; the resumer's waits in
     // `fiber_saves`, where the collector finds it.
-    let cx = std::mem::replace(&mut t.cx, std::mem::replace(&mut d.cx, Context::new(std::ptr::null_mut(), 0, 0, Vec::new())));
-    let mut cx = cx;
-    thread_locals(&mut t.cx, &mut cx.fluids, true);
+    let cx = std::mem::replace(&mut t.cx, std::mem::replace(&mut d.cx, Context::new(std::ptr::null_mut(), 0, 0, Default::default())));
+    swap_locals(&mut t.cx.dynstack);
     t.fiber_saves.push(FiberSave { cx, nfp, fiber: std::mem::replace(&mut t.fiber, f.0), tasks_len: t.tasks.len() });
     // The fiber's own stack has no C frames, whatever resumes it.
     let callbacks = std::mem::take(&mut t.callbacks);
@@ -304,8 +303,8 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         Ok(Exit::Ret(rfp)) => Some(if t.nret > 0 { t.val(*rfp) } else { UNSPECIFIED }),
         _ => None,
     };
-    let mut save = t.fiber_saves.pop().unwrap();
-    thread_locals(&mut t.cx, &mut save.cx.fluids, false);
+    let save = t.fiber_saves.pop().unwrap();
+    swap_locals(&mut t.cx.dynstack);
     d.cx = std::mem::replace(&mut t.cx, save.cx);
     t.fiber = save.fiber;
     t.fp = sfp;
@@ -314,7 +313,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     let finish = |d: &mut Data| {
         stack_free(std::mem::replace(&mut d.cx.stack, std::ptr::null_mut()));
         d.cx.dynstack.clear();
-        d.cx.fluids.clear();
+        d.cx.fluids = Default::default();
     };
     match r {
         Ok(Exit::Unwind) if t.unwind_kind == UNWIND_SUSPEND => {
@@ -363,34 +362,18 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     }
 }
 
-/// Thread-local fluids belong to the thread a fiber runs on, except
-/// inside a binding (`with-fluids`) the fiber made: that value follows
-/// the fiber, and the binding's saved outer value is the thread's (as
-/// when Guile rewinds a continuation's bindings on another thread).
-/// `enter`: the thread's values go into the fiber's context `fiber`;
-/// otherwise they come back out into `thread`.
-fn thread_locals(fiber: &mut Context, thread: &mut Vec<u64>, enter: bool) {
-    for &i in o::thread_local_fluids() {
-        let bound = fiber
-            .dynstack
-            .iter_mut()
-            .find(|e| e.kind == DS_FLUID && o::fluid_index(Value(e.a.0)) == i);
-        let inside = match bound {
-            Some(e) => &mut e.b,
-            None => {
-                if fiber.fluids.len() <= i {
-                    fiber.fluids.resize(i + 1, 0);
-                }
-                &mut fiber.fluids[i]
-            }
-        };
-        if thread.len() <= i {
-            thread.resize(i + 1, 0);
-        }
-        if enter {
-            *inside = thread[i];
-        } else {
-            thread[i] = *inside;
+/// A fiber starts or stops running: the thread's values of thread-local
+/// fluids stay, except those that the fiber bound (`with-fluids`). Such a
+/// value follows the fiber, and while it is set aside, the outermost
+/// binding's entry holds it in the place of the thread's (as when Guile
+/// rewinds a continuation's bindings on another thread).
+fn swap_locals(dynstack: &mut [Entry]) {
+    let local = |e: &Entry| e.kind == DS_FLUID && o::fluid_is_thread_local(e.a);
+    for i in 0..dynstack.len() {
+        let e = dynstack[i];
+        if local(&e) && !dynstack[..i].iter().any(|x| local(x) && x.a == e.a) {
+            dynstack[i].b = o::fluid_raw(e.a);
+            o::fluid_set_raw(e.a, e.b);
         }
     }
 }
@@ -432,10 +415,12 @@ fn suspend(t: &mut Thread, nfp: usize) -> Ctl {
                 heap::publish(Value(e.b));
                 heap::publish(Value(e.c));
             }
+            // (`swap_locals` puts it in the entry.)
+            if e.kind == DS_FLUID {
+                heap::publish(Value(o::fluid_raw(e.a)));
+            }
         }
-        for &w in t.cx.fluids.iter() {
-            heap::publish(Value(w));
-        }
+        t.cx.fluids.publish();
         heap::publish(Value(t.fiber_val));
     }
     t.unwind_kind = UNWIND_SUSPEND;
