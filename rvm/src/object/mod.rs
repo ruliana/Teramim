@@ -1497,8 +1497,26 @@ fn equal_kept(a: Value, b: Value) -> Eq {
 
 pub fn equal(a: Value, b: Value) -> Eq {
     let (mut a, mut b) = (a, b);
-    // Lists have no depth: two circular ones come back to a pair of pairs
-    // they were at, here one kept for twice as many steps each time.
+    let mut short = 64;
+    while is_pair(a) && is_pair(b) && a != b {
+        if short == 0 {
+            return equal_long(a, b);
+        }
+        short -= 1;
+        if !equal_part(get(a, 0), get(b, 0))? {
+            return Ok(false);
+        }
+        (a, b) = (get(a, 1), get(b, 1));
+    }
+    equal_with(a, b, &mut equal_part)
+}
+
+/// `equal` on long lists. They have no depth: two circular ones come back
+/// to a pair of pairs they were at, here one kept for twice as many steps
+/// each time. (Apart from `equal`, whose stack each level of deep data uses.)
+#[inline(never)]
+fn equal_long(a: Value, b: Value) -> Eq {
+    let (mut a, mut b) = (a, b);
     let (mut kept, mut left, mut lap) = ((a, b), 64u64, 64u64);
     while is_pair(a) && is_pair(b) && a != b {
         if !equal_part(get(a, 0), get(b, 0))? {
@@ -1514,7 +1532,19 @@ pub fn equal(a: Value, b: Value) -> Eq {
             (kept, left) = ((a, b), lap);
         }
     }
-    equal_with(a, b, &mut equal_part)
+    equal_part(a, b)
+}
+
+/// (Its own function, so that its views take no stack at each level of
+/// deep data.)
+#[inline(never)]
+fn equal_strings(a: Value, b: Value) -> bool {
+    let (x, y) = (view(a), view(b));
+    x.len == y.len
+        && match (x.utf8(), y.utf8()) {
+            (Some(x), Some(y)) => x == y,
+            _ => with_utf8(a, |x| with_utf8(b, |y| x == y)),
+        }
 }
 
 /// `equal?` on `a` and `b`, with `rec` for what they contain, in the
@@ -1528,12 +1558,7 @@ pub fn equal_with<F: FnMut(Value, Value) -> Eq>(a: Value, b: Value, rec: &mut F)
     }
     // Strings are what most keys of tables and association lists are.
     if is_string(a) && is_string(b) {
-        let (x, y) = (view(a), view(b));
-        return Ok(x.len == y.len
-            && match (x.utf8(), y.utf8()) {
-                (Some(x), Some(y)) => x == y,
-                _ => with_utf8(a, |x| with_utf8(b, |y| x == y)),
-            });
+        return Ok(equal_strings(a, b));
     }
     if eqv(a, b) {
         return Ok(true);
