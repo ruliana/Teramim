@@ -14,10 +14,12 @@ B=$T/x86_64-unknown-linux-gnu/release/tera
 export TSAN_OPTIONS="report_thread_leaks=0" RVM_CACHE=${RVM_CACHE:-$T/cache} LANG=C.UTF-8 LC_ALL=C.UTF-8
 log=$(mktemp -d)
 bad=0
+. tests/times.sh
 run() {  # run NAME [VAR=VALUE...] FILE
   local name=$1 file=${@: -1}; shift
   env "${@:1:$#-1}" timeout 1200 "$B" "$file" >"$log/$name.out" 2>"$log/$name.err"
   local s=$? n
+  lap "tsan $name"
   n=$(grep -c "WARNING: ThreadSanitizer" "$log/$name.err")
   echo "$name: exit $s, $n reports"
   if [ "$s" -ne 0 ] || [ "$n" -ne 0 ]; then
@@ -29,6 +31,7 @@ run() {  # run NAME [VAR=VALUE...] FILE
 # compiler and each library itself, minutes under ThreadSanitizer.
 [ -z "$IMAGE" ] || "$B" --image install "$IMAGE" || exit 2
 env RVM_CACHE="$RVM_CACHE" "$B" tools/seed.scm >/dev/null 2>"$log/seed.err" || { cat "$log/seed.err"; exit 2; }
+lap "tsan: the compiler and the library"
 for f in futures futures-dynamic-state threads mutex-contention asyncs-order \
          fibers gc-parallel-mark auto-parallel auto-parallel-more \
          auto-parallel-lists auto-parallel-alarm auto-parallel-endless auto-parallel-fold par-cancel; do

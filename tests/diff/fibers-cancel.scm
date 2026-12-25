@@ -32,7 +32,12 @@
 
 ;; Upstream run-fibers stops its helper threads with cancel-thread
 ;; while they may be running fibers (#:drain? waits for the work).
-(define (loop-long-enough) (let lp ((i 0)) (when (< i 100000) (lp (1+ i)))))
+;; (A tenth of a millisecond, whether the loop is compiled or evaluated.)
+(define (loop-long-enough)
+  (let ((end (+ (get-internal-real-time) (quotient internal-time-units-per-second 10000))))
+    (let again ()
+      (let lp ((i 0)) (when (< i 1000) (lp (1+ i))))
+      (when (< (get-internal-real-time) end) (again)))))
 (let lp ((n 0))
   (when (< n 10)
     (run-fibers (lambda ()

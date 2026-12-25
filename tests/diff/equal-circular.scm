@@ -1,0 +1,21 @@
+;; `equal?' far down in nested data: circular objects end in a stack
+;; overflow, whatever the lengths of their circles; deep ones that end, and
+;; ones that meet the same parts again on other paths, get their answer.
+(define (try name x y)
+  (write (list name (catch #t (lambda () (equal? x y)) (lambda (key . rest) key))))
+  (newline))
+(define (circle n)
+  (let ((first (make-vector 2 1)))
+    (let lp ((i 1) (x first))
+      (if (< i n) (lp (+ i 1) (vector x 1)) (vector-set! first 0 x)))
+    first))
+(define (deep n end) (let lp ((i 0) (x end)) (if (< i n) (lp (+ i 1) (vector x)) x)))
+(define (shared n end) (let lp ((i 0) (x end)) (if (< i n) (lp (+ i 1) (vector x x)) x)))
+(try 'one (circle 1) (circle 1))
+(try 'seven-eleven (circle 7) (circle 11))
+(try 'under-a-deep-part (deep 20000 (circle 3)) (deep 20000 (circle 5)))
+(try 'same (deep 30000 'a) (deep 30000 'a))
+(try 'other-end (deep 30000 'a) (deep 30000 'b))
+(try 'shared (deep 30000 (shared 12 'a)) (deep 30000 (shared 12 'a)))
+(try 'again (circle 2) (circle 2))
+(try 'same-after (deep 30000 'a) (deep 30000 'a))

@@ -10,7 +10,7 @@ differences.txt names the programs whose output is not compared in a
 context, with the reason. They run all the same: a crash or a failed heap
 check fails in every program.
 """
-import concurrent.futures, glob, os, re, signal, subprocess, sys
+import concurrent.futures, glob, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -40,6 +40,7 @@ def differences():
 def run(program, context):
     """What each copy printed and the exit status, what the process said,
     and the crash or None."""
+    start = time.time()
     p = subprocess.Popen(
         [TERA, f"{HERE}/in-context.scm", context, f"{ROOT}/tests/diff/{program}"],
         cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -50,6 +51,8 @@ def run(program, context):
         os.killpg(p.pid, signal.SIGKILL)  # its children hold the pipes too
         out, err = p.communicate()
         return (copies(out), "no end"), err, crash_in(0, err)
+    finally:
+        times.append((time.time() - start, f"{program} in {context}"))
     return (copies(out), p.returncode), err, crash_in(p.returncode, err)
 
 
@@ -86,7 +89,7 @@ def first_difference(a, b):
     return ""
 
 
-known, equal = differences(), []
+known, equal, times = differences(), [], []
 programs = [os.path.basename(f) for f in sys.argv[1:] or sorted(glob.glob(f"{ROOT}/tests/diff/*.scm"))]
 failed = 0
 run("ackermann.scm", "plain")  # compiles in-context.scm once
@@ -95,6 +98,8 @@ with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
         for text in failures:
             failed += 1
             print("FAIL", text, flush=True)
+for seconds, name in sorted(times, reverse=True):
+    print(f"time {seconds:.1f} {name}")
 if equal:
     print("Listed in differences.txt, the same in this run:", ", ".join(equal))
 print(f"{len(programs) * len(CONTEXTS) - failed} passed, {failed} failed")

@@ -16,6 +16,7 @@ fetch() { # NAME COMMIT
   git -C "$src/$1" fetch -q --depth 1 "https://gitlab.com/emacs-geiser/$1.git" "$2"
   git -C "$src/$1" -c advice.detachedHead=false checkout -q FETCH_HEAD
 }
+. "$here/../times.sh"
 mkdir -p "$src"
 fetch geiser 185191df527b51ce521084f8c32030e87dabb5e9
 fetch guile a0f111f8dedd31c593c4ed12c0b99745f3c1340f
@@ -25,4 +26,5 @@ cp "$here/shapes.scm" "$here/broken.scm" "$work"
 cd "$work"
 # The first run fills the code cache; what it prints is not Geiser's.
 "$RVM" -c '1' >/dev/null
+lap "geiser: fetch, first run"
 RVM="$RVM" GEISER_SRC="$src" timeout 600 emacs -Q --batch -l "$here/geiser.el"

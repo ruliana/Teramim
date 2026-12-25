@@ -9,7 +9,8 @@ prefix=$(cd "${1:?usage: tests/install-check.sh PREFIX}" && pwd -P)
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export RVM_CACHE=$(mktemp -d /tmp/tera-install-XXXXXX)
 fail=0
-check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
+. tests/times.sh
+check() { lap "$1"; if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $3, got $2"; fail=1; fi; }
 tera=$prefix/bin/tera
 check "no guile, guild in the prefix" "$(ls "$prefix/bin" | grep -c -x -e guile -e guild)" 0
 if [ "$(uname)" = Darwin ]; then
@@ -31,9 +32,8 @@ fresh=$RVM_CACHE/fresh
 RVM_CACHE=$fresh "$tera" --image install "$prefix/share/tera/tera.rvi" 2>/dev/null
 image=$(ls "$fresh" | grep -c 'cps$'); rm -rf "$fresh"
 for use in "" "(web server)" "(web client)" "(teramim tls)" "(fibers) (fibers channels)" "(srfi srfi-1) (srfi srfi-64) (ice-9 match) (sxml simple) (texinfo)"; do
-  start=$(date +%s)
   RVM_CACHE=$fresh "$tera" -c "(use-modules $use)" 2>/dev/null
-  check "first use of ${use:-tera} compiles nothing ($(($(date +%s) - start)) s)" "$(ls "$fresh" | grep -c 'cps$')" "$image"
+  check "first use of ${use:-tera} compiles nothing" "$(ls "$fresh" | grep -c 'cps$')" "$image"
   rm -rf "$fresh"
 done
 # Nor when a program needs a pass of the compiler that `-c' does

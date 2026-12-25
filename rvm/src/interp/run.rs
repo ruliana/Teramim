@@ -247,7 +247,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
     let reg = runtime::registry();
     let fslots = code::slots();
     let st: *mut u64 = t.cx.stack;
-    let mut limit = t.cx.limit;
     let jit_on = crate::jit::enabled();
     let threshold = crate::jit::threshold();
     let mut fp: usize = fp0;
@@ -410,7 +409,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     if t.cx.overflow_limit != 0 {
                         super::thread::leave_overflow(t, fp);
                     }
-                    limit = t.cx.limit;
                     if t.unwind_kind == UNWIND_RETURN {
                         ret_from!();
                     } else {
@@ -483,7 +481,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                             func = if known == u32::MAX { o::closure_code(p) } else { known };
                             fun = code::get_in(fslots, func);
                             fp = nfp;
-                            if fp + fun.frame_len as usize > limit {
+                            if fp + fun.frame_len as usize > t.cx.limit {
                                 err_pc = RA_PC_MASK;
                                 break 'run Error::stack_overflow();
                             }
@@ -712,7 +710,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fun = code::full(func);
                         code = &fun.code;
                         pc -= 1;
-                        if fp + fun.frame_len as usize > limit {
+                        if fp + fun.frame_len as usize > t.cx.limit {
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
@@ -884,7 +882,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         func = target;
                         fun = code::get_in(fslots, func);
                         fp = nfp;
-                        if fp + fun.frame_len as usize > limit {
+                        if fp + fun.frame_len as usize > t.cx.limit {
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
@@ -913,7 +911,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         nargs = n;
                         func = target;
                         fun = code::get_in(fslots, func);
-                        if fp + fun.frame_len as usize > limit {
+                        if fp + fun.frame_len as usize > t.cx.limit {
                             err_pc = RA_PC_MASK;
                             break 'run Error::stack_overflow();
                         }
@@ -1224,7 +1222,6 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
         if let Error::Throw { key, .. } = &e {
             if *key == "stack-overflow" {
                 super::thread::enter_overflow(t);
-                limit = t.cx.limit;
             }
         }
         let callee = if prim_frame != 0 {
