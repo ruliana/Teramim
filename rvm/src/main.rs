@@ -158,6 +158,22 @@ fn enable_lse() {
     }
 }
 
+/// What a write to a broken pipe does, as this process inherited it. Rust's
+/// start-up ignores SIGPIPE, and the programs this one runs would too:
+/// `yes | head` in a shell command never ended. So `keep_sigpipe` runs
+/// before it, and `main` puts the action back.
+static mut INHERITED_SIGPIPE: libc::sigaction = unsafe { std::mem::zeroed() };
+
+extern "C" fn keep_sigpipe() {
+    // SAFETY: runs alone, before `main`.
+    unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &raw mut INHERITED_SIGPIPE) };
+}
+
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".init_array"))]
+static KEEP_SIGPIPE: extern "C" fn() = keep_sigpipe;
+
 fn main() {
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     enable_lse();
@@ -203,10 +219,8 @@ fn main() {
     // Signals go to the threads that run Scheme code: every other thread
     // inherits this mask.
     runtime::asyncs::block_signals();
-    // Rust's start-up ignores SIGPIPE, and the programs this one runs
-    // would too: `yes | head` in a shell command never ended.
     // SAFETY: no other thread runs yet.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    unsafe { libc::sigaction(libc::SIGPIPE, &raw const INHERITED_SIGPIPE, std::ptr::null_mut()) };
     let env = interp::load::env_on_path(Path::new(&file), "guile-user".into(), &interp::load::default_load_path());
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::Builder::new().spawn({

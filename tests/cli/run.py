@@ -64,6 +64,8 @@ PROGRAMS = {
     "left-end": '(set-current-output-port (dup->outport 1)) (display "left")',
     "left-exit": '(define p (dup->outport 1)) (display "left" p) (exit 7)',
     "left-error": '(define p (dup->outport 1)) (display "left" p) (car 5)',
+    "broken-pipe": '(let ((p (pipe))) (close-port (car p)) (display "x" (cdr p)) (force-output (cdr p)) (display 1))',
+    "shell-pipe": '(display (list (car (sigaction SIGPIPE)) (status:term-sig (system "kill -PIPE $$"))))',
     "exit-hook": '(add-hook! exit-hook (lambda _ (display "bye"))) (display 1)',
     "values": "(call-with-values (lambda () (values 1 2)) (lambda (a b) (display (list a b))))",
     "getenv": '(display (getenv "XVAR"))',

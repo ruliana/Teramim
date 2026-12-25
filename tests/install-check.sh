@@ -74,6 +74,7 @@ unwritable() { RVM_CACHE=/dev/null/cache TMPDIR=$1 "$tera" -L "$RVM_CACHE/dir" "
 check "no cache directory" "$(unwritable "$RVM_CACHE/tmp" | tail -n 1)" "from -Lstatus 0"
 check "no cache directory, second run" "$(unwritable "$RVM_CACHE/tmp")" "from -Lstatus 0"
 check "no place for a cache" "$(unwritable /dev/null | grep -c -e 'no place for the code cache' -e 'status 2')" 2
+check "SIGPIPE stays ignored" "$(trap '' PIPE; "$tera" -c '(display (= SIG_IGN (car (sigaction SIGPIPE))))')" "#t"
 # The tree can be moved: a copy elsewhere runs with a cache of its own.
 moved=$(cd "$(mktemp -d /tmp/tera-moved-XXXXXX)" && pwd -P)
 cp -R "$prefix/." "$moved/"

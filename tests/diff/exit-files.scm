@@ -1,6 +1,5 @@
 ;; What a program wrote to files it did not close is in them, however it
-;; ends; and a write to a pipe that nobody reads ends it, as the programs
-;; it runs (SIGPIPE is not ignored).
+;; ends.
 (use-modules (ice-9 rdelim))
 (define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/exit-files-XXXXXX")))
 (define file (string-append dir "/f"))
@@ -21,17 +20,7 @@
       (delete-file file))))
 (ending (lambda () (primitive-exit 0)))
 (ending (lambda () (primitive-exit 4)))
-(ending (lambda ()
-          (close-port kept)
-          (let ((p (pipe)))
-            (close-port (car p))
-            (display "x" (cdr p))
-            (force-output (cdr p)))))
 (let ((p (open-output-file "/dev/null")))
   (display "x" p)
   (flush-all-ports))
-(write (car (sigaction SIGPIPE)))
-(newline)
-(write (status:term-sig (system "kill -PIPE $$")))
-(newline)
 (rmdir dir)
