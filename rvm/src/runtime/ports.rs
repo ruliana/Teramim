@@ -1711,20 +1711,6 @@ pub fn port_printer(v: Value) -> Value {
     if is_port(v) && kind(v) == K_SCHEME { o::get(procs(v), 10) } else { FALSE }
 }
 
-/// Does printing `v` need Scheme (a struct whose vtable has a printer)?
-fn needs_scheme(v: Value, depth: u32) -> bool {
-    if depth > 100_000 || !v.is_heap() {
-        return false;
-    }
-    match o::type_of(v) {
-        o::T_PAIR => needs_scheme(o::get(v, 0), depth + 1) || needs_scheme(o::get(v, 1), depth + 1),
-        o::T_VECTOR => (0..o::len_of(v)).any(|i| needs_scheme(o::get(v, i), depth + 1)),
-        o::T_STRUCT => true,
-        _ if is_port(v) => port_printer(v) != FALSE,
-        _ => false,
-    }
-}
-
 fn bv_range(a: &[Value], i: usize, len: usize, who: &str) -> R<(usize, usize)> {
     let start = match opt(a, i) {
         Some(v) => super::index_arg(v, len + 1, who, i + 1)?,
@@ -1905,18 +1891,26 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "%object->string", 1, 1, ALLOCATES, |_c, a| Ok(o::string(&printer::to_string(a[0], true))));
-    // (%print-simple x port write?): print unless x needs a Scheme printer.
+    // (%print-simple x port write?): print `x`, or if there is something in
+    // it that Scheme prints, return a list: a text, an object, a text ...
     prim!(b, "%print-simple", 3, 3, BLOCKS, |c, a| {
         let p = if a[1] == TRUE { current_output() } else { out_arg(a[1], "display", 1)? };
-        if needs_scheme(a[0], 0) {
-            return Ok(FALSE);
-        }
         if !a[2].is_true() && o::is_string(a[0]) {
             o::with_str(a[0], |s| put_str(c, p, s))?;
-        } else {
-            put_str(c, p, &print_for(p, a[0], a[2].is_true()))?;
+            return Ok(TRUE);
         }
-        Ok(TRUE)
+        let (text, later) = printer::print_parts(a[0], a[2].is_true(), p);
+        if later.is_empty() {
+            put_str(c, p, &text)?;
+            return Ok(TRUE);
+        }
+        let mut end = text.len();
+        let mut parts = NIL;
+        for (at, x) in later.into_iter().rev() {
+            parts = o::cons(x, o::cons(o::string(&text[at..end]), parts));
+            end = at;
+        }
+        Ok(o::cons(o::string(&text[..end]), parts))
     });
     prim!(b, "%print-simple-force", 3, 3, BLOCKS, |c, a| {
         let p = out_port(a, 1, "write")?;

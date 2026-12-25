@@ -5,4 +5,4 @@
 (define-module (diff two-b) #:use-module (diff two-a) #:export (two-b-result))
 (define qux 30)
 (define-syntax qux-id (identifier-syntax qux))
-(define (two-b-result) (list (greet-macro) qux qux-id (module-name (current-module))))
+(define (two-b-result) (list (greet-macro) qux qux-id (equal? (module-name (current-module)) '(diff two-b))))

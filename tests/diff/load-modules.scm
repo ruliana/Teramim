@@ -14,4 +14,4 @@
 (load "aux/load-two-modules.scm")
 (set-current-module here)
 (show ((@ (diff two-b) two-b-result)))
-(show (module-name (current-module)))
+(show (eq? here (current-module)))

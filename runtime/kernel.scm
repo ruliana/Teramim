@@ -891,43 +891,26 @@
 
 
 ;;; ------------------------------------------------------------------
-;;; Printing (libguile/print.c).  The Rust printer prints everything that
-;;; contains no struct with a printer procedure; this handles the rest.
+;;; Printing (libguile/print.c).  The Rust printer prints everything but
+;;; what may have a printer procedure: it returns those objects, with the
+;;; text around them.
 
-(define (%print x port write?)
-  (cond
-   ((%print-simple x port write?) #t)
-   ((%printer-of x write?) => (lambda (p) (p x port)))
-   ((pair? x)
-    (%put-string "(" port)
-    (%print (car x) port write?)
-    (let lp ((x (cdr x)))
-      (cond
-       ((null? x) (%put-string ")" port))
-       ((pair? x)
-        (%put-string " " port)
-        (%print (car x) port write?)
-        (lp (cdr x)))
-       (else
-        (%put-string " . " port)
-        (%print x port write?)
-        (%put-string ")" port)))))
-   ((vector? x)
-    (%put-string "#(" port)
-    (let lp ((i 0))
-      (when (< i (vector-length x))
-        (if (> i 0) (%put-string " " port))
-        (%print (vector-ref x i) port write?)
-        (lp (+ i 1))))
-    (%put-string ")" port))
-   (else (%print-simple-force x port write?))))
+(define (%print parts port write?)
+  (%put-string (car parts) port)
+  (if (pair? (cdr parts))
+      (let ((x (cadr parts)))
+        (cond ((%printer-of x write?) => (lambda (p) (p x port)))
+              (else (%print-simple-force x port write?)))
+        (%print (cddr parts) port write?))))
 
 ;; Most objects print in the one primitive call.
 (define* (write x #:optional (port (%rvm-current-output-port)))
-  (if (not (%print-simple x port #t)) (%print x (%port-or-current port) #t))
+  (let ((parts (%print-simple x port #t)))
+    (if (pair? parts) (%print parts (%port-or-current port) #t)))
   (if #f #f))
 (define* (display x #:optional (port (%rvm-current-output-port)))
-  (if (not (%print-simple x port #f)) (%print x (%port-or-current port) #f))
+  (let ((parts (%print-simple x port #f)))
+    (if (pair? parts) (%print parts (%port-or-current port) #f)))
   (if #f #f))
 
 (%add-generic-capable! write)

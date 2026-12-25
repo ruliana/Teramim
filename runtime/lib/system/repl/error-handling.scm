@@ -61,6 +61,17 @@
      ;; start-stack thunk has its own frame too.
      0 (and tag 1))))
 
+;; The frames of a program that recursed without end are millions, and a
+;; server that prints them all answers nobody meanwhile.
+(define (print-both-ends frames)
+  (let ((between (- (vector-length frames) 100)))
+    (if (<= between 0)
+        (print-frames frames)
+        (begin
+          (print-frames frames #:count -50)
+          (format #t "... ~a frames ...~%" between)
+          (print-frames frames #:count 50)))))
+
 (define (error-string stack key args)
   (call-with-output-string
    (lambda (port)
@@ -200,7 +211,7 @@
                                (make-stack #t)
                                ;; Narrow as above, for the debugging case.
                                3 tag 0 (and tag 1))))
-                 (with-saved-ports (lambda () (print-frames frames)))
+                 (with-saved-ports (lambda () (print-both-ends frames)))
                  (report-error key args)
                  (if #f #f)))))
         ((pass)
