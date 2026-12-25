@@ -1267,7 +1267,6 @@ impl LazyUnit {
             quick: Default::default(),
             calm: Default::default(),
             entries: f.entries,
-            cps: None,
             eff,
         })
     }

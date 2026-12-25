@@ -20,7 +20,6 @@ use crate::passes::Options;
 use crate::passes::liveness::{self, FnInfo};
 use crate::passes::solver::BitSet;
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::Arc;
 
 type R<T> = Result<T, String>;
 
@@ -51,14 +50,14 @@ pub fn prelude_name(name: &str) -> &str {
     }
 }
 
-/// Compile a program; returns its functions (ids starting at `base`) and
-/// the function id of its entry thunk.
+/// Compile a program; returns its functions (ids starting at `base`), the
+/// `kfun` label of each, and the function id of its entry thunk.
 pub fn compile_program(
-    prog: &Arc<Program>,
+    prog: &Program,
     base: u32,
     env: &mut dyn Env,
     opts: Options,
-) -> R<(Vec<Func>, u32)> {
+) -> R<(Vec<Func>, Vec<Label>, u32)> {
     let fun_labels: Vec<Label> = prog
         .conts
         .iter()
@@ -94,7 +93,7 @@ pub fn compile_program(
         eprintln!("[time] liveness {:?} backend {:?}", tl, t0.elapsed() - tl);
     }
     let entry = *fid.get(&0).ok_or("program has no entry function")?;
-    Ok((funcs, entry))
+    Ok((funcs, fun_labels, entry))
 }
 
 pub fn dump(f: &Func) {
@@ -122,7 +121,7 @@ pub fn dump(f: &Func) {
 const STUB: u32 = 1 << 31;
 
 struct FnC<'a> {
-    prog: &'a Arc<Program>,
+    prog: &'a Program,
     info: &'a FnInfo,
     fid: &'a HashMap<Label, u32>,
     const_funs: &'a mut HashMap<Label, Value>,
@@ -234,7 +233,7 @@ fn rpo(prog: &Program, kfun: Label) -> Vec<Label> {
 
 impl<'a> FnC<'a> {
     fn new(
-        prog: &'a Arc<Program>,
+        prog: &'a Program,
         info: &'a FnInfo,
         fid: &'a HashMap<Label, u32>,
         const_funs: &'a mut HashMap<Label, Value>,
@@ -524,7 +523,6 @@ impl<'a> FnC<'a> {
             quick: Default::default(),
             calm: Default::default(),
             entries: entries.into(),
-            cps: Some((self.prog.clone(), self.info.kfun)),
             eff: Default::default(),
         })
     }
