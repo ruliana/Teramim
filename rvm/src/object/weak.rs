@@ -10,7 +10,8 @@
 //!    alive (weak-key: a live key keeps its value). Repeated until nothing
 //!    new is reached.
 //! 2. Clearing: entries whose weak side died are unlinked; survivors and
-//!    the entry objects are forwarded.
+//!    the entry objects are forwarded. Weak words that held a dead object
+//!    become FALSE.
 //! 3. Guardians: each registered object that is still unreached is moved
 //!    to its guardian's ready list and kept alive (resurrected). If any
 //!    was, the collector closes over it and step 1 runs again. Clearing
@@ -44,6 +45,17 @@ static FINALIZERS: Mutex<Vec<Finalizer>> = Mutex::new(Vec::new());
 pub fn add_finalizer(obj: Value, data: usize, bytes: usize, free: fn(usize, usize)) {
     FINALIZERS.lock().unwrap().push((obj.0, data, bytes, free));
     crate::heap::external(bytes, true);
+}
+
+/// Words that name an object without keeping it (`weak_words`).
+static WORDS: Mutex<Vec<&'static [AtomicU64]>> = Mutex::new(Vec::new());
+
+/// `n` words, never released, that `set_root_word` writes: FALSE at
+/// first, and again once the object in them dies.
+pub fn weak_words(n: usize) -> &'static [AtomicU64] {
+    let w: &'static [AtomicU64] = Box::leak((0..n).map(|_| AtomicU64::new(FALSE.0)).collect());
+    WORDS.lock().unwrap().push(w);
+    w
 }
 
 pub fn register_types() {
@@ -297,6 +309,12 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     for &t in &live {
         if !is(t, guardian_type()) {
             clear_table(tr, t);
+        }
+    }
+    for w in WORDS.lock().unwrap().iter().flat_map(|b| b.iter()) {
+        let v = Value(w.load(Relaxed));
+        if tr.owns(v) && !tr.is_live(v) {
+            w.store(FALSE.0, Relaxed);
         }
     }
     // Step 3: guardians.
