@@ -529,12 +529,17 @@
       (if (< i n)
           (begin
             (let ((w (%cont-winder k i)))
-              (if w (w)))
+              (if w
+                  (begin
+                    ((@@ primitive wind) #f #f)
+                    (w)
+                    ((@@ primitive unwind)))))
             (%cont-push! r i)
             (lp (+ i 1)))))
     (apply values (%resumed-values r))))
 
-;; Pop dynamic-stack entries down to DEPTH, running unwinders.
+;; Pop dynamic-stack entries down to DEPTH, running unwinders, each in the
+;; guard that `%dynstack-pop!' leaves in the place of its entry.
 (define (%unwind-to-depth depth)
   (let lp ()
     (if (> (%dynstack-depth) depth)
@@ -600,15 +605,26 @@
              (scm-error 'misc-error #f "the frame is not in an evaluation that can continue" '() #f))
          thunk))))
 
+;; IN and OUT run inside an entry with no winders, a guard: an async that
+;; is due waits until it is popped, or could throw between what IN did (a
+;; mutex locked) and the entry that undoes it, or before OUT undid it.  In
+;; a wait (`lock-mutex') asyncs run in guards too.  (peval.scm has the same
+;; for calls it inlines.)
 (define (dynamic-wind in thunk out)
+  ((@@ primitive wind) #f #f)
   (in)
+  ((@@ primitive unwind))
   ((@@ primitive wind) in out)
   (call-with-values thunk
     (lambda vals
       ((@@ primitive unwind))
+      ((@@ primitive wind) #f #f)
       (out)
+      ((@@ primitive unwind))
       (apply values vals))))
 
+;; boot-9's own definition takes the name; `%after-boot' gives it back.
+(define %dynamic-wind dynamic-wind)
 
 ;;; ------------------------------------------------------------------
 ;;; Exceptions before boot-9 (libguile/exceptions.c, throw.c).  boot-9
@@ -1751,12 +1767,18 @@
     (%dynstack-pop!)
     result))
 
+;; Work after a collection, in the middle of any program: its errors are its
+;; own.  An async waits for its end, or what the async throws would go too.
+(define (%clean-up thunk)
+  (call-with-blocked-asyncs
+   (lambda () (catch #t thunk (lambda _ #f)))))
+
 ;; Ports that were collected open are closed, which flushes them
 ;; (finalize_port in ports.c).
 (define (%close-dead-ports)
   (let ((p (%dead-port-pop!)))
     (when p
-      (catch #t (lambda () (close-port p)) (lambda _ #f))
+      (%clean-up (lambda () (close-port p)))
       (%close-dead-ports))))
 
 ;; `open-file' found no free descriptor.
@@ -1830,10 +1852,19 @@
   (if (zero? (%rvm-block-asyncs! 0))
       (scm-error 'misc-error "call-with-unblocked-asyncs"
                  "asyncs already unblocked" '() #f))
+  (%rvm-with-asyncs 1 thunk))
+;; Undo DEPTH blocks around THUNK, and the guard of a `dynamic-wind' if it
+;; is called in one: the entry with #t (Context::in_guard).
+(define (%rvm-with-asyncs depth thunk)
   (dynamic-wind
-    (lambda () (%rvm-block-asyncs! -1))
-    thunk
-    (lambda () (%rvm-block-asyncs! 1))))
+    (lambda () (%rvm-block-asyncs! (- depth)))
+    (lambda ()
+      ((@@ primitive wind) #f #t)
+      (call-with-values thunk
+        (lambda vals
+          ((@@ primitive unwind))
+          (apply values vals))))
+    (lambda () (%rvm-block-asyncs! depth))))
 ;; unistd sleeps end early when an async is pending, and run it.
 (define (sleep n)
   (let ((left (%sleep n)))
@@ -3101,7 +3132,7 @@
    (lambda (finalize guardian)
      (let lp ((obj (guardian)))
        (when obj
-         (catch #t (lambda () (finalize obj)) (lambda _ #f))
+         (%clean-up (lambda () (finalize obj)))
          (lp (guardian)))))
    %finalizers))
 (define (%add-finalizer! obj finalize)
@@ -3332,5 +3363,7 @@
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
+  (set-procedure-property! %dynamic-wind 'documentation (procedure-documentation dynamic-wind))
+  (variable-set! (module-variable the-root-module 'dynamic-wind) %dynamic-wind)
   (if %autopar?
       (variable-set! (module-variable the-root-module 'map) (%map/auto map))))

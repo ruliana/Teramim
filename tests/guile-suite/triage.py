@@ -90,6 +90,8 @@ RULES = [
      'expects the compiler to fold a literal message into the format string of error (docs/guile-bugs.md, G4)'),
     ('Guile bugs fixed here', 'EXCLUDED', r'peval', r'\(letrec \(\(a [ab]\)',
      'expects the compiler to give a variable that is read before its definition an unspecified value (docs/guile-bugs.md, G47); here that is an error'),
+    ('Guile bugs fixed here', 'EXCLUDED', r'peval', r'\(dynamic-wind ',
+     'compares the code that dynamic-wind expands to; here the calls of the guards are marked so that asyncs wait for their end (docs/guile-bugs.md, G65)'),
     ('syntax and expansion', 'M8', r'syntax|syncase|srfi-17|tree-il|ecmascript|elisp|modules|interp|load|options|r5rs_pitfall|r4rs', None,
      'internal-define and letrec checks, identifier-syntax, primitive references, warnings, Elisp nil, search-path'),
     ('SRFI-19 time zones', 'M8', r'srfi-19', None,

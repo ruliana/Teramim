@@ -1276,6 +1276,11 @@ top-level bindings from ENV and return the resulting expression."
        (for-tail (make-let-values src (make-call src producer '())
                                   consumer)))
       (($ <primcall> src 'dynamic-wind (w thunk u))
+       ;; An entry with no winders: see `dynamic-wind' in kernel.scm.
+       (define (guarded call)
+         (make-seq src
+                   (make-primcall src 'wind (list (make-const #f #f) (make-const #f #f)))
+                   (make-seq src call (make-primcall src 'unwind '()))))
        (for-tail
         (with-temporaries
          src (list w u) 2 constant-expression?
@@ -1289,7 +1294,7 @@ top-level bindings from ENV and return the resulting expression."
                src
                ;; fixme: introduce logic to fold thunk?
                (make-primcall src 'thunk? (list u))
-               (make-call src w '())
+               (guarded (make-call src w '()))
                (make-primcall src 'raise-type-error
                               (list (make-const #f #("dynamic-wind" 3 "thunk"))
                                     u)))
@@ -1298,7 +1303,7 @@ top-level bindings from ENV and return the resulting expression."
                           (make-call src thunk '())
                           (make-seq src
                                     (make-primcall src 'unwind '())
-                                    (make-call src u '())))))))))
+                                    (guarded (make-call src u '()))))))))))
 
       (($ <primcall> src 'with-fluid* (f v thunk))
        (for-tail

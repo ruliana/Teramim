@@ -4,7 +4,7 @@
 //! constraint 4): a fiber could later own its own stack.
 
 use crate::heap;
-use crate::object::{Fluids, Value};
+use crate::object::{FALSE, Fluids, Value};
 use crate::runtime::Ctx;
 use std::sync::atomic::AtomicU32;
 
@@ -29,7 +29,9 @@ pub struct Entry {
     pub id: u64,
     /// The frame pointer of the frame that made the entry.
     pub fp: usize,
-    /// Prompt: tag. Wind: winder thunk. Fluid: the fluid. Dynamic state:
+    /// Prompt: tag. Wind: winder thunk, or #f where nothing is undone:
+    /// then `b` is #f in a guard, inside which a winder or unwinder runs, and
+    /// #t where asyncs run even in one. Fluid: the fluid. Dynamic state:
     /// the state on the other side of the entry.
     pub a: Value,
     /// Prompt: 0. Wind: unwinder thunk. Fluid: saved value.
@@ -91,6 +93,12 @@ impl Context {
     pub fn use_limit(&mut self, limit: usize) {
         self.limit = limit;
         self.limit_ptr = self.stack as usize + limit * 8;
+    }
+    /// Whether a winder or unwinder is running, which no async interrupts
+    /// except where it waits.
+    pub fn in_guard(&self) -> bool {
+        let e = self.dynstack.iter().rev().find(|e| e.kind == DS_WIND && e.a == FALSE);
+        e.is_some_and(|e| Value(e.b) == FALSE)
     }
     /// The limit when no overflow is being handled.
     pub fn normal_limit(&self) -> usize {
