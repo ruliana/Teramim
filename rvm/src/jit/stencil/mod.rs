@@ -1245,39 +1245,11 @@ fn pin_slots(code: &[I], npin: usize) -> Vec<S> {
     let mut score: HashMap<S, u64> = HashMap::new();
     for (pc, ins) in code.iter().enumerate() {
         let w = 8u64.pow(depth[pc].min(4));
-        let mut read = |s: S| *score.entry(s).or_default() += w;
-        match *ins {
-            I::Mov(_, a)
-            | I::Br1 { a, .. }
-            | I::BrFalse { a, .. }
-            | I::BrConst { a, .. }
-            | I::BrCode { a, .. }
-            | I::BrImm { a, .. }
-            | I::BrCmpI { a, .. }
-            | I::Switch { a, .. }
-            | I::AddImm { a, .. }
-            | I::SubImm { a, .. }
-            | I::Op1 { a, .. }
-            | I::OpI { a, .. }
-            | I::Ret1(a) => read(a),
-            I::Br2 { a, b, .. }
-            | I::BrEq { a, b, .. }
-            | I::BrLt { a, b, .. }
-            | I::BrNumEq { a, b, .. }
-            | I::Add { a, b, .. }
-            | I::Sub { a, b, .. }
-            | I::Op2 { a, b, .. }
-            | I::Set2 { a, b, .. }
-            | I::SetI { a, b, .. } => {
-                read(a);
-                read(b)
+        ins.clone().operands_mut(&mut |o| {
+            if let Operand::Read(s, _) = o {
+                *score.entry(*s).or_default() += w;
             }
-            I::Set3 { a, b, .. } => {
-                read(a);
-                read(b)
-            }
-            _ => {}
-        }
+        });
     }
     let mut v: Vec<(S, u64)> = score.into_iter().filter(|&(_, c)| c >= 2).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

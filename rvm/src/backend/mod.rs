@@ -466,23 +466,10 @@ impl<'a> FnC<'a> {
         };
         let mut code = std::mem::take(&mut self.code);
         for ins in code.iter_mut() {
-            match ins {
-                I::Jmp(t)
-                | I::Loop(t)
-                | I::Br1 { t, .. }
-                | I::BrFalse { t, .. }
-                | I::Br2 { t, .. }
-                | I::BrEq { t, .. }
-                | I::BrConst { t, .. }
-                | I::BrCode { t, .. }
-                | I::PrimFast { t, .. }
-                | I::BrImm { t, .. }
-                | I::BrCmpI { t, .. }
-                | I::BrLt { t, .. }
-                | I::BrNumEq { t, .. } => *t = pc(*t)?,
-                I::Prompt { handler, .. } => *handler = pc(*handler)?,
-                I::Arity { alt, .. } | I::ArityKw { alt, .. } if *alt != NO_ALT => *alt = pc(*alt)?,
-                _ => {}
+            if let Some(t) = ins.target_mut() {
+                *t = pc(*t)?;
+            } else if let I::Prompt { handler, .. } = ins {
+                *handler = pc(*handler)?;
             }
         }
         for t in self.tables.iter_mut() {
