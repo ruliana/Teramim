@@ -17,7 +17,6 @@
   #:use-module (ice-9 threads)
   #:use-module (system syntax)
   #:use-module (rvm compile)
-  #:use-module (teramim spec)
   #:use-module ((system repl error-handling) #:select (error-stack))
   #:use-module ((rvm repl) #:select (before-compile-hook))
   #:use-module ((teramim errors) #:select (text->lines col->index))
@@ -71,35 +70,9 @@
     (('begin (? (lambda (d) (car (key+name d)))) ..1) (cons datum #f))
     (_ '(#f . #f))))
 
-(define-spec program? string?)
-
-(define/spec (text-forms (text program?) (file (or string? (one-of #f)))) -> (list-of form?)
+(define (text-forms text file)
   "The top-level forms of TEXT.  A text that does not read is a
 read-error in FILE."
-  #:raises 'read-error
-  ;; Outside of the forms are only comments and space, and none of that
-  ;; is in the text of a form: no end of it reads the same.
-  #:ensures (lambda (forms)
-              (define (data text)
-                (call-with-input-string text
-                  (lambda (port)
-                    (let lp ((l '()))
-                      (match (read port)
-                        ((? eof-object?) (reverse l))
-                        (x (lp (cons x l))))))))
-              (let lp ((forms forms) (at 0))
-                (match forms
-                  (() (null? (data (substring text at))))
-                  ((f . rest)
-                   (and (null? (data (substring text at (form-start f))))
-                        (equal? (data (form-text f)) (list (form-datum f)))
-                        (not (any (lambda (k)
-                                    (equal? (false-if-exception (data (substring (form-text f) k)))
-                                            (list (form-datum f))))
-                                  (iota (- (string-length (form-text f)) 1) 1)))
-                        (equal? (form-text f) (substring text (form-start f) (form-end f)))
-                        (= (form-line f) (string-count text #\newline 0 (form-start f)))
-                        (lp rest (form-end f)))))))
   (define lines (text->lines text))
   (define starts                        ; the index of each line
     (list->vector
@@ -560,21 +533,9 @@ Return lines of text that say where."
 (define (unplaced f)
   (make-form (form-key f) (form-name f) (form-text f) (form-syntax f) (form-datum f) 0 0 #f))
 
-(define-spec definition? program?)
-
 ;; TEXT with CODE in the place of the definition of the same thing, or at
 ;; the end if it has none.
-(define/spec (text-with (text program?) (code definition?)) -> program?
-  ;; All other forms stay as they are.
-  #:ensures (lambda (new)
-              (define (data forms) (map form-datum forms))
-              (let* ((forms (text-forms text #f))
-                     (code (text-forms code #f))
-                     (old (find-form forms (form-key (car code)))))
-                (equal? (data (text-forms new #f))
-                        (data (if old
-                                  (append-map (lambda (f) (if (eq? f old) code (list f))) forms)
-                                  (append forms code))))))
+(define (text-with text code)
   (match (find-form (text-forms text #f) (form-key (car (text-forms code #f))))
     (#f (string-append text
                        (cond ((string-null? text) "")

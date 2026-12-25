@@ -1,19 +1,13 @@
 ;;; json.scm -- JSON as the REPL's clients use it (nrepl-client.scm,
-;;; lsp.scm).
+;;; lsp.scm).  A string is a string, a vector an array, an alist from
+;;; strings an object, #t and #f are true and false, and `null' is null.
 (define-module (teramim json)
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 format)
   #:use-module (ice-9 match)
-  #:use-module (teramim spec)
-  #:export (json? json->string string->json))
+  #:export (json->string string->json))
 
-;; An alist from strings is an object, `null' is null.
-(define-spec json?
-  (or (one-of 'null #t #f) exact-integer? (and flonum? finite?) string?
-      (vector-of json?) (list-of (pair-of string? json?))))
-
-(define/spec (json->string (x json?)) -> string?
-  #:ensures (lambda (text) (equal? (call-with-input-string text read-json) x))
+(define (json->string x)
   (call-with-output-string (lambda (port) (write-json x port))))
 
 (define (write-json x port)
@@ -46,11 +40,8 @@
       ('null (display "null" port))
       (_ (items x "{" "}" (lambda (e) (string (car e)) (display ":" port) (lp (cdr e))))))))
 
-(define-spec json-text? string?)
-
 ;; The value that TEXT is, or an error.
-(define/spec (string->json (text json-text?)) -> json?
-  #:raises 'misc-error
+(define (string->json text)
   (call-with-input-string text read-json))
 
 (define (read-json port)

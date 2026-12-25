@@ -157,7 +157,7 @@ pre.code + pre.term { border-top: 1px solid rgba(255,255,255,0.08); }
 .notes { color: var(--ink-2); font-size: 0.93rem; padding-left: 1.1rem; margin: 1.25rem 0 0; max-width: 52rem; }
 .notes li { margin-bottom: 0.3rem; }
 
-.grid4 { list-style: none; padding: 0; margin: 2.25rem 0 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.75rem; }
+.grid4 { list-style: none; padding: 0; margin: 2.25rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1.75rem; }
 .grid4 li { font-size: 0.93rem; color: var(--ink-2); border-top: 2px solid var(--ink); padding-top: 0.8rem; }
 .grid4 b { display: block; color: var(--ink); font: 600 1.05rem var(--serif); margin-bottom: 0.3rem; }
 

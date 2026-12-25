@@ -1,24 +1,19 @@
-;;; bencode.scm -- the encoding of nREPL's messages.
+;;; bencode.scm -- the encoding of nREPL's messages.  A string is a
+;;; string (UTF-8 bytes), an exact integer an integer, a vector a list,
+;;; and an alist from strings a dictionary.
 (define-module (teramim bencode)
   #:use-module (ice-9 match)
   #:use-module (ice-9 binary-ports)
   #:use-module (rnrs bytevectors)
-  #:use-module (teramim spec)
   #:export (bencode read-bencode))
 
-;; An alist from strings is a dictionary.
-(define-spec message?
-  (or exact-integer? string? (vector-of message?) (list-of (pair-of string? message?))))
+;; Bytes of a string: what is said to be longer is no message.
+(define longest (expt 2 30))
 
 ;; The next value of the binary port, or the end-of-file object if it
 ;; ends before one is complete.  Anything but bencode is an error, such
 ;; as the request a web page can make a browser send to a port.
-;; Bytes of a string: what is said to be longer is no message.
-(define longest (expt 2 30))
-
-(define-spec byte-port? input-port?)
-(define/spec (read-bencode (port byte-port?)) -> (or eof-object? message?)
-  #:raises 'misc-error
+(define (read-bencode port)
   (define (byte)
     (let ((b (get-u8 port)))
       (if (eof-object? b) (throw 'end) (integer->char b))))
@@ -60,22 +55,12 @@
     (lambda () (value (byte)))
     (lambda _ the-eof-object)))
 
-;; The dictionaries of X in the order they are sent in.
-(define (sorted x)
-  (match x
-    ((? vector?) (list->vector (map sorted (vector->list x))))
-    (((keys . values) ...)
-     (sort (map cons keys (map sorted values)) (lambda (a b) (string<? (car a) (car b)))))
-    (_ x)))
-
 ;; The bytes of X.
-(define/spec (bencode (x message?)) -> bytevector?
-  #:ensures (lambda (bytes)
-              (equal? (read-bencode (open-bytevector-input-port bytes)) (sorted x)))
+(define (bencode x)
   (call-with-values open-bytevector-output-port
     (lambda (port bytes)
       (define (put s) (put-bytevector port (string->utf8 s)))
-      (let encode ((x (sorted x)))
+      (let encode ((x x))
         (match x
           ((? string?)
            (let ((bv (string->utf8 x)))
@@ -88,6 +73,7 @@
            (put "l") (for-each encode (vector->list x)) (put "e"))
           (((keys . values) ...)
            (put "d")
-           (for-each (lambda (key value) (encode key) (encode value)) keys values)
+           (for-each (lambda (entry) (encode (car entry)) (encode (cdr entry)))
+                     (sort x (lambda (a b) (string<? (car a) (car b)))))
            (put "e"))))
       (bytes))))
