@@ -605,28 +605,6 @@ pub fn register(b: &mut Builder) {
     prim!(b, "procedure-source", 1, 1, ALLOCATES, |c, a| Ok(FALSE));
 
     // --- process interface
-    prim!(b, "getenv", 1, 1, ALLOCATES, |c, a| {
-        let k = str_arg(a[0], "getenv", 1)?;
-        Ok(std::env::var(&k).map(|v| o::string(&v)).unwrap_or(FALSE))
-    });
-    prim!(b, "setenv", 2, 2, 0, |c, a| {
-        let k = str_arg(a[0], "setenv", 1)?;
-        if !a[1].is_true() {
-            unsafe { std::env::remove_var(&k) };
-        } else {
-            let v = str_arg(a[1], "setenv", 2)?;
-            unsafe { std::env::set_var(&k, &v) };
-        }
-        Ok(UNSPECIFIED)
-    });
-    prim!(b, "putenv", 1, 1, 0, |c, a| {
-        let s = str_arg(a[0], "putenv", 1)?;
-        match s.split_once('=') {
-            Some((k, v)) => unsafe { std::env::set_var(k, v) },
-            None => unsafe { std::env::remove_var(&s) },
-        }
-        Ok(UNSPECIFIED)
-    });
     prim!(b, "getuid", 0, 0, 0, |c, a| Ok(Value::fix(unsafe { libc_getuid() } as i64)));
     prim!(b, "geteuid", 0, 0, 0, |c, a| Ok(Value::fix(unsafe { libc_geteuid() } as i64)));
     prim!(b, "getpid", 0, 0, 0, |c, a| Ok(Value::fix(std::process::id() as i64)));

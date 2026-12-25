@@ -801,6 +801,9 @@ pub fn string(s: &str) -> Value {
 /// twice, to size the string and to fill it, so no list of the pieces
 /// is built (200,000 pieces took 42 MB). Indices are trusted. None when
 /// the text is too long for a string or for the memory.
+///
+/// Another thread may give a piece other characters between the two runs.
+/// Then the pieces are copied to a text first, which has one size.
 pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> Option<Value> {
     let (mut clen, mut blen) = (0, 0);
     each(&mut |s, a, b| {
@@ -812,22 +815,45 @@ pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> O
     if blen >= MAX_TEXT || !crate::heap::has_room(blen) {
         return None;
     }
-    Some(new_utf8(0, false, blen, clen, |out| {
+    let mut same = true;
+    let all = new_utf8(0, false, blen, clen, |out| {
         let mut at = 0;
         each(&mut |s, a, b| {
             let v = view(s);
             if v.wide {
                 for j in a..b {
-                    at += v.wide_ref(j).encode_utf8(&mut out[at..]).len();
+                    let c = v.wide_ref(j);
+                    match out.get_mut(at..at + c.len_utf8()) {
+                        Some(to) => at += c.encode_utf8(to).len(),
+                        None => same = false,
+                    }
                 }
             } else {
                 let x = v.locate(a);
                 let n = v.locate(b) - x;
-                out[at..at + n].copy_from_slice(unsafe { std::slice::from_raw_parts(v.data.add(x), n) });
+                match out.get_mut(at..at + n) {
+                    Some(to) => to.copy_from_slice(unsafe { std::slice::from_raw_parts(v.data.add(x), n) }),
+                    None => same = false,
+                }
                 at += n;
             }
         });
-    }))
+        same &= at == blen;
+        if !same {
+            out.fill(0x80); // starts no character: nothing for the index table
+        }
+    });
+    if same {
+        return Some(all);
+    }
+    let mut text = String::with_capacity(blen);
+    each(&mut |s, a, b| text.push_str(&substring_to_rust(s, a, b)));
+    (text.len() < MAX_TEXT).then(|| string(&text))
+}
+/// `b` as text. It is copied before it is checked: another thread may
+/// write to it.
+fn text_of(b: &[u8]) -> String {
+    String::from_utf8(b.to_vec()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 pub fn string_from_chars(cs: &[char]) -> Value {
     utf8_of_chars(0, cs)
@@ -1096,7 +1122,7 @@ pub fn string_chars(v: Value) -> Vec<char> {
 pub fn string_to_rust(v: Value) -> String {
     let w = view(v);
     match w.utf8() {
-        Some(b) => String::from_utf8_lossy(b).into_owned(),
+        Some(b) => text_of(b),
         None => {
             let mut out = String::with_capacity(w.len);
             w.for_each(|c| out.push(c));
@@ -1110,7 +1136,7 @@ pub fn substring_to_rust(v: Value, a: usize, b: usize) -> String {
     if w.wide {
         return (a..b).map(|i| w.wide_ref(i)).collect();
     }
-    String::from_utf8_lossy(&w.bytes()[w.locate(a)..w.locate(b)]).into_owned()
+    text_of(&w.bytes()[w.locate(a)..w.locate(b)])
 }
 /// The first (`right`: last) character of `a..b` that `p` accepts.
 pub fn string_find(v: Value, a: usize, b: usize, right: bool, mut p: impl FnMut(char) -> bool) -> Option<usize> {

@@ -151,8 +151,18 @@ pub fn is_port(v: Value) -> bool {
 fn flags(p: Value) -> i64 {
     o::get(p, FLAGS).fix_val()
 }
+/// A closed port stays closed, whatever another thread is doing to it.
 fn set_flags(p: Value, f: i64) {
-    o::set_raw(p, FLAGS, Value::fix(f).0);
+    replace_flags(p, |old| f | old & F_CLOSED);
+}
+/// Change the flags at once, and return what they were.
+fn replace_flags(p: Value, f: impl Fn(i64) -> i64) -> i64 {
+    let word = o::slot(p, FLAGS);
+    let mut old = word.load(Relaxed);
+    while let Err(now) = word.compare_exchange_weak(old, Value::fix(f(Value(old).fix_val())).0, Relaxed, Relaxed) {
+        old = now;
+    }
+    Value(old).fix_val()
 }
 fn kind(p: Value) -> i64 {
     flags(p) & K_MASK
@@ -1583,11 +1593,16 @@ fn print_for(p: Value, x: Value, write: bool) -> String {
 
 // ---------------------------------------------------------------- closing, seeking
 
-fn mark_closed(p: Value) {
-    set_flags(p, flags(p) | F_CLOSED);
+/// False if another thread closed it first: the descriptor may be another
+/// file's by now.
+fn mark_closed(p: Value) -> bool {
+    if replace_flags(p, |f| f | F_CLOSED) & F_CLOSED != 0 {
+        return false;
+    }
     if let Some(r) = PORTS.get() {
         ht::remove(r.get(), p).expect(ht::OWN_KEYS);
     }
+    true
 }
 
 /// libguile's close_port: #f if the port was closed already.
@@ -1606,7 +1621,9 @@ fn close_port(c: &mut Ctx, p: Value) -> R<Value> {
             return Err(e);
         }
     }
-    mark_closed(p);
+    if !mark_closed(p) {
+        return Ok(FALSE);
+    }
     // SAFETY: closes the port's own descriptor, once.
     if kind(p) == K_FILE && unsafe { libc::close(fd_of(p)) } != 0 {
         return Err(sys_err("fport_close", p));

@@ -20,6 +20,7 @@ pub mod lists;
 pub mod numbers;
 pub mod ports;
 pub mod posix;
+pub mod env;
 pub mod epoll;
 pub mod sockets;
 pub mod sys;

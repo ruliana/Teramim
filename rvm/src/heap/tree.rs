@@ -904,6 +904,12 @@ pub fn init() {
     if size < SIZE {
         size /= 2;
         unsafe { libc::munmap((BASE + size) as *mut libc::c_void, size) };
+        // Addresses are scarce, and glibc's malloc (which only C libraries
+        // use here) reserves 64 MB of them for each thread that calls it.
+        #[cfg(target_env = "gnu")]
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 1)
+        };
     }
     RESERVED.store(size, Relaxed);
 }
