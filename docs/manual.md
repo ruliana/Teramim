@@ -447,6 +447,9 @@ empty, G53) all work. `tests/geiser/run.sh` checks them in a batch Emacs.
 
 `tera` keeps exported and compiled code in `~/.cache/rvm` (`RVM_CACHE`
 names another directory; `RVM_CACHE_LIMIT` is its size limit in MiB).
+When that directory cannot take the 100 MB a first run writes (a
+read-only or full disk, no home directory), a directory of the user's
+own under `$TMPDIR` or `/tmp` serves instead, and the first run says so.
 
 - `tera --cache show` lists it, `tera --cache clear` empties it,
   `tera --cache trim` applies the limit.
@@ -454,6 +457,23 @@ names another directory; `RVM_CACHE_LIMIT` is its size limit in MiB).
   write, edit) is found when it is read, and rebuilt; the program runs
   as if the entry had not been there. `tera --cache verify` checks every
   file and removes the damaged ones.
+
+## When the system has no more
+
+- **Memory.** The heap grows to at most three quarters of the memory of
+  the machine or the container (plus swap). A program whose live data is
+  past that gets `out-of-memory`, which it can catch; Guile grows until
+  the system ends it.
+- **Address space.** Under `ulimit -v`, `tera` needs about 4 GB, and the
+  heap takes an eighth to a quarter of the limit.
+- **Threads.** `call-with-new-thread` raises `system-error` (`EAGAIN`)
+  when the system refuses a thread, or at an eighth of
+  `/proc/sys/vm/max_map_count` (8,191 with Linux's default). Futures,
+  `par-map` and the collector go on with the threads there are.
+- **Files.** `open-file` with no descriptor left collects first, which
+  closes the ports nothing refers to.
+- **Disk.** Output that cannot be written when the program ends gives a
+  message and exit status 1; Guile's status is 0.
 
 ## Memory that is never returned
 

@@ -91,11 +91,11 @@ const POOL_MAX: usize = 4096;
 /// Words of a pooled stack that keep their pages (1 MiB).
 const KEEP_WORDS: usize = 1 << 17;
 
-fn stack_alloc() -> *mut u64 {
+fn stack_alloc() -> std::io::Result<*mut u64> {
     if let Some(p) = POOL.lock().unwrap().pop() {
-        return p as *mut u64;
+        return Ok(p as *mut u64);
     }
-    crate::runtime::sys::map_zeroed(stack_words() * 8, "a fiber stack") as *mut u64
+    crate::runtime::sys::map_zeroed(stack_words() * 8).map(|p| p as *mut u64)
 }
 
 fn stack_free(p: *mut u64) {
@@ -269,7 +269,13 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     }
     let d = data(f);
     if d.cx.stack.is_null() {
-        d.cx.set_stack(stack_alloc());
+        match stack_alloc() {
+            Ok(p) => d.cx.set_stack(p),
+            Err(e) => {
+                s.store(IDLE.0, SeqCst);
+                return Ctl::Err(crate::runtime::system::sys_error("%fiber-resume", e, vec![]));
+            }
+        }
     }
     let (sfp, sfunc, spc) = (t.fp, t.func, t.pc);
     // The fiber's context becomes the thread's; the resumer's waits in

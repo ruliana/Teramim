@@ -357,6 +357,8 @@ jobs:
         run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
       - name: Script, REPL, moved tree, differential tests
         run: tests/install-check.sh /opt/tera
+      - name: Out of threads, memory, addresses
+        run: tests/limits.sh /opt/tera
       - name: check-guile
         run: |
           tests/guile-suite/fetch.sh

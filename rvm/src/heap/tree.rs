@@ -258,16 +258,31 @@ static POOL: Mutex<Pool> =
 /// Blocks handed out and not returned.
 static USED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
-/// Is there address range left for a huge object of `bytes`?
-pub fn address_room(bytes: usize) -> bool {
+/// Bytes the heap and the buffers outside it may take: three quarters of
+/// the memory the machine or the container has, or half of the heap's
+/// address range, where that is less (`init`).
+fn memory_limit() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| (crate::runtime::sys::memory() / 4 * 3).min(RESERVED.load(Relaxed) / 2))
+}
+
+/// Bytes in use after the last global collection.
+static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// Is there memory and address range for a large object of `bytes`, next
+/// to what the last collection left?
+pub fn memory_room(bytes: usize) -> bool {
+    if KEPT.load(Relaxed) + bytes > memory_limit() {
+        return false;
+    }
     let used = POOL.lock().unwrap().chunks.len();
-    bytes / CHUNK_PAYLOAD + 2 + used <= SIZE / CHUNK
+    bytes / CHUNK_PAYLOAD + 2 + used <= RESERVED.load(Relaxed) / CHUNK
 }
 
 impl Pool {
     fn grow(&mut self, n: usize) -> usize {
         let i = self.chunks.len();
-        assert!((i + n) * CHUNK <= SIZE, "out of memory: heap address range exhausted");
+        assert!((i + n) * CHUNK <= RESERVED.load(Relaxed), "out of memory: heap address range exhausted");
         for _ in 0..n {
             self.chunks.push(ALL_FREE);
             self.idle.push(0);
@@ -334,6 +349,9 @@ impl Pool {
 
     /// `n` contiguous, wholly free chunks; the first keeps its metadata.
     fn huge(&mut self, n: usize) -> usize {
+        // Free blocks keep their pages only next to what is in use.
+        let used = USED_BLOCKS.load(Relaxed) * BLOCK + EXTERNAL.load(Relaxed) + n * CHUNK;
+        self.cap_free(memory_limit().saturating_sub(used) / BLOCK);
         let mut start = None;
         let mut run = 0;
         for ci in 0..self.chunks.len() {
@@ -412,11 +430,29 @@ impl Pool {
             return;
         }
         self.since = now;
-        let committed: usize = (0..self.chunks.len())
+        self.give_back(keep);
+    }
+
+    /// Free blocks keep at most `most` blocks' pages: the memory limit
+    /// leaves no more. The others' go back at once.
+    fn cap_free(&mut self, most: usize) {
+        if self.committed() > most {
+            self.idle.clone_from(&self.chunks);
+            self.give_back(most);
+        }
+    }
+
+    /// Free blocks that have their pages.
+    fn committed(&self) -> usize {
+        (0..self.chunks.len())
             .filter(|&ci| self.chunks[ci] != HUGE)
             .map(|ci| (self.chunks[ci] & !self.gone[ci]).count_ones() as usize)
-            .sum();
-        let mut excess = committed.saturating_sub(keep);
+            .sum()
+    }
+
+    /// Give back the pages of idle blocks, beyond `keep` free ones.
+    fn give_back(&mut self, keep: usize) {
+        let mut excess = self.committed().saturating_sub(keep);
         for ci in (0..self.chunks.len()).rev() {
             let f = self.chunks[ci];
             if f == HUGE {
@@ -810,20 +846,39 @@ pub fn fork(f: impl FnOnce() -> i32) -> i32 {
     hs().fork(f)
 }
 
+/// Bytes of the address range that are the heap's: `SIZE`, or less
+/// where the system limits a process's address space (`init`).
+static RESERVED: AtomicUsize = AtomicUsize::new(0);
+
+/// Reserve the heap's address range: all of it, or half of the largest
+/// part a limit (`ulimit -v`, strict overcommit) allows, the other half
+/// being for stacks, code and buffers.
 pub fn init() {
-    let p = unsafe {
-        libc::mmap(
-            BASE as *mut libc::c_void,
-            SIZE,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-            -1,
-            0,
-        )
+    let reserve = |size: usize| {
+        // The address is a hint the kernel honours when the range is free
+        // (MAP_FIXED_NOREPLACE does not exist on macOS); anywhere else is an error.
+        let p = unsafe {
+            libc::mmap(
+                BASE as *mut libc::c_void,
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        p as usize == BASE
     };
-    // The address is a hint the kernel honours when the range is free
-    // (MAP_FIXED_NOREPLACE does not exist on macOS); anywhere else is an error.
-    assert!(p as usize == BASE, "cannot reserve the heap address range");
+    let mut size = SIZE;
+    while !reserve(size) {
+        size /= 2;
+        assert!(size > MIN_HEAP, "cannot reserve the heap address range");
+    }
+    if size < SIZE {
+        size /= 2;
+        unsafe { libc::munmap((BASE + size) as *mut libc::c_void, size) };
+    }
+    RESERVED.store(size, Relaxed);
 }
 
 /// Use `h` as the allocation heap of `m` (whose current heap's state has
@@ -1440,13 +1495,17 @@ impl Marker {
         std::thread::scope(|s| {
             // Signals stay with the threads that run Scheme code.
             crate::runtime::asyncs::with_signals_blocked(|| for _ in 1..n {
-                s.spawn(move || {
+                let marker = std::thread::Builder::new().spawn_scoped(s, move || {
                     let sh = unsafe { &*(shp as *const Shared) };
                     let mut mk = Marker::new(std::ptr::null_mut());
                     mk.shared = sh;
                     mk.work();
                     sh.live_large.fetch_add(mk.live_large, Relaxed);
                 });
+                if marker.is_err() {
+                    // The system has no more threads: this one is idle for good.
+                    sh.pool.lock().unwrap().idle += 1;
+                }
             });
             self.shared = &sh;
             self.work();
@@ -1842,13 +1901,28 @@ fn global_collect() {
     let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
     let budget = ((live as f64 * (heap_factor() - 1.0) * boost) as usize).max(MIN_HEAP);
+    // It ends where the memory does, and a program whose live data alone
+    // gets there is told (`out-of-memory`) before the system ends it.
+    let kept = USED_BLOCKS.load(Relaxed) * BLOCK + EXTERNAL.load(Relaxed);
+    KEPT.store(kept, Relaxed);
+    let last = memory_limit() / 16;
+    let left = memory_limit().saturating_sub(kept);
+    // (Half for the heap, half for the memory outside it.)
+    let most = left.max(last) / 2;
+    let budget = budget.min(most);
+    if left < last {
+        (super::hooks().over_limit)();
+    }
     GLOBAL_BUDGET.store(budget, Relaxed);
-    POOL.lock().unwrap().decommit(budget.div_ceil(BLOCK), end);
+    let mut pool = POOL.lock().unwrap();
+    pool.decommit(budget.div_ceil(BLOCK), end);
+    pool.cap_free(most / BLOCK);
+    drop(pool);
     SINCE_GLOBAL.store(0, Relaxed);
     // The same rule for memory outside the heap, apart: external bytes
     // do not widen the heap's budget, nor heap bytes the external one.
     let ext = EXTERNAL.load(Relaxed);
-    EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP), Relaxed);
+    EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_HEAP).min(most), Relaxed);
     EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, SeqCst);

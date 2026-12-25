@@ -166,23 +166,21 @@ fn wake_timer() {
     }
 }
 
-/// First fork of the process: start the workers and the heartbeat.
-fn start() -> R<()> {
-    let mut r = Ok(());
+/// First fork of the process: start the workers and the heartbeat, as
+/// many as the system allows. Without them forks run where they are joined.
+fn start() {
     STARTED.call_once(|| {
         let Some(lp) = WORKER_LOOP.get() else { return };
         for _ in 0..worker_count() {
-            if let Err(e) = super::threads::spawn(lp.get()) {
-                r = Err(e);
-                return;
+            if super::threads::spawn(lp.get()).is_err() {
+                break;
             }
         }
         // (The deterministic scheduler beats by poll counts.)
         if interval_us() > 0 && !crate::interp::det::on() {
-            super::asyncs::helper_thread("heartbeat", heartbeat_thread).unwrap();
+            let _ = super::asyncs::helper_thread("heartbeat", heartbeat_thread);
         }
     });
-    r
 }
 
 fn queue_of(t: &mut Thread) -> &'static Queue {
@@ -582,7 +580,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-workers", 0, 0, PURE, |c, a| Ok(Value::fix(worker_count() as i64)));
     // Start the workers and the heartbeat (once; may wait for a pause).
     prim!(b, "%task-start!", 0, 0, BLOCKS, |c, a| {
-        start()?;
+        start();
         Ok(UNSPECIFIED)
     });
     prim!(b, "%task-fork", 1, 1, 0, |c, a| {

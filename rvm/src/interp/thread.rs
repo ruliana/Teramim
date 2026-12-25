@@ -423,7 +423,7 @@ fn stack_words() -> usize {
 impl Thread {
     /// The first VM thread (registered running).
     pub fn new() -> Box<Thread> {
-        let mut t = Self::unbound();
+        let mut t = Self::unbound().expect("the VM stack");
         let tp = &mut *t as *mut Thread as *mut u8;
         heap::bind_mutator(&mut t.mutator, tp, false, &mut || {});
         t
@@ -433,25 +433,25 @@ impl Thread {
     /// blocking region: registered parked, with a copy of the parent's
     /// dynamic state taken while no collection can run. The new OS thread
     /// calls `activate` then `heap::leave_native` before running.
-    pub fn new_child() -> Box<Thread> {
-        let mut t = Self::unbound();
+    pub fn new_child() -> std::io::Result<Box<Thread>> {
+        let mut t = Self::unbound()?;
         let tp = &mut *t as *mut Thread as *mut u8;
         let fl: *mut Vec<u64> = &mut t.cx.fluids;
         heap::bind_mutator(&mut t.mutator, tp, true, &mut || unsafe {
             *fl = crate::object::inherit_dynamic_state();
         });
         t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
-        t
+        Ok(t)
     }
 
-    fn unbound() -> Box<Thread> {
+    fn unbound() -> std::io::Result<Box<Thread>> {
         let words = stack_words();
         // Mapped, not allocated: the allocator (mimalloc) zeroes a reused
         // block by writing it, which touched the whole 256 MiB stack of
         // every new thread (threads.test peaked at 3 GB). Fresh anonymous
         // pages are zero and cost nothing until used.
         // Unmapped in `drop`.
-        let stack = crate::runtime::sys::map_zeroed(words * 8, "the VM stack") as *mut u64;
+        let stack = crate::runtime::sys::map_zeroed(words * 8)? as *mut u64;
         let mut t = Box::new(Thread {
             poll: AtomicU32::new(0),
             in_native: AtomicU32::new(0),
@@ -517,7 +517,7 @@ impl Thread {
             t.rng = (seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
             t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
         }
-        t
+        Ok(t)
     }
 
     /// For the thread that calls it, which will run `self`.

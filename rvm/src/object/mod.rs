@@ -800,7 +800,7 @@ pub fn string(s: &str) -> Value {
 /// passes to its argument (string-append, string-join). `each` runs
 /// twice, to size the string and to fill it, so no list of the pieces
 /// is built (200,000 pieces took 42 MB). Indices are trusted. None when
-/// the text is too long for a string.
+/// the text is too long for a string or for the memory.
 pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> Option<Value> {
     let (mut clen, mut blen) = (0, 0);
     each(&mut |s, a, b| {
@@ -809,7 +809,7 @@ pub fn string_concat_by(each: impl Fn(&mut dyn FnMut(Value, usize, usize))) -> O
         // A wide piece is encoded: its byte count is found first.
         blen += if v.wide { (a..b).map(|i| v.wide_ref(i).len_utf8()).sum() } else { v.locate(b) - v.locate(a) };
     });
-    if blen >= MAX_TEXT {
+    if blen >= MAX_TEXT || !crate::heap::has_room(blen) {
         return None;
     }
     Some(new_utf8(0, false, blen, clen, |out| {
