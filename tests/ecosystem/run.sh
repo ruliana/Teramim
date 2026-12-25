@@ -104,10 +104,9 @@ nyacc() {
 goblins() {
   fetch goblins https://files.spritely.institute/releases/guile-goblins/guile-goblins-0.19.0.tar.gz \
     b78867fb549824d0d696791e09a06bb2345cfc511e949cf035ae05f697b0b72f || return 1
-  gnutls=$src/goblins/gnutls.scm
-  [ -f "$gnutls" ] || curl -sSL --retry 3 --max-time 300 -o "$gnutls" \
-    https://raw.githubusercontent.com/ruliana/teramim/9a4c9ec95d706b6b1d08f1af5d2c45629faa28b2/runtime/lib/gnutls.scm || return 1
-  echo "f14977f7c2145813b4f1496fe584749efccfe28da650a4f891a37325d5cf9861  $gnutls" | sha256sum -c --quiet - || return 1
+  gnutls=9a4c9ec95d706b6b1d08f1af5d2c45629faa28b2
+  git cat-file -e "$gnutls" 2>/dev/null || git fetch -q --depth 1 origin "$gnutls" || return 1
+  git show "$gnutls:runtime/lib/gnutls.scm" >"$src/goblins/gnutls.scm" || return 1
   export abs_top_srcdir="$src/goblins"
   check goblins "$src/goblins" "$src/goblins" $(cd "$src/goblins" &&
     find tests -name 'test-*.scm' ! -name test-websocket.scm ! -name test-repl.scm \
