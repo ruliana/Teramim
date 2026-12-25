@@ -36,10 +36,12 @@
                  (call/cc (lambda (k) (dynamic-wind (lambda () #f) (lambda () (k 1)) (lambda () #f))))
                  (catch #t (lambda () (car i)) (lambda _ 1)))))))
 
-;; Not in the mix: `eval', `compile', `gensym' and `string->symbol' of
-;; ever-new forms and names.  Symbols and compiled code are immortal in
-;; Teramim (docs/manual.md, "Memory that is never returned"), so those
-;; grow by design.
+;; Not in the mix: `eval' and `compile' of ever-new forms.  Compiled code is
+;; immortal in Teramim (docs/manual.md, "Memory that is never returned"), so
+;; those grow by design.
+
+(define (names n)                       ; symbols nobody has seen before
+  (do ((i 0 (+ i 1))) ((= i n)) (gensym "name-of-the-soak-")))
 
 (define (parallel n)                    ; forks, futures, raw threads
   (+ (apply + (par-map (lambda (i) (length (iota (+ 100 i)))) (iota n)))
@@ -55,7 +57,7 @@
          (if (= i n) sum (loop (+ i 1) (+ sum (string-length (get-message c))))))))))
 
 (define (round i)
-  (churn 2000) (text 500) (control 500) (parallel 64) (messages 100))
+  (churn 2000) (text 500) (names 1000) (control 500) (parallel 64) (messages 100))
 
 (define start (get-internal-real-time))
 (define (elapsed) (/ (- (get-internal-real-time) start) internal-time-units-per-second))

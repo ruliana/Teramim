@@ -282,6 +282,7 @@ fn clear_guardian(tr: &mut dyn WeakTracer, g: Value) {
 /// forwarding pointer, so nothing here reads a registrant's header before
 /// `trace` has returned its new copy.
 pub fn process(tr: &mut dyn WeakTracer) -> bool {
+    mark_symbols(tr);
     let mut reg = REGISTRY.lock().unwrap();
     let mut live = Vec::with_capacity(reg.len());
     // Registrants another task owns (a local collection): kept, untouched.
@@ -357,6 +358,11 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     for (data, bytes, free) in dead {
         free(data, bytes);
         crate::heap::external(bytes, false);
+    }
+    // Step 6: symbols nothing holds (in a local collection every symbol of
+    // the table is pinned).
+    if tr.is_global() {
+        sweep_symbols(tr);
     }
     false
 }

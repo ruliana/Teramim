@@ -453,16 +453,34 @@ pub fn is_heap_number(v: Value) -> bool {
 // ---------------------------------------------------------------- symbols
 
 /// The symbol table (spec/Intern.tla): open addressing over atomic slots
-/// holding symbols. Readers probe without a lock; inserts and growth run
-/// under `INTERN_LOCK`, re-probe, and publish a fully built symbol with a
-/// release store. A grown table is published last; old tables are kept
-/// (leaked), so a reader holding one still sees every symbol it had.
+/// holding symbols. A running program probes without a lock; inserts and
+/// growth run under `SYMBOLS`, re-probe, and publish a fully built symbol
+/// with a release store. A grown table is published last; old tables are
+/// kept (leaked), so a reader holding one still sees every symbol it had.
+///
+/// A symbol the program makes (`symbol`) is an ordinary heap object, and
+/// the table does not keep it: a global collection takes the unreached
+/// ones out (`sweep_symbols`). One that Rust or code names (`intern`) is
+/// kept for good: those places are no roots. Symbols never move, so the
+/// address of a live one is its identity.
 struct SymTable {
     mask: usize,
     slots: Box<[AtomicU64]>,
 }
 static SYMTAB: std::sync::atomic::AtomicPtr<SymTable> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-static INTERN_LOCK: Mutex<usize> = Mutex::new(0); // guards inserts; holds the count
+
+/// A symbol that is never freed (`keep_symbol`).
+const F_KEPT: u64 = 1 << 27;
+
+struct Symbols {
+    /// How many the table holds.
+    count: usize,
+    /// The interned ones in the collected heap.
+    collected: Vec<u64>,
+    /// Heap symbols that something kept (`keep_symbol`).
+    kept: Vec<u64>,
+}
+static SYMBOLS: Mutex<Symbols> = Mutex::new(Symbols { count: 0, collected: Vec::new(), kept: Vec::new() });
 
 /// Guile's string hash (libguile/hash.c: Jenkins lookup3 `hashword2`
 /// over the code points). Symbols store it: compiled `case` dispatch reads
@@ -542,18 +560,70 @@ fn hash_str(s: &str) -> u64 {
     guile_string_hash(s)
 }
 
-/// Intern a symbol. Symbols are immortal and never move, so their address
-/// is a stable identity (section 4, "no address as identity" is satisfied
-/// by keeping symbols in a non-moving space).
+/// The symbol `name`, kept for good: for names in Rust and in code.
 pub fn intern(name: &str) -> Value {
     let h = hash_str(name);
-    let t = SYMTAB.load(std::sync::atomic::Ordering::Acquire);
-    if !t.is_null() {
-        if let Some(v) = probe(unsafe { &*t }, name, h) {
-            return v;
+    match find_symbol(name, h) {
+        Some(v) if header(v) & F_KEPT != 0 => v,
+        Some(v) => keep_symbol(v),
+        None => keep_symbol(add_symbol(name, h, || build_symbol(new_immortal(T_SYMBOL, F_RO | F_KEPT, symbol_words(name)), name, h))),
+    }
+}
+
+/// The symbol `name` for a running program: freed when nothing holds it.
+pub fn symbol(name: &str) -> Value {
+    let h = hash_str(name);
+    find_symbol(name, h).unwrap_or_else(|| {
+        // Before the lock: an allocation may collect, which takes it.
+        let v = make_uninterned_symbol(name);
+        // Every task finds it in the table.
+        heap::publish(v);
+        add_symbol(name, h, || v)
+    })
+}
+
+/// The symbol `name`, if there is one.
+pub fn interned(name: &str) -> Option<Value> {
+    find_symbol(name, hash_str(name))
+}
+
+/// A fresh symbol that is not in the table.
+pub fn make_uninterned_symbol(name: &str) -> Value {
+    build_symbol(new_obj(T_SYMBOL, F_RO, symbol_words(name)), name, hash_str(name))
+}
+
+/// Keep `v` for good: something that is no root (a keyword, a top-level
+/// variable, code) names it.
+pub fn keep_symbol(v: Value) -> Value {
+    if header(v) & F_KEPT == 0 {
+        let mut s = SYMBOLS.lock().unwrap();
+        if header(v) & F_KEPT == 0 {
+            unsafe { *ptr(v) |= F_KEPT };
+            s.kept.push(v.0);
         }
     }
-    intern_slow(name, h)
+    v
+}
+
+/// Payload: hash, address and length of the name, then its bytes.
+fn symbol_words(name: &str) -> usize {
+    3 + name.len().div_ceil(8)
+}
+fn build_symbol(v: Value, name: &str, h: u64) -> Value {
+    let bytes = unsafe { ptr(v).add(4) } as *mut u8;
+    unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), bytes, name.len()) };
+    set_raw(v, 0, h);
+    set_raw(v, 1, bytes as u64);
+    set_raw(v, 2, name.len() as u64);
+    v
+}
+
+fn find_symbol(name: &str, h: u64) -> Option<Value> {
+    // A collection does not stop a thread without a heap (a helper that
+    // decodes cached code): the lock keeps it out of the table meanwhile.
+    let _lock = heap::current().is_null().then(|| SYMBOLS.lock().unwrap());
+    let t = SYMTAB.load(std::sync::atomic::Ordering::Acquire);
+    if t.is_null() { None } else { probe(unsafe { &*t }, name, h) }
 }
 
 /// Spec action ReadProbe: acquire loads until the name or an empty slot.
@@ -580,11 +650,20 @@ fn new_symtab(cap: usize) -> *mut SymTable {
     }))
 }
 
+/// Store `v` in the first empty slot from its hash on.
+fn publish_symbol(t: &SymTable, v: Value) {
+    let mut i = get_raw(v, 0) as usize & t.mask;
+    while t.slots[i].load(Relaxed) != 0 {
+        i = (i + 1) & t.mask;
+    }
+    t.slots[i].store(v.0, std::sync::atomic::Ordering::Release);
+}
+
 /// Spec actions Lock, LockedProbe, Alloc and Publish.
 #[cold]
-fn intern_slow(name: &str, h: u64) -> Value {
-    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-    let mut count = INTERN_LOCK.lock().unwrap();
+fn add_symbol(name: &str, h: u64, make: impl FnOnce() -> Value) -> Value {
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    let mut s = SYMBOLS.lock().unwrap();
     let mut t = SYMTAB.load(Acquire);
     if t.is_null() {
         t = new_symtab(1 << 12);
@@ -595,51 +674,74 @@ fn intern_slow(name: &str, h: u64) -> Value {
     }
     // Grow at half full: copy into a new table, then publish it.
     let tab = unsafe { &*t };
-    if (*count + 1) * 2 > tab.slots.len() {
-        let nt = new_symtab(tab.slots.len() * 2);
-        let n = unsafe { &*nt };
-        for s in tab.slots.iter() {
-            let v = s.load(Relaxed);
-            if v != 0 {
-                let mut i = get_raw(Value(v), 0) as usize & n.mask;
-                while n.slots[i].load(Relaxed) != 0 {
-                    i = (i + 1) & n.mask;
-                }
-                n.slots[i].store(v, Relaxed);
-            }
+    if (s.count + 1) * 2 > tab.slots.len() {
+        t = new_symtab(tab.slots.len() * 2);
+        for v in tab.slots.iter().map(|x| x.load(Relaxed)).filter(|&v| v != 0) {
+            publish_symbol(unsafe { &*t }, Value(v));
         }
-        SYMTAB.store(nt, Release);
-        t = nt;
+        SYMTAB.store(t, Release);
     }
-    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-    let v = new_immortal(T_SYMBOL, F_RO, 3);
-    set_raw(v, 0, h);
-    set_raw(v, 1, leaked.as_ptr() as u64);
-    set_raw(v, 2, leaked.len() as u64);
-    let tab = unsafe { &*t };
-    let mut i = h as usize & tab.mask;
-    while tab.slots[i].load(Relaxed) != 0 {
-        i = (i + 1) & tab.mask;
+    let v = make();
+    publish_symbol(unsafe { &*t }, v);
+    s.count += 1;
+    if !heap::is_immortal(v) {
+        s.collected.push(v.0);
     }
-    tab.slots[i].store(v.0, Release);
-    *count += 1;
     v
 }
 
-/// A fresh uninterned symbol (gensym).
-pub fn make_uninterned_symbol(name: &str) -> Value {
-    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-    let v = new_immortal(T_SYMBOL, F_RO, 3);
-    set_raw(v, 0, hash_str(name));
-    set_raw(v, 1, leaked.as_ptr() as u64);
-    set_raw(v, 2, leaked.len() as u64);
-    v
+/// Weak processing: reach the symbols that were kept.
+pub fn mark_symbols(tr: &mut dyn heap::WeakTracer) {
+    for &v in &SYMBOLS.lock().unwrap().kept {
+        tr.trace(Value(v));
+    }
+}
+
+/// The end of a global collection: the unreached symbols leave the table
+/// (spec action Collect). Only threads that take the lock run meanwhile.
+pub fn sweep_symbols(tr: &mut dyn heap::WeakTracer) {
+    let mut s = SYMBOLS.lock().unwrap();
+    // (A helper thread may have kept one since `mark_symbols`.)
+    s.kept.iter().for_each(|&v| drop(tr.trace(Value(v))));
+    let before = s.collected.len();
+    s.collected.retain(|&v| {
+        let live = tr.is_live(Value(v));
+        if !live {
+            remove_symbol(unsafe { &*SYMTAB.load(Relaxed) }, v);
+        }
+        live
+    });
+    s.count -= before - s.collected.len();
+}
+
+/// Empty the slot of `v`; later symbols of its run that a probe would no
+/// longer reach move into the gap.
+fn remove_symbol(t: &SymTable, v: u64) {
+    let home = |v: u64| get_raw(Value(v), 0) as usize & t.mask;
+    let mut gap = home(v);
+    while t.slots[gap].load(Relaxed) != v {
+        gap = (gap + 1) & t.mask;
+    }
+    let mut i = gap;
+    loop {
+        i = (i + 1) & t.mask;
+        let w = t.slots[i].load(Relaxed);
+        if w == 0 {
+            break;
+        }
+        if i.wrapping_sub(home(w)) & t.mask >= i.wrapping_sub(gap) & t.mask {
+            t.slots[gap].store(w, Relaxed);
+            gap = i;
+        }
+    }
+    t.slots[gap].store(0, Relaxed);
 }
 
 #[inline(always)]
 pub fn is_symbol(v: Value) -> bool {
     is(v, T_SYMBOL)
 }
+/// (`'static` as long as the program holds `v`.)
 pub fn symbol_name(v: Value) -> Option<&'static str> {
     if !is_symbol(v) {
         return None;
@@ -657,6 +759,7 @@ pub fn symbol_hash(v: Value) -> u64 {
 static KEYWORDS: OnceLock<Mutex<HashMap<u64, Value>>> = OnceLock::new();
 
 pub fn keyword(sym: Value) -> Value {
+    keep_symbol(sym);
     let mut t = KEYWORDS.get_or_init(Default::default).lock().unwrap();
     *t.entry(sym.0).or_insert_with(|| {
         let v = new_immortal(T_KEYWORD, F_RO, 1);

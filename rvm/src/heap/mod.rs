@@ -294,6 +294,8 @@ pub trait WeakTracer {
     fn is_live(&self, v: Value) -> bool;
     /// Keep `v` alive; returns its address after the collection.
     fn trace(&mut self, v: Value) -> Value;
+    /// Whether this is a collection of the whole heap (every task stopped).
+    fn is_global(&self) -> bool;
     /// Whether this collection may process weak object `v` (a local
     /// collection handles only its own heap's).
     fn owns(&self, _v: Value) -> bool {

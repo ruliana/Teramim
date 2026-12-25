@@ -76,7 +76,7 @@ impl Globals {
                 return v;
             }
         }
-        let var = object::immortal_variable(UNDEFINED, name);
+        let var = object::immortal_variable(UNDEFINED, object::keep_symbol(name));
         self.cells.lock().unwrap().push(var);
         hashtab::insert(t, name, var).expect(hashtab::OWN_KEYS);
         var

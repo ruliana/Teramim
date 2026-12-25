@@ -1733,6 +1733,9 @@ impl super::WeakTracer for Marker {
         }
         v
     }
+    fn is_global(&self) -> bool {
+        self.only.is_null()
+    }
     fn owns(&self, v: Value) -> bool {
         // A local collection processes only its own unpinned weak objects:
         // a pinned one may be in use by another task right now (its
