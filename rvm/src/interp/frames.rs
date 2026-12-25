@@ -18,7 +18,7 @@
 use super::control::{cont_entry, cont_m, cont_slice};
 use super::roots::frame_map;
 use super::thread::*;
-use crate::code::{self, StackMaps, bytecode::*, debug::Dbg};
+use crate::code::{self, bytecode::*, debug::Dbg};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
 use crate::runtime::{ALLOCATES, Builder, Error, R};
@@ -150,7 +150,7 @@ fn live_slots(ra: u64) -> Vec<usize> {
     if is_return(ra) {
         return (0..(ra & RA_PC_MASK) as usize).collect();
     }
-    frame_map(ra).map_or(vec![], |(_, m)| StackMaps::slots(m).collect())
+    frame_map(ra).map_or(vec![], |m| m.slots().collect())
 }
 
 fn sym(d: &Dbg, i: u32) -> Value {
@@ -284,7 +284,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%function-debug", 1, 1, ALLOCATES, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
         let Some(f) = u32::try_from(id).ok().and_then(code::try_full) else { return Ok(FALSE) };
-        let d = Dbg::decode(&f.dbg);
+        let d = Dbg::decode(f.dbg);
         let mut files: Vec<Value> = Vec::new();
         // The kernel's procedures are C in Guile, with no source: the
         // compiler's arity warning reads a procedure's source file, and an

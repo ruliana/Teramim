@@ -1587,7 +1587,7 @@ pub enum Effect {
 pub fn effect_of(proc: Value, limit: usize, reads: bool, data: &[Value]) -> Option<(Vec<Value>, Effect)> {
     let mut w = Walk { reads, limit, cycle: usize::MAX, ..Walk::default() };
     // (As many as its clauses name; the rest are in lists.)
-    let named = |v: Value| crate::code::full(o::closure_code(v)).eff.clauses.iter().map(|c| c.req + c.opt).max();
+    let named = |v: Value| crate::code::full(o::closure_code(v)).eff().clauses.iter().map(|c| c.req + c.opt).max();
     let named = Some(proc).filter(|&v| o::is_closure(v)).map(|v| named(looked_at(v)).unwrap_or(0));
     let mut args = vec![Real::Given; named.map_or(16, |n| n as usize).max(data.len())];
     for (arg, d) in args.iter_mut().zip(data) {
@@ -1685,7 +1685,7 @@ impl Walk {
         let known = [Kind::False, Kind::Procedure, Kind::Object, Kind::Nil, Kind::Given, Kind::Char].map(such);
         let limit = if nargs.is_some() { 1 } else { usize::MAX };
         crate::code::full(*id)
-            .eff
+            .eff()
             .clauses
             .iter()
             .filter(move |c| c.when.is_none_or(|(kind, i)| i < 64 && known[kind as usize] >> i & 1 != 0))
@@ -1707,7 +1707,7 @@ impl Walk {
     }
 
     fn function(&mut self, f: &Call) {
-        let s = &crate::code::full(f.0).eff;
+        let s = &crate::code::full(f.0).eff();
         for c in Walk::clauses(f) {
             if let Some(op) = c.local {
                 self.stop(if op == UNKNOWN { Effect::Because(op.into()) } else { Effect::Operation(op) });
@@ -1760,7 +1760,7 @@ impl Walk {
     /// top-level bindings it reads and the variables it captured. (Those of
     /// a closure made during the call were looked at where they came from.)
     fn sources(&mut self, f: &Call) {
-        for t in &crate::code::full(f.0).eff.tops {
+        for t in &crate::code::full(f.0).eff().tops {
             if self.assigned().1.contains(&*t.name) || !bound(t).iter().all(|&v| self.keeps(v)) {
                 return self.stop(Effect::Because(format!("reads {}", t.name)));
             }
@@ -1769,7 +1769,7 @@ impl Walk {
         if o::is_closure(Value(me)) {
             for i in 0..o::len_of(Value(me)) - 1 {
                 let v = o::get(Value(me), 1 + i);
-                let slot = crate::code::full(o::closure_code(Value(me))).eff.captures.iter().find(|c| c.0 as usize == i);
+                let slot = crate::code::full(o::closure_code(Value(me))).eff().captures.iter().find(|c| c.0 as usize == i);
                 if !self.captured(v, slot.map_or(&Capture::Value, |c| &c.1)) {
                     return self.stop(Effect::Because(format!("reads a captured variable: {}", crate::printer::to_string(v, true))));
                 }
@@ -2069,11 +2069,11 @@ impl Walk {
             Abs::Nil => Real::Nil,
             Abs::Code(f) => Real::Code(*f),
             Abs::Prim(n) => builtin(n).map_or(Real::Unknown, |v| Real::Val(v.0)),
-            Abs::Box(i) => match &self.variables(&crate::code::full(*id).eff.tops[*i as usize])[..] {
+            Abs::Box(i) => match &self.variables(&crate::code::full(*id).eff().tops[*i as usize])[..] {
                 [] => Real::Unknown,
                 vs => Real::one_of(vs.iter().map(|v| Real::Val(v.0))),
             },
-            Abs::Top(i) => match loaded(&crate::code::full(*id).eff.tops[*i as usize]) {
+            Abs::Top(i) => match loaded(&crate::code::full(*id).eff().tops[*i as usize]) {
                 Some(v) => Real::Val(o::get(v, 0).0),
                 None => self.value(&Abs::Box(*i), f).held(Place::Box),
             },

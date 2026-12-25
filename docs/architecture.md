@@ -333,6 +333,12 @@ function that may not have run (the JIT, names, arity, effects) asks for
 loads: reading only those, instead of a header and all constants for each,
 took it from 13.6 to 9.4 ms and from 16.6 to 13.4 MB (2026-12-22).
 
+What few functions are ever asked for stays in the file: debug tables,
+effects (`Func::eff`) and stack maps (`Func::maps`) are references into the
+mapped bytes, read there on first use. Stack maps are written the way they
+are searched. A process that ran Hoot's compiler five times takes 173 MB
+instead of 205 (2026-12-25).
+
 ## 5. Multithreading groundwork
 
 Guile semantics: native threads sharing one mutable heap, mutexes, atomic

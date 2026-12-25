@@ -94,8 +94,8 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     if f.code.len() > MAX_BASE || code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS) {
         return None;
     }
-    let live: FxHashSet<S> = match f.maps.at_poll(poll) {
-        Some(m) => code::StackMaps::slots(m).map(|s| s as S).collect(),
+    let live: FxHashSet<S> = match f.maps().at_poll(poll) {
+        Some(m) => m.slots().map(|s| s as S).collect(),
         None => FxHashSet::default(),
     };
     let base = Body::own(f, &|s| live.contains(&s).then(|| frame(s)));

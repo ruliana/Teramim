@@ -662,7 +662,8 @@ Status values:
   on. **Expected:** the thread's `catch` gets it.
 - **Cause:** the finalizers run as an async of some thread, which catches
   everything, and other asyncs run inside it.
-- **rvm:** other asyncs wait for the end of the clean-up.
+- **rvm:** other asyncs wait for the end of the clean-up, and for that of a
+  finalizer of a file descriptor (`tests/diff/signal-in-finalizer.scm`).
 
 ## Not bugs (checked and found to match the spec)
 

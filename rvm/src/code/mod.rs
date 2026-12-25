@@ -7,70 +7,126 @@ pub mod cache;
 pub mod debug;
 
 use crate::object::Value;
+use crate::passes::solver::BitSet;
 use bytecode::*;
+use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
-/// Which frame slots hold values at one program point.
-#[derive(Default, Clone)]
-pub struct StackMaps {
-    /// Exact maps at call sites, keyed by return pc, sorted.
-    pub calls: Vec<(u32, u32)>,
-    /// Exact maps at safepoint polls (`Enter`, `Loop`), keyed by their pc.
-    pub polls: Vec<(u32, u32)>,
-    /// Label maps: (first pc of a CPS label, map start), sorted by pc. Used
-    /// at safepoint polls and for frames that raised mid-label.
-    pub labels: Vec<(u32, u32)>,
-    /// Map storage: `words_per_map` u64 bit words per map.
-    pub bits: Vec<u64>,
-    pub words_per_map: u32,
-}
+/// Which frame slots hold values at one program point: a set of slots.
+#[derive(Clone, Copy)]
+pub struct Map(&'static [u8]);
 
-impl StackMaps {
-    fn get(&self, start: u32) -> &[u64] {
-        let s = start as usize;
-        &self.bits[s..s + self.words_per_map as usize]
-    }
-    /// Map for a frame suspended in a call that returns to `ret_pc`.
-    pub fn at_call(&self, ret_pc: u32) -> Option<&[u64]> {
-        self.calls
-            .binary_search_by_key(&ret_pc, |&(p, _)| p)
-            .ok()
-            .map(|i| self.get(self.calls[i].1))
-    }
-    /// Map for the top frame stopped at the poll at `pc`.
-    pub fn at_poll(&self, pc: u32) -> Option<&[u64]> {
-        self.polls
-            .binary_search_by_key(&pc, |&(p, _)| p)
-            .ok()
-            .map(|i| self.get(self.polls[i].1))
-    }
-    /// Map for a frame stopped before the first instruction of the
-    /// label that starts at `pc`.
-    pub fn at_label(&self, pc: u32) -> Option<&[u64]> {
-        self.labels.binary_search_by_key(&pc, |&(p, _)| p).ok().map(|i| self.get(self.labels[i].1))
-    }
-    /// Map for a frame that raised at `pc` (label granularity).
-    pub fn at_pc(&self, pc: u32) -> Option<&[u64]> {
-        let i = match self.labels.binary_search_by_key(&pc, |&(p, _)| p) {
-            Ok(i) => i,
-            Err(0) => return None,
-            Err(i) => i - 1,
-        };
-        Some(self.get(self.labels[i].1))
-    }
-    pub fn slots(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
-        bits.iter().enumerate().flat_map(|(i, &w)| {
-            let mut x = w;
+impl Map {
+    pub fn slots(self) -> impl Iterator<Item = usize> {
+        (0..self.0.len() / 8).flat_map(move |i| {
+            let mut x = word(self.0, i);
             std::iter::from_fn(move || {
                 if x == 0 {
-                    None
-                } else {
-                    let b = x.trailing_zeros() as usize;
-                    x &= x - 1;
-                    Some(i * 64 + b)
+                    return None;
                 }
+                let b = x.trailing_zeros() as usize;
+                x &= x - 1;
+                Some(i * 64 + b)
             })
         })
+    }
+}
+
+fn word(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+/// The maps of a function, as written to the code cache and read there in
+/// place: only a stack scan and a compile to machine code need them. Words
+/// of 64 bits: the numbers of call, poll and label entries and of words
+/// per map; the entries (pc, then where the map starts, 32 bits each),
+/// each kind sorted by pc; the maps, each once.
+#[derive(Default, Clone, Copy)]
+pub struct StackMaps(&'static [u8]);
+
+impl StackMaps {
+    const HEAD: usize = 4;
+
+    /// `kinds`: the maps at calls (by return pc), at polls and at labels,
+    /// sorted by pc, for a frame of `nslots` slots.
+    pub fn new(kinds: [&[(u32, BitSet)]; 3], nslots: usize) -> StackMaps {
+        let per = nslots.div_ceil(64).max(1);
+        let mut entries: Vec<u64> = kinds.iter().map(|k| k.len() as u64).chain([per as u64]).collect();
+        let mut maps: Vec<u64> = Vec::new();
+        let mut seen: FxHashMap<Vec<u64>, u32> = FxHashMap::default();
+        for (pc, set) in kinds.into_iter().flatten() {
+            let mut words = vec![0u64; per];
+            for s in set.iter() {
+                words[s / 64] |= 1 << (s % 64);
+            }
+            let at = *seen.entry(words).or_insert_with_key(|w| {
+                maps.extend(w);
+                (maps.len() - per) as u32
+            });
+            entries.push(*pc as u64 | (at as u64) << 32);
+        }
+        entries.extend(maps);
+        StackMaps(Box::leak(entries.iter().flat_map(|w| w.to_le_bytes()).collect()))
+    }
+
+    /// Those of a function read from the cache; None if they are not maps.
+    pub fn from_bytes(b: &'static [u8]) -> Option<StackMaps> {
+        let m = StackMaps(b);
+        let words = b.len() / 8;
+        if b.len() % 8 != 0 || words < Self::HEAD || (0..4).any(|i| word(b, i) > words as u64) {
+            return None;
+        }
+        let first = Self::HEAD + (0..3).map(|k| m.count(k)).sum::<usize>();
+        let fits = |i| m.start(first, i) + m.per() <= words;
+        (first <= words && (Self::HEAD..first).all(fits)).then_some(m)
+    }
+    pub fn bytes(self) -> &'static [u8] {
+        self.0
+    }
+
+    fn count(self, kind: usize) -> usize {
+        if self.0.is_empty() { 0 } else { word(self.0, kind) as usize }
+    }
+    fn per(self) -> usize {
+        word(self.0, 3) as usize
+    }
+    /// The first word of the map of entry `i`; maps begin at word `first`.
+    fn start(self, first: usize, i: usize) -> usize {
+        first + (word(self.0, i) >> 32) as usize
+    }
+    /// The entry of `kind` for the last pc that is not after `pc`.
+    fn find(self, kind: usize, pc: u32) -> Option<(u32, Map)> {
+        let at = Self::HEAD + (0..kind).map(|k| self.count(k)).sum::<usize>();
+        let pc_of = |i: usize| word(self.0, at + i) as u32;
+        let (mut lo, mut hi) = (0, self.count(kind));
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if pc_of(mid) <= pc { lo = mid + 1 } else { hi = mid }
+        }
+        let i = lo.checked_sub(1)?;
+        let s = 8 * self.start(Self::HEAD + (0..3).map(|k| self.count(k)).sum::<usize>(), at + i);
+        Some((pc_of(i), Map(&self.0[s..s + 8 * self.per()])))
+    }
+    fn exact(self, kind: usize, pc: u32) -> Option<Map> {
+        self.find(kind, pc).filter(|e| e.0 == pc).map(|e| e.1)
+    }
+
+    /// Map for a frame suspended in a call that returns to `ret_pc`.
+    pub fn at_call(self, ret_pc: u32) -> Option<Map> {
+        self.exact(0, ret_pc)
+    }
+    /// Map for the top frame stopped at the poll (`Enter`, `Loop`) at `pc`.
+    pub fn at_poll(self, pc: u32) -> Option<Map> {
+        self.exact(1, pc)
+    }
+    /// Map for a frame stopped before the first instruction of the
+    /// CPS label that starts at `pc`.
+    pub fn at_label(self, pc: u32) -> Option<Map> {
+        self.exact(2, pc)
+    }
+    /// Map for a frame that raised at `pc` (label granularity).
+    pub fn at_pc(self, pc: u32) -> Option<Map> {
+        self.find(2, pc).map(|e| e.1)
     }
 }
 
@@ -106,7 +162,10 @@ pub struct Func {
     /// JIT calls the binding's current procedure directly behind a guard.
     pub call_hints: Box<[(u32, Value)]>,
     /// Debug tables, encoded (`debug::Dbg`).
-    pub dbg: Box<[u8]>,
+    pub dbg: &'static [u8],
+    /// Stack maps: `Func::maps`, once a scan met a frame of the function.
+    pub live: std::sync::OnceLock<StackMaps>,
+    /// The same in the mapped cache file.
     pub maps: StackMaps,
     /// Native entry point, null until the JIT compiles the function (J3).
     pub native: AtomicPtr<u8>,
@@ -120,8 +179,12 @@ pub struct Func {
     pub calm: AtomicU32,
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
     pub entries: Box<[u32]>,
-    /// What it does besides computing (`passes::effects`).
-    pub eff: EffInfo,
+    /// What it does besides computing: `Func::eff`, once asked for.
+    pub effects: std::sync::OnceLock<Box<EffInfo>>,
+    /// The same as written to the code cache.
+    pub summary: &'static [u8],
+    /// The part of the cache file it came from (empty: compiled here).
+    pub unit: &'static [u8],
 }
 
 /// A function's effects (`passes::effects::Summary`), with functions as
@@ -171,6 +234,22 @@ impl Func {
     #[inline(always)]
     pub fn out(&self) -> u32 {
         self.nslots + 2
+    }
+    /// Its stack maps. Few functions are ever on a stack that a collection
+    /// scans; a copy of theirs lets the pages of the file go.
+    pub fn maps(&self) -> StackMaps {
+        *self.live.get_or_init(|| {
+            if self.unit.is_empty() {
+                return self.maps;
+            }
+            cache::note_read(self.unit);
+            StackMaps(Box::leak(self.maps.0.into()))
+        })
+    }
+    /// What it does besides computing (`passes::effects`). Few functions
+    /// are asked, so one from the code cache is read there then.
+    pub fn eff(&self) -> &EffInfo {
+        self.effects.get_or_init(|| Box::new(cache::effects(self)))
     }
 }
 
@@ -294,7 +373,8 @@ fn empty(code: Box<[I]>) -> &'static Func {
         kwargs: Box::new([]),
         consts: Box::new([]),
         call_hints: Box::new([]),
-        dbg: Box::default(),
+        dbg: &[],
+        live: Default::default(),
         maps: StackMaps::default(),
         native: AtomicPtr::new(std::ptr::null_mut()),
         native_body: AtomicPtr::new(std::ptr::null_mut()),
@@ -302,6 +382,8 @@ fn empty(code: Box<[I]>) -> &'static Func {
         quick: Default::default(),
         calm: Default::default(),
         entries: Box::new([]),
-        eff: EffInfo::default(),
+        effects: Default::default(),
+        summary: &[],
+        unit: &[],
     }))
 }

@@ -427,9 +427,12 @@ impl Writer {
         let mut at: Vec<u32> = Vec::new();
         for (k, f) in funcs.iter().enumerate() {
             at.push(blob.b.len() as u32);
-            if f.id != base + k as u32 || put_func(&mut u, &mut blob, f).is_none() || put_summary(&u, &mut blob, &summaries[k]).is_none() {
+            let mut effects = W { b: Vec::new() };
+            if f.id != base + k as u32 || put_func(&mut u, &mut blob, f).is_none() || put_summary(&u, &mut effects, &summaries[k]).is_none() {
                 return false;
             }
+            blob.uv(effects.b.len() as u64);
+            blob.b.extend(effects.b);
         }
         let Some(entry) = u.rel(entry) else { return false };
         let mut lits = Lits::default();
@@ -593,20 +596,9 @@ fn put_func(u: &mut UnitW, w: &mut W, f: &Func) -> Option<()> {
         u.put_val(w, c)?;
     }
     w.uv(f.dbg.len() as u64);
-    w.b.extend_from_slice(&f.dbg);
-    let m = &f.maps;
-    for v in [&m.calls, &m.polls, &m.labels] {
-        w.uv(v.len() as u64);
-        for &(a, b) in v.iter() {
-            w.uv(a as u64);
-            w.uv(b as u64);
-        }
-    }
-    w.uv(m.bits.len() as u64);
-    for &x in m.bits.iter() {
-        w.u64(x);
-    }
-    w.uv(m.words_per_map as u64);
+    w.b.extend_from_slice(f.dbg);
+    w.uv(f.maps.bytes().len() as u64);
+    w.b.extend_from_slice(f.maps.bytes());
     w.uv(f.entries.len() as u64);
     for &e in f.entries.iter() {
         w.uv(e as u64);
@@ -802,10 +794,10 @@ struct FuncD {
     throws: Vec<(u64, u64)>,
     consts: Vec<u64>,
     hints: Vec<(u32, u64)>,
-    dbg: Box<[u8]>,
+    dbg: &'static [u8],
     maps: StackMaps,
     entries: Box<[u32]>,
-    summary: Summary,
+    summary: &'static [u8],
 }
 
 fn get_abs(r: &mut Rd, nfuns: u32, depth: usize) -> R<Abs> {
@@ -969,7 +961,7 @@ fn check_ref(v: u64, nr: usize) -> R<u64> {
     Ok(v)
 }
 
-fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
+fn get_func(r: &mut Rd<'static>, nfuns: u32, nr: usize) -> R<FuncD> {
     let name = check_ref(get_val(r)?, nr)?;
     let props = check_ref(get_val(r)?, nr)?;
     let nslots = r.u32()?;
@@ -1053,37 +1045,16 @@ fn get_func(r: &mut Rd, nfuns: u32, nr: usize) -> R<FuncD> {
         hints.push((pc, check_ref(get_val(r)?, nr)?));
     }
     let n = r.len()?;
-    let dbg: Box<[u8]> = r.bytes(n)?.into();
-    let mut pairs = || -> R<Vec<(u32, u32)>> {
-        let n = r.len()?;
-        let mut v = Vec::with_capacity(n);
-        for _ in 0..n {
-            v.push((r.u32()?, r.u32()?));
-        }
-        Ok(v)
-    };
-    let calls = pairs()?;
-    let polls = pairs()?;
-    let labels = pairs()?;
-    let nb = r.len()?;
-    let mut bits = Vec::with_capacity(nb);
-    for _ in 0..nb {
-        bits.push(r.u64()?);
-    }
-    let words_per_map = r.u32()?;
-    let wpm = words_per_map as usize;
-    for &(_, s) in calls.iter().chain(&polls).chain(&labels) {
-        if s as usize + wpm > bits.len() {
-            return Err("bad stack map");
-        }
-    }
-    let maps = StackMaps { calls, polls, labels, bits, words_per_map };
+    let dbg = r.bytes(n)?;
+    let n = r.len()?;
+    let maps = StackMaps::from_bytes(r.bytes(n)?).ok_or("bad stack map")?;
     let ne = r.len()?;
     let mut entries = Vec::with_capacity(ne);
     for _ in 0..ne {
         entries.push(r.u32()?);
     }
-    let summary = get_summary(r, nfuns)?;
+    let n = r.len()?;
+    let summary = r.bytes(n)?;
     Ok(FuncD {
         name,
         props,
@@ -1125,8 +1096,8 @@ pub fn instantiate(u: Unit, src: &'static [u8]) -> Result<Value, String> {
         nn: u.nn,
         at: &src[u.at],
         blob: &src[u.blob],
-        lits: vec![None; u.nn].into(),
-        vals: vec![None; u.nr].into(),
+        lits: vec![ABSENT; u.nn].into(),
+        vals: vec![ABSENT; u.nr].into(),
         env,
     });
     Ok(object::immortal_closure(base + u.entry))
@@ -1142,11 +1113,14 @@ struct LazyUnit {
     /// recipes.
     at: &'static [u8],
     blob: &'static [u8],
-    /// Immortal, so they need no root.
-    lits: Box<[Option<Value>]>,
-    vals: Box<[Option<Value>]>,
+    /// Immortal, so they need no root. `ABSENT` until needed.
+    lits: Box<[Value]>,
+    vals: Box<[Value]>,
     env: CompileEnv,
 }
+
+/// The bits of no value.
+const ABSENT: Value = Value(0);
 
 /// The instantiated units, by first function id.
 static LAZY: Mutex<Vec<LazyUnit>> = Mutex::new(Vec::new());
@@ -1164,8 +1138,8 @@ impl LazyUnit {
         // Down the cdrs of a list without recursion, then back.
         let mut spine: Vec<(usize, usize)> = Vec::new();
         let mut v = loop {
-            if let Some(v) = self.lits[i] {
-                break v;
+            if self.lits[i] != ABSENT {
+                break self.lits[i];
             }
             let mut r = self.entry(self.nfuns as usize + i);
             let v = match r.u8()? {
@@ -1187,13 +1161,13 @@ impl LazyUnit {
                 }
                 _ => return Err("bad literal tag"),
             };
-            self.lits[i] = Some(v);
+            self.lits[i] = v;
             break v;
         };
         while let Some((i, car)) = spine.pop() {
             let a = self.lit(car)?;
             v = object::literal_pair(a, v);
-            self.lits[i] = Some(v);
+            self.lits[i] = v;
         }
         Ok(v)
     }
@@ -1205,8 +1179,8 @@ impl LazyUnit {
             return Ok(Value(x));
         }
         let i = (x >> 3) as usize - 1;
-        if let Some(v) = self.vals[i] {
-            return Ok(v);
+        if self.vals[i] != ABSENT {
+            return Ok(self.vals[i]);
         }
         let mut r = self.entry(self.nfuns as usize + self.nn + i);
         let v = match r.u8()? {
@@ -1221,12 +1195,11 @@ impl LazyUnit {
             5 => object::immortal_closure(self.base + r.u32()?),
             _ => return Err("bad recipe"),
         };
-        self.vals[i] = Some(v);
+        self.vals[i] = v;
         Ok(v)
     }
 
     fn func(&mut self, id: u32) -> R<Func> {
-        use crate::backend::Env;
         let (base, nr) = (self.base, self.vals.len());
         let mut r = self.entry((id - base) as usize);
         let f = get_func(&mut r, self.nfuns, nr)?;
@@ -1243,9 +1216,6 @@ impl LazyUnit {
             let keys = keys.into_iter().map(|(v, s)| Ok((self.val(v)?, s))).collect::<R<_>>()?;
             kwargs.push(KwSpec { keys, allow_other, rest_slot });
         }
-        let mut summary = f.summary;
-        summary.map_functions(&|c| c + base);
-        let eff = EffInfo::new(summary, &mut |k| self.env.cache_cell(k));
         Ok(Func {
             id,
             name: self.val(f.name)?,
@@ -1260,6 +1230,7 @@ impl LazyUnit {
             consts: f.consts.into_iter().map(|c| self.val(c)).collect::<R<_>>()?,
             call_hints: f.hints.into_iter().map(|(pc, c)| Ok((pc, self.val(c)?))).collect::<R<_>>()?,
             dbg: f.dbg,
+            live: Default::default(),
             maps: f.maps,
             native: AtomicPtr::new(std::ptr::null_mut()),
             native_body: AtomicPtr::new(std::ptr::null_mut()),
@@ -1267,7 +1238,9 @@ impl LazyUnit {
             quick: Default::default(),
             calm: Default::default(),
             entries: f.entries,
-            eff,
+            effects: Default::default(),
+            summary: f.summary,
+            unit: self.blob,
         })
     }
 }
@@ -1289,6 +1262,20 @@ pub fn decode_body(id: u32) -> &'static Func {
     super::get(id)
 }
 
+/// The effects of function `f` of a unit.
+pub fn effects(f: &Func) -> EffInfo {
+    use crate::backend::Env;
+    let mut lazy = LAZY.lock().unwrap();
+    let i = lazy.partition_point(|u| u.base <= f.id) - 1;
+    let u = &mut lazy[i];
+    let mut s = get_summary(&mut Rd { b: f.summary, p: 0 }, u.nfuns).expect(CHECKED);
+    s.map_functions(&|c| c + u.base);
+    let eff = EffInfo::new(s, &mut |k| u.env.cache_cell(k));
+    drop(lazy);
+    note_read(f.unit);
+    eff
+}
+
 /// Units read since their pages were last dropped, and how many
 /// functions were read.
 static READ: Mutex<(Vec<&'static [u8]>, u32)> = Mutex::new((Vec::new(), 0));
@@ -1296,7 +1283,7 @@ static READ: Mutex<(Vec<&'static [u8]>, u32)> = Mutex::new((Vec::new(), 0));
 /// the next function fault again, so it is done once for many functions.
 const DROP_EVERY: u32 = 24;
 
-fn note_read(blob: &'static [u8]) {
+pub fn note_read(blob: &'static [u8]) {
     let mut read = READ.lock().unwrap();
     read.1 += 1;
     if !read.0.iter().any(|s| std::ptr::eq(*s, blob)) {

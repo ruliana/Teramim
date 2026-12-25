@@ -63,7 +63,7 @@ fn compile_inner(
     for (f, l) in funcs.iter_mut().zip(&labels) {
         let mut s = eff.remove(l).unwrap_or_else(Summary::unknown);
         s.map_functions(&|l| fid[&l]);
-        f.eff = code::EffInfo::new(s.clone(), &mut |k| env.cache_cell(k));
+        let _ = f.effects.set(Box::new(code::EffInfo::new(s.clone(), &mut |k| env.cache_cell(k))));
         summaries.push(s);
     }
     effects::add_assigned(code::top_refs(assigned.clone(), &mut |k| env.cache_cell(k)));
@@ -642,7 +642,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         }
                         if (t.hooks & HOOK_NEXT) | abort_ev != 0
                             && !matches!(ins, I::Arity { .. } | I::ArityKw { .. } | I::Recv { .. } | I::Recv1 { .. })
-                            && (matches!(ins, I::Enter) || fun.maps.at_label(pc as u32).is_some())
+                            && (matches!(ins, I::Enter) || fun.maps().at_label(pc as u32).is_some())
                         {
                             ev |= (t.hooks & HOOK_NEXT) | std::mem::take(&mut abort_ev);
                         }

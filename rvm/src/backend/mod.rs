@@ -107,13 +107,12 @@ pub fn dump(f: &Func) {
     if !f.call_hints.is_empty() {
         eprintln!("  call-hints {:?}", f.call_hints.iter().map(|h| h.0).collect::<Vec<_>>());
     }
-    for &(pc, _) in &f.maps.calls {
-        let sl: Vec<usize> = crate::code::StackMaps::slots(f.maps.at_call(pc).unwrap()).collect();
-        eprintln!("  call-map ret {} {:?}", pc, sl);
-    }
-    for &(pc, _) in &f.maps.polls {
-        let sl: Vec<usize> = crate::code::StackMaps::slots(f.maps.at_poll(pc).unwrap()).collect();
-        eprintln!("  poll-map {} {:?}", pc, sl);
+    for pc in 0..=f.code.len() as u32 {
+        for (kind, m) in [("call-map ret", f.maps().at_call(pc)), ("poll-map", f.maps().at_poll(pc))] {
+            if let Some(m) = m {
+                eprintln!("  {} {} {:?}", kind, pc, m.slots().collect::<Vec<_>>());
+            }
+        }
     }
 }
 
@@ -515,7 +514,8 @@ impl<'a> FnC<'a> {
             kwargs: std::mem::take(&mut self.kwargs).into(),
             consts: std::mem::take(&mut self.consts).into(),
             call_hints: std::mem::take(&mut self.hints).into(),
-            dbg: std::mem::take(&mut self.dbg).encode(),
+            dbg: Box::leak(std::mem::take(&mut self.dbg).encode()),
+            live: Default::default(),
             maps,
             native: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             native_body: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -523,7 +523,9 @@ impl<'a> FnC<'a> {
             quick: Default::default(),
             calm: Default::default(),
             entries: entries.into(),
-            eff: Default::default(),
+            effects: Default::default(),
+            summary: &[],
+            unit: &[],
         })
     }
 
@@ -560,40 +562,19 @@ impl<'a> FnC<'a> {
     }
 
     fn build_maps(&mut self) -> StackMaps {
-        let wpm = (self.nslots as usize).div_ceil(64).max(1);
-        let mut bits = Vec::new();
-        let mut push = |b: &BitSet| -> u32 {
-            let start = bits.len() as u32;
-            let mut words = vec![0u64; wpm];
-            for s in b.iter() {
-                words[s / 64] |= 1 << (s % 64);
-            }
-            bits.extend(words);
-            start
-        };
-        let mut calls: Vec<(u32, u32)> = self.call_maps.iter().map(|(pc, b)| (*pc, push(b))).collect();
-        calls.sort_by_key(|x| x.0);
-        let mut polls: Vec<(u32, u32)> = self.poll_maps.iter().map(|(pc, b)| (*pc, push(b))).collect();
-        polls.sort_by_key(|x| x.0);
-        let mut labels: Vec<(u32, u32)> = self.label_maps.iter().map(|(pc, b)| (*pc, push(b))).collect();
-        labels.sort_by_key(|x| x.0);
+        for maps in [&mut self.call_maps, &mut self.poll_maps, &mut self.label_maps] {
+            maps.sort_by_key(|x| x.0);
+        }
         // Several labels can start at the same pc (empty labels); keep the
         // last, which is the label whose code starts there.
-        labels.dedup_by(|b, a| {
-            if a.0 == b.0 {
-                a.1 = b.1;
-                true
-            } else {
-                false
+        self.label_maps.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                std::mem::swap(a, b);
             }
+            same
         });
-        StackMaps {
-            calls,
-            polls,
-            labels,
-            bits,
-            words_per_map: wpm as u32,
-        }
+        StackMaps::new([&self.call_maps, &self.poll_maps, &self.label_maps], self.nslots as usize)
     }
 
     fn s(&self, v: Var) -> R<S> {
