@@ -336,7 +336,7 @@ fn image_taken() -> bool {
                         std::env::temp_dir().display(),
                         t
                     );
-                    return false;
+                    std::process::exit(2);
                 }
             }
             if compiler_cached() {

@@ -12,6 +12,7 @@ signal-old-handler.scm par future thread  # the main thread, which waits, runs t
 par-cancel.scm par  # looks at the workers, which all copies share
 par-cancel-catch.scm par  # the same
 nil-options.scm par  # the options of the reader and the debugger
+forgotten-files.scm par  # uses up the descriptors of all copies
 ports-gc.scm par  # another copy opens the number of a descriptor that was closed
 repl-server-http.scm par  # stops the servers of all copies
 # a module, a binding of (guile), the random state, a counter of names.

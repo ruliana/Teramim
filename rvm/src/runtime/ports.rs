@@ -1353,15 +1353,17 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
     with_buffer(c, s.b, || stream_write_all(p, s.held()))
 }
 
-/// Flush every open port (exit, `flush-all-ports`); errors are dropped.
-pub fn flush_all(c: &mut Ctx) {
-    let Some(r) = PORTS.get() else { return };
+/// Flush every open port, whatever happens to one of them; the first error.
+pub fn flush_all(c: &mut Ctx) -> R<()> {
+    let Some(r) = PORTS.get() else { return Ok(()) };
+    let mut all = Ok(());
     for h in ht::handles(r.get()) {
         let p = o::get(h, 0);
         if is_port(p) && flags(p) & (F_OUT | F_CLOSED) == F_OUT && kind(p) != K_SCHEME {
-            let _ = flush(c, p);
+            all = all.and(flush(c, p));
         }
     }
+    all
 }
 
 /// Flush the standard output port (before the process writes to the
@@ -2043,7 +2045,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "%rvm-flush-stdout", 0, 0, BLOCKS, |c, a| {
-        c.flush_all();
+        let _ = c.flush_all();
         Ok(UNSPECIFIED)
     });
 
@@ -2362,7 +2364,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&text))
     });
     prim!(b, "flush-all-ports", 0, 0, BLOCKS, |c, a| {
-        c.flush_all();
+        c.flush_all()?;
         if !scheme_ports_pending().is_empty() {
             return Err(redirect(FALSE, 0, "%rvm-flush-scheme-ports"));
         }
@@ -2728,6 +2730,7 @@ pub fn register(b: &mut Builder) {
         let _ = CANON_FLUID.set(o::root(a[0]));
         Ok(UNSPECIFIED)
     });
+    prim!(b, "%open-file", 2, VARIADIC, BLOCKS, |_c, a| open_file(a, false));
     for ext in [None, Some("scm_init_ice_9_fports")] {
         match ext {
             Some(e) => b.begin_extension(e),
@@ -2736,7 +2739,6 @@ pub fn register(b: &mut Builder) {
         // (open-file name mode #:encoding enc #:guess-encoding g)
         prim!(b, "open-file", 2, VARIADIC, BLOCKS, |_c, a| open_file(a, true));
     }
-    prim!(b, "%open-file", 2, VARIADIC, BLOCKS, |_c, a| open_file(a, false));
     prim!(b, "file-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && kind(a[0]) == K_FILE)));
     prim!(b, "port-revealed", 1, 1, PURE, |_c, a| Ok(o::get(file_port_arg(a[0], "port-revealed", 1)?, REVEALED)));
     prim!(b, "set-port-revealed!", 2, 2, 0, |_c, a| {

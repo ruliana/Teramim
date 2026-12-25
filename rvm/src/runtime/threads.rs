@@ -129,8 +129,7 @@ fn thread_main(s: Start) {
         eprintln!("In thread {}: {}", o::get(me, 1).fix_val(), e.message());
     }
     if let Some(code) = t.ctx.exit {
-        t.ctx.flush_all();
-        std::process::exit(code);
+        std::process::exit(t.ctx.finish(code));
     }
     // Exit (spec/Safepoint.tla): nothing of this thread is reachable from
     // its stack any more; leave the protocol for good.

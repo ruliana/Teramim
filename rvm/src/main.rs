@@ -203,6 +203,10 @@ fn main() {
     // Signals go to the threads that run Scheme code: every other thread
     // inherits this mask.
     runtime::asyncs::block_signals();
+    // Rust's start-up ignores SIGPIPE, and the programs this one runs
+    // would too: `yes | head` in a shell command never ended.
+    // SAFETY: no other thread runs yet.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let env = interp::load::env_on_path(Path::new(&file), "guile-user".into(), &interp::load::default_load_path());
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::Builder::new().spawn({
@@ -244,9 +248,8 @@ fn run_thunk(t: &mut interp::thread::Thread, thunk: object::Value, what: &str) -
 
 fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Value], what: &str) -> Result<(), i32> {
     if let Err(e) = interp::call_closure(t, p, args) {
-        t.ctx.flush();
         eprintln!("error in {}: {}", what, e.message());
-        return Err(1);
+        return Err(t.ctx.finish(1));
     }
     Ok(())
 }
@@ -355,12 +358,12 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    t.ctx.flush_all();
+    let status = t.ctx.finish(0);
     if std::env::var("RVM_GC_STATS").is_ok() {
         eprintln!("gc: {} collections", heap::collections());
         eprintln!("jit: {} functions compiled", jit::compiled());
         eprintln!("[tasks] {}", runtime::tasks::stats());
     }
-    0
+    status
 }
 

@@ -471,7 +471,9 @@ own under `$TMPDIR` or `/tmp` serves instead, and the first run says so.
   `/proc/sys/vm/max_map_count` (8,191 with Linux's default). Futures,
   `par-map` and the collector go on with the threads there are.
 - **Files.** `open-file` with no descriptor left collects first, which
-  closes the ports nothing refers to, as in Guile.
+  closes the ports nothing refers to.
+- **Disk.** Output that cannot be written when the program ends gives a
+  message and exit status 1; Guile's status is 0.
 
 ## Memory that is never returned
 

@@ -66,8 +66,19 @@ impl Ctx {
         Ctx { exit: None, drain: FALSE, busy_buffer: FALSE }
     }
     /// Flush every open port (at exit).
-    pub fn flush_all(&mut self) {
-        ports::flush_all(self);
+    pub fn flush_all(&mut self) -> R<()> {
+        ports::flush_all(self)
+    }
+    /// The process ends with status `code`: what its ports still hold is
+    /// written. Output that is lost here is told, and is no success.
+    pub fn finish(&mut self, code: i32) -> i32 {
+        match self.flush_all() {
+            Err(e) => {
+                eprintln!("tera: output lost at exit: {}", e.message());
+                code.max(1)
+            }
+            Ok(()) => code,
+        }
     }
     /// Flush the standard output port.
     pub fn flush(&mut self) {

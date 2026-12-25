@@ -637,8 +637,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "primitive-exit", 0, 1, BLOCKS, |c, a| {
-        c.flush();
-        std::process::exit(exit_code(a.first().copied()))
+        std::process::exit(c.finish(exit_code(a.first().copied())))
     });
     // SAFETY: _exit(2): no exit handlers, no flushing.
     prim!(b, "primitive-_exit", 0, 1, BLOCKS, |c, a| unsafe { libc::_exit(exit_code(a.first().copied())) });
