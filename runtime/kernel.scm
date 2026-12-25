@@ -1211,15 +1211,25 @@
 
 ;;; eval (M6).  The memoizer (runtime/modules/rvm/memoize.scm, a port of
 ;;; memoize.c) and Guile's ice-9/eval.scm load into the root module on
-;;; first use; loading eval.scm redefines `primitive-eval'.
+;;; first use; loading eval.scm redefines `primitive-eval'.  Threads that
+;;; come here at once load them once: a second load would replace what the
+;;; first one's code compares by identity.
+(define %eval-loaded? #f)
 (define (%rvm-load-eval!)
   (let ((m (current-module)))
     (dynamic-wind
-      (lambda () (set-current-module (%root-module)))
       (lambda ()
-        (primitive-load-path "rvm/memoize")
-        (primitive-load-path "ice-9/eval"))
-      (lambda () (set-current-module m)))))
+        (%lock %eval-lock)
+        (set-current-module (%root-module)))
+      (lambda ()
+        (if (not %eval-loaded?)
+            (begin
+              (primitive-load-path "rvm/memoize")
+              (primitive-load-path "ice-9/eval")
+              (set! %eval-loaded? #t))))
+      (lambda ()
+        (set-current-module m)
+        (%unlock %eval-lock)))))
 
 (define (primitive-eval exp)
   (%rvm-load-eval!)
@@ -1585,6 +1595,8 @@
 (define %unlock (%extension-procedure "scm_init_ice_9_threads" 'unlock-mutex))
 (define %make-mutex (%extension-procedure "scm_init_ice_9_threads" 'make-mutex))
 (define %lock (%extension-procedure "scm_init_ice_9_threads" 'lock-mutex))
+(define %eval-lock
+  ((%extension-procedure "scm_init_ice_9_threads" 'make-recursive-mutex)))
 
 ;; A promise holds one atomic box with its state, a pair:
 ;;   (#t . VALUE)          done
