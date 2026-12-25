@@ -410,10 +410,6 @@ pub const HOOK_APPLY: u8 = 1;
 pub const HOOK_RETURN: u8 = 2;
 pub const HOOK_NEXT: u8 = 4;
 pub const HOOK_ABORT: u8 = 8;
-/// As the function of a return address: the frame has returned its
-/// values (pc field: how many, at the frame pointer) and a return hook
-/// runs before its caller gets them.
-pub const RETURN_TOP: u32 = u32::MAX - 2;
 pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
 /// The running fiber suspends: every activation on its stack returns.

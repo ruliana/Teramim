@@ -534,7 +534,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         }
         t.fp = hfp;
         t.func = func;
-        t.pc = (e.c & RA_PC_MASK) as u32;
+        t.pc = e.c as u32;
         t.nret = vals.len();
         t.unwind_base = hfp - 2;
         t.unwind_kind = UNWIND_GOTO;

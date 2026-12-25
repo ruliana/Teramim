@@ -120,13 +120,13 @@ fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime:
 fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool, e: Error) -> u32 {
     if tail {
         t.fp = nfp;
-        t.pc = RA_PC_MASK as u32;
+        t.pc = NO_PC;
     } else {
         let delta = t.word(nfp - 2) as usize;
         let ra_ = t.word(nfp - 1);
         t.fp = nfp - delta;
         t.func = (ra_ >> 32) as u32;
-        t.pc = ((ra_ & RA_PC_MASK) - 1) as u32;
+        t.pc = ra_ as u32 - 1;
     }
     t.err = Some(e);
     ERROR
@@ -154,7 +154,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
         if nfp + f.frame_len as usize > t.cx.limit {
             t.fp = nfp;
             t.func = id;
-            t.pc = RA_PC_MASK as u32;
+            t.pc = NO_PC;
             t.err = Some(Error::stack_overflow());
             return ERROR;
         }

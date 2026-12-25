@@ -16,7 +16,7 @@
 //! about the JIT.
 
 use super::control::{cont_entry, cont_m, cont_slice};
-use super::roots::frame_map;
+use super::roots::frame_slots;
 use super::thread::*;
 use crate::code::{self, bytecode::*, debug::Dbg};
 use crate::object::{self as o, FALSE, Value};
@@ -133,24 +133,12 @@ fn frame(who: &str, k: Value, h: Value) -> R<Option<(&'static [u64], usize, u64)
     Ok(Some((&w[hi - delta..], hi - delta, w[hi - 1])))
 }
 
-fn is_prim(ra: u64) -> bool {
-    (ra >> 32) as u32 == NATIVE_TOP
-}
-
-/// The frame has returned and is its values (a return hook runs).
-fn is_return(ra: u64) -> bool {
-    (ra >> 32) as u32 == RETURN_TOP
-}
-
 /// The slots of a frame that hold values.
 fn live_slots(ra: u64) -> Vec<usize> {
-    if is_prim(ra) {
-        return (0..=(ra & RA_PC_MASK) as usize).collect();
-    }
-    if is_return(ra) {
-        return (0..(ra & RA_PC_MASK) as usize).collect();
-    }
-    frame_map(ra).map_or(vec![], |m| m.slots().collect())
+    // (The primitive itself is in the frame of one.)
+    let mut slots = if let Waits::Primitive { .. } = Waits::of(ra) { vec![0] } else { vec![] };
+    frame_slots(ra, &mut |s| slots.push(s));
+    slots
 }
 
 fn sym(d: &Dbg, i: u32) -> Value {
@@ -183,25 +171,24 @@ pub fn register(b: &mut Builder) {
     // PC (a return hook runs).
     prim!(b, "%frame-data", 2, 2, ALLOCATES, |c, a| {
         let Some((w, fp, ra)) = frame("%frame-data", a[0], a[1])? else { return Ok(FALSE) };
-        let pc = (ra & RA_PC_MASK) as usize;
-        if is_prim(ra) {
-            return Ok(o::vector(&[o::intern("primitive"), Value(w[0]), FALSE, fix(fp), fix(pc + 1)]));
-        }
-        if is_return(ra) {
-            // The header of the frame a return hook runs for is its
-            // run's runner's.
-            let hi = a[1].fix_val() as usize;
-            let (func, at) = me().hook_runs.iter().find(|r| r.fp == hi).map_or((0, 0), |r| r.ret);
-            return Ok(o::vector(&[o::intern("return"), fix(func as usize), fix(at as usize), fix(fp), fix(pc)]));
-        }
-        let func = (ra >> 32) as u32;
-        let (kind, pc) = match ra & (RA_RAISE | RA_GENERIC) {
-            // The return address is the instruction after the call.
-            0 => ("call", fix(pc - 1)),
-            RA_GENERIC if matches!(code::get(func).code.get(pc), Some(I::Enter)) => ("entry", fix(pc)),
-            RA_GENERIC => ("poll", fix(pc)),
-            _ if pc as u64 == RA_PC_MASK => ("raise", FALSE),
-            _ => ("raise", fix(pc)),
+        let at = |pc: u32| fix(pc as usize);
+        let (kind, func, pc) = match Waits::of(ra) {
+            Waits::Primitive { nargs, .. } => {
+                return Ok(o::vector(&[o::intern("primitive"), Value(w[0]), FALSE, fix(fp), fix(nargs + 1)]));
+            }
+            Waits::Return { nret } => {
+                // The header of the frame a return hook runs for is its
+                // run's runner's.
+                let hi = a[1].fix_val() as usize;
+                let (func, pc) = me().hook_runs.iter().find(|r| r.fp == hi).map_or((0, 0), |r| r.ret);
+                return Ok(o::vector(&[o::intern("return"), at(func), at(pc), fix(fp), fix(nret)]));
+            }
+            // It goes on after the call.
+            Waits::Call { func, pc } => ("call", func, at(pc - 1)),
+            Waits::Poll { func, pc, .. } if matches!(code::get(func).code.get(pc as usize), Some(I::Enter)) => ("entry", func, at(pc)),
+            Waits::Poll { func, pc, .. } => ("poll", func, at(pc)),
+            Waits::Raise { func, pc: NO_PC } => ("raise", func, FALSE),
+            Waits::Raise { func, pc } | Waits::Operation { func, pc } => ("raise", func, at(pc)),
         };
         let nslots = code::get(func).nslots as usize;
         Ok(o::vector(&[o::intern(kind), fix(func as usize), pc, fix(fp), fix(nslots)]))
