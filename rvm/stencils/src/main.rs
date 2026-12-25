@@ -18,10 +18,10 @@ use std::process::{Command, exit};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Every hole kind (the blob stores the index; `Kind` in jit/stencil/mod.rs).
-const KINDS: [&str; 16] =
-    ["Abs64", "Abs32", "Abs32S", "Rel32", "Lit", "Ld8", "Ld4", "Ld2", "Ld1", "B26", "Call", "B19", "B14", "Reg", "B19o", "B14o"];
+const KINDS: [&str; 18] =
+    ["Abs64", "Abs32", "Abs32S", "Rel32", "Lit", "Ld8", "Ld4", "Ld2", "Ld1", "B26", "Call", "B19", "B14", "Reg", "B19o", "B14o", "AdrP", "AddLo"];
 /// Jumps to JIT code; every other symbol is a value or a helper.
-const JUMPS: [&str; 5] = ["CONT", "TARGET", "BODY", "HOT", "COLD"];
+const JUMPS: [&str; 9] = ["CONT", "TARGET", "BODY", "HOT", "COLD", "SLOW_JOIN", "CALL_JOIN", "UNKNOWN", "UNKNOWN_TAIL"];
 /// Where the operands A, B and D are (stencils.rs: LA, LB, LD).
 type Place = [usize; 3];
 
@@ -59,6 +59,7 @@ const ARCHS: [Arch; 2] = [
         kinds: &[
             (273, "Lit"), (286, "Ld8"), (285, "Ld4"), (284, "Ld2"), (278, "Ld1"),
             (282, "B26"), (283, "B26"), (280, "B19"), (279, "B14"),
+            (275, "AdrP"), (277, "AddLo"),
         ],
         jump: "b",
         tail: 4,
@@ -180,6 +181,7 @@ fn parse(d: &[u8], arch: &Arch) -> Set {
                     "B26" if typ == 283 => kind = "Call",
                     "B26" => bad("jump to"),
                     "B19" | "B14" => bad("short branch to"),
+                    "AdrP" | "AddLo" => bad("pc-relative address of"),
                     _ => {}
                 }
             }

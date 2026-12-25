@@ -8,6 +8,7 @@ pub enum Sym {
     B,
     BODY,
     C,
+    CALL_JOIN,
     COLD,
     CONT,
     D,
@@ -30,7 +31,6 @@ pub enum Sym {
     H_PROMPT,
     H_PUSH_FLUID,
     H_PUSH_STATE,
-    H_RECV,
     H_RESPEC,
     H_RET_LIST,
     H_SLOW,
@@ -59,6 +59,7 @@ pub enum Sym {
     PID,
     REG,
     SITE,
+    SLOW_JOIN,
     TARGET,
     T_ALLOC,
     T_FP,
@@ -71,9 +72,11 @@ pub enum Sym {
     T_POLL,
     T_STACK,
     T_TAIL_FUNC,
+    UNKNOWN,
+    UNKNOWN_TAIL,
 }
 
-pub const SYMS: [Sym; 67] = [Sym::A, Sym::B, Sym::BODY, Sym::C, Sym::COLD, Sym::CONT, Sym::D, Sym::F, Sym::FID, Sym::FLEN, Sym::HOT, Sym::H_ALLOC, Sym::H_ARITY_ERROR, Sym::H_ARITY_FILL, Sym::H_BIND_KW, Sym::H_CALL_SLOW, Sym::H_DISPATCH, Sym::H_ERROR, Sym::H_FASTTAB, Sym::H_POLL, Sym::H_PRIM, Sym::H_PRIM_CALL, Sym::H_PRIM_OBJECT, Sym::H_PROMPT, Sym::H_PUSH_FLUID, Sym::H_PUSH_STATE, Sym::H_RECV, Sym::H_RESPEC, Sym::H_RET_LIST, Sym::H_SLOW, Sym::H_THROW, Sym::H_UNWIND, Sym::H_WIND, Sym::I1, Sym::I2, Sym::I3, Sym::INS, Sym::IS1, Sym::K, Sym::K2, Sym::K3, Sym::K4, Sym::KF, Sym::KI, Sym::N, Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5, Sym::PC, Sym::PID, Sym::REG, Sym::SITE, Sym::TARGET, Sym::T_ALLOC, Sym::T_FP, Sym::T_FUNC, Sym::T_LIMIT_PTR, Sym::T_NARGS, Sym::T_NATIVE_LIMIT, Sym::T_NRET, Sym::T_PC, Sym::T_POLL, Sym::T_STACK, Sym::T_TAIL_FUNC];
+pub const SYMS: [Sym; 70] = [Sym::A, Sym::B, Sym::BODY, Sym::C, Sym::CALL_JOIN, Sym::COLD, Sym::CONT, Sym::D, Sym::F, Sym::FID, Sym::FLEN, Sym::HOT, Sym::H_ALLOC, Sym::H_ARITY_ERROR, Sym::H_ARITY_FILL, Sym::H_BIND_KW, Sym::H_CALL_SLOW, Sym::H_DISPATCH, Sym::H_ERROR, Sym::H_FASTTAB, Sym::H_POLL, Sym::H_PRIM, Sym::H_PRIM_CALL, Sym::H_PRIM_OBJECT, Sym::H_PROMPT, Sym::H_PUSH_FLUID, Sym::H_PUSH_STATE, Sym::H_RESPEC, Sym::H_RET_LIST, Sym::H_SLOW, Sym::H_THROW, Sym::H_UNWIND, Sym::H_WIND, Sym::I1, Sym::I2, Sym::I3, Sym::INS, Sym::IS1, Sym::K, Sym::K2, Sym::K3, Sym::K4, Sym::KF, Sym::KI, Sym::N, Sym::P0, Sym::P1, Sym::P2, Sym::P3, Sym::P4, Sym::P5, Sym::PC, Sym::PID, Sym::REG, Sym::SITE, Sym::SLOW_JOIN, Sym::TARGET, Sym::T_ALLOC, Sym::T_FP, Sym::T_FUNC, Sym::T_LIMIT_PTR, Sym::T_NARGS, Sym::T_NATIVE_LIMIT, Sym::T_NRET, Sym::T_PC, Sym::T_POLL, Sym::T_STACK, Sym::T_TAIL_FUNC, Sym::UNKNOWN, Sym::UNKNOWN_TAIL];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -136,6 +139,7 @@ pub enum St {
     r#call_hp,
     r#call_hpf,
     r#call_hself,
+    r#call_join,
     r#call_k,
     r#call_self,
     r#car,
@@ -181,7 +185,6 @@ pub enum St {
     r#push_fluid,
     r#push_state,
     r#quo,
-    r#recv,
     r#recv1,
     r#recv_n,
     r#recv_n_more,
@@ -199,6 +202,7 @@ pub enum St {
     r#set_car,
     r#set_cdr,
     r#set_code,
+    r#slow_join,
     r#srsh,
     r#srshi,
     r#string_length,
@@ -232,6 +236,8 @@ pub enum St {
     r#ulshi,
     r#umul,
     r#umuli,
+    r#unknown,
+    r#unknown_tail,
     r#unreachable,
     r#untag_char,
     r#untag_fix,
@@ -250,16 +256,16 @@ pub enum St {
     r#wind,
 }
 
-pub const NAMES: [&str; 170] = ["S_add", "S_addimm", "S_alloc_struct", "S_arity", "S_arity_alt", "S_arity_kw", "S_arity_kw_alt", "S_arity_opt", "S_arity_opt_rest", "S_arity_rest", "S_arity_rest_alt", "S_bail_count", "S_box_new", "S_br1_char", "S_br1_fix", "S_br1_flonum", "S_br1_heap", "S_br1_null", "S_br1_pair", "S_br1_type", "S_br2_eqv", "S_br2_feq", "S_br2_fle", "S_br2_flt", "S_br2_slt", "S_br2_ult", "S_br_slow", "S_brcmpi_eq", "S_brcmpi_ge", "S_brcmpi_gt", "S_brcmpi_le", "S_brcmpi_lt", "S_brcode", "S_brconst", "S_breq", "S_brfalse", "S_brimm_eq", "S_brimm_sgt", "S_brimm_slt", "S_brimm_ugt", "S_brimm_ult", "S_brle", "S_brlt", "S_brnumeq", "S_bv_length", "S_bv_ref16", "S_bv_ref32", "S_bv_ref64", "S_bv_ref8", "S_bv_set16", "S_bv_set32", "S_bv_set64", "S_bv_set8", "S_call", "S_call_hk", "S_call_hp", "S_call_hpf", "S_call_hself", "S_call_k", "S_call_self", "S_car", "S_cdr", "S_char_to_integer", "S_class_of", "S_cons", "S_const", "S_div", "S_entry_cmp", "S_f64_to_scm", "S_fabs", "S_fadd", "S_fdiv", "S_fmul", "S_free_set", "S_freeref", "S_fsqrt", "S_fsub", "S_host_entry", "S_int_to_char", "S_jmp", "S_logand", "S_logior", "S_logsub", "S_logxor", "S_lsh", "S_lshi", "S_make_closure", "S_make_pair_env", "S_make_vector_imm", "S_mod", "S_mov", "S_mul", "S_op_slow", "S_pair_ref", "S_pair_set", "S_poll", "S_prim_call", "S_prim_fast", "S_prologue", "S_prompt", "S_push_fluid", "S_push_state", "S_quo", "S_recv", "S_recv1", "S_recv_n", "S_recv_n_more", "S_rem", "S_ret1", "S_ret_list", "S_ret_n", "S_rsh", "S_rshi", "S_s64_to_f64", "S_s64_to_scm", "S_scm_to_f64", "S_scm_to_s64", "S_scm_to_u64", "S_set_car", "S_set_cdr", "S_set_code", "S_srsh", "S_srshi", "S_string_length", "S_string_ref", "S_string_set", "S_struct_ref", "S_struct_ref_imm", "S_struct_set", "S_struct_set_imm", "S_struct_vtable", "S_sub", "S_subimm", "S_tag_char", "S_tag_fix", "S_tail", "S_tail_hk", "S_tail_hp", "S_tail_hpf", "S_tail_hself", "S_tail_k", "S_tail_self", "S_throw", "S_u64_to_scm", "S_uadd", "S_uaddi", "S_ulogand", "S_ulogior", "S_ulogsub", "S_ulogxor", "S_ulsh", "S_ulshi", "S_umul", "S_umuli", "S_unreachable", "S_untag_char", "S_untag_fix", "S_unwind", "S_ursh", "S_urshi", "S_usub", "S_var_set", "S_varref", "S_varref_checked", "S_vector_length", "S_vector_ref", "S_vector_ref_imm", "S_vector_set", "S_vector_set_imm", "S_wind"];
+pub const NAMES: [&str; 173] = ["S_add", "S_addimm", "S_alloc_struct", "S_arity", "S_arity_alt", "S_arity_kw", "S_arity_kw_alt", "S_arity_opt", "S_arity_opt_rest", "S_arity_rest", "S_arity_rest_alt", "S_bail_count", "S_box_new", "S_br1_char", "S_br1_fix", "S_br1_flonum", "S_br1_heap", "S_br1_null", "S_br1_pair", "S_br1_type", "S_br2_eqv", "S_br2_feq", "S_br2_fle", "S_br2_flt", "S_br2_slt", "S_br2_ult", "S_br_slow", "S_brcmpi_eq", "S_brcmpi_ge", "S_brcmpi_gt", "S_brcmpi_le", "S_brcmpi_lt", "S_brcode", "S_brconst", "S_breq", "S_brfalse", "S_brimm_eq", "S_brimm_sgt", "S_brimm_slt", "S_brimm_ugt", "S_brimm_ult", "S_brle", "S_brlt", "S_brnumeq", "S_bv_length", "S_bv_ref16", "S_bv_ref32", "S_bv_ref64", "S_bv_ref8", "S_bv_set16", "S_bv_set32", "S_bv_set64", "S_bv_set8", "S_call", "S_call_hk", "S_call_hp", "S_call_hpf", "S_call_hself", "S_call_join", "S_call_k", "S_call_self", "S_car", "S_cdr", "S_char_to_integer", "S_class_of", "S_cons", "S_const", "S_div", "S_entry_cmp", "S_f64_to_scm", "S_fabs", "S_fadd", "S_fdiv", "S_fmul", "S_free_set", "S_freeref", "S_fsqrt", "S_fsub", "S_host_entry", "S_int_to_char", "S_jmp", "S_logand", "S_logior", "S_logsub", "S_logxor", "S_lsh", "S_lshi", "S_make_closure", "S_make_pair_env", "S_make_vector_imm", "S_mod", "S_mov", "S_mul", "S_op_slow", "S_pair_ref", "S_pair_set", "S_poll", "S_prim_call", "S_prim_fast", "S_prologue", "S_prompt", "S_push_fluid", "S_push_state", "S_quo", "S_recv1", "S_recv_n", "S_recv_n_more", "S_rem", "S_ret1", "S_ret_list", "S_ret_n", "S_rsh", "S_rshi", "S_s64_to_f64", "S_s64_to_scm", "S_scm_to_f64", "S_scm_to_s64", "S_scm_to_u64", "S_set_car", "S_set_cdr", "S_set_code", "S_slow_join", "S_srsh", "S_srshi", "S_string_length", "S_string_ref", "S_string_set", "S_struct_ref", "S_struct_ref_imm", "S_struct_set", "S_struct_set_imm", "S_struct_vtable", "S_sub", "S_subimm", "S_tag_char", "S_tag_fix", "S_tail", "S_tail_hk", "S_tail_hp", "S_tail_hpf", "S_tail_hself", "S_tail_k", "S_tail_self", "S_throw", "S_u64_to_scm", "S_uadd", "S_uaddi", "S_ulogand", "S_ulogior", "S_ulogsub", "S_ulogxor", "S_ulsh", "S_ulshi", "S_umul", "S_umuli", "S_unknown", "S_unknown_tail", "S_unreachable", "S_untag_char", "S_untag_fix", "S_unwind", "S_ursh", "S_urshi", "S_usub", "S_var_set", "S_varref", "S_varref_checked", "S_vector_length", "S_vector_ref", "S_vector_ref_imm", "S_vector_set", "S_vector_set_imm", "S_wind"];
 
 /// Pinned registers of the pinned variants; operand locations 0..=NPINS.
 pub const NPINS: usize = 6;
 /// The registers of the pins, when the JIT renames them (AArch64); else empty.
 pub const PIN_REGS: [u8; 6] = [22, 23, 24, 25, 26, 27];
 /// Stencils in the blob: the base ones (no pinned registers, in `St` order), then the pinned variants.
-pub const NBASE: usize = 170;
+pub const NBASE: usize = 173;
 pub static BLOB: &[u8] = include_bytes!("stencils_aarch64.bin");
 /// Bytes of a trailing jump the JIT drops when its target follows.
 pub const TAIL_LEN: usize = 4;
 /// Per stencil: (first pinned variant, counted from NBASE; mask of located operands A=1 B=2 D=4).
-pub static INDEX: [(u32, u8); 170] = [(0, 7), (15, 5), (20, 5), (25, 0), (26, 0), (27, 0), (28, 0), (29, 0), (30, 0), (31, 0), (32, 0), (33, 0), (34, 5), (39, 1), (41, 1), (43, 1), (45, 1), (47, 1), (49, 1), (51, 1), (53, 3), (58, 3), (63, 3), (68, 3), (73, 3), (78, 3), (83, 0), (84, 1), (86, 1), (88, 1), (90, 1), (92, 1), (94, 1), (96, 1), (98, 3), (103, 1), (105, 1), (107, 1), (109, 1), (111, 1), (113, 1), (115, 3), (120, 3), (125, 3), (130, 5), (135, 7), (150, 7), (165, 7), (180, 7), (195, 3), (200, 3), (205, 3), (210, 3), (215, 0), (216, 0), (217, 0), (218, 0), (219, 0), (220, 0), (221, 0), (222, 5), (227, 5), (232, 5), (237, 5), (242, 7), (257, 4), (259, 7), (274, 0), (275, 5), (280, 5), (285, 7), (300, 7), (315, 7), (330, 3), (335, 5), (340, 5), (345, 7), (360, 0), (361, 5), (366, 0), (367, 7), (382, 7), (397, 7), (412, 7), (427, 7), (442, 5), (447, 4), (449, 4), (451, 5), (456, 7), (471, 5), (476, 7), (491, 0), (492, 5), (497, 3), (502, 0), (503, 0), (504, 7), (519, 0), (520, 1), (522, 3), (527, 1), (529, 7), (544, 0), (545, 4), (547, 0), (548, 0), (549, 7), (564, 1), (566, 0), (567, 0), (568, 7), (583, 5), (588, 5), (593, 5), (598, 5), (603, 5), (608, 5), (613, 3), (618, 3), (623, 4), (625, 7), (640, 5), (645, 5), (650, 7), (665, 3), (670, 7), (685, 5), (690, 3), (695, 3), (700, 5), (705, 7), (720, 5), (725, 5), (730, 5), (735, 0), (736, 0), (737, 0), (738, 0), (739, 0), (740, 0), (741, 0), (742, 0), (743, 5), (748, 7), (763, 5), (768, 7), (783, 7), (798, 7), (813, 7), (828, 7), (843, 5), (848, 7), (863, 5), (868, 0), (869, 5), (874, 5), (879, 0), (880, 7), (895, 5), (900, 7), (915, 3), (920, 5), (925, 5), (930, 5), (935, 7), (950, 5), (955, 3), (960, 3), (965, 3)];
+pub static INDEX: [(u32, u8); 173] = [(0, 7), (15, 5), (20, 5), (25, 0), (26, 0), (27, 0), (28, 0), (29, 0), (30, 0), (31, 0), (32, 0), (33, 0), (34, 5), (39, 1), (41, 1), (43, 1), (45, 1), (47, 1), (49, 1), (51, 1), (53, 3), (58, 3), (63, 3), (68, 3), (73, 3), (78, 3), (83, 0), (84, 1), (86, 1), (88, 1), (90, 1), (92, 1), (94, 1), (96, 1), (98, 3), (103, 1), (105, 1), (107, 1), (109, 1), (111, 1), (113, 1), (115, 3), (120, 3), (125, 3), (130, 5), (135, 7), (150, 7), (165, 7), (180, 7), (195, 3), (200, 3), (205, 3), (210, 3), (215, 0), (216, 0), (217, 0), (218, 0), (219, 0), (220, 0), (221, 0), (222, 0), (223, 5), (228, 5), (233, 5), (238, 5), (243, 7), (258, 4), (260, 7), (275, 0), (276, 5), (281, 5), (286, 7), (301, 7), (316, 7), (331, 3), (336, 5), (341, 5), (346, 7), (361, 0), (362, 5), (367, 0), (368, 7), (383, 7), (398, 7), (413, 7), (428, 7), (443, 5), (448, 4), (450, 4), (452, 5), (457, 7), (472, 5), (477, 7), (492, 0), (493, 5), (498, 3), (503, 0), (504, 0), (505, 7), (520, 0), (521, 1), (523, 3), (528, 1), (530, 7), (545, 4), (547, 0), (548, 0), (549, 7), (564, 1), (566, 0), (567, 0), (568, 7), (583, 5), (588, 5), (593, 5), (598, 5), (603, 5), (608, 5), (613, 3), (618, 3), (623, 4), (625, 0), (626, 7), (641, 5), (646, 5), (651, 7), (666, 3), (671, 7), (686, 5), (691, 3), (696, 3), (701, 5), (706, 7), (721, 5), (726, 5), (731, 5), (736, 0), (737, 0), (738, 0), (739, 0), (740, 0), (741, 0), (742, 0), (743, 0), (744, 5), (749, 7), (764, 5), (769, 7), (784, 7), (799, 7), (814, 7), (829, 7), (844, 5), (849, 7), (864, 5), (869, 0), (870, 0), (871, 0), (872, 5), (877, 5), (882, 0), (883, 7), (898, 5), (903, 7), (918, 3), (923, 5), (928, 5), (933, 5), (938, 7), (953, 5), (958, 3), (963, 3), (968, 3)];

@@ -153,7 +153,7 @@ mod proto {
 }
 use proto::*;
 
-jit_code! { CONT TARGET BODY }
+jit_code! { CONT TARGET BODY SLOW_JOIN CALL_JOIN UNKNOWN UNKNOWN_TAIL }
 
 macro_rules! next {
     ($s:ident) => { go!(CONT, $s) };
@@ -193,7 +193,7 @@ macro_rules! holes {
 holes! {
     A B C D F N I1 I2 I3 PC FID FLEN PID IS1 K K2 K3 K4 KI INS SITE KF P0 P1 P2 P3 P4 P5
     T_POLL T_STACK T_FP T_FUNC T_PC T_NRET T_NARGS T_TAIL_FUNC T_NATIVE_LIMIT T_LIMIT_PTR T_ALLOC
-    H_SLOW H_POLL H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RECV H_RET_LIST
+    H_SLOW H_POLL H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RET_LIST
     H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PUSH_STATE H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB
 }
 
@@ -236,6 +236,10 @@ mod hole {
     }
     macro_rules! EXIT_LD {
         ($b:expr, $n:ident) => { LDX!(u64, $b, $n, 0) };
+    }
+    // Where the next stencil is.
+    macro_rules! CONT_AT {
+        () => { { let v: u64; asm!("lea {0}, [rip + CONT]", out(reg) v, options(pure, nomem, nostack, preserves_flags)); v } };
     }
     macro_rules! SP {
         () => { { let v: u64; asm!("mov {0}, rsp", out(reg) v, options(nomem, nostack, preserves_flags)); v } };
@@ -286,6 +290,9 @@ mod hole {
     }
     macro_rules! EXIT_LD {
         ($b:expr, $n:ident) => { { let v: u64; asm!(concat!("ldr {0}, [{1}, #:lo12:", stringify!($n), "]"), out(reg) v, in(reg) $b, options(nomem, nostack, preserves_flags)); v } };
+    }
+    macro_rules! CONT_AT {
+        () => { { let v: u64; asm!("adrp {0}, CONT", "add {0}, {0}, :lo12:CONT", out(reg) v, options(pure, nomem, nostack, preserves_flags)); v } };
     }
     macro_rules! SP {
         () => { { let v: u64; asm!("mov {0}, sp", out(reg) v, options(nomem, nostack, preserves_flags)); v } };
@@ -411,15 +418,29 @@ macro_rules! UNLIKELY {
     () => { asm!("/* UNLIKELY */", options(nostack, preserves_flags)) };
 }
 /// The generic slow path of the instruction at INS: what the interpreter
-/// does (`helpers::slow`): 0 ok / false, 1 true, 2 error.
-macro_rules! SLOW {
-    ($s:ident) => { { UNLIKELY!(); H!(H_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64) -> u32) } };
-}
+/// does (`helpers::slow`). The function has it once, `S_slow_join`, which
+/// goes on at the next stencil; here is only what is this instruction's.
 macro_rules! SLOWPATH {
-    ($s:ident) => { { if SLOW!($s) != 0 { RAISE!($s) } RELOAD!($s); next!($s) } };
+    ($s:ident) => { {
+        UNLIKELY!();
+        STX!(u32, $s.t, T_PC, 0, SM!(PC) as u32);
+        $s.nargs = BIG!(INS);
+        $s.x = CONT_AT!();
+        go!(SLOW_JOIN, $s)
+    } };
 }
+st!(S_slow_join, s, {
+    STX!(u32, s.t, T_FUNC, 0, SM!(FID) as u32);
+    TW_SET!(s, T_FP, FPI!(s));
+    let cont = s.x;
+    if unlikely(H!(H_SLOW(s.t => T, s.fp => W, s.nargs => u64) -> u32) != 0) { return ERROR }
+    RELOAD!(s);
+    s.nargs = 0; s.x = 0;
+    go!(transmute::<u64, Body>(cont), s)
+});
+/// The same for a test: 0 false, 1 true, 2 error.
 macro_rules! SLOW_TEST {
-    ($s:ident) => { { let r = SLOW!($s); if unlikely(r == 2) { RAISE!($s) } RELOAD!($s); r != 0 } };
+    ($s:ident) => { { UNLIKELY!(); let r = H!(H_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64) -> u32); if unlikely(r == 2) { RAISE!($s) } RELOAD!($s); r != 0 } };
 }
 /// In an inline operation: take the slow path unless `$c`.
 macro_rules! guard {
@@ -430,7 +451,7 @@ macro_rules! guard {
 const RETURN: u32 = 0;
 const TAILCALL: u32 = 1;
 const ERROR: u32 = 3;
-const NOT_CALLED: u32 = !0;
+const NOT_CALLED: u32 = 7;
 const RA_PC_MASK: u32 = (1 << 28) - 1;
 
 // Value encoding (object/value.rs).
@@ -645,7 +666,7 @@ macro_rules! arithi { ($($n:ident $f:ident)*) => { $( st!($n, s, {
 arithi! { S_addimm overflowing_add S_subimm overflowing_sub }
 
 // ---- operations ------------------------------------------------------------
-st!(S_op_slow, s, { if unlikely(SLOW!(s) != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_op_slow, s, { SLOWPATH!(s) });
 st!(S_car, s, { let v = RD!(s, A); if likely(is_pair(v)) { WR!(s, r64(v - 3)); next!(s) } SLOWPATH!(s) });
 st!(S_cdr, s, { let v = RD!(s, A); if likely(is_pair(v)) { WR!(s, r64(v + 5)); next!(s) } SLOWPATH!(s) });
 // Closure free variable I1 (no check: the compiler made the closure).
@@ -663,9 +684,18 @@ macro_rules! alloc_then { ($s:ident, $p:ident, $words:expr, $rest:block) => { {
     RELOAD_ALLOC!($s);
     $rest
 } } }
-// A pair: two words, no header. The allocation may collect: the
-// operands are read after it.
-st!(S_cons, s, { alloc_then!(s, p, 2, { *p = RD!(s, A); *p.add(1) = RD!(s, B); WR!(s, p as u64 | 3); next!(s) }) });
+// A pair: two words, no header.
+st!(S_cons, s, {
+    let cur = TW!(s, T_ALLOC);
+    let nw = cur.wrapping_add(16);
+    if likely(nw <= LDX!(u64, s.t, T_ALLOC, 8)) {
+        TW_SET!(s, T_ALLOC, nw);
+        let p = cur as W;
+        *p = RD!(s, A); *p.add(1) = RD!(s, B); WR!(s, p as u64 | 3);
+        next!(s)
+    }
+    SLOWPATH!(s)
+});
 // A closure with no code and N free variables set to #f (K = header,
 // K2 = #f).
 st!(S_make_closure, s, {
@@ -715,26 +745,33 @@ macro_rules! NFP { ($s:ident) => { ($s.fp as u64).wrapping_add(SM!(F)) as W } }
 // After a call: anything but RETURN goes to `helpers::call_slow`, which
 // makes a call native code could not and dispatches a tail call; any
 // other status passes to our caller.
+// (The status goes in the low bits of the instruction's address.)
 macro_rules! CALL_END { ($s:ident, $st:expr) => { {
-    let mut r: u32 = $st;
+    let r: u32 = $st;
     if unlikely(r != RETURN) {
-        r = H!(H_CALL_SLOW($s.t => T, $s.fp => W, BIG!(INS) => u64, r => u32) -> u32);
-        if r != RETURN { return r }
+        UNLIKELY!();
+        $s.nargs = BIG!(INS) | r as u64;
+        $s.x = CONT_AT!();
+        go!(CALL_JOIN, $s)
     }
     $s.nargs = 0; $s.x = 0; RELOAD_CALL!($s); next!($s)
 } } }
+st!(S_call_join, s, {
+    let cont = s.x;
+    let r = H!(H_CALL_SLOW(s.t => T, s.fp => W, s.nargs => u64) -> u32);
+    if unlikely(r != RETURN) { return r }
+    RELOAD!(s);
+    s.nargs = 0; s.x = 0;
+    go!(transmute::<u64, Body>(cont), s)
+});
 // Known callee: its body if compiled (K2: &Func::native_body), with a
 // stack check for its frame (FLEN bytes).
 st!(S_call_k, s, {
     HEADER!(s);
     let nfp = NFP!(s);
-    if unlikely((nfp as u64).wrapping_add(SM!(FLEN)) > TW!(s, T_LIMIT_PTR)) {
-        H!(H_ERROR(s.t => T, 1 => u32, 0 => u64) -> ());
-        RAISE_AT!(s, nfp, SM!(I2), RA_PC_MASK)
-    }
     let b = r64(BIG!(K2));
     let mut r = NOT_CALLED;
-    if likely(b != 0) { r = callx(transmute(b), s.t, nfp, SM!(N), 0); }
+    if likely(b != 0 && (nfp as u64).wrapping_add(SM!(FLEN)) <= TW!(s, T_LIMIT_PTR)) { r = callx(transmute(b), s.t, nfp, SM!(N), 0); }
     CALL_END!(s, r)
 });
 const T_CLOSURE: u16 = 7;
@@ -746,7 +783,7 @@ const F_DISPATCH: u32 = 1 << 26;
 // procedure (field 0 after the vtable) takes its place in the callee slot.
 // A GOOPS generic (an applicable struct whose procedure is a dispatcher,
 // F_DISPATCH, runtime/goops.rs) is looked up in the call site's cache
-// first (SITE: `goops::SiteCell`, whose first word is an entry
+// first (`site`: a `goops::SiteCell`, whose first word is an entry
 // #(generic dispatcher m0 c0 m1 c1 m2 c2 m3 c3), #f in rows not used):
 // the same generic, still with that dispatcher, and a row whose class is
 // the struct vtable of the first argument give that row's method.
@@ -754,8 +791,8 @@ const F_DISPATCH: u32 = 1 << 26;
 // classes of the N arguments at ARGS (or the generic's cache-miss
 // procedure) and may refill the site's cache.
 #[inline(always)]
-unsafe fn site_method(p: u64, args: W) -> u64 {
-    let e = r64(BIG!(SITE)) as *const u64;
+unsafe fn site_method(p: u64, args: W, site: u64) -> u64 {
+    let e = r64(site) as *const u64;
     if p != *e.add(1) || r64(p + 16) != *e.add(2) { return 0 }
     let a = *args;
     let v0 = if is_heap(a) && r16(a) == T_STRUCT { r64(a + 8) } else { 0 };
@@ -769,51 +806,71 @@ unsafe fn site_method(p: u64, args: W) -> u64 {
 // struct's procedure, a dispatcher's method (`generic`: the applicable
 // struct whose procedure it is, or 0).
 #[inline(always)]
-unsafe fn unwrap_struct(mut p: u64, slot: W, args: W) -> u64 {
+unsafe fn unwrap_struct(mut p: u64, slot: W, args: W, n: u64, site: u64) -> u64 {
     let mut generic = 0u64;
     loop {
         let h = r32(p);
         if h & F_APPLICABLE != 0 { generic = p; p = r64(p + 16); }
-        else if h & F_DISPATCH != 0 { p = H!(H_DISPATCH(generic => u64, p => u64, args => W, SMV!(N) => u64, BIG!(SITE) => u64) -> u64); generic = 0; }
+        else if h & F_DISPATCH != 0 { p = H!(H_DISPATCH(generic => u64, p => u64, args => W, n => u64, site => u64) -> u64); generic = 0; }
         else { *slot = p; return p }
         if !(is_heap(p) && r16(p) == T_STRUCT) { *slot = p; return p }
     }
 }
 #[inline(always)]
-unsafe fn unwrap_applicable(p: u64, slot: W) -> u64 {
+unsafe fn unwrap_applicable(p: u64, slot: W, n: u64, site: u64) -> u64 {
     if unlikely(is_heap(p) && r16(p) == T_STRUCT) {
-        let m = site_method(p, slot.add(1));
-        if likely(m != 0) { *slot = m; m } else { unwrap_struct(p, slot, slot.add(1)) }
+        let m = site_method(p, slot.add(1), site);
+        if likely(m != 0) { *slot = m; m } else { unwrap_struct(p, slot, slot.add(1), n, site) }
     } else { p }
 }
-// Unknown callee: a compiled closure is called directly (K2: the code
-// table's slots), a primitive object through its short form when it has
-// one; anything else is left to `call_slow`.
-macro_rules! CALL_UNKNOWN { ($s:ident, $nfp:ident, $p:ident, $r:ident) => { {
-    let p = unwrap_applicable($p, $nfp);
-    if likely(is_heap(p) && r16(p) == SM!(I2) as u16) {
-        let id = r32(p + 8);
-        let func = r64(BIG!(K2) + 8 * id as u64);
-        let b = r64(func.wrapping_add(SM!(I3)));
-        let fl = r32(func.wrapping_add(SM!(C))) as u64 * 8;
-        if likely(b != 0 && ($nfp as u64).wrapping_add(fl) <= TW!($s, T_LIMIT_PTR)) { $r = callx(transmute(b), $s.t, $nfp, SM!(N), 0); }
-    } else if is_heap(p) && r16(p) == T_PRIM {
-        let n = SMV!(N);
-        let mut v = 0u64;
-        if n.wrapping_sub(1) < 2 {
-            let f = r64(BIG!(H_FASTTAB).wrapping_add(8 * (2 * r16(p + 8) as u64 + n - 1)));
-            if f != 0 { v = transmute::<u64, unsafe extern "C" fn(u64, u64) -> u64>(f)(*$nfp.add(1), if n == 2 { *$nfp.add(2) } else { 0 }); }
-        }
-        if v != 0 { *$nfp = v; TW_SET!($s, T_NRET, 1); $r = RETURN; }
-        else { $r = H!(H_PRIM_OBJECT($s.t => T, $nfp => W, SM!(N) => u64) -> u32); }
-    }
+// The compiled body of closure P, if its frame fits above FP; or 0 (K2:
+// the code table's slots).
+macro_rules! BODY_OF { ($s:ident, $p:ident, $fp:expr) => { {
+    let func = r64(BIG!(K2) + 8 * r32($p + 8) as u64);
+    let b = r64(func.wrapping_add(SM!(I3)));
+    let fl = r32(func.wrapping_add(SM!(C))) as u64 * 8;
+    if likely(b != 0 && ($fp as u64).wrapping_add(fl) <= TW!($s, T_LIMIT_PTR)) { b } else { 0 }
 } } }
+// Any callee but a compiled closure, once per function, called like a
+// body: N arguments in nargs, the site's cache in x, the callee in the
+// frame's first slot. An applicable struct's closure goes on in its body,
+// a primitive with a short form runs that. What is left ($rest): the
+// status NOT_CALLED leaves the call to `call_slow`; a tail call goes out.
+macro_rules! unknown { ($n:ident, $s:ident, $prim:expr, $rest:expr) => {
+    st!($n, $s, {
+        let n = $s.nargs;
+        let p = unwrap_applicable(*$s.fp, $s.fp, n, $s.x);
+        if is_heap(p) && r16(p) == T_CLOSURE {
+            let b = BODY_OF!($s, p, $s.fp);
+            if likely(b != 0) { $s.nargs = n; $s.x = 0; go!(transmute::<u64, Body>(b), $s) }
+        } else if is_heap(p) && r16(p) == T_PRIM {
+            if n.wrapping_sub(1) < 2 {
+                let f = r64(BIG!(H_FASTTAB).wrapping_add(8 * (2 * r16(p + 8) as u64 + n - 1)));
+                if f != 0 {
+                    let v = transmute::<u64, unsafe extern "C" fn(u64, u64) -> u64>(f)(*$s.fp.add(1), if n == 2 { *$s.fp.add(2) } else { 0 });
+                    if v != 0 { *$s.fp = v; TW_SET!($s, T_NRET, 1); return RETURN }
+                }
+            }
+            $prim
+        }
+        $rest
+    });
+} }
+unknown!(S_unknown, s, { return H!(H_PRIM_OBJECT(s.t => T, s.fp => W, s.nargs => u64) -> u32) }, { return NOT_CALLED });
+unknown!(S_unknown_tail, s, {}, {
+    TW_SET!(s, T_NARGS, s.nargs); STX!(u32, s.t, T_TAIL_FUNC, 0, !0u32); STX!(u32, s.t, T_FUNC, 0, SM!(FID) as u32);
+    return TAILCALL
+});
+macro_rules! CALL_UNKNOWN { ($s:ident, $nfp:ident) => { callx(UNKNOWN, $s.t, $nfp, SM!(N), BIG!(SITE)) } }
 macro_rules! PRIM { ($s:ident, $fp:expr, $tail:literal) => { H!(H_PRIM($s.t => T, $fp => W, SM!(N) => u64, SM!(PID) => u32, $tail => u32) -> u32) } }
 macro_rules! FAST { ($a:expr, $b:expr) => { H!(KF($a => u64, $b => u64) -> u64) } }
 st!(S_call, s, {
     HEADER!(s);
     let nfp = NFP!(s); let p = *nfp; let mut r = NOT_CALLED;
-    CALL_UNKNOWN!(s, nfp, p, r);
+    if likely(is_heap(p) && r16(p) == T_CLOSURE) {
+        let b = BODY_OF!(s, p, nfp);
+        if likely(b != 0) { r = callx(transmute(b), s.t, nfp, SM!(N), 0); }
+    } else { r = CALL_UNKNOWN!(s, nfp); }
     CALL_END!(s, r)
 });
 // Hinted call sites (the callee read from a top-level binding): while
@@ -826,25 +883,23 @@ st!(S_call_hk, s, {
     if likely(p == BIG!(K3)) {
         let b = r64(BIG!(K4));
         if likely(b != 0 && (nfp as u64).wrapping_add(SM!(FLEN)) <= TW!(s, T_LIMIT_PTR)) { r = callx(transmute(b), s.t, nfp, SM!(N), 0); }
-    } else { CALL_UNKNOWN!(s, nfp, p, r) }
+    } else { r = CALL_UNKNOWN!(s, nfp); }
     CALL_END!(s, r)
 });
 // A call to this function itself: a direct call to its body.
 st!(S_call_self, s, {
     HEADER!(s);
     let nfp = NFP!(s);
-    if unlikely((nfp as u64).wrapping_add(SM!(FLEN)) > TW!(s, T_LIMIT_PTR)) {
-        H!(H_ERROR(s.t => T, 1 => u32, 0 => u64) -> ());
-        RAISE_AT!(s, nfp, SM!(FID), RA_PC_MASK)
-    }
-    CALL_END!(s, callx(BODY, s.t, nfp, SM!(N), 0))
+    let mut r = NOT_CALLED;
+    if likely((nfp as u64).wrapping_add(SM!(FLEN)) <= TW!(s, T_LIMIT_PTR)) { r = callx(BODY, s.t, nfp, SM!(N), 0); }
+    CALL_END!(s, r)
 });
 // Hinted self call.
 st!(S_call_hself, s, {
     HEADER!(s);
     let nfp = NFP!(s); let p = *nfp; let mut r = NOT_CALLED;
     if likely(p == BIG!(K3) && (nfp as u64).wrapping_add(SM!(FLEN)) <= TW!(s, T_LIMIT_PTR)) { r = callx(BODY, s.t, nfp, SM!(N), 0); }
-    else { CALL_UNKNOWN!(s, nfp, p, r) }
+    else { r = CALL_UNKNOWN!(s, nfp); }
     CALL_END!(s, r)
 });
 // Hinted, a primitive with a short form (KF: `u64 f(arg0, arg1)`, the
@@ -856,7 +911,7 @@ st!(S_call_hpf, s, {
         let v = FAST!(*nfp.add(1), *nfp.add(2));
         if likely(v != 0) { *nfp = v; TW_SET!(s, T_NRET, 1); r = RETURN; }
         else { r = PRIM!(s, nfp, 0); }
-    } else { CALL_UNKNOWN!(s, nfp, p, r) }
+    } else { r = CALL_UNKNOWN!(s, nfp); }
     CALL_END!(s, r)
 });
 // A primitive's short form (KF) on A (and B): its value to D, or to
@@ -873,7 +928,7 @@ st!(S_call_hp, s, {
     HEADER!(s);
     let nfp = NFP!(s); let p = *nfp; let mut r = NOT_CALLED;
     if likely(p == BIG!(K3)) { r = PRIM!(s, nfp, 0); }
-    else { CALL_UNKNOWN!(s, nfp, p, r) }
+    else { r = CALL_UNKNOWN!(s, nfp); }
     CALL_END!(s, r)
 });
 // One value back from the call whose frame is F slots up.
@@ -886,10 +941,8 @@ st!(S_recv1, s, {
 // N values back with no rest list (`_more`: more are allowed); the
 // values are moved by the pieces that follow. A wrong count is the
 // helper's.
-macro_rules! recv { ($s:ident, $n:expr) => { H!(H_RECV($s.t => T, FPI!($s) => u64, SM!(FID) => u32, SM!(F) => u32, SM!(I1) => u32, SM!(I2) => u32, $n => u64) -> u32) } }
-st!(S_recv_n, s, { let n = TW!(s, T_NRET); if likely(n == SM!(N)) { next!(s) } UNLIKELY!(); if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
-st!(S_recv_n_more, s, { let n = TW!(s, T_NRET); if likely(n >= SM!(N)) { next!(s) } UNLIKELY!(); if recv!(s, n) != 0 { RAISE!(s) } RELOAD!(s); next!(s) });
-st!(S_recv, s, { let r = recv!(s, TW!(s, T_NRET)); if unlikely(r != 0) { RAISE!(s) } RELOAD!(s); next!(s) });
+st!(S_recv_n, s, { if likely(TW!(s, T_NRET) == SM!(N)) { next!(s) } SLOWPATH!(s) });
+st!(S_recv_n_more, s, { if likely(TW!(s, T_NRET) >= SM!(N)) { next!(s) } SLOWPATH!(s) });
 
 // Tail calls (the arguments are already at the frame base).
 st!(S_tail_self, s, { s.nargs = SM!(N); jump!(s) });
@@ -902,22 +955,14 @@ st!(S_tail_k, s, {
     TAIL_OUT!(s, SM!(I2))
 });
 st!(S_tail, s, {
-    let p = unwrap_applicable(*s.fp, s.fp);
-    if likely(is_heap(p) && r16(p) == SM!(I2) as u16) {
-        let id = r32(p + 8);
-        let func = r64(BIG!(K2) + 8 * id as u64);
-        let b = r64(func.wrapping_add(SM!(I3)));
-        let fl = r32(func.wrapping_add(SM!(C))) as u64 * 8;
-        if likely(b != 0 && (s.fp as u64).wrapping_add(fl) <= TW!(s, T_LIMIT_PTR)) { tail_body!(s, b) }
-    } else if is_heap(p) && r16(p) == T_PRIM {
-        let n = SMV!(N);
-        if n.wrapping_sub(1) < 2 {
-            let f = r64(BIG!(H_FASTTAB).wrapping_add(8 * (2 * r16(p + 8) as u64 + n - 1)));
-            let v = if f != 0 { transmute::<u64, unsafe extern "C" fn(u64, u64) -> u64>(f)(*s.fp.add(1), if n == 2 { *s.fp.add(2) } else { 0 }) } else { 0 };
-            if v != 0 { *s.fp = v; TW_SET!(s, T_NRET, 1); return RETURN }
-        }
+    let p = *s.fp;
+    if likely(is_heap(p) && r16(p) == T_CLOSURE) {
+        let b = BODY_OF!(s, p, s.fp);
+        if likely(b != 0) { tail_body!(s, b) }
     }
-    TAIL_OUT!(s, 0xffffffffu32)
+    UNLIKELY!();
+    s.nargs = SM!(N); s.x = BIG!(SITE);
+    go!(UNKNOWN_TAIL, s)
 });
 // Hinted tail calls (K3 as for calls).
 st!(S_tail_hk, s, {
