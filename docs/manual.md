@@ -57,23 +57,37 @@ Also not there: Windows. macOS arm64 works and has its own ratchet (docs/macos-a
 - **Uncaught errors.** What a program prints when an error reaches the
   top is not Guile's backtrace but Teramim's error report (next section).
 
-## https and GnuTLS
+## https
 
-`(web client)` opens `https` addresses and checks certificates, as Guile
-does with Guile-GnuTLS installed. Teramim has its own `(gnutls)` module
-with the interface of Guile-GnuTLS 5.0.3, so programs that use it
-directly run too. It is written in Scheme over the C library, which must
-be installed: `libgnutls30` on Debian and Ubuntu, `brew install gnutls`
-on macOS. Without it `(web client)` throws `gnutls-not-available`, as
-Guile's does.
+`(web client)` opens `https` addresses and checks certificates, with no
+library to install: TLS is rustls, inside `tera`. It speaks TLS 1.2 and
+1.3.
 
 - The authorities come from `/etc/ssl/certs`; on macOS, where that
   directory is empty, from Apple's `/etc/ssl/cert.pem`.
   `x509-certificate-directory`, `GUILE_TLS_CERTIFICATE_DIRECTORY` and
   `SSL_CERT_DIR` choose another directory, as in Guile.
-- OpenPGP certificates are left out (GnuTLS dropped them in 3.6): those
-  procedures throw `error/unimplemented-feature`. So is `(gnutls extra)`.
-- SRP works only where the C library has it; Debian's and Ubuntu's do not.
+- A refused certificate throws `tls-certificate-error`, as in Guile:
+  `(host-mismatch #f SERVER (DETAIL))` or
+  `(invalid-certificate #f SERVER (DETAIL))`. Guile has a GnuTLS object
+  where the `#f` is, and more in its lists. Other failures throw
+  `tls-error`, not `gnutls-error`.
+- There is no `(gnutls)` module. Guile-GnuTLS is a C extension for
+  libguile and cannot load here, so a program that imports `(gnutls)`
+  itself does not run.
+- The name must be among the certificate's alternative names; a common
+  name alone does not count.
+- A server's certificate cannot be an authority as well
+  (`CaUsedAsEndEntity`), even when it is in the directory. `openssl req
+  -x509` makes such ones: add `-addext basicConstraints=CA:FALSE
+  -addext subjectAltName=DNS:localhost`.
+
+`(teramim tls)` puts TLS on any port, and waits as that port does, so it
+works in threads and fibers. `(tls-client-port PORT HOST AUTHORITIES)`
+and `(tls-server-port PORT CERTIFICATES KEY)` do the handshake and return
+the port of the decrypted data. `AUTHORITIES`, `CERTIFICATES` and `KEY`
+are bytevectors in PEM; `#f` for `AUTHORITIES` accepts any certificate.
+Closing the port closes `PORT` too.
 
 ## Error reports
 

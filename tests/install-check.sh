@@ -31,7 +31,7 @@ fi
 fresh=$RVM_CACHE/fresh
 RVM_CACHE=$fresh "$tera" --image install "$prefix/share/tera/tera.rvi" 2>/dev/null
 image=$(ls "$fresh" | grep -c 'cps$'); rm -rf "$fresh"
-for use in "" "(web server)" "(web client)" "(gnutls)" "(fibers) (fibers channels)" "(srfi srfi-1) (srfi srfi-64) (ice-9 match) (sxml simple) (texinfo)"; do
+for use in "" "(web server)" "(web client)" "(teramim tls)" "(fibers) (fibers channels)" "(srfi srfi-1) (srfi srfi-64) (ice-9 match) (sxml simple) (texinfo)"; do
   RVM_CACHE=$fresh "$tera" -c "(use-modules $use)" 2>/dev/null
   check "first use of ${use:-tera} compiles nothing" "$(ls "$fresh" | grep -c 'cps$')" "$image"
   rm -rf "$fresh"

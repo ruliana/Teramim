@@ -28,6 +28,7 @@ pub mod foreign;
 pub mod random;
 mod highlight;
 pub mod readline;
+pub mod tls;
 pub mod regex;
 pub mod strings;
 pub mod structs;
