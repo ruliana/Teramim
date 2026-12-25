@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn uc_totitle(c: u32) -> u32;
     fn uc_general_category(c: u32) -> Category;
     fn uc_general_category_name(category: Category) -> *const c_char;
+    fn uc_decimal_value(c: u32) -> c_int;
     fn uc_combining_class(c: u32) -> c_int;
     fn u32_normalize(form: *const NormalizationForm, s: *const u32, n: usize, buf: *mut u32, len: *mut usize) -> *mut u32;
     static uninorm_nfc: NormalizationForm;
@@ -70,6 +71,11 @@ pub fn general_category(c: char) -> &'static str {
         let name = uc_general_category_name(uc_general_category(c as u32));
         if name.is_null() { "Cn" } else { CStr::from_ptr(name).to_str().unwrap_or("Cn") }
     }
+}
+
+/// The value of the decimal digit `c`, of any script.
+pub fn decimal_value(c: char) -> Option<u8> {
+    u8::try_from(unsafe { uc_decimal_value(c as u32) }).ok()
 }
 
 /// Whether `c` combines with the character before it (a non-zero

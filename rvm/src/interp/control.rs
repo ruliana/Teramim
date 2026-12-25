@@ -145,7 +145,7 @@ pub fn register(b: &mut Builder) {
         crate::heap::request_full_collection();
         let t = super::thread::current();
         if unsafe { (*t).can_native } {
-            crate::heap::safepoint(t as *mut u8);
+            super::safepoint::collect(unsafe { &mut *t });
         }
         Ok(o::UNSPECIFIED)
     });

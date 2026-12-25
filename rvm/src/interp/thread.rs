@@ -203,6 +203,8 @@ pub struct Thread {
     pub intr: &'static crate::runtime::asyncs::Interrupt,
     /// Depth of `call-with-blocked-asyncs`: asyncs wait while nonzero.
     pub block_asyncs: u32,
+    /// When `trim_stacks` last gave pages back.
+    trimmed: std::time::Instant,
 }
 
 /// A resumer's context while the fiber it resumed runs.
@@ -331,6 +333,11 @@ pub fn exclusive<R>(f: impl FnOnce() -> R) -> Option<R> {
 
 pub const STACK_WORDS: usize = 1 << 25;
 
+/// The machine stack of the thread that runs the program, and of others;
+/// the last 8 MiB are for the error path and helpers.
+pub const MAIN_STACK: usize = 1 << 30;
+pub const CHILD_STACK: usize = 256 << 20;
+
 /// Margin kept free above the deepest frame for raising stack overflow.
 pub const STACK_MARGIN: usize = 1 << 16;
 
@@ -421,7 +428,7 @@ fn stack_words() -> usize {
         .ok()
         .and_then(|s| s.parse().ok())
         .filter(|&n: &usize| n >= 1 << 12)
-        .unwrap_or(STACK_WORDS)
+        .unwrap_or_else(|| crate::runtime::sys::stack_bytes(STACK_WORDS * 8) / 8)
 }
 
 impl Thread {
@@ -503,6 +510,7 @@ impl Thread {
             fiber_saves: Vec::new(),
             intr: crate::runtime::asyncs::Interrupt::new(),
             block_asyncs: 0,
+            trimmed: std::time::Instant::now(),
         });
         t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
@@ -525,10 +533,35 @@ impl Thread {
         Ok(t)
     }
 
-    /// For the thread that calls it, which will run `self`.
-    pub fn set_native_limit(&mut self, low: usize) {
+    /// For the thread that calls it, near the top of its machine stack of
+    /// `stack_bytes(size)`, which will run `self`.
+    pub fn set_native_limit(&mut self, size: usize) {
+        let here = 0u8;
+        let size = crate::runtime::sys::stack_bytes(size);
+        let low = &raw const here as usize - (size - (size / 4).min(8 << 20));
         self.native_limit = low;
         crate::object::set_native_limit(low);
+    }
+
+    /// At a poll of this thread, with its top frame published: a second
+    /// or more after the last time, give the pages of both stacks back
+    /// that no frame uses, but for the first MiB. (A deep recursion that
+    /// is over leaves up to 450 MB of them.)
+    pub fn trim_stacks(&mut self) {
+        const KEEP: usize = 1 << 20;
+        if self.trimmed.elapsed().as_millis() < 1000 {
+            return;
+        }
+        let slots = match self.func {
+            NATIVE_TOP => self.native_nargs + 1,
+            u32::MAX => return,
+            f => crate::code::get(f).nslots as usize,
+        };
+        let stack = self.cx.stack as usize;
+        crate::runtime::sys::give_back(stack + (self.fp + slots) * 8 + KEEP, stack + self.cx.stack_words * 8);
+        let here = 0u8;
+        crate::runtime::sys::give_back(self.native_limit, &raw const here as usize - KEEP);
+        self.trimmed = std::time::Instant::now();
     }
 
     /// Make this the calling OS thread's VM thread: fluids resolve in its
