@@ -285,6 +285,31 @@ pub fn memory() -> usize {
     least.saturating_add(swap)
 }
 
+/// Bytes of addresses for a stack of `most`, less where the process has a
+/// limit on them (`ulimit -v`).
+pub fn stack_bytes(most: usize) -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let limit = LIMIT.get_or_init(|| unsafe {
+        // SAFETY: a plain query into a local.
+        let mut r: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_AS, &mut r);
+        r.rlim_cur as usize
+    });
+    most.min((limit / 16).next_multiple_of(1 << 16))
+}
+
+/// Free the whole pages from `low` to `high` and drop their contents (on
+/// macOS only `MADV_FREE` frees).
+pub fn give_back(low: usize, high: usize) {
+    const HOW: libc::c_int = if cfg!(target_os = "linux") { libc::MADV_DONTNEED } else { libc::MADV_FREE };
+    const PAGE: usize = 1 << 14;
+    let (low, high) = (low.next_multiple_of(PAGE), high & !(PAGE - 1));
+    if low < high {
+        // SAFETY: the caller's memory, whose contents it needs no more.
+        unsafe { libc::madvise(low as *mut libc::c_void, high - low, HOW) };
+    }
+}
+
 /// `bytes` of fresh zero memory straight from the kernel: no page is
 /// resident until written. Big zeroed tables and stacks come from here,
 /// not from the allocator, which may hand back used memory and zero it

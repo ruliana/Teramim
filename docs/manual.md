@@ -464,8 +464,13 @@ own under `$TMPDIR` or `/tmp` serves instead, and the first run says so.
   the machine or the container (plus swap). A program whose live data is
   past that gets `out-of-memory`, which it can catch; Guile grows until
   the system ends it.
-- **Address space.** Under `ulimit -v`, `tera` needs about 4 GB, and the
-  heap takes an eighth to a quarter of the limit.
+- **Address space.** Under `ulimit -v`, the heap takes an eighth to a
+  quarter of the limit, and each stack a sixteenth where that is less than
+  usual: a program recurses less deep and starts fewer threads. 1 GB is
+  enough to start and compile a program.
+- **Stack.** A recursion about 5 million calls deep raises
+  `stack-overflow`. The memory of a deep recursion goes back at the first
+  collection a second or more after it.
 - **Threads.** `call-with-new-thread` raises `system-error` (`EAGAIN`)
   when the system refuses a thread, or at an eighth of
   `/proc/sys/vm/max_map_count` (8,191 with Linux's default). Futures,

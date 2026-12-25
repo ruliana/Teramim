@@ -61,6 +61,13 @@ pub fn set_poll_hook(f: fn(&mut Thread)) {
     let _ = POLL_HOOK.set(f);
 }
 
+/// Run the collections asked for: `t` is this thread, at a poll or in a
+/// blocking primitive.
+pub fn collect(t: &mut Thread) {
+    heap::safepoint(t as *mut Thread as *mut u8);
+    t.trim_stacks();
+}
+
 #[cold]
 #[inline(never)]
 /// Returns whether the thread has asyncs to run now: the caller then
@@ -92,6 +99,6 @@ pub fn poll_slow(t: &mut Thread) -> bool {
             heap::request_collection();
         }
     }
-    heap::safepoint(t as *mut Thread as *mut u8);
+    collect(t);
     !crate::runtime::asyncs::blocked(t) && t.intr.noticed()
 }

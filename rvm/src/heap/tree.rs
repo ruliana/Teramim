@@ -479,15 +479,8 @@ impl Pool {
 /// How long a free block stays untouched before its pages go back.
 const IDLE_NS: u64 = 1_000_000_000;
 
-/// Free the pages and drop their contents (on macOS only `MADV_FREE`
-/// frees).
-#[cfg(target_os = "linux")]
-const GIVE_BACK: libc::c_int = libc::MADV_DONTNEED;
-#[cfg(not(target_os = "linux"))]
-const GIVE_BACK: libc::c_int = libc::MADV_FREE;
-
 fn give_back(block: usize, n: usize) {
-    unsafe { libc::madvise(block as *mut libc::c_void, n * BLOCK, GIVE_BACK) };
+    crate::runtime::sys::give_back(block, block + n * BLOCK);
 }
 
 // ---------------------------------------------------------------- heaps

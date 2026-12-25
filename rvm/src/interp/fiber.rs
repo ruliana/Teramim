@@ -105,16 +105,7 @@ fn stack_free(p: *mut u64) {
     let mut g = POOL.lock().unwrap();
     if g.len() < POOL_MAX {
         drop(g);
-        if stack_words() > KEEP_WORDS {
-            // SAFETY: the range is inside this stack's own mapping.
-            unsafe {
-                libc::madvise(
-                    p.add(KEEP_WORDS) as *mut libc::c_void,
-                    (stack_words() - KEEP_WORDS) * 8,
-                    libc::MADV_DONTNEED,
-                )
-            };
-        }
+        crate::runtime::sys::give_back(p as usize + KEEP_WORDS * 8, p as usize + stack_words() * 8);
         g = POOL.lock().unwrap();
         g.push(p as usize);
     } else {

@@ -627,6 +627,18 @@ Status values:
   vector-copy: Too many arguments". **Expected:** `#1@5(1 2 3 4 5)`.
 - **rvm:** the sorted array, from both.
 
+## G64. Some letters read as a digit (confirmed)
+
+- **Guile version:** 3.0.12 (`mem2uinteger`, `libguile/numbers.c`).
+- **Repro:** `(map string->number '("\u0630" "\u01311" "\uff13"))`.
+- **Result:** `(0 11 #f)`: the Arabic letter thal is 0. **Expected:** no
+  number from the letters.
+- **Cause:** the first digit is kept in a `char`, the low 8 bits of the
+  character. So a decimal digit that is not ASCII is taken in any place but
+  the first (`1\uff13` is 13, `\uff13` is a symbol).
+- **rvm:** no number from the letters; the digits as in Guile
+  (`tests/diff/other-digits.scm`, `tests/diff/edge-guile-fails.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

@@ -114,8 +114,7 @@ fn thread_main(s: Start) {
     t.block_asyncs = 1;
     t.activate();
     ME.with(|m| m.set(me));
-    let here = &t as *const _ as usize;
-    t.set_native_limit(here.saturating_sub(CHILD_STACK - (8 << 20)));
+    t.set_native_limit(vt::CHILD_STACK);
     if crate::interp::det::on() {
         crate::interp::det::acquire();
     }
@@ -150,8 +149,6 @@ fn thread_main(s: Start) {
     vt::deactivate();
 }
 
-const CHILD_STACK: usize = 256 << 20;
-
 /// Threads a process may have. A thread takes about five memory
 /// mappings, and a process out of those fails wherever the next one is
 /// asked for, so the threads get at most five eighths of them.
@@ -172,7 +169,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
     // The OS thread first, as it can fail: it waits for what it runs.
     let (start, started) = std::sync::mpsc::channel();
     let name = format!("scheme-{}", NEXT.fetch_add(1, Relaxed));
-    spawn_os(std::thread::Builder::new().name(name).stack_size(CHILD_STACK), move || {
+    spawn_os(std::thread::Builder::new().name(name).stack_size(super::sys::stack_bytes(vt::CHILD_STACK)), move || {
         if let Ok(s) = started.recv() {
             thread_main(s)
         }

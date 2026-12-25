@@ -48,4 +48,5 @@
  (let lp ((i 0) (x '())) (if (< i 1000000) (lp (+ i 1) (list x)) (equal? x (let lp ((i 0) (x '())) (if (< i 1000000) (lp (+ i 1) (list x)) x)))))
  (let ((a (list 1 2)) (b (list 1 2))) (set-cdr! a a) (set-cdr! b b) (equal? a b))
  (let ((a (list 1 2 3)) (b (list 1 2 3 1 2 3))) (set-cdr! (cddr a) a) (set-cdr! (list-tail b 5) b) (equal? a b))
- (let ((a (list 1 2)) (b (list 1 3))) (set-cdr! (cdr a) a) (set-cdr! (cdr b) b) (equal? a b)))
+ (let ((a (list 1 2)) (b (list 1 3))) (set-cdr! (cdr a) a) (set-cdr! (cdr b) b) (equal? a b))
+ (map string->number '("\u0630" "\u01311")))

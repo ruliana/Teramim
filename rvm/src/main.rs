@@ -237,7 +237,7 @@ fn main() {
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
-        .stack_size(1 << 30)
+        .stack_size(runtime::sys::stack_bytes(interp::thread::MAIN_STACK))
         .spawn(move || vm_main(mode, text, file, env, argv));
     let code = started(h).join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
@@ -285,10 +285,8 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     }
     interp::globals::globals().define_primitives();
     runtime::system::set_program_arguments(&argv);
-    // Native code checks the machine stack against this (1 GiB VM thread,
-    // minus a margin for the error path and helpers).
-    let here = &t as *const _ as usize;
-    t.set_native_limit(here.saturating_sub((1 << 30) - (8 << 20)));
+    // Native code checks the machine stack against this.
+    t.set_native_limit(interp::thread::MAIN_STACK);
     // Boot: the kernel's Scheme half, then Guile's boot-9.scm.
     let boot = || -> Result<Vec<(object::Value, String)>, String> {
         let kernel = format!("{}/runtime/kernel.scm", interp::load::home());

@@ -1697,9 +1697,40 @@ impl Ureal {
     }
 }
 
+/// The text of a number, a byte for each character: a decimal digit that
+/// is not ASCII is `OTHER_DIGIT` plus its value, and any other character
+/// that is not ASCII, which no number has, is 0xff.
 struct NumReader<'a> {
     b: &'a [u8],
     i: usize,
+}
+
+const OTHER_DIGIT: u8 = 0x80;
+
+fn number_byte(c: char) -> u8 {
+    match c {
+        c if c.is_ascii() => c as u8,
+        c => super::unicode::decimal_value(c).map_or(0xff, |d| OTHER_DIGIT + d),
+    }
+}
+
+/// The value of a decimal digit of any script (Guile takes them all, but
+/// for the first digit of an integer).
+fn decimal_digit(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        OTHER_DIGIT..=0x89 => Some(c - OTHER_DIGIT),
+        _ => None,
+    }
+}
+
+/// The integer that `digits` (none: 0) write in `radix`, at most 36.
+fn digits_value(digits: &str, radix: u32) -> IBig {
+    if radix == 10 && digits.len() <= 18 {
+        IBig::from(digits.bytes().fold(0i64, |n, c| n * 10 + (c - b'0') as i64))
+    } else {
+        UBig::from_str_radix(digits, radix).unwrap_or(UBig::ZERO).into()
+    }
 }
 
 impl NumReader<'_> {
@@ -1710,9 +1741,11 @@ impl NumReader<'_> {
     /// Digits of `radix`, then `#`s standing for zeros (which make the
     /// number inexact).
     fn uinteger(&mut self, radix: u32, x: &mut Exactness) -> Result<IBig, Bad> {
-        let digit = |c: u8| (c as char).to_digit(36).filter(|&d| d < radix);
-        let start = self.i;
-        if self.at_end() || digit(self.b[start]).is_none() {
+        let digit = |c: u8| {
+            let c = decimal_digit(c).map_or(c, |d| b'0' + d) as char;
+            c.to_digit(36).filter(|&d| d < radix).map(|_| c)
+        };
+        if !self.b.get(self.i).is_some_and(|&c| c.is_ascii() && digit(c).is_some()) {
             return Err(Bad::Syntax);
         }
         let mut hash = false;
@@ -1722,8 +1755,8 @@ impl NumReader<'_> {
             if c == b'#' {
                 hash = true;
                 text.push('0');
-            } else if !hash && digit(c).is_some() {
-                text.push(c as char);
+            } else if let Some(d) = digit(c).filter(|_| !hash) {
+                text.push(d);
             } else {
                 break;
             }
@@ -1732,17 +1765,11 @@ impl NumReader<'_> {
         if hash {
             *x = Exactness::Inexact;
         }
-        Ok(if radix == 10 && text.len() <= 18 {
-            IBig::from(text.parse::<i64>().map_err(|_| Bad::Syntax)?)
+        Ok(if radix <= 36 {
+            digits_value(&text, radix)
         } else {
             // (Guile's radixes go past 36, its digits do not.)
-            match UBig::from_str_radix(&text, radix) {
-                Ok(n) if radix <= 36 => IBig::from(n),
-                _ if radix > 36 && !text.is_empty() => {
-                    text.chars().fold(IBig::ZERO, |n, c| n * radix + c.to_digit(36).unwrap_or(0))
-                }
-                _ => return Err(Bad::Syntax),
-            }
+            text.chars().fold(IBig::ZERO, |n, c| n * radix + c.to_digit(36).unwrap_or(0))
         })
     }
 
@@ -1757,14 +1784,14 @@ impl NumReader<'_> {
         let mut decimal = false;
         if self.b[self.i] == b'.' {
             self.i += 1;
-            let ten = IBig::from(10u8);
+            let mut digits = String::new();
             while !self.at_end() {
                 let c = self.b[self.i];
-                let d = if c.is_ascii_digit() {
+                let d = if let Some(d) = decimal_digit(c) {
                     if lx == Exactness::Inexact {
                         return Err(Bad::Syntax);
                     }
-                    c - b'0'
+                    d
                 } else if c == b'#' {
                     lx = Exactness::Inexact;
                     0
@@ -1772,9 +1799,10 @@ impl NumReader<'_> {
                     break;
                 };
                 self.i += 1;
-                m = m * &ten + d;
-                p -= 1;
+                digits.push((b'0' + d) as char);
             }
+            p = -(digits.len() as i64);
+            m = m * IBig::from(10u8).pow(digits.len()) + digits_value(&digits, 10);
             lx = Exactness::Inexact;
             decimal = true;
         }
@@ -1791,15 +1819,15 @@ impl NumReader<'_> {
                 }
                 _ => false,
             };
-            if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+            if self.b.get(self.i).copied().and_then(decimal_digit).is_none() {
                 return Err(Bad::Syntax);
             }
             // DBL_MAX_10_EXP; DBL_DIG + 1 more for a negative exponent.
             const MAXEXP: i64 = 308;
             let mut e = 0i64;
-            while !self.at_end() && self.b[self.i].is_ascii_digit() {
+            while let Some(d) = self.b.get(self.i).copied().and_then(decimal_digit) {
                 if e <= MAXEXP {
-                    e = e * 10 + (self.b[self.i] - b'0') as i64;
+                    e = e * 10 + d as i64;
                 }
                 self.i += 1;
             }
@@ -1843,7 +1871,7 @@ impl NumReader<'_> {
         }
         let mut implicit = Exactness::Unstated;
         let u = if b[i] == b'.' {
-            if radix != 10 || !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            if radix != 10 || b.get(i + 1).copied().and_then(decimal_digit).is_none() {
                 return Err(Bad::Syntax);
             }
             self.decimal_from_point(IBig::ZERO, &mut implicit)?
@@ -1981,7 +2009,13 @@ fn polar(mag: Num, ang: Num) -> Num {
 }
 
 fn read_number(s: &str, radix: u32) -> Result<Num, Bad> {
-    let b = s.as_bytes();
+    let bytes: Vec<u8>;
+    let b = if s.is_ascii() {
+        s.as_bytes()
+    } else {
+        bytes = s.chars().map(number_byte).collect();
+        &bytes
+    };
     let mut i = 0;
     let mut forced = Exactness::Unstated;
     let mut stated_radix = None;
