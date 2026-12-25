@@ -479,6 +479,47 @@ Not recommended: J3, J4, H5, H6, H7, B2.
   numbers next: fewer Cranelift blocks per instruction (compile peaks),
   and the base (boot code and constants in malloc, 6 MB of binary text).
 
+### After the copy-and-patch JIT
+
+Measured on Linux x86-64; memory is peak resident memory. Each line is
+against the main of its day.
+
+| Change | Memory | Time |
+|---|---|---|
+| Off-heap memory counts toward collections, mark stack kept small | 0.90x | 0.98x |
+| Live bit per 16 bytes instead of per 256-byte line | 0.91x | 1.03x |
+| Early objects, 2 MiB of headroom instead of 8 | 0.8x to 0.9x | no slower |
+| Compiled files run from the cache, their CPS not kept (first start) | 340 -> 255 MB | same |
+| Fluids forgotten; idle workers add no headroom | 0.90x | 0.98x |
+| `sort` in one extra vector (`bench/apps/vectors.scm`) | 142 -> 72 MB | 0.53x |
+
+Built or tried, and left out:
+
+- **Generational collection** (sticky mark bits, a log bit per object in
+  the write barrier) on 34 programs: memory 1.04x, time 1.00x; with half
+  the headroom 0.96x and 1.03x. What survives a young collection and dies
+  later stays until a full one, which gives back what the shorter
+  collections save.
+- **No extra headroom after long pauses** (`RVM_HEAP_BOOST=1`): memory
+  0.85x, time 1.12x (`earley` 1.45x).
+- **Freed malloc pages returned at once:** memory 0.98x, time up to 1.05x.
+
+- **Headroom by the square root of the live data**, for heaps with 1 to 10
+  MB alive: time 0.96x, memory 1.06x on the eight programs that gain most.
+- **Whole-program optimization of the binary:** same memory, time 0.98x,
+  builds four times as long.
+
+All of it, against Guile 3.0.12 on 2026-12-25: 1.90x its peak memory on
+set A (2.07x on 2026-12-22) and 1.57x on set B (1.73x). Against release
+1.1.5: memory 0.85x on set B and 0.82x on set C, time 0.99x and 0.94x.
+Two programs of set A that keep 1 to 4 MB alive, `conform` and `dynamic`,
+take about 9% longer.
+
+What is left: a program that does nothing takes 16 MB (Guile 8): 5.5 of
+binary, 4.3 of decoded library code and tables, 2.7 of shared libraries.
+Symbols (40 bytes each), code compiled at run time (12 KB per `compile`)
+and `procedure->pointer` callbacks (4 KB each) stay until the end.
+
 ## Side finding
 
 `RVM_JIT_DUMP=2` crashes (segmentation fault) on `compiler` after
