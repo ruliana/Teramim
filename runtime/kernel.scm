@@ -329,15 +329,34 @@
                (if (and pre-unwind (car key)) (apply pre-unwind (car key) (car key)))
                (if (car key) (apply handler (car key) (car key)) (thunk)))))
 
+;; Runs THUNK once the module in file NAME is there: now, or when it
+;; loads. For a module that has something to tell the compiler or the REPL,
+;; which are large: a program that uses neither does not load them.
+(define %waiting '())
+(define (%when-loaded name thunk)
+  (if (resolve-module (map string->symbol (string-split name #\/)) #f #:ensure #f)
+      (thunk)
+      (set! %waiting (acons name thunk %waiting))))
+;; Names the current module binds that Guile's compiler treats as its own
+;; primitives (its add-interesting-primitive!).
+(define (%compiler-primitives . names)
+  (let ((module (current-module)))
+    (%when-loaded "language/tree-il/primitives"
+      (lambda ()
+        (let ((add! (module-ref (resolve-module '(language tree-il primitives))
+                                '%add-interesting-primitive!)))
+          (for-each (lambda (name) (add! name module)) names))))))
+
 ;; Automatic parallelism (docs/architecture.md 10.6): once a module that
 ;; defines the one-vector `vector-map' is loaded, its binding is wrapped
 ;; so that pure procedures run as latent forks ((rvm parallel)); so are
 ;; `vector-for-each' and srfi-43's `vector-map', `vector-map!' and
 ;; `vector-for-each'.
 (define (%after-load name)
-  ;; Guile's compiler and REPL on rvm (M6).
-  (cond ((string=? name "system/base/compile") (resolve-interface '(rvm compile)))
-        ((string=? name "system/repl/common") (resolve-interface '(rvm repl)))
+  (for-each (lambda (w) (if (string=? (car w) name) ((cdr w)))) %waiting)
+  ;; Guile's compiler on rvm (M6), with the first use of its language: a
+  ;; program that only imports (system base compile) never makes one.
+  (cond ((string=? name "language/tree-il/spec") (resolve-interface '(rvm compile)))
         ;; What `%pure?' cannot see for itself: these two write to nothing
         ;; but objects of their own.  (On a bad format string, `format'
         ;; prints a report to the error port before it raises: that is

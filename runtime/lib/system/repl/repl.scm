@@ -1,10 +1,10 @@
 ;;; Read-Eval-Print Loop
 ;;;
-;;; Guile 3.0.12's module (module/system/repl/repl.scm), with three changes
-;;; for Teramim: read, syntax and meta-command errors print as Teramim's
-;;; error report, an expression that an error ended has no values, and an
-;;; interrupt (an async) that comes between two steps of the loop waits for
-;;; the next one.
+;;; Guile 3.0.12's module (module/system/repl/repl.scm), with four changes
+;;; for Teramim: (rvm repl) comes with it; read, syntax and meta-command
+;;; errors print as Teramim's error report; an expression that an error
+;;; ended has no values; and an interrupt (an async) that comes between two
+;;; steps of the loop waits for the next one.
 
 ;; Copyright (C) 2001, 2009, 2010, 2011, 2013,
 ;;   2014 Free Software Foundation, Inc.
@@ -32,6 +32,7 @@
   #:use-module ((teramim repl) #:select (forget-last-source! interruptible))
   #:use-module (system repl common)
   #:use-module (system repl command)
+  #:use-module (rvm repl)
   #:use-module (ice-9 control)
   #:export (start-repl run-repl %inhibit-welcome-message))
 

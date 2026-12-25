@@ -983,11 +983,11 @@ speculative-compilation plan, 2026-12-21)
   what it tried also when it inlined nothing, else it looks new to every
   compile); 3 compiles
   without either (guards that miss in ways variants do not tell
-  apart), or 16 compiles in all, and the function keeps the code it has.
+  apart), and the function keeps the code it has. Each compile takes four
+  times the misses of the one before.
   Code already running finishes as it is.
-- **Known gap:** a loop shared by more than 4 shapes that alternate
-  keeps recompiling until its 16 compiles are used up; a rebuild that
-  finds nothing to inline leaves baseline code for good.
+- **Known gap:** a rebuild that finds nothing to inline leaves baseline
+  code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.

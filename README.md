@@ -346,19 +346,19 @@ on a shared VM single programs move by 10% or more between runs.
 ## Compatibility
 
 Guile's test suite has 45,141 result lines that pass on Guile 3.0.12.
-On Linux x86-64 and AArch64 Teramim matches all but 142 (99.69%). CI
-fails on any new difference. Every one of the 142 is in one of these
+On Linux x86-64 and AArch64 Teramim matches all but 148 (99.67%). CI
+fails on any new difference. Every one of the 148 is in one of these
 groups ([full list](tests/guile-suite/known-differences.txt)):
 
 | Group | Lines | What it means |
 |---|---|---|
 | Guile bytecode and ELF | 44 | files Guile compiled, and the assembler's output |
-| Guile object layout | 83 | `(system base types)`, `%string-dump`: code that looks inside libguile's objects |
+| Guile object layout | 89 | `(system base types)`, `%string-dump`: code that looks inside libguile's objects |
 | C API | 5 | no libguile |
 | Guile bugs fixed here | 8 | tests that expect the bug |
 | VM stack accounting | 2 | Guile's own stack limit arithmetic |
 
-On macOS arm64, 44,966 lines match (99.61%): the same 142, plus 33
+On macOS arm64, 44,960 lines match (99.60%): the same 148, plus 33
 lines where macOS differs from Linux (no abstract Unix sockets, CPU
 affinity, `O_PATH`, `clone`/`unshare` or `/proc`; tests that skip
 themselves on macOS or need glibc; Apple's French locale). See

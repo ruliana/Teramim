@@ -24,7 +24,6 @@
                 #:select (port-read-wait-fd port-write-wait-fd))
   #:use-module (ice-9 suspendable-ports)
   #:use-module (fibers scheduler)
-  #:use-module (fibers repl)
   #:use-module (fibers timers)
   #:use-module (fibers interrupts)
   #:use-module (fibers affinity)
@@ -201,3 +200,7 @@ parameter mutations to the fiber."
                        thunk)))
    (else
     (error "No scheduler current; call within run-fibers instead"))))
+
+;; Teramim: its commands for the REPL, when there is one.
+(%when-loaded "system/repl/command"
+  (lambda () (resolve-interface '(fibers repl))))

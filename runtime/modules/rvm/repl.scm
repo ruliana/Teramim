@@ -1,6 +1,5 @@
 ;;; repl.scm -- Guile's REPL on rvm: how it compiles, and what a terminal
-;;; shows of the results.  Loaded when (system repl common)
-;;; is (kernel.scm, %after-load).
+;;; shows of the results.  Loaded with (system repl repl).
 (define-module (rvm repl)
   #:use-module (system base language)
   #:use-module (system repl common)
