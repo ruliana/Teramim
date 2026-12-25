@@ -18,7 +18,7 @@
 //! that calls back into the interpreter (`callback`).
 
 use super::numbers;
-use super::{bytevectors as bv, Builder, Error, R, ALLOCATES};
+use super::{ALLOCATES, Builder, Error, R, READS_STATE, bytevectors as bv};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::OnceLock;
@@ -1039,11 +1039,11 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "pointer-address", 1, 1, ALLOCATES, |c, a| Ok(numbers::from_u64(ptr_arg(a[0], "pointer-address", 1)?)));
     prim!(b, "pointer->scm", 1, 1, 0, |c, a| Ok(Value(ptr_arg(a[0], "pointer->scm", 1)?)));
-    prim!(b, "scm->pointer", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "scm->pointer", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         let keep = if a[0].is_heap() { a[0] } else { FALSE };
         Ok(make(a[0].0, keep))
     });
-    prim!(b, "%pointer->bytevector", 2, 4, ALLOCATES, |c, a| {
+    prim!(b, "%pointer->bytevector", 2, 4, ALLOCATES | READS_STATE, |c, a| {
         let who = "pointer->bytevector";
         let p = nonnull(a[0], who)?;
         let et = match a.get(3) {
@@ -1087,7 +1087,7 @@ pub fn register(b: &mut Builder) {
         set_finalizer(a[0], f);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "dereference-pointer", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "dereference-pointer", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         let p = nonnull(a[0], "dereference-pointer")?;
         Ok(make(unsafe { *(p as *const u64) }, FALSE))
     });
@@ -1102,7 +1102,7 @@ pub fn register(b: &mut Builder) {
         let buf = bv::from_bytes(&bytes, 0);
         Ok(make(bv::data(buf) as u64, buf))
     });
-    prim!(b, "pointer->string", 1, 3, ALLOCATES, |c, a| {
+    prim!(b, "pointer->string", 1, 3, ALLOCATES | READS_STATE, |c, a| {
         let p = ptr_arg(a[0], "pointer->string", 1)?;
         let len = match a.get(1) {
             Some(&l) if l != Value::fix(-1) => Some(super::size_arg(l)?),

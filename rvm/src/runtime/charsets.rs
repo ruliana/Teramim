@@ -8,7 +8,7 @@
 //! with `ranges` #f and a nonzero `kind`; the vector is made from the
 //! character properties on first use.
 
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::OnceLock;
@@ -372,7 +372,7 @@ pub fn register(b: &mut Builder) {
         let r = chars_of(a[0], "list->char-set", 1)?;
         Ok(make(union(&r, &base(a, 1, "list->char-set")?)))
     });
-    prim!(b, "list->char-set!", 2, 2, 0, |c, a| {
+    prim!(b, "list->char-set!", 2, 2, writes(0), |c, a| {
         let r = chars_of(a[0], "list->char-set!", 1)?;
         let bs = cs_arg(a[1], "list->char-set!", 2)?;
         set_ranges(a[1], &union(&r, &bs));

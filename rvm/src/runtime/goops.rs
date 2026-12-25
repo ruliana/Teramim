@@ -4,7 +4,7 @@
 //! plugin types; for those it returns #f and the Scheme wrapper
 //! (runtime/kernel.scm, `%goops-class-of-slow`) makes the class.
 
-use super::{Builder, Error, R, ALLOCATES, PURE};
+use super::{ALLOCATES, Builder, Error, PURE, R, READS_STATE};
 use super::structs::{self as st, OFFSET_USER};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -278,7 +278,7 @@ pub fn extensions(generics: u128) -> impl Iterator<Item = Value> {
 
 pub fn register(b: &mut Builder) {
     // Kernel-side helpers (root module).
-    prim!(b, "%goops-class-names", 0, 0, ALLOCATES, |c, a| {
+    prim!(b, "%goops-class-names", 0, 0, ALLOCATES | READS_STATE, |c, a| {
         Ok(o::list(&CLASS_NAMES.iter().map(|n| o::intern(n)).collect::<Vec<_>>()))
     });
     prim!(b, "%goops-set-classes!", 1, 1, 0, |c, a| {
@@ -421,7 +421,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "generic-capability?", 1, 1, PURE, |c, a| {
+    prim!(b, "generic-capability?", 1, 1, PURE | READS_STATE, |c, a| {
         if !o::is_procedure(a[0]) {
             return Err(Error::wrong_type("generic-capability?", 1, "procedure", a[0]));
         }
@@ -450,7 +450,7 @@ pub fn register(b: &mut Builder) {
         g.push((a[0], o::root(a[1]), o::root(a[2])));
         Ok(UNSPECIFIED)
     });
-    prim!(b, "%primitive-generic-ref", 1, 1, PURE, |c, a| {
+    prim!(b, "%primitive-generic-ref", 1, 1, PURE | READS_STATE, |c, a| {
         if !capable(a[0]) {
             return Err(Error::wrong_type("primitive-generic-generic", 1, "primitive generic", a[0]));
         }

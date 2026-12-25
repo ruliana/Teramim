@@ -8,7 +8,7 @@
 //! wait for a blocked thread; the lock state they wait on lives in Rust
 //! memory, never in the heap.
 
-use super::{Builder, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC};
+use super::{ALLOCATES, BLOCKS, Builder, Error, FRESH, PURE, R, READS_STATE, VARIADIC, writes};
 use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -557,7 +557,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "total-processor-count", 0, 0, PURE, |c, a| Ok(Value::fix(
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as i64
     )));
-    prim!(b, "current-processor-count", 0, 0, PURE, |c, a| Ok(Value::fix(
+    prim!(b, "current-processor-count", 0, 0, PURE | READS_STATE, |c, a| Ok(Value::fix(
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as i64
     )));
     prim!(b, "make-mutex", 0, 1, ALLOCATES, |c, a| {
@@ -609,19 +609,19 @@ pub fn register(b: &mut Builder) {
     // ice-9 atomic (atomic.c), also CPS primcalls.
     {
         b.begin_extension("scm_init_atomic");
-        prim!(b, "make-atomic-box", 1, 1, ALLOCATES, |c, a| Ok(o::alloc_object(ty(&T_ABOX), 1, a[0])));
+        prim!(b, "make-atomic-box", 1, 1, ALLOCATES | FRESH, |c, a| Ok(o::alloc_object(ty(&T_ABOX), 1, a[0])));
         prim!(b, "atomic-box?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_ABOX)))));
         prim!(b, "atomic-box-ref", 1, 1, ALLOCATES, |c, a| {
             let bx = abox_arg(a[0], "atomic-box-ref")?;
             Ok(Value(abox_slot(bx).load(std::sync::atomic::Ordering::SeqCst)))
         });
-        prim!(b, "atomic-box-set!", 2, 2, 0, |c, a| {
+        prim!(b, "atomic-box-set!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-set!")?;
             crate::heap::write_barrier(bx, 0, a[1]);
             abox_slot(bx).store(a[1].0, std::sync::atomic::Ordering::SeqCst);
             Ok(UNSPECIFIED)
         });
-        prim!(b, "atomic-box-swap!", 2, 2, 0, |c, a| {
+        prim!(b, "atomic-box-swap!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-swap!")?;
             crate::heap::write_barrier(bx, 0, a[1]);
             Ok(Value(abox_slot(bx).swap(a[1].0, std::sync::atomic::Ordering::SeqCst)))

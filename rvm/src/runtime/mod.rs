@@ -93,21 +93,49 @@ impl Default for Ctx {
     }
 }
 
-/// Primitive flags (section 8.3, rule 4).
+/// What a primitive's row says of it (section 8.3, rule 4), a bit each.
+///
+/// The first two are promises, and what is not promised is assumed: a
+/// primitive with neither counts as having every effect. The effect
+/// analysis (`passes::effects`) relies on all of them;
+/// tests/diff/pure-primitives.scm lists what follows.
+pub type Flags = u32;
 /// No effect besides the result, or an error: it writes nothing that
-/// existed before, reads no clock or other outside state, and calling it
-/// again, not at all or in another order changes nothing. `%pure?` relies
-/// on it, so a primitive with neither this flag nor `ALLOCATES` counts as
-/// having every effect (tests/diff/pure-primitives.scm lists the others).
-pub const PURE: u8 = 1;
+/// existed before, and calling it again, not at all or in another order
+/// changes nothing.
+pub const PURE: Flags = 1;
 /// As `PURE`, and the result may be a new object.
-pub const ALLOCATES: u8 = 2;
-pub const BLOCKS: u8 = 4;
+pub const ALLOCATES: Flags = 1 << 1;
+pub const BLOCKS: Flags = 1 << 2;
 /// Handled by the interpreter's call path (apply, values, continuations).
-pub const CONTROL: u8 = 8;
+pub const CONTROL: Flags = 1 << 3;
 /// A primitive generic (`goops::GENERIC_CAPABLE`): GOOPS may extend it,
 /// so its calls go through `goops::call_generic`. Set by the registry.
-pub const GENERIC: u8 = 16;
+pub const GENERIC: Flags = 1 << 4;
+/// Its answer is not made only of its arguments and what these hold. It
+/// reads the state of the program, the thread or the process: fluids, the
+/// locale, the environment, memory outside the heap, what the runtime keeps
+/// about modules and itself; or where objects are in memory (so also the
+/// order of a table's entries) and what the collector clears.
+pub const READS_STATE: Flags = 1 << 5;
+/// It compares with `equal?`, which GOOPS can extend.
+pub const COMPARES: Flags = 1 << 6;
+/// The result is an object that no one else has.
+pub const FRESH: Flags = 1 << 7;
+/// As `FRESH`, and so is every pair of it if it is a list.
+pub const FRESH_LIST: Flags = 1 << 8;
+/// With `writes(i)`: to every pair of the list, not only to the first.
+pub const EVERY_PAIR: Flags = 1 << 9;
+const WRITES_SHIFT: u32 = 10;
+/// Its one effect is that it writes to argument `i`. Input and output are
+/// writes to the port.
+pub const fn writes(i: u32) -> Flags {
+    (i + 1) << WRITES_SHIFT
+}
+/// The argument that a primitive with these flags `writes`.
+pub const fn written(flags: Flags) -> Option<usize> {
+    (flags as usize >> WRITES_SHIFT).checked_sub(1)
+}
 
 /// Call primitive `p` (row `pd`) through the general call path.
 #[inline(always)]
@@ -125,7 +153,7 @@ pub struct PrimDef {
     pub min: usize,
     pub max: usize,
     pub f: PrimFn,
-    pub flags: u8,
+    pub flags: Flags,
     /// The `load-extension` init function that defines this primitive in
     /// the current module (as Guile's C extensions do), or None for a
     /// primitive of the root module.
@@ -204,7 +232,7 @@ impl Builder {
     pub fn new() -> Builder {
         Builder { prims: Vec::new(), extension: None }
     }
-    pub fn add(&mut self, name: &'static str, min: usize, max: usize, flags: u8, f: PrimFn) -> u16 {
+    pub fn add(&mut self, name: &'static str, min: usize, max: usize, flags: Flags, f: PrimFn) -> u16 {
         let flags = if goops::GENERIC_CAPABLE.contains(&name) { flags | GENERIC } else { flags };
         self.prims.push(PrimDef {
             name,
@@ -235,7 +263,7 @@ impl Builder {
         self.extension = None;
     }
     pub fn finish(mut self) {
-        self.add("%extension-bindings", 1, 1, ALLOCATES, extension_bindings);
+        self.add("%extension-bindings", 1, 1, ALLOCATES | READS_STATE, extension_bindings);
         let mut by_name = HashMap::new();
         let mut objects = Vec::new();
         for (i, p) in self.prims.iter().enumerate() {

@@ -174,12 +174,12 @@ impl Env for CompileEnv {
 // ---------------------------------------------------------------- primitives
 
 use crate::prim;
-use crate::runtime::{Builder, Error, ALLOCATES, PURE};
+use crate::runtime::{ALLOCATES, Builder, Error, PURE, READS_STATE};
 
 /// Module-system primitives of libguile/modules.c that do not call Scheme
 /// (the rest is in runtime/kernel.scm).
 pub fn register(b: &mut Builder) {
-    prim!(b, "current-module", 0, 0, PURE, |c, a| Ok(object::fluid_ref(globals().the_module())));
+    prim!(b, "current-module", 0, 0, PURE | READS_STATE, |c, a| Ok(object::fluid_ref(globals().the_module())));
     prim!(b, "set-current-module", 1, 1, 0, |c, a| {
         let m = a[0];
         if !object::is_struct(m) {
@@ -195,7 +195,7 @@ pub fn register(b: &mut Builder) {
     // passes::toplevel::KERNEL_MODE): everything is in the root module.
     prim!(b, "%rvm-root-variable", 2, 3, 0, |c, a| Ok(globals().variable(a[1])));
     prim!(b, "%rvm-root-module-variable", 4, 4, 0, |c, a| Ok(globals().variable(a[1])));
-    prim!(b, "%get-pre-modules-obarray", 0, 0, PURE, |c, a| Ok(globals().obarray()));
+    prim!(b, "%get-pre-modules-obarray", 0, 0, PURE | READS_STATE, |c, a| Ok(globals().obarray()));
     prim!(b, "%set-module-root!", 1, 1, 0, |c, a| {
         crate::passes::effects::MODULE_ROOT.get_or_init(|| object::root(a[0]));
         Ok(object::UNSPECIFIED)
@@ -212,7 +212,7 @@ pub fn register(b: &mut Builder) {
         crate::passes::effects::stand_in(a[0], a[1]);
         Ok(a[0])
     });
-    prim!(b, "%module-system-booted?", 0, 0, PURE, |c, a| Ok(Value::bool(globals().booted())));
+    prim!(b, "%module-system-booted?", 0, 0, PURE | READS_STATE, |c, a| Ok(Value::bool(globals().booted())));
     prim!(b, "make-variable", 1, 1, ALLOCATES, |c, a| Ok(object::variable(a[0], object::FALSE)));
     // Of a module, by its first name. (Any other one is a box, which
     // whoever holds it may write to: `effects::Walk::sources`.)

@@ -9,7 +9,7 @@ use super::roots;
 use super::thread::*;
 use crate::code::{self, bytecode::*};
 use crate::object::{self as o, FALSE, NIL, Value};
-use crate::runtime::{self, Builder, CONTROL, Error};
+use crate::runtime::{self, Builder, CONTROL, Error, FRESH_LIST, READS_STATE};
 use std::sync::OnceLock;
 
 /// What the dispatch loop does after a control primitive.
@@ -108,7 +108,7 @@ pub fn register(b: &mut Builder) {
         push_dynamic_state: b.add("%push-dynamic-state", 1, 1, c, never),
         // (%frame-continuation k h tag top): see `continuation_of_frame`;
         // #f when the prompt is not around the frame.
-        frame_continuation: b.add("%frame-continuation", 4, 4, runtime::ALLOCATES, |_, a| {
+        frame_continuation: b.add("%frame-continuation", 4, 4, runtime::ALLOCATES | READS_STATE, |_, a| {
             for i in [0, 3] {
                 if !o::is(a[i], o::T_CONT) {
                     return Err(Error::wrong_type("%frame-continuation", i + 1, "continuation", a[i]));
@@ -118,7 +118,7 @@ pub fn register(b: &mut Builder) {
             Ok(continuation_of_frame(a[0], h, a[2], a[3]).unwrap_or(FALSE))
         }),
         // (The inline instruction itself.)
-        fluid_ref: b.add("fluid-ref", 1, 1, crate::runtime::ALLOCATES, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
+        fluid_ref: b.add("fluid-ref", 1, 1, crate::runtime::ALLOCATES | READS_STATE, |_, a| super::ops::op1(O1::FluidRef, a[0]).map(Value)),
         fluid_set: b.add("fluid-set!", 2, 2, 0, |_, a| {
             if !o::is_fluid(a[0]) {
                 return Err(Error::wrong_type("fluid-set!", 1, "fluid", a[0]));
@@ -127,7 +127,7 @@ pub fn register(b: &mut Builder) {
             Ok(o::UNSPECIFIED)
         }),
         make_fluid: b.add("make-fluid", 0, 1, crate::runtime::ALLOCATES, |_, a| Ok(o::make_fluid(a.first().copied().unwrap_or(FALSE)))),
-        make_prompt_tag: b.add("make-prompt-tag", 0, 1, crate::runtime::ALLOCATES, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
+        make_prompt_tag: b.add("make-prompt-tag", 0, 1, crate::runtime::ALLOCATES | FRESH_LIST, |_, _| Ok(o::cons(o::intern("prompt"), NIL))),
         fluid_ref_star: b.add("fluid-ref*", 2, 2, c, never),
         suspendable: {
             b.begin_extension("scm_init_ice_9_control");

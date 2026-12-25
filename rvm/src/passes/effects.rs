@@ -231,7 +231,7 @@ impl Abs {
         match self {
             Abs::Prim(n) if COMPUTED.contains(&n) || found_in(n).is_some() => Abs::Returned(Box::new(self), args),
             // (Some of these names are the kernel's Scheme procedures.)
-            Abs::Prim(n) if runtime::registry().by_name.contains_key(n) => fresh_result(n),
+            Abs::Prim(n) if let Some(p) = row(n) => fresh_result(p.flags),
             Abs::Unknown | Abs::Code(_) | Abs::Fresh => Abs::Unknown,
             _ => Abs::Returned(Box::new(self), args),
         }
@@ -370,7 +370,7 @@ impl Summary {
 
 /// Whether a primitive with these flags has an effect. No flag: it may
 /// have any.
-fn has_effect(flags: u8) -> bool {
+fn has_effect(flags: runtime::Flags) -> bool {
     flags & (runtime::PURE | runtime::ALLOCATES) == 0 || flags & (runtime::BLOCKS | runtime::CONTROL) != 0
 }
 
@@ -379,40 +379,26 @@ const UNKNOWN: &str = "unknown procedure";
 /// And at a call of what the caller gives.
 const GIVEN: &str = "a procedure it is given";
 
-/// Primitives that only write to one of their arguments: its index, and
-/// whether they write to every pair of it (else to the object alone).
-fn written_argument(name: &str) -> Option<(usize, bool)> {
-    Some(match name {
-        "vector-set!" | "vector-fill!" | "string-set!" | "string-fill!" | "set-car!" | "struct-set!" | "list->char-set!"
-        | "bytevector-u8-set!" | "bytevector-s8-set!" | "bytevector-uint-set!" | "bytevector-sint-set!"
-        | "bytevector-fill!" | "bitvector-set-bit!" | "bitvector-clear-bit!" | "bitvector-set-all-bits!"
-        | "bitvector-clear-all-bits!" | "hashq-set!" | "hashv-set!" | "hash-set!" | "hashq-remove!" | "hashv-remove!"
-        | "hash-remove!" | "hash-clear!" | "atomic-box-set!" | "atomic-box-swap!" | "vector-copy!" | "string-copy!" => (0, false),
-        "bytevector-copy!" => (2, false),
-        "vector-move-left!" | "vector-move-right!" => (3, false),
-        // Output, which is a write to the port (one that is this call's
-        // own keeps it in memory: `fresh_result`).
-        "newline" | "put-char" | "put-string" | "close-port" | "close-output-port" | "set-port-encoding!"
-        | "set-port-conversion-strategy!" => (0, false),
-        "write-char" | "%print-simple" | "%print-simple-force" | "%put-string" => (1, false),
-        "put-u8" | "put-bytevector" | "%bytevector-output-port-extract!" => (0, false),
-        // Input moves the port on, in the same way.
-        "read-char" | "peek-char" | "%rvm-read-line" | "get-u8" | "lookahead-u8" | "get-bytevector-n"
-        | "get-bytevector-some" | "close-input-port" => (0, false),
-        "unread-char" | "unread-string" => (1, false),
-        "reverse!" => (0, true),
-        _ => return None,
-    })
+/// The registry's row for the primitive `name`.
+fn row(name: &str) -> Option<&'static runtime::PrimDef> {
+    let reg = runtime::registry();
+    reg.by_name.get(name).map(|&i| &reg.prims[i as usize])
+}
+
+/// Whether the answer of the operation or primitive `name` depends on more
+/// than its arguments.
+fn reads_state(name: &str) -> bool {
+    row(name).is_some_and(|p| p.flags & runtime::READS_STATE != 0)
 }
 
 /// What a primitive returns, where that is this call's own object.
-fn fresh_result(name: &str) -> Abs {
-    match name {
-        "make-vector" | "vector" | "vector-copy" | "list->vector" | "make-string" | "string" | "string-copy" | "list->string"
-        | "string-append" | "make-bytevector" | "bytevector-copy" | "make-hash-table" | "make-atomic-box" | "make-bitvector"
-        | "open-output-string" | "open-input-string" | "open-bytevector-input-port" | "%open-bytevector-output-port" => Abs::Fresh,
-        "make-prompt-tag" | "list" | "reverse" | "reverse!" | "list-copy" | "vector->list" | "string->list" | "make-list" => Abs::FreshList,
-        _ => Abs::Unknown,
+fn fresh_result(flags: runtime::Flags) -> Abs {
+    if flags & runtime::FRESH_LIST != 0 {
+        Abs::FreshList
+    } else if flags & runtime::FRESH != 0 {
+        Abs::Fresh
+    } else {
+        Abs::Unknown
     }
 }
 
@@ -434,36 +420,6 @@ fn found_in(name: &str) -> Option<(usize, Option<Place>, usize)> {
         _ => return None,
     })
 }
-
-/// Primitives without effects whose answer is not made of their arguments
-/// and what these hold: they read the state of the program, the thread or
-/// the process, or where objects are in memory.
-const STATEFUL: &[&str] = &[
-    // The dynamic state.
-    "fluid-ref", "fluid-bound?", "current-module", "current-dynamic-state", "current-input-port", "current-output-port",
-    "current-error-port", "current-warning-port", "current-load-port", "%rvm-current-input-port",
-    "%rvm-current-output-port", "%rvm-current-error-port", "%port-or-current",
-    // The locale.
-    "char-locale-ci<?", "char-locale-ci=?", "char-locale-ci>?", "char-locale-downcase", "char-locale-titlecase",
-    "char-locale-upcase", "char-locale<?", "char-locale>?", "string-locale-ci<?", "string-locale-ci=?",
-    "string-locale-ci>?", "string-locale-downcase", "string-locale-titlecase", "string-locale-upcase", "string-locale<?",
-    "string-locale>?", "%locale-string->inexact", "%locale-string->integer", "%rvm-locale-encoding", "nl-langinfo",
-    "strerror", "gai-strerror", "strftime", "strptime",
-    // Where objects are (so also the order of a table's entries), and what
-    // the collector clears.
-    "hashq", "hashv", "%hash-handles", "scm->pointer", "make-weak-key-hash-table",
-    "make-weak-value-hash-table", "make-doubly-weak-hash-table", "make-weak-vector", "weak-vector",
-    "list->weak-vector", "weak-vector-ref",
-    // The process.
-    "getenv",
-    // Memory outside the heap.
-    "dereference-pointer", "pointer->string", "%pointer->bytevector",
-    // What the runtime keeps about modules and itself.
-    "source-properties", "source-property", "generic-capability?", "%primitive-generic-ref", "%extension-bindings",
-    "%get-pre-modules-obarray", "%goops-class-names", "%module-system-booted?", "%stack-frames", "%frame-continuation",
-    "%frame-live-slots", "%rvm-live-file", "%task-workers", "current-processor-count", "%pure?",
-    "%effect-of", "syntax-session-id",
-];
 
 /// `name` for good: a primitive's own, or one of the few others (what the
 /// kernel's Scheme defines under a primitive's name).
@@ -492,21 +448,10 @@ fn generic_bits(op: &str) -> u128 {
         "<" => return goops::generic_bit("<") | goops::generic_bit(">"),
         "<=" => return ["<", ">", "<=", ">="].into_iter().map(goops::generic_bit).sum(),
         "heap-numbers-equal?" => "=",
-        // These compare with `equal?`.
-        "member"
-        | "assoc"
-        | "sloppy-assoc"
-        | "assoc-ref"
-        | "delete"
-        | "hash-ref"
-        | "hash-set!"
-        | "hash-remove!"
-        | "hash-get-handle"
-        | "hash-create-handle!"
-        | "array-equal?" => "equal?",
         n => n,
     };
-    goops::generic_bit(name)
+    let compares = row(op).is_some_and(|p| p.flags & runtime::COMPARES != 0);
+    goops::generic_bit(name) | if compares { goops::generic_bit("equal?") } else { 0 }
 }
 
 // ------------------------------------------------------- compile time half
@@ -1080,7 +1025,7 @@ impl<'a> Unit<'a> {
                                 c.local = Some(static_name(n));
                             } else if n == "call-thunk/no-inline" {
                                 acts.insert(Act::Call(self.val(args[0]), Vec::new()));
-                            } else if effect.is_none() || STATEFUL.contains(&n) {
+                            } else if effect.is_none() || reads_state(n) {
                                 acts.insert(Act::Call(Abs::Prim(static_name(n)), vals(args)));
                             }
                         }
@@ -1854,7 +1799,7 @@ impl Walk {
         let p = &runtime::registry().prims[id as usize];
         goops::extensions(generic_bits(p.name)).for_each(|g| self.generic(g, None, &[]));
         match (p.name, nargs) {
-            (name, _) if self.reads && STATEFUL.contains(&name) && !(name == "%port-or-current" && args == [Real::Fresh]) => {
+            (name, _) if self.reads && reads_state(name) && !(name == "%port-or-current" && args == [Real::Fresh]) => {
                 self.stop(Effect::Operation(name))
             }
             ("values", _) => {}
@@ -1862,9 +1807,8 @@ impl Walk {
                 let (f, nargs, args) = spread(args);
                 self.call(&f, nargs, args)
             }
-            (name, Some(_)) if written_argument(name).is_some_and(|(i, _)| i < args.len()) => {
-                let (i, list) = written_argument(name).unwrap();
-                if list && !args[i].all(|t| *t != Real::Fresh) {
+            (name, Some(_)) if let Some(i) = runtime::written(p.flags).filter(|&i| i < args.len()) => {
+                if p.flags & runtime::EVERY_PAIR != 0 && !args[i].all(|t| *t != Real::Fresh) {
                     self.stop(Effect::Operation(name));
                 }
                 self.write(name, &args[i]);
@@ -1895,7 +1839,8 @@ impl Walk {
                     let me = looked_at(v);
                     self.returned((o::closure_code(me), nargs, Real::Val(me.0), args))
                 } else if o::is(v, o::T_PRIM) {
-                    match (runtime::registry().prims[o::prim_id(v) as usize].name, nargs) {
+                    let p = &runtime::registry().prims[o::prim_id(v) as usize];
+                    match (p.name, nargs) {
                         ("throw", _) => Real::never(),
                         ("values", Some(1)) => args.pop().unwrap(),
                         ("apply", Some(n)) if n > 1 => {
@@ -1919,7 +1864,7 @@ impl Walk {
                             let nothing = args.get(other).cloned().unwrap_or(Real::False);
                             Real::one_of([args[at].within(place), nothing])
                         }
-                        (name, _) => match fresh_result(name) {
+                        _ => match fresh_result(p.flags) {
                             Abs::Fresh => Real::Fresh,
                             Abs::FreshList => Real::FreshList,
                             _ => Real::Unknown,
@@ -1989,8 +1934,9 @@ impl Walk {
         if let Real::Val(v) = proc
             && o::is(Value(*v), o::T_PRIM)
         {
-            let name = runtime::registry().prims[o::prim_id(Value(*v)) as usize].name;
-            if !COMPUTED.contains(&name) && written_argument(name).is_none() && found_in(name).is_none() {
+            let p = &runtime::registry().prims[o::prim_id(Value(*v)) as usize];
+            let name = p.name;
+            if !COMPUTED.contains(&name) && runtime::written(p.flags).is_none() && found_in(name).is_none() {
                 return vec![Real::Unknown; xs.len()];
             }
         }

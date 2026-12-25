@@ -5,7 +5,7 @@
 
 use super::ports::enc::Decoded;
 use super::unicode::{self, Case};
-use super::{Builder, Error, R, ALLOCATES, PURE};
+use super::{ALLOCATES, Builder, Error, PURE, R, READS_STATE};
 use crate::object::{self as o, FALSE, NIL, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
@@ -306,24 +306,24 @@ pub fn register(b: &mut Builder) {
         }
         Ok(make(h))
     });
-    prim!(b, "string-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale<?", false)?.is_lt())));
-    prim!(b, "string-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale>?", false)?.is_gt())));
-    prim!(b, "string-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci<?", true)?.is_lt())));
-    prim!(b, "string-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci>?", true)?.is_gt())));
-    prim!(b, "string-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci=?", true)?.is_eq())));
-    prim!(b, "char-locale<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale<?", false)?.is_lt())));
-    prim!(b, "char-locale>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale>?", false)?.is_gt())));
-    prim!(b, "char-locale-ci<?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci<?", true)?.is_lt())));
-    prim!(b, "char-locale-ci>?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci>?", true)?.is_gt())));
-    prim!(b, "char-locale-ci=?", 2, 3, PURE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci=?", true)?.is_eq())));
-    prim!(b, "char-locale-downcase", 1, 2, PURE, |c, a| char_case(a, "char-locale-downcase", Case::Lower));
-    prim!(b, "char-locale-upcase", 1, 2, PURE, |c, a| char_case(a, "char-locale-upcase", Case::Upper));
-    prim!(b, "char-locale-titlecase", 1, 2, PURE, |c, a| char_case(a, "char-locale-titlecase", Case::Title));
-    prim!(b, "string-locale-upcase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-upcase", Case::Upper));
-    prim!(b, "string-locale-downcase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-downcase", Case::Lower));
-    prim!(b, "string-locale-titlecase", 1, 2, ALLOCATES, |c, a| string_case(a, "string-locale-titlecase", Case::Title));
+    prim!(b, "string-locale<?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "string-locale<?", false)?.is_lt())));
+    prim!(b, "string-locale>?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "string-locale>?", false)?.is_gt())));
+    prim!(b, "string-locale-ci<?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci<?", true)?.is_lt())));
+    prim!(b, "string-locale-ci>?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci>?", true)?.is_gt())));
+    prim!(b, "string-locale-ci=?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "string-locale-ci=?", true)?.is_eq())));
+    prim!(b, "char-locale<?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "char-locale<?", false)?.is_lt())));
+    prim!(b, "char-locale>?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "char-locale>?", false)?.is_gt())));
+    prim!(b, "char-locale-ci<?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci<?", true)?.is_lt())));
+    prim!(b, "char-locale-ci>?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci>?", true)?.is_gt())));
+    prim!(b, "char-locale-ci=?", 2, 3, PURE | READS_STATE, |c, a| Ok(Value::bool(collate(a, "char-locale-ci=?", true)?.is_eq())));
+    prim!(b, "char-locale-downcase", 1, 2, PURE | READS_STATE, |c, a| char_case(a, "char-locale-downcase", Case::Lower));
+    prim!(b, "char-locale-upcase", 1, 2, PURE | READS_STATE, |c, a| char_case(a, "char-locale-upcase", Case::Upper));
+    prim!(b, "char-locale-titlecase", 1, 2, PURE | READS_STATE, |c, a| char_case(a, "char-locale-titlecase", Case::Title));
+    prim!(b, "string-locale-upcase", 1, 2, ALLOCATES | READS_STATE, |c, a| string_case(a, "string-locale-upcase", Case::Upper));
+    prim!(b, "string-locale-downcase", 1, 2, ALLOCATES | READS_STATE, |c, a| string_case(a, "string-locale-downcase", Case::Lower));
+    prim!(b, "string-locale-titlecase", 1, 2, ALLOCATES | READS_STATE, |c, a| string_case(a, "string-locale-titlecase", Case::Title));
     // (%locale-string->integer str base locale) => (n . chars) or (#f . 0)
-    prim!(b, "%locale-string->integer", 1, 3, ALLOCATES, |c, a| {
+    prim!(b, "%locale-string->integer", 1, 3, ALLOCATES | READS_STATE, |c, a| {
         let s = cstring(a[0], "locale-string->integer", 1)?;
         let base = match a.get(1) {
             Some(&v) if v != o::UNDEFINED => super::c_int(v)?,
@@ -341,7 +341,7 @@ pub fn register(b: &mut Builder) {
         let used = unsafe { end.offset_from(s.as_ptr()) } as usize;
         Ok(if used == 0 { o::cons(FALSE, Value::fix(0)) } else { o::cons(Value::fix(n as i64), Value::fix(chars(&s, used))) })
     });
-    prim!(b, "%locale-string->inexact", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "%locale-string->inexact", 1, 2, ALLOCATES | READS_STATE, |c, a| {
         let s = cstring(a[0], "locale-string->inexact", 1)?;
         let l = handle(a, 1, "locale-string->inexact")?;
         let mut end: *mut libc::c_char = std::ptr::null_mut();
@@ -354,7 +354,7 @@ pub fn register(b: &mut Builder) {
         let used = unsafe { end.offset_from(s.as_ptr()) } as usize;
         Ok(if used == 0 { o::cons(FALSE, Value::fix(0)) } else { o::cons(o::flonum(x), Value::fix(chars(&s, used))) })
     });
-    prim!(b, "nl-langinfo", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "nl-langinfo", 1, 2, ALLOCATES | READS_STATE, |c, a| {
         let item = super::c_int(a[0])?;
         let l = handle(a, 1, "nl-langinfo")?;
         Ok(langinfo(item, l))

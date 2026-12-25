@@ -1,6 +1,6 @@
 //! Vectors plugin (the layout and inline instructions are kernel).
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, vector_index, proper_list};
+use super::{ALLOCATES, Builder, Error, FRESH, FRESH_LIST, PURE, R, VARIADIC, proper_list, vector_index, writes};
 use crate::object::{self as o, UNSPECIFIED, Value};
 use crate::prim;
 
@@ -14,8 +14,8 @@ fn vec_arg(v: Value, who: &str) -> R<Value> {
 
 pub fn register(b: &mut Builder) {
     prim!(b, "vector?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_vector(a[0]))));
-    prim!(b, "vector", 0, VARIADIC, ALLOCATES, |_c, a| Ok(o::vector(a)));
-    prim!(b, "make-vector", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "vector", 0, VARIADIC, ALLOCATES | FRESH, |_c, a| Ok(o::vector(a)));
+    prim!(b, "make-vector", 1, 2, ALLOCATES | FRESH, |_c, a| {
         Ok(o::make_vector(super::vector_size(a[0])?, a.get(1).copied().unwrap_or(UNSPECIFIED)))
     });
     prim!(b, "vector-length", 1, 1, PURE, |_c, a| Ok(Value::fix(o::len_of(vec_arg(a[0], "vector-length")?) as i64)));
@@ -23,7 +23,7 @@ pub fn register(b: &mut Builder) {
         let v = vec_arg(a[0], "vector-ref")?;
         Ok(o::get(v, vector_index(a[1], o::len_of(v), "vector-ref")?))
     });
-    prim!(b, "vector-set!", 3, 3, 0, |_c, a| {
+    prim!(b, "vector-set!", 3, 3, writes(0), |_c, a| {
         if !o::is_mut(a[0], o::T_VECTOR) {
             return Err(Error::wrong_type("vector-set!", 1, "mutable vector", a[0]));
         }
@@ -31,7 +31,7 @@ pub fn register(b: &mut Builder) {
         o::set(a[0], i, a[2]);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "vector->list", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "vector->list", 1, 1, ALLOCATES | FRESH_LIST, |_c, a| {
         if !o::is_vector(a[0]) {
             if let Some(items) = super::arrays::rank1_items(a[0]) {
                 return Ok(o::list(&items));
@@ -39,8 +39,8 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::list(&o::vector_items(vec_arg(a[0], "vector->list")?)))
     });
-    prim!(b, "list->vector", 1, 1, ALLOCATES, |_c, a| Ok(o::vector(&proper_list(a[0], "list->vector", 1)?)));
-    prim!(b, "vector-fill!", 2, 4, 0, |_c, a| {
+    prim!(b, "list->vector", 1, 1, ALLOCATES | FRESH, |_c, a| Ok(o::vector(&proper_list(a[0], "list->vector", 1)?)));
+    prim!(b, "vector-fill!", 2, 4, writes(0), |_c, a| {
         if !o::is_mut(a[0], o::T_VECTOR) {
             return Err(Error::wrong_type("vector-fill!", 1, "mutable vector", a[0]));
         }
@@ -56,7 +56,7 @@ pub fn register(b: &mut Builder) {
         let one = |i: usize| o::set(to, at + (i - start), o::get(from, i));
         if forward { (start..end).for_each(one) } else { (start..end).rev().for_each(one) }
     }
-    prim!(b, "vector-copy!", 3, 5, 0, |_c, a| {
+    prim!(b, "vector-copy!", 3, 5, writes(0), |_c, a| {
         const WHO: &str = "vector-copy!";
         if !o::is_mut(a[0], o::T_VECTOR) {
             return Err(Error::wrong_type(WHO, 1, "mutable vector", a[0]));
@@ -93,9 +93,9 @@ pub fn register(b: &mut Builder) {
         move_items(a[3], at, from, (start, end), forward);
         Ok(UNSPECIFIED)
     }
-    prim!(b, "vector-move-left!", 5, 5, 0, |_c, a| vector_move(a, "vector-move-left!", true));
-    prim!(b, "vector-move-right!", 5, 5, 0, |_c, a| vector_move(a, "vector-move-right!", false));
-    prim!(b, "vector-copy", 1, 3, ALLOCATES, |_c, a| {
+    prim!(b, "vector-move-left!", 5, 5, writes(3), |_c, a| vector_move(a, "vector-move-left!", true));
+    prim!(b, "vector-move-right!", 5, 5, writes(3), |_c, a| vector_move(a, "vector-move-right!", false));
+    prim!(b, "vector-copy", 1, 3, ALLOCATES | FRESH, |_c, a| {
         let items = if o::is_vector(a[0]) {
             o::vector_items(a[0])
         } else {

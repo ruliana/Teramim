@@ -1,7 +1,7 @@
 //! Strings plugin. The string layout is in `object` because literals and
 //! error messages need it; every string operation is here.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, int_arg, proper_list, range_arg, unicode};
+use super::{ALLOCATES, Builder, Error, FRESH, FRESH_LIST, PURE, R, VARIADIC, int_arg, proper_list, range_arg, unicode, writes};
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
 
@@ -96,7 +96,7 @@ fn compare_strings(a: &[Value], who: &str, ci: bool, ok: fn(std::cmp::Ordering) 
 
 pub fn register(b: &mut Builder) {
     prim!(b, "string?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is_string(a[0]))));
-    prim!(b, "make-string", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "make-string", 1, 2, ALLOCATES | FRESH, |_c, a| {
         let n = super::size_arg(a[0])?;
         let c = match a.get(1) {
             Some(&c) => char_arg(c, "make-string", 2)?,
@@ -112,7 +112,7 @@ pub fn register(b: &mut Builder) {
         let i = str_index(a[1], o::string_len(s), "string-ref", 2)?;
         Ok(Value::chr(o::string_ref(s, i)))
     });
-    prim!(b, "string-set!", 3, 3, 0, |_c, a| {
+    prim!(b, "string-set!", 3, 3, writes(0), |_c, a| {
         mut_str_arg(a[0], "string-set!", 1)?;
         let i = str_index(a[1], o::string_len(a[0]), "string-set!", 2)?;
         o::string_set(a[0], i, char_arg(a[2], "string-set!", 3)?);
@@ -123,7 +123,7 @@ pub fn register(b: &mut Builder) {
         let (start, end) = range_arg(a, 1, o::string_len(sv))?;
         concat_parts(&[(sv, start, end)])
     });
-    prim!(b, "string-copy", 1, 3, ALLOCATES, |_c, a| {
+    prim!(b, "string-copy", 1, 3, ALLOCATES | FRESH, |_c, a| {
         let sv = str_arg(a[0], "string-copy", 1)?;
         let (start, end) = range_arg(a, 1, o::string_len(sv))?;
         concat_parts(&[(sv, start, end)])
@@ -134,18 +134,18 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string<=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string<=?", false, |o| o.is_le()));
     prim!(b, "string>=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string>=?", false, |o| o.is_ge()));
     prim!(b, "string-ci=?", 0, VARIADIC, PURE, |_c, a| compare_strings(a, "string-ci=?", true, |o| o.is_eq()));
-    prim!(b, "string", 0, VARIADIC, ALLOCATES, |_c, a| {
+    prim!(b, "string", 0, VARIADIC, ALLOCATES | FRESH, |_c, a| {
         let mut out = Vec::new();
         for (i, &c) in a.iter().enumerate() {
             out.push(char_arg(c, "string", i + 1)?);
         }
         Ok(o::string_from_chars(&out))
     });
-    prim!(b, "string->list", 1, 3, ALLOCATES, |_c, a| {
+    prim!(b, "string->list", 1, 3, ALLOCATES | FRESH_LIST, |_c, a| {
         let s = sub(a, 0, "string->list")?;
         Ok(o::list(&s.iter().map(|&c| Value::chr(c)).collect::<Vec<_>>()))
     });
-    prim!(b, "list->string", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "list->string", 1, 1, ALLOCATES | FRESH, |_c, a| {
         let mut out = Vec::new();
         for c in proper_list(a[0], "list->string", 1)? {
             out.push(char_arg(c, "list->string", 1)?);
@@ -161,7 +161,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-null?", 1, 1, PURE, |_c, a| Ok(Value::bool(
         o::string_len(str_arg(a[0], "string-null?", 1)?) == 0
     )));
-    prim!(b, "string-fill!", 2, 4, 0, |_c, a| {
+    prim!(b, "string-fill!", 2, 4, writes(0), |_c, a| {
         mut_str_arg(a[0], "string-fill!", 1)?;
         let c = char_arg(a[1], "string-fill!", 2)?;
         let (st, en) = range_arg(a, 2, o::string_len(a[0]))?;
@@ -473,7 +473,7 @@ pub fn register(b: &mut Builder) {
         }
         concat_by(|f| a.iter().for_each(|&s| f(s, 0, o::string_len(s))))
     }
-    prim!(b, "string-append", 0, VARIADIC, ALLOCATES, |_c, a| append(a, "string-append"));
+    prim!(b, "string-append", 0, VARIADIC, ALLOCATES | FRESH, |_c, a| append(a, "string-append"));
     prim!(b, "string-append/shared", 0, VARIADIC, ALLOCATES, |_c, a| append(a, "string-append/shared"));
     prim!(b, "string-concatenate", 1, 1, ALLOCATES, |_c, a| {
         append(&proper_list(a[0], "string-concatenate", 1)?, "string-concatenate")
@@ -508,7 +508,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::UNSPECIFIED)
     }
-    prim!(b, "string-copy!", 3, 5, 0, |_c, a| copy_into(a));
+    prim!(b, "string-copy!", 3, 5, writes(0), |_c, a| copy_into(a));
     prim!(b, "substring-move!", 5, 5, 0, |_c, a| copy_into(&[a[3], a[4], a[0], a[1], a[2]]));
     prim!(b, "string-replace", 2, 6, ALLOCATES, |_c, a| {
         let ((st1, en1), (st2, en2)) = two(a, "string-replace")?;

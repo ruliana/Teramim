@@ -10,7 +10,7 @@
 
 use super::globals::globals;
 use crate::object::{self as o, FALSE, Value};
-use crate::runtime::{Builder, Error, R};
+use crate::runtime::{Builder, Error, R, READS_STATE};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1544,7 +1544,7 @@ pub fn register(b: &mut Builder) {
     });
     // (%rvm-live-file path) => (ABSOLUTE-PATH SECONDS NANOSECONDS), the
     // file and its modification time, or #f for a file of the library.
-    prim!(b, "%rvm-live-file", 1, 1, crate::runtime::ALLOCATES, |_c, a| {
+    prim!(b, "%rvm-live-file", 1, 1, crate::runtime::ALLOCATES | READS_STATE, |_c, a| {
         use std::os::unix::fs::MetadataExt;
         let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-live-file", 1, "string", a[0]))?;
         let Ok(path) = std::fs::canonicalize(&path) else { return Ok(o::FALSE) };

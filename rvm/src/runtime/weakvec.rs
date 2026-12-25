@@ -1,7 +1,7 @@
 //! Weak vectors (weak-vector.c): a length and a weak-value table indexed
 //! by position. A slot whose object was collected reads as #f.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, to_ulong};
+use super::{ALLOCATES, Builder, Error, PURE, R, READS_STATE, VARIADIC, to_ulong};
 use crate::object::{self as o, FALSE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::prim;
 use std::sync::OnceLock;
@@ -66,7 +66,7 @@ pub fn register(b: &mut Builder) {
         o::register_type(o::TypeDesc { name: "weak-vector", scan: o::Scan::From(0), print: Some(print), equal: Some(equal) })
     });
     b.begin_extension("scm_init_weak_vector_builtins");
-    prim!(b, "make-weak-vector", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "make-weak-vector", 1, 2, ALLOCATES | READS_STATE, |_c, a| {
         let n = super::size_arg(a[0])?;
         // weak-vector.c: the byte count of the slots.
         if n > (usize::MAX >> 4) {
@@ -79,14 +79,14 @@ pub fn register(b: &mut Builder) {
         };
         Ok(make(&vec![fill; n]))
     });
-    prim!(b, "weak-vector", 0, VARIADIC, ALLOCATES, |_c, a| Ok(make(a)));
-    prim!(b, "list->weak-vector", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "weak-vector", 0, VARIADIC, ALLOCATES | READS_STATE, |_c, a| Ok(make(a)));
+    prim!(b, "list->weak-vector", 1, 1, ALLOCATES | READS_STATE, |_c, a| {
         let items = o::list_to_vec(a[0]).ok_or_else(|| Error::wrong_type_pos("weak-vector", 1, a[0]))?;
         Ok(make(&items))
     });
     prim!(b, "weak-vector?", 1, 1, PURE, |_c, a| Ok(Value::bool(o::is(a[0], ty()))));
     prim!(b, "weak-vector-length", 1, 1, ALLOCATES, |_c, a| Ok(o::get(arg(a[0], "weak-vector-length")?, 0)));
-    prim!(b, "weak-vector-ref", 2, 2, ALLOCATES, |_c, a| {
+    prim!(b, "weak-vector-ref", 2, 2, ALLOCATES | READS_STATE, |_c, a| {
         let wv = arg(a[0], "weak-vector-ref")?;
         Ok(at(wv, index(wv, a[1], "weak-vector-ref")?))
     });
