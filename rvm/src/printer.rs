@@ -337,7 +337,7 @@ fn print_leaf(v: Value, write: bool, out: &mut String) {
                 o::string_for_each(v, |c| write_string_char(c, out));
                 out.push('"');
             } else {
-                o::with_utf8(v, |b| out.push_str(&String::from_utf8_lossy(b)));
+                o::with_str(v, |s| out.push_str(s));
             }
         }
         T_VARIABLE => {

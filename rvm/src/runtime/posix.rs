@@ -87,32 +87,34 @@ fn strings(v: Value, who: &str) -> R<Vec<CString>> {
 
 // ---------------------------------------------------------------- time
 
-/// Run `f` with the TZ environment variable set to `zone` (Guile's
-/// `setzone`/`restorezone`).
-fn with_zone<T>(zone: Option<String>, f: impl FnOnce() -> T) -> T {
-    unsafe extern "C" {
-        fn tzset();
-    }
-    match zone {
-        // The zone is TZ as it is now, as with libc's localtime, which
-        // libguile calls (localtime_r need not read TZ again).
-        None => {
-            unsafe { tzset() };
-            f()
-        }
-        Some(z) => {
-            let old = std::env::var_os("TZ");
-            unsafe { std::env::set_var("TZ", z) };
-            unsafe { tzset() };
-            let r = f();
-            match old {
-                Some(o) => unsafe { std::env::set_var("TZ", o) },
-                None => unsafe { std::env::remove_var("TZ") },
+unsafe extern "C" {
+    fn tzset();
+}
+
+/// Run `f`, a call of the C library, with the TZ environment variable set
+/// to `zone` (Guile's `setzone`/`restorezone`), and the name of the zone
+/// it leaves in the structure.
+fn with_zone<T>(zone: Option<CString>, tm: &mut libc::tm, f: impl FnOnce(&mut libc::tm) -> T) -> (T, CString) {
+    super::env::with(|env| {
+        let old = zone.map(|z| {
+            let old = env.get(b"TZ").map(|v| [b"TZ=", v].concat());
+            env.put(CString::new([b"TZ=", z.as_bytes()].concat()).unwrap());
+            CString::new(old.unwrap_or(b"TZ".into())).unwrap()
+        });
+        // SAFETY: the zone data is the C library's, used under the lock. The
+        // zone is TZ as it is now, as with libc's localtime, which libguile
+        // calls (localtime_r need not read TZ again).
+        unsafe {
+            tzset();
+            let r = f(tm);
+            let name = if tm.tm_zone.is_null() { CString::default() } else { CStr::from_ptr(tm.tm_zone).to_owned() };
+            if let Some(old) = old {
+                env.put(old);
+                tzset();
             }
-            unsafe { tzset() };
-            r
+            (r, name)
         }
-    }
+    })
 }
 
 /// `#(sec min hour mday mon year wday yday isdst gmtoff zone)`; gmtoff is
@@ -159,20 +161,17 @@ fn time_arg(v: Value, who: &str) -> R<libc::time_t> {
     }
 }
 
-fn zone_arg(a: &[Value], i: usize, who: &str) -> R<Option<String>> {
+fn zone_arg(a: &[Value], i: usize, who: &str) -> R<Option<CString>> {
     match a.get(i) {
-        Some(v) if *v != o::UNDEFINED => Ok(Some(str_arg(*v, who, i + 1)?)),
+        Some(v) if *v != o::UNDEFINED => Ok(Some(cstr(*v, who, i + 1)?)),
         _ => Ok(None),
     }
 }
 
-fn localtime(t: libc::time_t, zone: Option<String>) -> Value {
-    with_zone(zone, || {
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&t, &mut tm) };
-        let name = from_c(tm.tm_zone);
-        tm_vector(&tm, name)
-    })
+fn localtime(t: libc::time_t, zone: Option<CString>) -> Value {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let (_, name) = with_zone(zone, &mut tm, |tm| unsafe { libc::localtime_r(&t, tm) });
+    tm_vector(&tm, from_c(name.as_ptr()))
 }
 
 // ---------------------------------------------------------------- directories
@@ -250,9 +249,6 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Val
 /// Guile's `do_spawn` (posix.c): start `file` with stdin/stdout/stderr
 /// taken from `fds`, closing every other inherited descriptor.
 fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32; 3], use_path: bool) -> Result<libc::pid_t, i32> {
-    unsafe extern "C" {
-        static environ: *const *const libc::c_char;
-    }
     let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     let envp: Vec<*const libc::c_char>;
@@ -261,7 +257,7 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
             envp = e.iter().map(|s| s.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
             envp.as_ptr()
         }
-        None => unsafe { environ },
+        None => super::env::array(),
     };
     unsafe {
         let mut fa: libc::posix_spawn_file_actions_t = std::mem::zeroed();
@@ -567,21 +563,28 @@ pub fn register(b: &mut Builder) {
     prim!(b, "environ", 0, 1, 0, |c, a| {
         if let Some(&env) = a.first() {
             let new = strings(env, "environ")?;
-            for (k, _) in std::env::vars_os() {
-                unsafe { std::env::remove_var(k) };
-            }
-            for kv in new {
-                let s = kv.to_string_lossy().into_owned();
-                if let Some(i) = s.find('=') {
-                    unsafe { std::env::set_var(&s[..i], &s[i + 1..]) };
-                }
-            }
+            super::env::with(|env| env.replace(new));
             return Ok(UNSPECIFIED);
         }
-        let v: Vec<Value> = std::env::vars_os()
-            .map(|(k, v)| o::string(&format!("{}={}", k.to_string_lossy(), v.to_string_lossy())))
-            .collect();
-        Ok(o::list(&v))
+        let all = super::env::with(|env| env.entries());
+        Ok(o::list(&all.into_iter().map(|e| super::i18n::locale_text(e.to_bytes(), None)).collect::<Vec<_>>()))
+    });
+    prim!(b, "getenv", 1, 1, ALLOCATES, |c, a| {
+        let k = cstr(a[0], "getenv", 1)?;
+        let v = super::env::with(|env| env.get(k.as_bytes()));
+        Ok(v.map_or(FALSE, |v| super::i18n::locale_text(v, None)))
+    });
+    prim!(b, "setenv", 2, 2, 0, |c, a| {
+        let k = cstr(a[0], "setenv", 1)?;
+        let v = if a[1].is_true() { Some(cstr(a[1], "setenv", 2)?) } else { None };
+        let entry = v.map_or(k.as_bytes().to_vec(), |v| [k.as_bytes(), b"=", v.as_bytes()].concat());
+        super::env::with(|env| env.put(CString::new(entry).unwrap()));
+        Ok(UNSPECIFIED)
+    });
+    prim!(b, "putenv", 1, 1, 0, |c, a| {
+        let entry = cstr(a[0], "putenv", 1)?;
+        super::env::with(|env| env.put(entry));
+        Ok(UNSPECIFIED)
     });
     prim!(b, "uname", 0, 0, 0, |c, a| {
         let mut u: libc::utsname = unsafe { std::mem::zeroed() };
@@ -643,21 +646,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mktime", 1, 2, 0, |c, a| {
         let mut tm = vector_tm(a[0], "mktime")?;
         let zone = zone_arg(a, 1, "mktime")?;
-        let (t, v) = with_zone(zone, || {
-            let t = unsafe { libc::mktime(&mut tm) };
-            let name = from_c(tm.tm_zone);
-            (t, tm_vector(&tm, name))
-        });
+        let (t, name) = with_zone(zone, &mut tm, |tm| unsafe { libc::mktime(tm) });
+        let v = tm_vector(&tm, from_c(name.as_ptr()));
         if t == -1 {
             return Err(errno_err("mktime", a.to_vec()));
         }
         Ok(o::cons(super::numbers::from_i128(t as i128)?, v))
     });
     prim!(b, "tzset", 0, 0, 0, |c, a| {
-        unsafe extern "C" {
-            fn tzset();
-        }
-        unsafe { tzset() };
+        super::env::with(|_| unsafe { tzset() });
         Ok(UNSPECIFIED)
     });
     prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
