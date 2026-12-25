@@ -468,9 +468,11 @@ own under `$TMPDIR` or `/tmp` serves instead, and the first run says so.
   quarter of the limit, and each stack a sixteenth where that is less than
   usual: a program recurses less deep and starts fewer threads. 1 GB is
   enough to start and compile a program.
-- **Stack.** A recursion about 5 million calls deep raises
-  `stack-overflow`. The memory of a deep recursion goes back at the first
-  collection a second or more after it.
+- **Stack.** A recursion about 22 million calls deep raises
+  `stack-overflow`, having used up to 1.8 GB (Guile goes on until the
+  memory is gone). With less than 8 GB of memory the limit is lower, in
+  proportion, down to 5 million calls and 450 MB. The memory goes back at
+  the first collection a second or more after the recursion.
 - **Threads.** `call-with-new-thread` raises `system-error` (`EAGAIN`)
   when the system refuses a thread, or at an eighth of
   `/proc/sys/vm/max_map_count` (8,191 with Linux's default). Futures,

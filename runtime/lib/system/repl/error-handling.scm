@@ -29,7 +29,7 @@
   #:use-module (system repl debug)
   #:use-module (ice-9 format)
   #:use-module ((teramim repl) #:select (sources repl-error open-error! close-error!
-                                      error-index error-restart current-error
+                                      error-index error-frames error-restart current-error
                                       current-client))
   #:export (call-with-error-handling
             print-error-report
@@ -182,9 +182,9 @@
             (lambda ()
               (if (not (memq key pass-keys))
                   (let* ((stack (error-stack))
-                         (frames (if stack (stack->vector stack) #()))
                          ;; Other clients of this REPL can look at it too.
                          (open (repl-error (current-client) key args stack))
+                         (frames (error-frames open))
                          (debug (make-debug frames (error-index open)
                                             (error-string frames key args))))
                     (open-error! open)

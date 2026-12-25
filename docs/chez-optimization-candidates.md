@@ -166,7 +166,7 @@ copying.
 **rvm now.** Same as Guile: `abort-to-prompt` and `call/cc` copy the stack
 slice above the prompt into a heap object, and reinstating copies it back
 (architecture.md section 3). Cost is linear in depth, both ways. The VM
-stack is a fixed reservation of 2^25 words (`STACK_WORDS`,
+stack is a fixed reservation of up to 2^27 words (`stack_bytes`,
 `rvm/src/interp/thread.rs`).
 
 **Mapping.** Constraints 1 to 4 of section 3 hold: frames store the saved

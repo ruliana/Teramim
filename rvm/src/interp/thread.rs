@@ -331,13 +331,6 @@ pub fn exclusive<R>(f: impl FnOnce() -> R) -> Option<R> {
     Some(blocking(|| heap::world_stopped(true, f)))
 }
 
-pub const STACK_WORDS: usize = 1 << 25;
-
-/// The machine stack of the thread that runs the program, and of others;
-/// the last 8 MiB are for the error path and helpers.
-pub const MAIN_STACK: usize = 1 << 30;
-pub const CHILD_STACK: usize = 256 << 20;
-
 /// Margin kept free above the deepest frame for raising stack overflow.
 pub const STACK_MARGIN: usize = 1 << 16;
 
@@ -428,7 +421,7 @@ fn stack_words() -> usize {
         .ok()
         .and_then(|s| s.parse().ok())
         .filter(|&n: &usize| n >= 1 << 12)
-        .unwrap_or_else(|| crate::runtime::sys::stack_bytes(STACK_WORDS * 8) / 8)
+        .unwrap_or_else(|| crate::runtime::sys::stack_bytes() / 8)
 }
 
 impl Thread {
@@ -534,10 +527,11 @@ impl Thread {
     }
 
     /// For the thread that calls it, near the top of its machine stack of
-    /// `stack_bytes(size)`, which will run `self`.
-    pub fn set_native_limit(&mut self, size: usize) {
+    /// `stack_bytes`, which will run `self`. The last 8 MiB are for the
+    /// error path and helpers.
+    pub fn set_native_limit(&mut self) {
         let here = 0u8;
-        let size = crate::runtime::sys::stack_bytes(size);
+        let size = crate::runtime::sys::stack_bytes();
         let low = &raw const here as usize - (size - (size / 4).min(8 << 20));
         self.native_limit = low;
         crate::object::set_native_limit(low);
@@ -546,7 +540,7 @@ impl Thread {
     /// At a poll of this thread, with its top frame published: a second
     /// or more after the last time, give the pages of both stacks back
     /// that no frame uses, but for the first MiB. (A deep recursion that
-    /// is over leaves up to 450 MB of them.)
+    /// is over leaves up to 1.8 GB of them.)
     pub fn trim_stacks(&mut self) {
         const KEEP: usize = 1 << 20;
         if self.trimmed.elapsed().as_millis() < 1000 {
