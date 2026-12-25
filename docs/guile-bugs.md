@@ -652,6 +652,18 @@ Status values:
   itself waits (`lock-mutex`, `sleep`): a wait can always be cancelled
   (`tests/diff/async-in-guards.scm`).
 
+## G66. What an async throws while a collected port is closed is lost (confirmed)
+
+- **Guile version:** 3.0.12 (`make-custom-port` with `#:close-on-gc? #t`,
+  soft ports).
+- **Repro:** `tests/diff/async-in-clean-up.scm`: an async that throws, marked
+  while its thread runs the close procedure of a port that was collected.
+- **Result:** the error is printed as one of the clean-up, and the thread goes
+  on. **Expected:** the thread's `catch` gets it.
+- **Cause:** the finalizers run as an async of some thread, which catches
+  everything, and other asyncs run inside it.
+- **rvm:** other asyncs wait for the end of the clean-up.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

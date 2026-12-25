@@ -1748,12 +1748,18 @@
     (%dynstack-pop!)
     result))
 
+;; Work after a collection, in the middle of any program: its errors are its
+;; own.  An async waits for its end, or what the async throws would go too.
+(define (%clean-up thunk)
+  (call-with-blocked-asyncs
+   (lambda () (catch #t thunk (lambda _ #f)))))
+
 ;; Ports that were collected open are closed, which flushes them
 ;; (finalize_port in ports.c).
 (define (%close-dead-ports)
   (let ((p (%dead-port-pop!)))
     (when p
-      (catch #t (lambda () (close-port p)) (lambda _ #f))
+      (%clean-up (lambda () (close-port p)))
       (%close-dead-ports))))
 
 ;; `open-file' found no free descriptor.
@@ -3107,7 +3113,7 @@
    (lambda (finalize guardian)
      (let lp ((obj (guardian)))
        (when obj
-         (catch #t (lambda () (finalize obj)) (lambda _ #f))
+         (%clean-up (lambda () (finalize obj)))
          (lp (guardian)))))
    %finalizers))
 (define (%add-finalizer! obj finalize)
