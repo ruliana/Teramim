@@ -211,7 +211,7 @@ fn wait_status(st: i32) -> Value {
 /// with no descriptor (posix.c `scm_system_star`); a program that cannot
 /// be started counts as exit status 127, as the shell reports it.
 fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Value]) -> R<Value> {
-    c.flush_all();
+    let _ = c.flush_all();
     let mut opened = vec![];
     let mut fd = |p: Value, out: bool, std: i32| {
         if !ports {
@@ -539,7 +539,7 @@ pub fn register(b: &mut Builder) {
             }
             i += 2;
         }
-        c.flush_all();
+        let _ = c.flush_all();
         let fds = [
             fd_of(fin.unwrap_or_else(super::ports::current_input), "spawn", 3)?,
             fd_of(fout.unwrap_or_else(super::ports::current_output), "spawn", 3)?,
@@ -1236,7 +1236,7 @@ pub fn register(b: &mut Builder) {
         let err = super::ports::port_fd(super::ports::current_error(), true).unwrap_or(-1);
         let out = from.map(|p| p.1).or_else(|| super::ports::port_fd(super::ports::current_output(), true)).unwrap_or(-1);
         let inp = to.map(|p| p.0).or_else(|| super::ports::port_fd(super::ports::current_input(), false)).unwrap_or(-1);
-        c.flush_all();
+        let _ = c.flush_all();
         let r = do_spawn(&file, &argv, None, [inp, out, err], true);
         unsafe {
             if let Some((_, w)) = from {

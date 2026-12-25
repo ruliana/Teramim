@@ -60,6 +60,12 @@ PROGRAMS = {
     "macro": "(define-syntax-rule (g x) (* x 2)) (define y (g 4)) (display y) (display (g y))",
     "redefine": "(define (car x) 9) (display (car (list 1)))",
     "unicode": '(display "éλ") (write (string-length "éλ"))',
+    # A port left open, with output in its buffer.
+    "left-end": '(set-current-output-port (dup->outport 1)) (display "left")',
+    "left-exit": '(define p (dup->outport 1)) (display "left" p) (exit 7)',
+    "left-error": '(define p (dup->outport 1)) (display "left" p) (car 5)',
+    "broken-pipe": '(let ((p (pipe))) (close-port (car p)) (display "x" (cdr p)) (force-output (cdr p)) (display 1))',
+    "shell-pipe": '(display (list (car (sigaction SIGPIPE)) (status:term-sig (system "kill -PIPE $$"))))',
     "exit-hook": '(add-hook! exit-hook (lambda _ (display "bye"))) (display 1)',
     "values": "(call-with-values (lambda () (values 1 2)) (lambda (a b) (display (list a b))))",
     "getenv": '(display (getenv "XVAR"))',

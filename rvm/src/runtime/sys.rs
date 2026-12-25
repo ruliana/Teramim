@@ -252,12 +252,44 @@ pub fn lconv_item(_name: &str, _loc: Option<libc::locale_t>) -> Option<Vec<u8>> 
 
 // ---------------------------------------------------------------- memory
 
+/// Bytes of memory this process can have: the machine's, or the least
+/// that the control groups it is in allow, and swap.
+pub fn memory() -> usize {
+    // SAFETY: sysconf has no conditions; -1 (unknown) counts as no limit.
+    let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    let machine = if pages > 0 && page > 0 { pages as usize * page as usize } else { usize::MAX };
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    // Lines `ID:CONTROLLERS:PATH`; version 2 has no controllers. A path
+    // that is not visible from inside a container is at the root there.
+    let mut least = machine;
+    for line in read("/proc/self/cgroup").lines() {
+        let mut f = line.splitn(3, ':').skip(1);
+        let (Some(controllers), Some(path)) = (f.next(), f.next()) else { continue };
+        let (root, file) = match controllers {
+            "" => ("/sys/fs/cgroup", "memory.max"),
+            c if c.split(',').any(|c| c == "memory") => ("/sys/fs/cgroup/memory", "memory.limit_in_bytes"),
+            _ => continue,
+        };
+        for dir in std::path::Path::new(path).ancestors() {
+            let limit = read(&format!("{}{}/{}", root, dir.display(), file));
+            least = least.min(limit.trim().parse().unwrap_or(usize::MAX));
+        }
+    }
+    // macOS makes swap files as it needs them.
+    let swap = if cfg!(target_os = "macos") {
+        machine
+    } else {
+        let kb = |l: &str| l.strip_prefix("SwapTotal:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok();
+        read("/proc/meminfo").lines().find_map(kb).unwrap_or(0) << 10
+    };
+    least.saturating_add(swap)
+}
+
 /// `bytes` of fresh zero memory straight from the kernel: no page is
 /// resident until written. Big zeroed tables and stacks come from here,
 /// not from the allocator, which may hand back used memory and zero it
 /// by writing every page (the 8 MiB code table did, in 1 run in 3).
-/// Panics with `what` when the system refuses.
-pub fn map_zeroed(bytes: usize, what: &str) -> *mut u8 {
+pub fn map_zeroed(bytes: usize) -> std::io::Result<*mut u8> {
     // SAFETY: a fresh anonymous private mapping.
     let p = unsafe {
         libc::mmap(
@@ -269,8 +301,7 @@ pub fn map_zeroed(bytes: usize, what: &str) -> *mut u8 {
             0,
         )
     };
-    assert!(p != libc::MAP_FAILED, "cannot map {}", what);
-    p as *mut u8
+    if p == libc::MAP_FAILED { Err(std::io::Error::last_os_error()) } else { Ok(p as *mut u8) }
 }
 
 // ---------------------------------------------------------------- machine code

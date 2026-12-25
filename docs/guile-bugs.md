@@ -582,6 +582,29 @@ Status values:
 - **rvm:** asks for the types at the loop's entry, where the operation goes
   (`runtime/modules/language/cps/licm.scm`; `tests/diff/guarded-hoist.scm`).
 
+## G60. `open-file` does not close forgotten ports when descriptors run out (confirmed)
+
+- **Guile version:** 3.0.12 (`libguile/fports.c`,
+  `libguile/finalizers.c`).
+- **Repro:** `guile FILE` of `(setrlimit 'nofile 60 60)
+  (do ((i 0 (+ i 1))) ((= i 200)) (open-file "/dev/null" "r"))`.
+- **Result:** `error creating finalization pipe: Too many open files`, then
+  `Too many open files`. **Expected:** the code collects and tries again, so
+  the ports that nothing refers to give their descriptors back.
+- **Cause:** finalizers run in a thread that is started when first needed and
+  that needs a pipe, for which there is no descriptor left.
+- **rvm:** closes the ports itself after that collection
+  (`%rvm-open-collecting` in `runtime/kernel.scm`;
+  `tests/diff/forgotten-files.scm`).
+
+## G61. Output lost at exit gives exit status 0 (confirmed)
+
+- **Guile version:** 3.0.12 (ports flushed at exit, `libguile/ports.c`).
+- **Repro:** `guile -c '(display "x")' > /dev/full; echo $?`.
+- **Result:** a backtrace on standard error and `0`. **Expected:** a status
+  that says the output is not there, as `cat` and `ls` give.
+- **rvm:** a message and status 1 (`tests/limits.sh`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

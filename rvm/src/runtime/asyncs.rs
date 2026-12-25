@@ -208,7 +208,8 @@ pub fn after_gc() {
 }
 
 /// The calling thread went over its heap allocation limit
-/// (`call-with-heap-allocation-limit`): `out-of-memory` is raised at its
+/// (`call-with-heap-allocation-limit`), or the heap over the memory
+/// there is: `out-of-memory` is raised at its
 /// next poll.
 pub fn over_limit() {
     if let Some(t) = me() {
@@ -366,7 +367,13 @@ fn start_delivery() -> R<()> {
                 }
             }
         })
-        .map_err(|e| Error::misc(Some("sigaction"), &format!("cannot start the signal delivery thread: {}", e), vec![]))?;
+        .map_err(|e| {
+            for fd in fds {
+                // SAFETY: the pipe made above, which nothing else knows.
+                unsafe { libc::close(fd) };
+            }
+            super::system::sys_error("sigaction", e, vec![])
+        })?;
     PIPE_W.store(fds[1], SeqCst);
     Ok(())
 }
@@ -528,7 +535,8 @@ pub fn register(b: &mut Builder) {
             last_cpu: super::sys::cpu_ns(clock).unwrap_or(0),
         });
         if id == 1 {
-            helper_thread("ticker", ticker_thread).unwrap();
+            // Without it nothing is preempted: fibers switch where they wait.
+            let _ = helper_thread("ticker", ticker_thread);
         }
         TICK_CV.notify_all();
         Ok(Value::fix(id as i64))

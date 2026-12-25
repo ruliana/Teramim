@@ -63,9 +63,17 @@ pub fn current() -> *mut Mutator {
 }
 
 /// Can `bytes` more be allocated? Asks the kernel for them, without
-/// touching them, and looks at the heap's address range. For the large
-/// sizes a program passes in; not a reservation.
+/// touching them, and looks at the memory limit. For the sizes a program
+/// passes in; not a reservation.
 pub fn has_room(bytes: usize) -> bool {
+    /// Below this a failure is the machine's, not the request's.
+    const PROBE: usize = 1 << 24;
+    if bytes < PROBE {
+        return true;
+    }
+    if bytes > isize::MAX as usize / 2 || !tree::memory_room(bytes) {
+        return false;
+    }
     unsafe {
         let p = libc::mmap(
             std::ptr::null_mut(),
@@ -75,7 +83,7 @@ pub fn has_room(bytes: usize) -> bool {
             -1,
             0,
         );
-        p != libc::MAP_FAILED && libc::munmap(p, bytes) == 0 && tree::address_room(bytes)
+        p != libc::MAP_FAILED && libc::munmap(p, bytes) == 0
     }
 }
 
@@ -271,7 +279,8 @@ pub struct VmHooks {
     pub scan_task: fn(*mut u8, &mut dyn FnMut(*mut u64)),
     /// Visit the scheduler's own roots (promoted forks waiting in deques).
     pub scan_tasks: fn(&mut dyn FnMut(*mut u64)),
-    /// The calling thread went past `Mutator::limit_at`.
+    /// The calling thread went past `Mutator::limit_at`, or its
+    /// collection left the heap at the memory limit.
     pub over_limit: fn(),
 }
 

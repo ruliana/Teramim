@@ -158,6 +158,22 @@ fn enable_lse() {
     }
 }
 
+/// What a write to a broken pipe does, as this process inherited it. Rust's
+/// start-up ignores SIGPIPE, and the programs this one runs would too:
+/// `yes | head` in a shell command never ended. So `keep_sigpipe` runs
+/// before it, and `main` puts the action back.
+static mut INHERITED_SIGPIPE: libc::sigaction = unsafe { std::mem::zeroed() };
+
+extern "C" fn keep_sigpipe() {
+    // SAFETY: runs alone, before `main`.
+    unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), &raw mut INHERITED_SIGPIPE) };
+}
+
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".init_array"))]
+static KEEP_SIGPIPE: extern "C" fn() = keep_sigpipe;
+
 fn main() {
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     enable_lse();
@@ -203,9 +219,11 @@ fn main() {
     // Signals go to the threads that run Scheme code: every other thread
     // inherits this mask.
     runtime::asyncs::block_signals();
+    // SAFETY: no other thread runs yet.
+    unsafe { libc::sigaction(libc::SIGPIPE, &raw const INHERITED_SIGPIPE, std::ptr::null_mut()) };
     let env = interp::load::env_on_path(Path::new(&file), "guile-user".into(), &interp::load::default_load_path());
     // Export the program while the VM boots (it needs only Guile).
-    let text = std::thread::spawn({
+    let text = std::thread::Builder::new().spawn({
         let (mode, file, env) = (mode, file.clone(), env.clone());
         move || match mode {
             "dump" => interp::load::exported(Path::new(&file), &env)
@@ -214,13 +232,13 @@ fn main() {
             _ => interp::load::program_units(Path::new(&file), &env),
         }
     });
+    let text = started(text);
     // The VM thread: native (JIT) code recurses on the machine stack.
     let h = std::thread::Builder::new()
         .name("vm".into())
         .stack_size(1 << 30)
-        .spawn(move || vm_main(mode, text, file, env, argv))
-        .unwrap();
-    let code = h.join().unwrap_or(70);
+        .spawn(move || vm_main(mode, text, file, env, argv));
+    let code = started(h).join().unwrap_or(70);
     if std::env::var_os("RVM_GC_STATS").is_some() {
         eprintln!("[gc] {}", heap::gc_stats());
         eprintln!("[jit] {}", jit::stats());
@@ -230,15 +248,22 @@ fn main() {
     exit(code);
 }
 
+/// One of the two threads every run needs.
+fn started<T>(h: std::io::Result<std::thread::JoinHandle<T>>) -> std::thread::JoinHandle<T> {
+    h.unwrap_or_else(|e| {
+        eprintln!("tera: cannot start a thread: {}", e);
+        exit(71)
+    })
+}
+
 fn run_thunk(t: &mut interp::thread::Thread, thunk: object::Value, what: &str) -> Result<(), i32> {
     run_proc(t, thunk, &[], what)
 }
 
 fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Value], what: &str) -> Result<(), i32> {
     if let Err(e) = interp::call_closure(t, p, args) {
-        t.ctx.flush();
         eprintln!("error in {}: {}", what, e.message());
-        return Err(1);
+        return Err(t.ctx.finish(1));
     }
     Ok(())
 }
@@ -347,12 +372,12 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    t.ctx.flush_all();
+    let status = t.ctx.finish(0);
     if std::env::var("RVM_GC_STATS").is_ok() {
         eprintln!("gc: {} collections", heap::collections());
         eprintln!("jit: {} functions compiled", jit::compiled());
         eprintln!("[tasks] {}", runtime::tasks::stats());
     }
-    0
+    status
 }
 

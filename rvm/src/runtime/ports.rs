@@ -1353,15 +1353,17 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
     with_buffer(c, s.b, || stream_write_all(p, s.held()))
 }
 
-/// Flush every open port (exit, `flush-all-ports`); errors are dropped.
-pub fn flush_all(c: &mut Ctx) {
-    let Some(r) = PORTS.get() else { return };
+/// Flush every open port, whatever happens to one of them; the first error.
+pub fn flush_all(c: &mut Ctx) -> R<()> {
+    let Some(r) = PORTS.get() else { return Ok(()) };
+    let mut all = Ok(());
     for h in ht::handles(r.get()) {
         let p = o::get(h, 0);
         if is_port(p) && flags(p) & (F_OUT | F_CLOSED) == F_OUT && kind(p) != K_SCHEME {
-            let _ = flush(c, p);
+            all = all.and(flush(c, p));
         }
     }
+    all
 }
 
 /// Flush the standard output port (before the process writes to the
@@ -1781,6 +1783,75 @@ fn print_port(v: Value, out: &mut String) {
     }
 }
 
+/// `open-file`. When the process has no descriptor left and `collect`, a
+/// collection first closes the ports nothing refers to
+/// (`%rvm-open-collecting`, kernel.scm), as fports.c does.
+fn open_file(a: &[Value], collect: bool) -> R<Value> {
+    let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("open-file", 1, "string", a[0]))?;
+    let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("open-file", 2, "string", a[1]))?;
+    let (mut encoding, mut guess) = (None, false);
+    let mut i = 2;
+    while i + 1 < a.len() {
+        match o::is_keyword(a[i]).then(|| o::symbol_name(o::get(a[i], 0))).flatten() {
+            Some("encoding") if o::is_string(a[i + 1]) => encoding = Some(o::string_to_rust(a[i + 1])),
+            Some("guess-encoding") => guess = a[i + 1].is_true(),
+            _ => {}
+        }
+        i += 2;
+    }
+    let fl = mode_flags(&mode, "open-file")?;
+    let mut of = libc::O_CLOEXEC;
+    of |= match (fl & F_IN != 0, fl & F_OUT != 0) {
+        (true, true) => libc::O_RDWR,
+        (false, true) => libc::O_WRONLY,
+        _ => libc::O_RDONLY,
+    };
+    if mode.starts_with('w') {
+        of |= libc::O_CREAT | libc::O_TRUNC;
+    }
+    if mode.starts_with('a') {
+        of |= libc::O_CREAT | libc::O_APPEND;
+    }
+    let cs = std::ffi::CString::new(path).map_err(|_| Error::wrong_type("open-file", 1, "string", a[0]))?;
+    // SAFETY: the path is a NUL-terminated string.
+    let fd = blocking(|| unsafe { libc::open(cs.as_ptr(), of, 0o666 as libc::c_uint) });
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        if let (true, Some(libc::EMFILE), Some(f)) =
+            (collect, e.raw_os_error(), crate::interp::globals::globals().lookup("%rvm-open-collecting"))
+        {
+            return Err(Error::Redirect(f, FALSE));
+        }
+        let msg = e.to_string();
+        let msg = match msg.find(" (os error") {
+            Some(i) => msg[..i].to_string(),
+            None => msg,
+        };
+        return Err(Error::throw(
+            "system-error",
+            Some("open-file"),
+            "~A: ~S",
+            vec![o::string(&msg), a[0]],
+            Some(vec![Value::fix(e.raw_os_error().unwrap_or(0) as i64)]),
+        ));
+    }
+    let p = new_file_port(fl, fd, canonical_port_name(a[0]));
+    if mode.contains('b') {
+        set_encoding(p, None)?;
+        return Ok(p);
+    }
+    if guess {
+        if fl & F_IN == 0 {
+            return Err(Error::misc(Some("open-file"), "Unable to guess encoding for output port ~s", vec![p]));
+        }
+        encoding = file_coding(p).or(encoding);
+    }
+    if let Some(e) = encoding {
+        set_encoding(p, Some(&e))?;
+    }
+    Ok(p)
+}
+
 pub fn register(b: &mut Builder) {
     T_PORT.get_or_init(|| {
         o::register_type(o::TypeDesc {
@@ -1974,7 +2045,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "%rvm-flush-stdout", 0, 0, BLOCKS, |c, a| {
-        c.flush_all();
+        let _ = c.flush_all();
         Ok(UNSPECIFIED)
     });
 
@@ -2293,7 +2364,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&text))
     });
     prim!(b, "flush-all-ports", 0, 0, BLOCKS, |c, a| {
-        c.flush_all();
+        c.flush_all()?;
         if !scheme_ports_pending().is_empty() {
             return Err(redirect(FALSE, 0, "%rvm-flush-scheme-ports"));
         }
@@ -2659,72 +2730,14 @@ pub fn register(b: &mut Builder) {
         let _ = CANON_FLUID.set(o::root(a[0]));
         Ok(UNSPECIFIED)
     });
+    prim!(b, "%open-file", 2, VARIADIC, BLOCKS, |_c, a| open_file(a, false));
     for ext in [None, Some("scm_init_ice_9_fports")] {
         match ext {
             Some(e) => b.begin_extension(e),
             None => b.end_extension(),
         }
         // (open-file name mode #:encoding enc #:guess-encoding g)
-        prim!(b, "open-file", 2, VARIADIC, BLOCKS, |_c, a| {
-            let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("open-file", 1, "string", a[0]))?;
-            let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("open-file", 2, "string", a[1]))?;
-            let (mut encoding, mut guess) = (None, false);
-            let mut i = 2;
-            while i + 1 < a.len() {
-                match o::is_keyword(a[i]).then(|| o::symbol_name(o::get(a[i], 0))).flatten() {
-                    Some("encoding") if o::is_string(a[i + 1]) => encoding = Some(o::string_to_rust(a[i + 1])),
-                    Some("guess-encoding") => guess = a[i + 1].is_true(),
-                    _ => {}
-                }
-                i += 2;
-            }
-            let fl = mode_flags(&mode, "open-file")?;
-            let mut of = libc::O_CLOEXEC;
-            of |= match (fl & F_IN != 0, fl & F_OUT != 0) {
-                (true, true) => libc::O_RDWR,
-                (false, true) => libc::O_WRONLY,
-                _ => libc::O_RDONLY,
-            };
-            if mode.starts_with('w') {
-                of |= libc::O_CREAT | libc::O_TRUNC;
-            }
-            if mode.starts_with('a') {
-                of |= libc::O_CREAT | libc::O_APPEND;
-            }
-            let cs = std::ffi::CString::new(path).map_err(|_| Error::wrong_type("open-file", 1, "string", a[0]))?;
-            // SAFETY: the path is a NUL-terminated string.
-            let fd = blocking(|| unsafe { libc::open(cs.as_ptr(), of, 0o666 as libc::c_uint) });
-            if fd < 0 {
-                let e = std::io::Error::last_os_error();
-                let msg = e.to_string();
-                let msg = match msg.find(" (os error") {
-                    Some(i) => msg[..i].to_string(),
-                    None => msg,
-                };
-                return Err(Error::throw(
-                    "system-error",
-                    Some("open-file"),
-                    "~A: ~S",
-                    vec![o::string(&msg), a[0]],
-                    Some(vec![Value::fix(e.raw_os_error().unwrap_or(0) as i64)]),
-                ));
-            }
-            let p = new_file_port(fl, fd, canonical_port_name(a[0]));
-            if mode.contains('b') {
-                set_encoding(p, None)?;
-                return Ok(p);
-            }
-            if guess {
-                if fl & F_IN == 0 {
-                    return Err(Error::misc(Some("open-file"), "Unable to guess encoding for output port ~s", vec![p]));
-                }
-                encoding = file_coding(p).or(encoding);
-            }
-            if let Some(e) = encoding {
-                set_encoding(p, Some(&e))?;
-            }
-            Ok(p)
-        });
+        prim!(b, "open-file", 2, VARIADIC, BLOCKS, |_c, a| open_file(a, true));
     }
     prim!(b, "file-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && kind(a[0]) == K_FILE)));
     prim!(b, "port-revealed", 1, 1, PURE, |_c, a| Ok(o::get(file_port_arg(a[0], "port-revealed", 1)?, REVEALED)));

@@ -212,8 +212,9 @@ fn unpack(image: &Path, prefix: &Path) -> Result<(), String> {
 
 /// Install an image into the current code cache: the compiler then
 /// loads without exporting anything. An entry is taken only when the
-/// source on disk is the one the image was made from.
-pub fn install(image: &Path) -> Result<(), String> {
+/// source on disk is the one the image was made from. `note` goes into
+/// the message, after the directory.
+pub fn install(image: &Path, note: &str) -> Result<(), String> {
     let entries = read_image(image)?;
     let srcs: BTreeMap<&str, &[u8]> =
         entries.iter().filter(|e| e.kind == "src").map(|e| (e.path.as_str(), e.data.as_slice())).collect();
@@ -241,9 +242,10 @@ pub fn install(image: &Path) -> Result<(), String> {
     }
     load::write_compiler_manifests(&boot, &prog)?;
     eprintln!(
-        "installed {} compiled files into {}{}",
+        "installed {} compiled files into {}{}{}",
         installed,
         load::cache_dir().display(),
+        note,
         if skipped > 0 { format!(" ({} skipped: sources differ)", skipped) } else { String::new() },
     );
     Ok(())
@@ -257,7 +259,7 @@ fn restage(input: &Path, out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     // SAFETY: `rvm --image` runs before any other thread starts.
     unsafe { std::env::set_var("RVM_CACHE", &tmp) };
-    install(input)?;
+    install(input, "")?;
     let entries = read_image(input)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // Each entry is re-exported by its own child process; run them on
@@ -323,7 +325,7 @@ fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
 pub fn command(args: &[String]) -> i32 {
     let r = match args {
         [c, out] if c == "build" => build(Path::new(out)),
-        [c, img] if c == "install" => install(Path::new(img)),
+        [c, img] if c == "install" => install(Path::new(img), ""),
         [c, i, o] if c == "restage" => restage(Path::new(i), Path::new(o)),
         [c, i, p] if c == "unpack" => unpack(Path::new(i), Path::new(p)),
         _ => Err("usage: tera --image build OUT | install IMAGE | restage IN OUT | unpack IMAGE PREFIX".into()),

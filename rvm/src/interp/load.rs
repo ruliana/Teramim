@@ -188,7 +188,46 @@ fn fnv(data: &[u8], mut h: u64) -> u64 {
     h
 }
 
+/// The directory of the code cache.
 pub fn cache_dir() -> PathBuf {
+    STAND_IN.get().cloned().unwrap_or_else(chosen_cache_dir)
+}
+
+/// The cache directory of a process whose own cannot take the compiler.
+static STAND_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The user's private directory for `STAND_IN`: code that runs is read
+/// from it, so nobody else may own it or write to it.
+fn stand_in_dir() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: geteuid has no conditions.
+    let uid = unsafe { libc::geteuid() };
+    let dir = std::env::temp_dir().join(format!("tera-cache-{uid}"));
+    let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0 => Ok(dir),
+        _ => Err(made.err().unwrap_or_else(|| std::io::ErrorKind::PermissionDenied.into())),
+    }
+}
+
+/// Whether the image's files fit in `dir`, found out without unpacking
+/// them.
+fn takes_image(dir: &Path) -> std::io::Result<()> {
+    /// The files and what is compiled from them: 75 to 95 MB.
+    const ROOM: u64 = 100 << 20;
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(format!(".probe.{}", std::process::id()));
+    std::fs::write(&probe, b"").and_then(|_| std::fs::remove_file(&probe))?;
+    let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())?;
+    // SAFETY: a NUL-terminated path and a buffer of the call's type.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0;
+    #[allow(clippy::unnecessary_cast)] // u32 on macOS
+    let free = s.f_bavail as u64 * s.f_frsize as u64;
+    if known && free < ROOM { Err(std::io::Error::from_raw_os_error(libc::ENOSPC)) } else { Ok(()) }
+}
+
+fn chosen_cache_dir() -> PathBuf {
     if let Ok(d) = std::env::var("RVM_CACHE") {
         return PathBuf::from(d);
     }
@@ -223,10 +262,8 @@ pub fn program_files(program: &Path) -> Vec<(PathBuf, String)> {
 /// Write both manifests (bootstrap image install).
 pub fn write_compiler_manifests(boot: &[(PathBuf, String)], prog: &[(PathBuf, String)]) -> Result<(), String> {
     let text = |l: &[(PathBuf, String)]| -> String { l.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect() };
-    let _ = std::fs::create_dir_all(cache_dir());
-    write_entry(&manifest_path(), text(boot).as_bytes());
-    write_entry(&program_manifest_path(&exporter().to_string_lossy()), text(prog).as_bytes());
-    Ok(())
+    write_entry(&manifest_path(), text(boot).as_bytes())?;
+    write_entry(&program_manifest_path(&exporter().to_string_lossy()), text(prog).as_bytes())
 }
 
 /// The CPS of `file`'s valid exported-CPS cache entry, without the stamp
@@ -247,8 +284,7 @@ pub fn cached_cps_body(file: &Path, env: &str) -> Option<String> {
 /// Write an exported-CPS cache entry for `file` (bootstrap image).
 pub fn install_cps(file: &Path, env: &str, body: &str) -> Result<(), String> {
     let (_, st) = stamp(file, env)?;
-    write_entry(&cps_path(&st), format!("{}; rvm-deps\n{}", st.line(), body).as_bytes());
-    Ok(())
+    write_entry(&cps_path(&st), format!("{}; rvm-deps\n{}", st.line(), body).as_bytes())
 }
 
 /// Whether rvm's own compiler can run without exporting any of its
@@ -262,33 +298,58 @@ fn compiler_ready() -> bool {
     if READY.load(Relaxed) {
         return true;
     }
-    let exp = exporter();
-    let check = || {
-        let prog = read_manifest(&program_manifest_path(&exp.to_string_lossy()));
-        let boot = read_manifest(&manifest_path());
-        !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
-    };
-    let ready = check() || (image_taken() && check());
+    let ready = compiler_cached() || (image_taken() && compiler_cached());
     READY.store(ready, Relaxed);
     ready
+}
+
+fn compiler_cached() -> bool {
+    let (boot, prog) = compiler_manifests();
+    !prog.is_empty() && !boot.is_empty() && boot.iter().chain(prog.iter()).all(|(f, env)| cps_cached(f, env))
 }
 
 /// An installed tera carries the compiler and the library compiled, as a
 /// bootstrap image. A cache that lacks one of their files (first run,
 /// new version, trimmed) takes them all from there, once per process.
+/// A cache that cannot take them (a read-only or full disk, no home
+/// directory) leaves its place to a directory under the temporary one.
 /// Whether there is an image and the cache has its files now.
 fn image_taken() -> bool {
     static TAKEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TAKEN.get_or_init(|| {
         let image = PathBuf::from(format!("{}/tera.rvi", home()));
-        image.is_file()
-            && match super::image::install(&image) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("tera: {}: {}", image.display(), e);
-                    false
+        if !image.is_file() {
+            return false;
+        }
+        let dir = cache_dir();
+        let mut instead = String::new();
+        if let Err(e) = takes_image(&dir) {
+            instead = format!(", not {}: {}", dir.display(), e);
+            match stand_in_dir().and_then(|d| takes_image(&d).map(|_| d)) {
+                Ok(d) => drop(STAND_IN.set(d)),
+                Err(t) => {
+                    eprintln!(
+                        "tera: no place for the code cache (set RVM_CACHE to a directory with 100 MB free)\n\
+                         tera: {}: {}\ntera: {}: {}",
+                        dir.display(),
+                        e,
+                        std::env::temp_dir().display(),
+                        t
+                    );
+                    std::process::exit(2);
                 }
             }
+            if compiler_cached() {
+                return true;
+            }
+        }
+        match super::image::install(&image, &instead) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("tera: {}: {}", image.display(), e);
+                false
+            }
+        }
     })
 }
 
@@ -413,6 +474,7 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile");
         c
     };
+    cmd.env("RVM_CACHE", cache_dir());
     let mut dirs = PROGRAM_LOAD_PATH.with(|p| p.borrow().clone());
     if !dirs.is_empty() {
         dirs.extend(std::env::var("GUILE_LOAD_PATH").ok());
@@ -570,8 +632,9 @@ fn cached_export(st: &Stamp) -> Option<String> {
     if !cache_on() {
         return None;
     }
-    let cached = cps_path(st);
     let look = || {
+        // Asked each time: taking the image may change the directory.
+        let cached = cps_path(st);
         let text = read_entry(&cached)?;
         st.strip_str(&text).is_some_and(deps_valid).then(|| {
             touch(&cached);
@@ -608,7 +671,7 @@ fn store_export(st: &Stamp, line: &str, body: &str) -> String {
         None => (deps_line(std::iter::empty()), body),
     };
     let text = format!("{}{}{}", line, deps, body);
-    write_entry(&cps_path(st), text.as_bytes());
+    let _ = write_entry(&cps_path(st), text.as_bytes());
     text
 }
 
@@ -681,23 +744,26 @@ fn read_entry(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Write a cache file: the bytes, then their checksum; atomically.
-fn write_entry(path: &Path, bytes: &[u8]) {
+/// Write a cache file: the bytes, then their checksum; atomically. Who
+/// can do without the entry drops the error.
+fn write_entry(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = cache_dir();
-    let _ = std::fs::create_dir_all(&dir);
     let base = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let tmp = dir.join(format!(".{}.{}.tmp", base, std::process::id()));
     let write = || -> std::io::Result<()> {
         use std::io::Write;
+        std::fs::create_dir_all(&dir)?;
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.write_all(&checksum(bytes).to_le_bytes())
+        f.write_all(&checksum(bytes).to_le_bytes())?;
+        std::fs::rename(&tmp, path)
     };
-    match write() {
-        Ok(()) => drop(std::fs::rename(&tmp, path)),
-        Err(_) => drop(std::fs::remove_file(&tmp)),
-    }
+    let written = write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {}", path.display(), e)
+    });
     maybe_trim();
+    written
 }
 
 // ------------------------------------------------------------ cache size
@@ -1016,7 +1082,7 @@ fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Write
     let Some(source) = cached_source(file, env) else { return };
     bytes.extend_from_slice(source.as_bytes());
     bytes.extend_from_slice(&w.finish());
-    write_entry(&path, &bytes);
+    let _ = write_entry(&path, &bytes);
     // Remove this file's entries by other rvm builds.
     let prefix = format!("{}-{}-", st.name, file_key(&st, kernel));
     if let Ok(rd) = std::fs::read_dir(cache_dir()) {
@@ -1207,9 +1273,10 @@ pub fn start_prefetch(program: Option<&str>) {
         order.into_iter().map(|(prog, _, k)| (prog == 1 && !compiler, k)).collect::<Vec<_>>(),
     ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
+    let mut fetchers = 0;
     for _ in 0..n {
         let q = queue.clone();
-        let _ = crate::runtime::asyncs::helper_thread("prefetch", move || loop {
+        let fetcher = crate::runtime::asyncs::helper_thread("prefetch", move || loop {
             let k = {
                 let mut q = q.lock().unwrap();
                 if q.is_empty() {
@@ -1239,6 +1306,11 @@ pub fn start_prefetch(program: Option<&str>) {
             }
             PREFETCH_CV.notify_all();
         });
+        fetchers += fetcher.is_ok() as usize;
+    }
+    if fetchers == 0 {
+        // The system has no more threads: the loader reads every file.
+        *PREFETCH.lock().unwrap() = None;
     }
 }
 
@@ -1261,7 +1333,7 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
             p.diverged |= p.old.get(n - 1) != Some(&key);
             if p.diverged {
                 let text: String = p.now.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
-                write_entry(&p.path, text.as_bytes());
+                let _ = write_entry(&p.path, text.as_bytes());
             }
         }
     }
@@ -1292,7 +1364,7 @@ pub fn finish_boot() {
     let text: String = keys.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
     let path = manifest_path();
     if read_entry(&path).as_deref() != Some(text.as_str()) {
-        write_entry(&path, text.as_bytes());
+        let _ = write_entry(&path, text.as_bytes());
     }
 }
 
