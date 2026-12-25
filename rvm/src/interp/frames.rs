@@ -158,7 +158,7 @@ fn sym(d: &Dbg, i: u32) -> Value {
 }
 
 pub fn register(b: &mut Builder) {
-    // (%stack-frames k): the headers of the frames of K, newest first.
+    // (%stack-frames k): a vector of the headers of the frames of K, newest first.
     prim!(b, "%stack-frames", 1, 1, ALLOCATES, |c, a| {
         let w = slice("%stack-frames", a[0])?;
         let mut hs = Vec::new();
@@ -171,7 +171,7 @@ pub fn register(b: &mut Builder) {
             hs.push(fix(h));
             h -= delta;
         }
-        Ok(o::list(&hs))
+        Ok(o::vector(&hs))
     });
     // (%frame-data k h) -> #(kind function pc fp nlocals), or #f when H
     // is not the header of a frame. KIND is `call' (suspended in the

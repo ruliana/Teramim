@@ -460,7 +460,7 @@ const STATEFUL: &[&str] = &[
     // What the runtime keeps about modules and itself.
     "source-properties", "source-property", "generic-capability?", "%primitive-generic-ref", "%extension-bindings",
     "%get-pre-modules-obarray", "%goops-class-names", "%module-system-booted?", "%stack-frames", "%frame-continuation",
-    "%frame-data", "%frame-live-slots", "%rvm-live-file", "%task-workers", "current-processor-count", "%pure?",
+    "%frame-live-slots", "%rvm-live-file", "%task-workers", "current-processor-count", "%pure?",
     "%effect-of", "syntax-session-id",
 ];
 

@@ -114,7 +114,7 @@ fn thread_main(s: Start) {
     t.block_asyncs = 1;
     t.activate();
     ME.with(|m| m.set(me));
-    t.set_native_limit(vt::CHILD_STACK);
+    t.set_native_limit();
     if crate::interp::det::on() {
         crate::interp::det::acquire();
     }
@@ -169,7 +169,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
     // The OS thread first, as it can fail: it waits for what it runs.
     let (start, started) = std::sync::mpsc::channel();
     let name = format!("scheme-{}", NEXT.fetch_add(1, Relaxed));
-    spawn_os(std::thread::Builder::new().name(name).stack_size(super::sys::stack_bytes(vt::CHILD_STACK)), move || {
+    spawn_os(std::thread::Builder::new().name(name).stack_size(super::sys::stack_bytes()), move || {
         if let Ok(s) = started.recv() {
             thread_main(s)
         }

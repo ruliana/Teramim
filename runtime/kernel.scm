@@ -2241,13 +2241,14 @@
           (lp (+ i 1))))))
 
 ;; Stacks and frames (stacks.c, frames.c).  A stack is a continuation,
-;; that is a copy of the stack words, and the frames picked from it.  A
+;; that is a copy of the stack words, its id, the headers of all the frames
+;; there (a vector) and which of them are the stack's, from and to.  A
 ;; frame is that continuation, the index of the header its callee wrote
 ;; (the return address there says where the frame stopped) and what
 ;; `%frame-data' says of it: #(kind function pc fp nlocals)
 ;; (rvm/src/interp/frames.rs).  Frames of both tiers look the same.
-(define %frame-vtable (make-vtable "pwpwpw"))
-(define %stack-vtable (make-vtable "pwpw"))
+(define %frame-vtable (make-vtable "pwpw"))
+(define %stack-vtable (make-vtable "pwpwpwpwpw"))
 (struct-set! %frame-vtable vtable-index-printer
              (lambda (f port)
                (display "#<frame " port)
@@ -2258,8 +2259,7 @@
 (define (frame? x) (and (struct? x) (eq? (struct-vtable x) %frame-vtable)))
 (define (stack? x) (and (struct? x) (eq? (struct-vtable x) %stack-vtable)))
 (define (%frame k h)
-  (let ((data (%frame-data k h)))
-    (and data (make-struct/no-tail %frame-vtable k h data))))
+  (and (%frame-data k h) (make-struct/no-tail %frame-vtable k h)))
 (define (%check-stack who s)
   (if (not (stack? s))
       (scm-error 'wrong-type-arg who
@@ -2270,7 +2270,7 @@
       (scm-error 'wrong-type-arg who
                  "Wrong type argument in position ~A (expecting ~A): ~S"
                  (list 1 "frame" f) (list f)))
-  (vector-ref (struct-ref f 2) i))
+  (vector-ref (%frame-data (struct-ref f 0) (struct-ref f 1)) i))
 (define (%frame-primitive? f) (eq? (%frame-field "frame-procedure-name" f 0) 'primitive))
 ;; Code addresses, as the debug tools know them: a function's code
 ;; starts at its id times 2^24, and its instructions count from there;
@@ -2365,17 +2365,19 @@
                                    "Wrong type argument in position ~A: ~S"
                                    (list 1 obj) (list obj)))))
          (hs (%stack-frames k))
-         ;; A loop, not `map': a stack overflow's handler makes the
-         ;; stack of millions of frames in the stack's small margin.
-         (frames (let lp ((hs (if (frame? obj) (or (memv (struct-ref obj 1) hs) '()) hs))
-                          (acc '()))
-                   (if (null? hs)
-                       (reverse! acc)
-                       (lp (cdr hs) (cons (%frame k (car hs)) acc))))))
-    (define (prompt-fp tag)
-      (or (%stack-prompt-fp k tag)
-          (scm-error 'misc-error "make-stack"
-                     "Prompt tag not found while narrowing stack" (list tag) #f)))
+         (n (vector-length hs)))
+    ;; The frames from FROM to TO (not included) are the stack.  Each is
+    ;; made when it is looked at: a stack overflow leaves millions.
+    (define (frame i) (%stack-frame k hs i))
+    ;; The first of the frames that OK? takes, or TO.
+    (define (index ok? from to)
+      (let lp ((i from))
+        (if (or (>= i to) (ok? i)) i (lp (+ i 1)))))
+    (define (prompt-frame tag from to)
+      (let ((fp (or (%stack-prompt-fp k tag)
+                    (scm-error 'misc-error "make-stack"
+                               "Prompt tag not found while narrowing stack" (list tag) #f))))
+        (index (lambda (i) (eqv? (frame-address (frame i)) fp)) from to)))
     ;; A cut that names code: a procedure, or a pair of addresses
     ;; (`program-address-range').
     (define (code-cut? cut)
@@ -2385,45 +2387,34 @@
       (cond ((pair? cut)
              (let ((ip (frame-instruction-pointer f)))
                (and (<= (car cut) ip) (< ip (cdr cut)))))
-            ((%frame-primitive? f) (eq? (vector-ref (struct-ref f 2) 1) cut))
-            (else (eqv? (vector-ref (struct-ref f 2) 1) (%procedure-function cut)))))
-    (define (cut-inner frames cut)
+            ((%frame-primitive? f) (eq? (%frame-function f) cut))
+            (else (eqv? (%frame-function f) (%procedure-function cut)))))
+    (define (cut-inner from to cut)
       (cond ((code-cut? cut)
-             (let lp ((l frames))
-               (cond ((null? l) l)
-                     ((in-code? (car l) cut) (cdr l))
-                     (else (lp (cdr l))))))
-            ((exact-integer? cut)
-             (list-tail frames (min (max cut 0) (length frames))))
-            (else
-             (let ((fp (prompt-fp cut)))
-               (let lp ((l frames))
-                 (if (or (null? l) (eqv? (frame-address (car l)) fp))
-                     l
-                     (lp (cdr l))))))))
-    (define (cut-outer frames cut)
+             (min to (+ 1 (index (lambda (i) (in-code? (frame i) cut)) from to))))
+            ((exact-integer? cut) (min to (+ from (max cut 0))))
+            (else (prompt-frame cut from to))))
+    (define (cut-outer from to cut)
       (cond ((code-cut? cut)
              ;; Keep the frames inside the outermost frame of that code.
-             (let lp ((l frames) (n 0) (keep 0))
-               (cond ((null? l) (list-head frames keep))
-                     ((in-code? (car l) cut) (lp (cdr l) (+ n 1) n))
-                     (else (lp (cdr l) (+ n 1) keep)))))
-            ((exact-integer? cut)
-             (list-head frames (max 0 (- (length frames) (max cut 0)))))
+             (let lp ((i (- to 1)))
+               (if (or (< i from) (in-code? (frame i) cut)) (max i from) (lp (- i 1)))))
+            ((exact-integer? cut) (max from (- to (max cut 0))))
+            (else (prompt-frame cut from to))))
+    (let lp ((from (if (frame? obj)
+                       (index (lambda (i) (eqv? (vector-ref hs i) (struct-ref obj 1))) 0 n)
+                       0))
+             (to n)
+             (args args))
+      (cond ((>= from to) #f)
+            ((null? args) (make-struct/no-tail %stack-vtable k (stack-id obj) hs from to))
             (else
-             (let ((fp (prompt-fp cut)))
-               (let lp ((l frames) (n 0))
-                 (if (or (null? l) (eqv? (frame-address (car l)) fp))
-                     (list-head frames n)
-                     (lp (cdr l) (+ n 1))))))))
-    (let lp ((frames frames) (args args))
-      (if (or (null? frames) (null? args))
-          (if (null? frames)
-              #f
-              (make-struct/no-tail %stack-vtable (list->vector frames) (stack-id obj)))
-          (lp (cut-outer (cut-inner frames (car args))
-                         (if (null? (cdr args)) 0 (cadr args)))
-              (if (null? (cdr args)) '() (cddr args)))))))
+             (let ((from (cut-inner from to (car args)))
+                   (more (cdr args)))
+               (if (null? more)
+                   (lp from to '())
+                   (lp from (cut-outer from to (car more)) (cdr more)))))))))
+(define (%stack-frame k headers i) (%frame k (vector-ref headers i)))
 (define (stack-id s)
   (cond ((eq? s #t)
          ;; (ID . PROMPT-TAG), as `%start-stack' binds it.
@@ -2431,23 +2422,23 @@
            (if (pair? stacks) (car stacks) #f)))
         ((or (%continuation? s) (frame? s)) #f)
         (else (%check-stack "stack-id" s) (struct-ref s 1))))
-(define (stack-length s) (%check-stack "stack-length" s) (vector-length (struct-ref s 0)))
+(define (stack-length s) (%check-stack "stack-length" s) (- (struct-ref s 4) (struct-ref s 3)))
 (define (stack-ref s i)
   (%check-stack "stack-ref" s)
   (if (not (and (exact-integer? i) (<= 0 i) (< i (stack-length s))))
       (scm-error 'out-of-range "stack-ref" "Argument ~A out of range: ~S"
                  (list 2 i) (list i)))
-  (vector-ref (struct-ref s 0) i))
+  (%stack-frame (struct-ref s 0) (struct-ref s 2) (+ i (struct-ref s 3))))
 
 ;; backtrace.c: the frames are printed by (system repl debug).
 (define* (display-backtrace stack port #:optional first depth highlights)
   (%check-stack "display-backtrace" stack)
-  (let* ((frames (struct-ref stack 0))
-         (first (or first 0))
+  (let* ((first (or first 0))
          (depth (or depth (cadr (memq 'depth (debug-options)))))
-         (end (min (vector-length frames) (+ first depth))))
+         (end (min (stack-length stack) (+ first depth))))
     ((module-ref (resolve-module '(system repl debug)) 'print-frames)
-     (list->vector (list-tail (list-head (vector->list frames) end) (min first end)))
+     (list->vector (let lp ((i first))
+                     (if (< i end) (cons (stack-ref stack i) (lp (+ i 1))) '())))
      port)))
 ;; backtrace.c: the message of an error, as `thread-handler` and the REPL print it.
 (define (display-error frame port subr message args rest)

@@ -285,17 +285,21 @@ pub fn memory() -> usize {
     least.saturating_add(swap)
 }
 
-/// Bytes of addresses for a stack of `most`, less where the process has a
-/// limit on them (`ulimit -v`).
-pub fn stack_bytes(most: usize) -> usize {
-    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let limit = LIMIT.get_or_init(|| unsafe {
+/// Bytes of a thread's VM stack, and of its machine stack: 1 GiB, about 22
+/// million calls. Less where a runaway recursion would take the memory
+/// before it gets to its error (down to 256 MiB), or where the process has
+/// a limit on its addresses (`ulimit -v`).
+pub fn stack_bytes() -> usize {
+    static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
         // SAFETY: a plain query into a local.
-        let mut r: libc::rlimit = std::mem::zeroed();
-        libc::getrlimit(libc::RLIMIT_AS, &mut r);
-        r.rlim_cur as usize
-    });
-    most.min((limit / 16).next_multiple_of(1 << 16))
+        let addresses = unsafe {
+            let mut r: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_AS, &mut r);
+            r.rlim_cur as usize
+        };
+        (memory() / 8).clamp(256 << 20, 1 << 30).min(addresses / 16).next_multiple_of(1 << 16)
+    })
 }
 
 /// Free the whole pages from `low` to `high` and drop their contents (on
