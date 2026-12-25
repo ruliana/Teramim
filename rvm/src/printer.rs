@@ -95,7 +95,7 @@ thread_local! {
     static PORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Print for `port`.
+/// The text of `v` for `port`.
 pub fn to_string_for(v: Value, write: bool, port: Value) -> String {
     let old = PORT.with(|a| a.replace(port.0));
     let s = to_string(v, write);
@@ -139,7 +139,108 @@ fn write_string_char(c: char, out: &mut String) {
     }
 }
 
+/// The rest of a pair or vector whose beginning is printed.
+enum Rest {
+    /// `cell`'s car is printed. The list's first pair is at `at` in `Refs`.
+    List { cell: Value, at: usize, cyclic: bool },
+    Vector { v: Value, next: usize, at: usize },
+    /// The object after a dot is printed.
+    Dotted { at: usize },
+}
+
+/// Print `v`, with a stack of our own: data may be nested deeper than any
+/// native stack. A pair or vector inside itself prints as `#N#` (print.c,
+/// ENTER_NESTED_DATA and scm_iprlist).
 pub fn print(v: Value, write: bool, out: &mut String) {
+    let mut open: Vec<Rest> = Vec::new();
+    let mut v = v;
+    loop {
+        if !is_nested(v) {
+            print_leaf(v, write, out);
+        } else if let Err(at) = refs(|r| r.enter(v)) {
+            print_circref(at, out);
+        } else {
+            let at = refs(|r| r.stack.len()) - 1;
+            if o::is_pair(v) {
+                out.push('(');
+                open.push(Rest::List { cell: v, at, cyclic: cyclic(v) });
+                v = o::get(v, 0);
+                continue;
+            }
+            out.push_str("#(");
+            open.push(Rest::Vector { v, next: 0, at });
+        }
+        // The next object to print, of the innermost pair or vector that has one.
+        loop {
+            let Some(rest) = open.last_mut() else { return };
+            let at = match rest {
+                Rest::List { cell, at, cyclic } => {
+                    let tail = o::get(*cell, 1);
+                    if o::is_pair(tail) {
+                        // Without a cycle through the cdrs only an enclosing
+                        // object can come again.
+                        match refs(|r| r.place(tail)).filter(|p| *cyclic || p < at) {
+                            None => {
+                                refs(|r| r.push(tail));
+                                out.push(' ');
+                                *cell = tail;
+                                v = o::get(tail, 0);
+                                break;
+                            }
+                            Some(p) => {
+                                out.push_str(" . ");
+                                print_circref(p, out);
+                                *at
+                            }
+                        }
+                    } else if tail != NIL && tail != ELISP_NIL {
+                        out.push_str(" . ");
+                        v = tail;
+                        *rest = Rest::Dotted { at: *at };
+                        break;
+                    } else {
+                        *at
+                    }
+                }
+                Rest::Vector { v: vector, next, .. } if *next < o::len_of(*vector) => {
+                    if *next > 0 {
+                        out.push(' ');
+                    }
+                    v = o::get(*vector, *next);
+                    *next += 1;
+                    break;
+                }
+                Rest::Vector { at, .. } | Rest::Dotted { at } => *at,
+            };
+            out.push(')');
+            refs(|r| r.leave(at));
+            open.pop();
+        }
+    }
+}
+
+fn is_nested(v: Value) -> bool {
+    v.is_heap() && matches!(o::type_of(v), T_PAIR | T_VECTOR)
+}
+
+/// Does the list `v` come back to itself through the cdrs?
+fn cyclic(v: Value) -> bool {
+    let (mut hare, mut tortoise) = (o::get(v, 1), v);
+    while o::is_pair(hare) {
+        if hare == tortoise {
+            return true;
+        }
+        hare = o::get(hare, 1);
+        if !o::is_pair(hare) {
+            break;
+        }
+        hare = o::get(hare, 1);
+        tortoise = o::get(tortoise, 1);
+    }
+    false
+}
+
+fn print_leaf(v: Value, write: bool, out: &mut String) {
     if v.is_fix() {
         out.push_str(&v.fix_val().to_string());
         return;
@@ -183,33 +284,6 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         return;
     }
     let t = o::type_of(v);
-    if t == T_PAIR || t == T_VECTOR {
-        // Guile's ENTER_NESTED_DATA: an object already being printed is
-        // a cycle, printed as #N# (print.c, print_circref).
-        if REFS.with(|r| r.borrow().contains(&v)) {
-            print_circref(v, out);
-            return;
-        }
-        let top = REFS.with(|r| {
-            let mut r = r.borrow_mut();
-            r.push(v);
-            r.len() - 1
-        });
-        if t == T_PAIR {
-            print_list(v, write, out);
-        } else {
-            out.push_str("#(");
-            for i in 0..o::len_of(v) {
-                if i > 0 {
-                    out.push(' ');
-                }
-                print(o::get(v, i), write, out);
-            }
-            out.push(')');
-        }
-        REFS.with(|r| r.borrow_mut().truncate(top));
-        return;
-    }
     match t {
         T_FLONUM => out.push_str(&format_flonum(o::flonum_val(v))),
         T_SYMBOL => {
@@ -266,16 +340,6 @@ pub fn print(v: Value, write: bool, out: &mut String) {
                 o::with_utf8(v, |b| out.push_str(&String::from_utf8_lossy(b)));
             }
         }
-        T_VECTOR => {
-            out.push_str("#(");
-            for i in 0..o::len_of(v) {
-                if i > 0 {
-                    out.push(' ');
-                }
-                print(o::get(v, i), write, out);
-            }
-            out.push(')');
-        }
         T_VARIABLE => {
             out.push_str(&format!("#<variable {:x} value: ", v.0));
             print(o::get(v, 0), true, out);
@@ -284,6 +348,8 @@ pub fn print(v: Value, write: bool, out: &mut String) {
         T_CLOSURE | T_PRIM => print_procedure(v, out),
         T_CONT => out.push_str(&format!("#<continuation {} @ {:x}>", o::get_raw(v, 1), v.0)),
         T_FLUID => out.push_str("#<fluid>"),
+        T_STRUCT if later(v, out) => {}
+        t if t != T_STRUCT && crate::runtime::ports::port_printer(v) != FALSE && later(v, out) => {}
         T_STRUCT => {
             let vt = o::get(v, 0);
             if o::is_symbol(vt) {
@@ -308,94 +374,87 @@ pub fn print(v: Value, write: bool, out: &mut String) {
     }
 }
 
-thread_local! {
-    /// Pairs and vectors being printed (Guile's print state ref stack).
-    static REFS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+/// Pairs and vectors being printed (Guile's print state ref stack), each
+/// with its place there: looking for one takes the same time in a list of
+/// a million pairs.
+#[derive(Default)]
+struct Refs {
+    stack: Vec<Value>,
+    places: rustc_hash::FxHashMap<u64, usize>,
 }
 
-/// `#N#` for a reference to `r`, an object on the ref stack (print.c).
-fn print_circref(r: Value, out: &mut String) {
-    REFS.with(|refs| {
-        let refs = refs.borrow();
-        let top = refs.len() as isize;
-        let at = |i: isize| refs[i as usize];
-        let mut i = top - 1;
-        let mut me = top - 1;
-        if o::is_pair(at(i)) {
-            while i > 0 {
-                if !o::is_pair(at(i - 1)) || o::get(at(i - 1), 1) != o::get(at(i), 1) {
-                    break;
-                }
-                i -= 1;
+impl Refs {
+    fn place(&self, v: Value) -> Option<usize> {
+        self.places.get(&v.0).copied()
+    }
+    fn push(&mut self, v: Value) {
+        self.places.insert(v.0, self.stack.len());
+        self.stack.push(v);
+    }
+    /// The place of `v` if it is being printed already.
+    fn enter(&mut self, v: Value) -> Result<(), usize> {
+        match self.place(v) {
+            Some(at) => Err(at),
+            None => {
+                self.push(v);
+                Ok(())
             }
-            me = i;
         }
-        let mut i = top - 1;
-        while i > 0 && at(i) != r {
-            i -= 1;
+    }
+    fn leave(&mut self, at: usize) {
+        if at == 0 && self.stack.len() > 1000 {
+            *self = Refs::default(); // give the memory back
         }
-        out.push('#');
-        out.push_str(&(i - me).to_string());
-        out.push('#');
+        for v in self.stack.drain(at.min(self.stack.len())..) {
+            self.places.remove(&v.0);
+        }
+    }
+}
+
+thread_local! {
+    static REFS: std::cell::RefCell<Refs> = std::cell::RefCell::new(Refs::default());
+    /// Where in the text the objects go that Scheme prints, for `print_parts`.
+    static LATER: std::cell::RefCell<Option<Vec<(usize, Value)>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn refs<T>(f: impl FnOnce(&mut Refs) -> T) -> T {
+    REFS.with(|r| f(&mut r.borrow_mut()))
+}
+
+/// Leave `v` to Scheme, if the caller can.
+fn later(v: Value, out: &str) -> bool {
+    LATER.with(|l| l.borrow_mut().as_mut().map(|l| l.push((out.len(), v))).is_some())
+}
+
+/// The text of `v`, and what is to be printed by Scheme (a struct, a
+/// Scheme port), each with its place in the text.
+pub fn print_parts(v: Value, write: bool, port: Value) -> (String, Vec<(usize, Value)>) {
+    let old = PORT.with(|a| a.replace(port.0));
+    LATER.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    let mut out = String::new();
+    print(v, write, &mut out);
+    PORT.with(|a| a.set(old));
+    (out, LATER.with(|l| l.take()).unwrap_or_default())
+}
+
+/// `#N#` for a reference to the object at `at` (print.c).
+fn print_circref(at: usize, out: &mut String) {
+    refs(|r| {
+        let mut me = r.stack.len() - 1;
+        if o::is_pair(r.stack[me]) {
+            while me > 0 && o::is_pair(r.stack[me - 1]) && o::get(r.stack[me - 1], 1) == o::get(r.stack[me], 1) {
+                me -= 1;
+            }
+        }
+        out.push_str(&format!("#{}#", at as isize - me as isize));
     })
 }
 
-/// Guile's scm_iprlist: the list `v` is on the ref stack already.
-fn print_list(v: Value, write: bool, out: &mut String) {
-    out.push('(');
-    let floor = REFS.with(|r| r.borrow().len()) as isize - 2;
-    // A cycle through the cdrs: then every tail is checked against the
-    // whole stack, else only against the enclosing objects.
-    let cyclic = {
-        let mut hare = o::get(v, 1);
-        let mut tortoise = v;
-        let mut c = false;
-        while o::is_pair(hare) {
-            if hare == tortoise {
-                c = true;
-                break;
-            }
-            hare = o::get(hare, 1);
-            if !o::is_pair(hare) {
-                break;
-            }
-            hare = o::get(hare, 1);
-            tortoise = o::get(tortoise, 1);
-        }
-        c
-    };
-    print(o::get(v, 0), write, out);
-    let mut v = o::get(v, 1);
-    let mut circ = false;
-    while o::is_pair(v) {
-        let seen = REFS.with(|r| {
-            let r = r.borrow();
-            let upto = if cyclic { r.len() as isize } else { floor + 1 };
-            r[..upto.max(0) as usize].contains(&v)
-        });
-        if seen {
-            circ = true;
-            break;
-        }
-        REFS.with(|r| r.borrow_mut().push(v));
-        out.push(' ');
-        print(o::get(v, 0), write, out);
-        v = o::get(v, 1);
-    }
-    if circ {
-        out.push_str(" . ");
-        print_circref(v, out);
-    } else if v != NIL && v != ELISP_NIL {
-        out.push_str(" . ");
-        print(v, write, out);
-    }
-    out.push(')');
-    REFS.with(|r| r.borrow_mut().truncate((floor + 2).max(0) as usize));
-}
-
 pub fn to_string(v: Value, write: bool) -> String {
+    let later = LATER.with(|l| l.take());
     let mut s = String::new();
     print(v, write, &mut s);
+    LATER.with(|l| *l.borrow_mut() = later);
     s
 }
 

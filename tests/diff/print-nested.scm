@@ -1,0 +1,23 @@
+;; Data nested deeply, long, or inside itself, with and without records.
+(use-modules (srfi srfi-9) (srfi srfi-9 gnu))
+(define-record-type r (mk a) r? (a ra))
+(set-record-type-printer! r (lambda (x p) (display "<R>" p)))
+(define (n) (newline))
+(define l (list (mk 1) 1)) (set-cdr! (cdr l) l) (write l) (n)
+(define v (vector 1 (mk 1) 2)) (vector-set! v 2 v) (write v) (n)
+(define l (list 0 (mk 1) 1)) (set-car! (cddr l) l) (write l) (n)
+(define l (list 0 (vector (mk 1) 5) 1)) (vector-set! (cadr l) 1 l) (write l) (n)
+(define l (list 0 (vector (mk 1) 5) 1)) (vector-set! (cadr l) 1 (cdr l)) (write l) (n)
+(define l (list 0 (list 7 (mk 1) 5) 1)) (set-car! (cddadr l) (cdadr l)) (write l) (n)
+(define l (list 0 (list 7 (mk 1) 5) 1)) (set-cdr! (cddadr l) (cdr l)) (write l) (n)
+(display (string-length (object->string (append (iota 200000) (list (mk 1)))))) (n)
+(define v (make-vector 2)) (vector-fill! v v) (write v) (n)
+(define l (list 1 2 3)) (set-cdr! (cddr l) (cdr l)) (write l) (n)
+(define l (list (list 1) 2)) (set-car! (cdr l) (car l)) (write l) (n)
+(define l (list 1 (mk 2) (vector (mk 3) (list (mk 4) "a" #\b)) '(5 . 6))) (write l) (display l) (n)
+(write (cons 1 (mk 2))) (write (vector)) (write (list '() (vector (vector)))) (n)
+;; Each pair of a long list is looked for among those being printed: with
+;; a search through them all the time grows with the square.
+(display (string-length (object->string (map (lambda (i) (cons i i)) (iota 40000))))) (n)
+(display (string-length (object->string (cons (mk 1) (map (lambda (i) (vector i)) (iota 40000)))))) (n)
+(display (string-length (object->string (let nest ((i 0) (l '())) (if (= i 2000) l (nest (+ i 1) (list l))))))) (n)

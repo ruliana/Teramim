@@ -605,6 +605,19 @@ Status values:
   that says the output is not there, as `cat` and `ls` give.
 - **rvm:** a message and status 1 (`tests/limits.sh`).
 
+## G62. `write` of deeply nested data crashes, and of a long list is slow (confirmed)
+
+- **Guile version:** 3.0.12 (`libguile/print.c`, `ENTER_NESTED_DATA`).
+- **Repro:** `(write (let nest ((i 0) (l '())) (if (= i 10000) l
+  (nest (+ i 1) (list l)))))`; `(write (map cons (iota 200000)
+  (iota 200000)))`.
+- **Result:** a segmentation fault; 7.7 s, and four times that for twice
+  the length. **Expected:** the text; time in proportion to its length.
+- **Cause:** the printer calls itself for each level, on the native stack. It
+  looks for each pair among all those of the lists being printed.
+- **rvm:** its own stack, and a table of the objects being printed
+  (`rvm/src/printer.rs`; `tests/diff/print-nested.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
