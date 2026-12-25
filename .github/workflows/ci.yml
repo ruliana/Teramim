@@ -94,7 +94,7 @@ jobs:
       - name: The compiler from the image
         run: rvm/target/release/tera --image install /tmp/image/stage2.rvi
       - name: Unit and property tests
-        run: cargo test --release --manifest-path rvm/Cargo.toml
+        run: tests/unit.sh
   programs:
     # The same programs on Guile and on tera.
     needs: image
@@ -194,9 +194,11 @@ jobs:
       - name: TLA+ specs (TLC)
         run: |
           curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          . tests/times.sh
           cd spec
           for cfg in *.cfg; do
             java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -deadlock "${cfg%.cfg}" | tee /tmp/tlc.out
+            lap "spec ${cfg%.cfg}"
             grep -q "No error has been found" /tmp/tlc.out
           done
   test:
@@ -212,6 +214,20 @@ jobs:
         run: |
           echo "$RESULTS"
           for r in $RESULTS; do [ "$r" = success ]; done
+  times:
+    # The slowest jobs, steps and tests, in the summary of the run.
+    needs: [test, tsan, guile-suite, checked, fresh-machine, vscode, platform, macos]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: tests/slowest.py ${{ github.run_id }} | tee "$GITHUB_STEP_SUMMARY"
   stencils:
     # The JIT's machine code is committed; it must be what
     # rvm/stencils/stencils.rs compiles to with the pinned nightly.
@@ -272,6 +288,7 @@ jobs:
         run: |
           mkdir -p /tmp/check-guile && cd /tmp/check-guile
           timeout 1200 "$GITHUB_WORKSPACE/tests/guile-suite/check-guile.sh" </dev/null >out.txt 2>&1 || true
+          grep '^time ' out.txt | sort -k2 -rn
           tail -12 out.txt
           passes=$(awk '/^passes:/ { print $2 }' out.txt)
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]
@@ -343,6 +360,7 @@ jobs:
           tests/guile-suite/fetch.sh
           mkdir -p /tmp/check-guile && cd /tmp/check-guile
           TERA=/opt/tera/bin/tera timeout 1800 "$GITHUB_WORKSPACE/tests/guile-suite/check-guile.sh" </dev/null >out.txt 2>&1 || true
+          grep '^time ' out.txt | sort -k2 -rn
           tail -12 out.txt
           passes=$(awk '/^passes:/ { print $2 }' out.txt)
           [ "${passes:-0}" -ge "$(cat "$GITHUB_WORKSPACE/tests/guile-suite/check-guile-passes.txt")" ]

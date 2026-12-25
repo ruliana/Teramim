@@ -24,6 +24,7 @@ pub use value::*;
 
 use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
@@ -1287,7 +1288,7 @@ pub fn thread_local_fluids() -> &'static [usize] {
 }
 
 thread_local! {
-    static DYN: std::cell::Cell<*mut Vec<u64>> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static DYN: Cell<*mut Vec<u64>> = const { Cell::new(std::ptr::null_mut()) };
 }
 
 /// Make `state` the calling OS thread's dynamic state (it must outlive
@@ -1447,10 +1448,26 @@ pub enum NoAnswer {
 
 thread_local! {
     /// The lowest address native recursion may reach on this thread.
-    static NATIVE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NATIVE_LIMIT: Cell<usize> = const { Cell::new(0) };
+    /// Below this address `equal` looks for circular data as it goes down.
+    static DEEP: Cell<usize> = const { Cell::new(0) };
+    static DESCENT: Cell<Descent> = const { Cell::new(Descent { kept: (FALSE, FALSE), left: 1, lap: 1 }) };
 }
+/// Call near the top of the thread's stack.
 pub fn set_native_limit(low: usize) {
-    NATIVE_LIMIT.with(|l| l.set(low));
+    let here = 0u8;
+    NATIVE_LIMIT.set(low);
+    DEEP.set((&raw const here as usize - (1 << 20)).max(low));
+}
+
+/// A pair of objects that the one being compared is a part of: two circular
+/// objects come back to a pair they were at. It is kept for twice as many
+/// levels each time, so some pair stays for a whole turn.
+#[derive(Clone, Copy)]
+struct Descent {
+    kept: (Value, Value),
+    left: u64,
+    lap: u64,
 }
 
 /// `equal` on a part of an object.
@@ -1459,10 +1476,27 @@ fn equal_part(a: Value, b: Value) -> Eq {
         return Ok(true);
     }
     let here = 0u8;
-    if (&raw const here as usize) < NATIVE_LIMIT.with(|l| l.get()) {
-        return Err(NoAnswer::TooDeep);
+    if (&raw const here as usize) < DEEP.get() {
+        return equal_deep(a, b, &raw const here as usize);
     }
     equal(a, b)
+}
+
+#[cold]
+fn equal_deep(a: Value, b: Value, here: usize) -> Eq {
+    let above = DESCENT.get();
+    if here < NATIVE_LIMIT.get() || (a, b) == above.kept {
+        return Err(NoAnswer::TooDeep);
+    }
+    let left = above.left - 1;
+    DESCENT.set(if left == 0 {
+        Descent { kept: (a, b), left: above.lap * 2, lap: above.lap * 2 }
+    } else {
+        Descent { left, ..above }
+    });
+    let answer = equal(a, b);
+    DESCENT.set(above);
+    answer
 }
 
 pub fn equal(a: Value, b: Value) -> Eq {

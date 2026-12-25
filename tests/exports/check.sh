@@ -15,9 +15,10 @@ if [ -n "$RECORD" ]; then
   exit
 fi
 out=$(mktemp)
-grep -v '^(guile) ' "$here/reference.txt" | sed 's/^\(([^)]*)\).*/\1/' | "$RVM" "$here/exports.scm" >"$out" 2>/dev/null
+grep -v '^(guile) ' "$here/reference.txt" | sed 's/^\(([^)]*)\).*/\1/' | "$RVM" "$here/exports.scm" >"$out" 2>"$out.err"
+grep '^time ' "$out.err"
 darwin=; [ "$(uname)" = Darwin ] && darwin=$here/left-out-darwin.txt
 python3 "$here/compare.py" "$here/reference.txt" "$out" "$here/left-out.txt" ${darwin:+"$darwin"}
 status=$?
-rm -f "$out"
+rm -f "$out" "$out.err"
 exit $status

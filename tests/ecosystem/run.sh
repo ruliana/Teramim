@@ -14,6 +14,7 @@ src=${ECO_SRC:-/tmp/tera-ecosystem}
 out=${ECO_OUT:-/tmp/tera-ecosystem-out}
 mkdir -p "$src" "$out"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 GUILE_AUTO_COMPILE=0
+. tests/times.sh
 pass=0; fail=0
 
 # fetch NAME URL SHA256: unpack the tarball into $src/NAME once.
@@ -22,7 +23,7 @@ fetch() {
   curl -sSL --retry 3 --max-time 300 -o "$src/$1.tar.gz" "$2" || return 1
   echo "$3  $src/$1.tar.gz" | sha256sum -c --quiet - || return 1
   mkdir "$src/$1.tmp" && tar -xzf "$src/$1.tar.gz" -C "$src/$1.tmp" --strip-components=1 &&
-    mv "$src/$1.tmp" "$src/$1"
+    mv "$src/$1.tmp" "$src/$1" && lap "$1: fetch"
 }
 
 # check NAME DIR LOAD-PATH FILE...: run each test file from DIR; a test
@@ -32,6 +33,7 @@ check() {
   for t in "$@"; do
     log="$out/$name-$(basename "$t").log"
     (cd "$dir" && GUILE_LOAD_PATH="$path" timeout 600 "$RVM" -s "$t" >"$log" 2>&1); rc=$?
+    lap "$name $t"
     if [ $rc -eq 0 ] && ! grep -a -q -E '^# of unexpected failures|[1-9][0-9]* failed|Failed: [1-9]|fail = [1-9]' "$log"; then
       pass=$((pass + 1))
     else

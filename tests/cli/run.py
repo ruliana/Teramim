@@ -9,7 +9,7 @@ Guile, JOBS the processes at a time)
 differences.txt lists the answers that differ on purpose. A new option or a
 new way to load code adds its line to `ways`, `PATHS` or `PROGRAMS`.
 """
-import concurrent.futures, os, shutil, subprocess, sys, tempfile
+import collections, concurrent.futures, os, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -123,10 +123,13 @@ def run(exe, d, program, way, path):
     env.update({k: v.replace("@", d) for k, v in variables.items()})
     args = [a.replace("@", d) for a in options] + ways(program)[way]
     text = PROGRAMS[program] if way == "-" else "line one\n"
+    start = time.time()
     try:
         p = subprocess.run([exe, *args], cwd=d, env=env, input=text.encode(), capture_output=True, timeout=120)
     except subprocess.TimeoutExpired:
         return ("no end", 0), b"", None
+    finally:
+        times[f"cli {program}" + (" (Guile)" if exe == GUILE else "")].append(time.time() - start)
     # The program's own name is the only word that differs.
     out = p.stdout.decode(errors="replace").replace(d, "@").replace('("guile" ', '("tera" ')
     return (out, p.returncode), p.stderr, crash_in(p.returncode, p.stderr)
@@ -148,6 +151,7 @@ cases = [(program, way, path) for program in programs for way in ways(program) f
 # "again" needs the others' cache.
 rounds = [[c for c in cases if c[1] != "again"], [c for c in cases if c[1] == "again"]]
 known, used, failed = differences(), set(), 0
+times = collections.defaultdict(list)
 places = {GUILE: tree(), TERA: tree()}
 for exe, d in places.items():
     run(exe, d, "import", "file", "-L")
@@ -163,6 +167,8 @@ with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
             failed += 1
             print(f"FAIL {program}, {way}, {path}: Guile {want}, tera {crash or got}\n"
                   f"  {err.decode(errors='replace').strip()[-400:]}", flush=True)
+for name, some in sorted(times.items(), key=lambda t: -sum(t[1])):
+    print(f"time {sum(some):.1f} {name}: {len(some)} runs")
 for d in places.values():
     shutil.rmtree(d)
 for program in programs:

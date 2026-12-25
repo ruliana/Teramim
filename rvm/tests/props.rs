@@ -191,15 +191,21 @@ fn rvm_with(src: &str, env: &[(&'static str, String)]) -> Outcome {
     rvm_timeout(src, &e, secs)
 }
 
-/// The flat model for a parallel program: stock Guile's output, or, when
-/// Guile's futures deadlock on it (docs/guile-bugs.md), rvm's sequential
-/// form.
-fn flat_model(src: &str) -> (Outcome, &'static str) {
-    let g = guile_timeout(src, 20);
-    if g.status == 0 {
-        return (g, "guile");
-    }
-    (rvm_with(src, &par_env(0, false, 0, 0, false)), "rvm sequential")
+/// The flat model for a parallel program: what stock Guile prints for it
+/// with every fork run in place. (Guile's own futures can deadlock on these
+/// programs, docs/guile-bugs.md, G8.)
+fn flat_model(src: &str) -> Outcome {
+    let (modules, rest) = src.split_once('\n').unwrap();
+    let g = guile(&format!(
+        "{modules}
+(define (par-map f l) (map f l))
+(define-syntax-rule (future x) (delay x))
+(define touch force)
+(define-syntax-rule (parallel x ...) (values x ...))
+{rest}"
+    ));
+    assert!(g.status == 0, "the flat model failed on Guile:\n{}\n{}", src, g.stderr);
+    g
 }
 
 proptest! {
@@ -235,9 +241,9 @@ proptest! {
     ) {
         let mut c = Choices::new(&bytes);
         let src = par_program(&mut c, false);
-        let (g, gn) = flat_model(&src);
+        let g = flat_model(&src);
         let r = rvm_with(&src, &par_env(3, true, 0, local, global));
-        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+        if let Err(e) = same(&src, &g, "guile, in order", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
     }
 
     /// P14: `eq?` and `eq?`-keyed tables give the same answers with
@@ -246,11 +252,11 @@ proptest! {
     fn p14_eq_with_forced_publish(bytes in prop::collection::vec(any::<u8>(), 0..300), seed in 1u64..1_000_000) {
         let mut c = Choices::new(&bytes);
         let src = par_program(&mut c, false);
-        let (g, gn) = flat_model(&src);
+        let g = flat_model(&src);
         let mut env = par_env(3, false, seed, 0, false);
         env.push(("RVM_PIN_ALL", "1".into()));
         let r = rvm_with(&src, &env);
-        if let Err(e) = same(&src, &g, gn, &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
+        if let Err(e) = same(&src, &g, "guile, in order", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
     }
 
     /// P15: same output with local-collection stress on (a task collects

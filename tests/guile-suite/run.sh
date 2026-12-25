@@ -63,4 +63,5 @@ export -f one
 export here src tests out impl RVM timeout_s GT_COMPILED
 printf '%s\n' "$@" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'one "$@"' _ {}
 cat "$out"/*.status 2>/dev/null | sort >"$out/status.txt"
+sort -k3 -rn "$out/status.txt" | awk '{ print "time " $3 " " $1 }'
 awk '$2 == 124 || $2 == 137 { print "TIMEOUT " $1 }' "$out/status.txt"

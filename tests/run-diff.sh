@@ -4,6 +4,7 @@
 # RECORD=1: only record Guile's output and exit status in
 # tests/diff/recorded (for machines without Guile).  DIFF_RECORDED=1:
 # compare against those recordings instead of running Guile.
+# Prints the time of each program, cold and warm runs together, and of Guile's.
 cd "$(dirname "$0")/.." || exit 2
 RVM=${RVM:-rvm/target/release/tera}
 # One locale on every machine: it decides the encoding of the output.
@@ -19,7 +20,8 @@ if [ "$JOBS" -gt 1 ]; then
     JOBS=1 "$0" $(printf '%s\n' "$@" | awk -v n="$JOBS" -v i="$i" 'NR % n == i % n') >"$tmp/$i" 2>&1 &
   done
   wait
-  cat "$tmp"/* | grep -v '^[0-9]* passed, [0-9]* failed$'
+  cat "$tmp"/* | grep '^time ' | sort -k2 -rn
+  cat "$tmp"/* | grep -v -e '^time ' -e '^[0-9]* passed, [0-9]* failed$'
   # A run that ended early has no total: that is a failure too.
   cat "$tmp"/* | awk -v n="$JOBS" '/^[0-9]+ passed, [0-9]+ failed$/ { runs++; pass += $1; fail += $3 }
     END { print pass+0 " passed, " fail+0 " failed"; if (runs != n) print n - runs " runs ended early"; exit runs != n || fail > 0 }'
@@ -30,6 +32,7 @@ fi
 # A fresh cache: each program runs twice, compiled (cold) and from the
 # compiled-code cache (warm); both must match Guile.
 export RVM_CACHE="$tmp/cache"
+. tests/times.sh
 pass=0; fail=0
 for f in "$@"; do
   # Compare against compiled Guile (-O2, as rvm runs it): the evaluator
@@ -52,11 +55,13 @@ for f in "$@"; do
   else
     guile --no-auto-compile -c "(use-modules (system base compile)) (compile-file \"$f\" #:output-file \"$tmp/prog.go\" #:optimization-level 2)" >/dev/null 2>&1
     # Guile's futures can deadlock (docs/guile-bugs.md) or, rarely, crash:
-    # limit and retry (124 is the limit, more is a signal).
+    # limit and retry (124 is the limit, more is a signal).  The longest
+    # program takes about 5 s: the limit grows for a slow machine.
     for try in 1 2 3 4 5; do
-      timeout 120 guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
+      timeout $((20 * try)) guile --no-auto-compile -c "(load-compiled \"$tmp/prog.go\")" "$f" >"$tmp/expected" 2>/dev/null; e1=$?
       [ $e1 -lt 124 ] && break
     done
+    lap "$f (Guile)"
   fi
   if [ -n "$RECORD" ]; then
     [ -f "$f.expected" ] || { mkdir -p tests/diff/recorded; { echo $e1; cat "$tmp/expected"; } >"$rec"; }
@@ -76,6 +81,7 @@ for f in "$@"; do
     timeout 60 "$RVM" "$f" >"$tmp/warm" 2>>"$tmp/err"; e3=$?
     [ $e3 -eq $e1 ] && cmp -s "$tmp/expected" "$tmp/warm" || break
   done
+  lap "$f"
   if cmp -s "$tmp/expected" "$tmp/actual" && [ $e1 -eq $e2 ] \
      && cmp -s "$tmp/expected" "$tmp/warm" && [ $e1 -eq $e3 ] \
      && ! grep -aEf tests/crash-lines "$tmp/err" "$tmp/actual" "$tmp/warm"; then
