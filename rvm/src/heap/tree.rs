@@ -710,6 +710,9 @@ const MIN_HEAP: usize = 2 << 20;
 /// A heap with less alive than this is small: its collections do not
 /// trace the early objects.
 const SMALL_HEAP: usize = CHUNK;
+/// Above this the headroom of a heap is no more than what is alive: a heap
+/// of hundreds of MiB only doubles.
+const MOST_ROOM: usize = 128 << 20;
 
 /// Bytes outside the GC heap that heap objects own (malloc'd buffers
 /// and compiled regexes, freed by finalizers), allocated since the last
@@ -1841,7 +1844,12 @@ fn env_f64(name: &str, default: f64, min: f64) -> f64 {
 
 fn heap_factor() -> f64 {
     static F: OnceLock<f64> = OnceLock::new();
-    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 2.0, 1.1))
+    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 3.0, 1.1))
+}
+
+/// Bytes a program may take before the next collection, for so many alive.
+fn headroom(live: usize) -> usize {
+    ((live as f64 * (heap_factor() - 1.0)) as usize).min(live.max(MOST_ROOM))
 }
 
 fn max_boost() -> f64 {
@@ -2061,7 +2069,7 @@ fn global_collect() {
     let end = now_ns();
     let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
-    let budget = ((live as f64 * (heap_factor() - 1.0)).max(MIN_HEAP as f64) * boost) as usize;
+    let budget = (headroom(live).max(MIN_HEAP) as f64 * boost) as usize;
     // It ends where the memory does, and a program whose live data alone
     // gets there is told (`out-of-memory`) before the system ends it.
     let kept = USED_BLOCKS.load(Relaxed) * BLOCK + EXTERNAL.load(Relaxed);
@@ -2084,7 +2092,7 @@ fn global_collect() {
     // The same rule for memory outside the heap, apart: external bytes
     // do not widen the heap's budget, nor heap bytes the external one.
     let ext = EXTERNAL.load(Relaxed);
-    EXTERNAL_BUDGET.store(((ext as f64 * (heap_factor() - 1.0)) as usize).max(MIN_EXTERNAL).min(most), Relaxed);
+    EXTERNAL_BUDGET.store(headroom(ext).max(MIN_EXTERNAL).min(most), Relaxed);
     EXTERNAL_SINCE.store(0, Relaxed);
     LAST_LIVE.store(live, Relaxed);
     COLLECTIONS.fetch_add(1, SeqCst);

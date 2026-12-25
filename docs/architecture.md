@@ -282,10 +282,12 @@ that finish; `alloc-stats` build, `RVM_GC_STATS=1`):
   mperm (27.7 and 17.3 s vs 12.5 s) and earley (10.4 and 7.0 s vs 6.5 s):
   the long-lived data survives, and the write barrier costs.
 
-Heap sizing (M4): after a full collection the limit is the pages in use
-plus traced live bytes (MMTk `count_live_bytes_in_gc`) times
-(`RVM_HEAP_FACTOR` - 1, default 1; M9: factor 3 cost 13 to 44% of
-RSS on the GC-heavy programs for 10 to 18% of their time), at least
+Heap sizing: after a global collection the program may take twice what is
+alive before the next (`RVM_HEAP_FACTOR` - 1), but beyond 128 MiB only as
+much as is alive. With as much as is alive
+(the rule until 2026-12-25), Hoot's compiler, which keeps 20 to 80 MiB
+alive, took 12 to 17% more processor time and 5% less memory. In heaps of
+hundreds of MiB twice cost 13 to 44% more memory (M9), hence the bound. At least
 2 MiB of headroom (it was 8 MiB while every collection traced the
 modules; see "Early objects" below). When
 the last pause took more than 20% of the mutator time since the previous
