@@ -47,8 +47,6 @@
   #:use-module (ice-9 match)
   #:use-module ((ice-9 control) #:select (let/ec))
   #:use-module (ice-9 threads)
-  #:use-module ((language tree-il primitives)
-                :select (add-interesting-primitive!))
   #:export-syntax (define-class class standard-define-class
                     define-generic define-accessor
                     define-method define-method*
@@ -165,8 +163,12 @@
 ;;;
 (eval-when (expand load eval)
   (load-extension (string-append "libguile-" (effective-version))
-                  "scm_init_goops_builtins")
-  (add-interesting-primitive! 'class-of))
+                  "scm_init_goops_builtins"))
+;; This file calls it, so the compiler, there while the file is expanded,
+;; has to know it already then.
+(eval-when (expand)
+  ((@ (language tree-il primitives) add-interesting-primitive!) 'class-of))
+(%compiler-primitives 'class-of)
 
 
 

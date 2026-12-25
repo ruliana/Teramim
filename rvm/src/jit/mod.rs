@@ -50,6 +50,12 @@ struct Config {
     spec: bool,
 }
 
+/// RVM_JIT_DEBUG, a level (docs/architecture.md, section 9; 0: not set).
+fn debug() -> u32 {
+    static D: OnceLock<u32> = OnceLock::new();
+    *D.get_or_init(|| std::env::var("RVM_JIT_DEBUG").map_or(0, |v| v.parse().unwrap_or(1)))
+}
+
 fn config() -> &'static Config {
     static C: OnceLock<Config> = OnceLock::new();
     C.get_or_init(|| {
@@ -190,7 +196,7 @@ fn compile_now(id: u32, frame: *const u64, poll: u32) {
     let r = match tier2.map(|src| stencil::compile(f, &src)) {
         Some(Ok(r)) => Ok(r),
         Some(Err(e)) => {
-            if std::env::var("RVM_JIT_DEBUG").is_ok() {
+            if debug() > 0 {
                 eprintln!("jit: tier 2 of function {} not compiled: {}", id, e);
             }
             stencil::compile(f, &stencil::Src::own(f))
@@ -207,7 +213,7 @@ fn compile_now(id: u32, frame: *const u64, poll: u32) {
         }
         Err(e) => {
             REFUSED.fetch_add(1, Relaxed);
-            if std::env::var("RVM_JIT_DEBUG").is_ok() {
+            if debug() > 0 {
                 eprintln!("jit: function {} not compiled: {}", id, e);
             }
             // Never try again.

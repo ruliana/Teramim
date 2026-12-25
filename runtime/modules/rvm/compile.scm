@@ -8,8 +8,8 @@
 ;;; backend.  So everything of Guile's that goes through bytecode (a
 ;;; value, `compile-file', `load-compiled', `eval-string') works
 ;;; unchanged.  This module replaces the tree-il language with a copy
-;;; whose compiler chooser takes that route.  It loads when (system base
-;;; compile) does (kernel.scm, %after-load); (rvm repl) points Guile's REPL
+;;; whose compiler chooser takes that route.  It loads when (language
+;;; tree-il spec) does (kernel.scm, %after-load); (rvm repl) points Guile's REPL
 ;;; at it.
 (define-module (rvm compile)
   #:use-module (system base compile)
