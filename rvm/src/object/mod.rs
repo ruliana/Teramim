@@ -1451,23 +1451,15 @@ thread_local! {
     static NATIVE_LIMIT: Cell<usize> = const { Cell::new(0) };
     /// Below this address `equal` looks for circular data as it goes down.
     static DEEP: Cell<usize> = const { Cell::new(0) };
-    static DESCENT: Cell<Descent> = const { Cell::new(Descent { kept: (FALSE, FALSE), left: 1, lap: 1 }) };
+    static KEPT: Cell<(Value, Value)> = const { Cell::new((FALSE, FALSE)) };
+    /// Pairs to look at until another one is kept, and how many it was.
+    static LAP: Cell<(u64, u64)> = const { Cell::new((1, 1)) };
 }
 /// Call near the top of the thread's stack.
 pub fn set_native_limit(low: usize) {
     let here = 0u8;
     NATIVE_LIMIT.set(low);
     DEEP.set((&raw const here as usize - (1 << 20)).max(low));
-}
-
-/// A pair of objects that the one being compared is a part of: two circular
-/// objects come back to a pair they were at. It is kept for twice as many
-/// levels each time, so some pair stays for a whole turn.
-#[derive(Clone, Copy)]
-struct Descent {
-    kept: (Value, Value),
-    left: u64,
-    lap: u64,
 }
 
 /// `equal` on a part of an object.
@@ -1477,25 +1469,29 @@ fn equal_part(a: Value, b: Value) -> Eq {
     }
     let here = 0u8;
     if (&raw const here as usize) < DEEP.get() {
-        return equal_deep(a, b, &raw const here as usize);
+        if (&raw const here as usize) < NATIVE_LIMIT.get() || (a, b) == KEPT.get() {
+            return Err(NoAnswer::TooDeep);
+        }
+        let (left, lap) = LAP.get();
+        if left == 1 {
+            LAP.set((lap * 2, lap * 2));
+            return equal_kept(a, b);
+        }
+        LAP.set((left - 1, lap));
     }
     equal(a, b)
 }
 
+/// `equal`, with this pair as the one kept: two circular objects come back
+/// to a pair they were at. The next pair kept, further down, stays twice as
+/// long, so one stays for a whole turn. Few levels do this: the others use
+/// no more stack than `equal` does, or less deep data would have an answer.
 #[cold]
-fn equal_deep(a: Value, b: Value, here: usize) -> Eq {
-    let above = DESCENT.get();
-    if here < NATIVE_LIMIT.get() || (a, b) == above.kept {
-        return Err(NoAnswer::TooDeep);
-    }
-    let left = above.left - 1;
-    DESCENT.set(if left == 0 {
-        Descent { kept: (a, b), left: above.lap * 2, lap: above.lap * 2 }
-    } else {
-        Descent { left, ..above }
-    });
+#[inline(never)]
+fn equal_kept(a: Value, b: Value) -> Eq {
+    let above = KEPT.replace((a, b));
     let answer = equal(a, b);
-    DESCENT.set(above);
+    KEPT.set(above);
     answer
 }
 
