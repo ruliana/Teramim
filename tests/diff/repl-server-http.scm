@@ -7,7 +7,8 @@
 (use-modules (system repl server) (ice-9 rdelim))
 
 (sigaction SIGPIPE SIG_IGN)
-(define path (string-append "/tmp/rvm-repl-http-" (number->string (getpid))))
+(define dir (mkdtemp "/tmp/rvm-repl-http-XXXXXX"))
+(define path (string-append dir "/socket"))
 (define server (make-unix-domain-server-socket #:path path))
 (spawn-server server)
 (define s (socket PF_UNIX SOCK_STREAM 0))
@@ -40,3 +41,4 @@
 (newline)
 (stop-server-and-clients!)
 (delete-file path)
+(rmdir dir)

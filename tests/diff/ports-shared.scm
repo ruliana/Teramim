@@ -12,7 +12,8 @@
                     (lambda () (catch #t (lambda () (f i)) (lambda _ #f)))))
                  (iota n))))
 
-(define file (string-append (or (getenv "TMPDIR") "/tmp") "/tera-ports-shared-" (number->string (getpid))))
+(define dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/tera-ports-shared-XXXXXX")))
+(define file (string-append dir "/file"))
 (define text (string-concatenate (make-list 4000 "aλb line €\n")))
 (call-with-output-file file (lambda (p) (set-port-encoding! p "UTF-8") (display text p)))
 
@@ -98,3 +99,4 @@
             (display "aλ" p) (write-char #\b p) (get-output-string p)))
         '(5 1000000 0 -1 3) '(2 3 1000000 1 -1)))
 (delete-file file)
+(rmdir dir)
