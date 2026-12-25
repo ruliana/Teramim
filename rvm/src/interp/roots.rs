@@ -5,7 +5,7 @@
 
 use super::thread::*;
 use crate::object::{Fluids, Value};
-use crate::code::{self, StackMaps, bytecode::*};
+use crate::code::{self, Map, bytecode::*};
 
 /// Walk frame links downward. `h` is the frame pointer of a callee whose
 /// header (`delta`, return address) is at `w[h-2]`, `w[h-1]`. For each
@@ -25,16 +25,16 @@ pub fn walk_links(w: *mut u64, mut h: usize, lo: usize, visit: &mut dyn FnMut(us
 
 /// The live-slot map of a frame suspended with return address `ra`.
 #[inline]
-pub(super) fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])> {
+pub(super) fn frame_map(ra: u64) -> Option<Map> {
     let func = (ra >> 32) as u32;
     let pc = (ra & RA_PC_MASK) as u32;
     let f = code::get(func);
     if ra & (RA_RAISE | RA_GENERIC) == RA_GENERIC {
         // Interrupted at a safepoint poll to run asyncs, or at the start
         // of a label to run VM hooks: both have exact maps.
-        let m = f.maps.at_poll(pc).or_else(|| if ra & RA_HOOKED != 0 { f.maps.at_label(pc) } else { None });
+        let m = f.maps().at_poll(pc).or_else(|| if ra & RA_HOOKED != 0 { f.maps().at_label(pc) } else { None });
         return match m {
-            Some(m) => Some((&f.maps, m)),
+            Some(m) => Some(m),
             None => panic!("no poll map for {} at pc {}", crate::printer::to_string(f.name, true), pc),
         };
     }
@@ -42,10 +42,10 @@ pub(super) fn frame_map(ra: u64) -> Option<(&'static StackMaps, &'static [u64])>
         if pc as u64 == RA_PC_MASK {
             return None;
         }
-        return f.maps.at_pc(pc).map(|m| (&f.maps, m));
+        return f.maps().at_pc(pc);
     }
-    match f.maps.at_call(pc) {
-        Some(m) => Some((&f.maps, m)),
+    match f.maps().at_call(pc) {
+        Some(m) => Some(m),
         None => panic!("no stack map for {} at return pc {}", crate::printer::to_string(f.name, true), pc),
     }
 }
@@ -66,8 +66,8 @@ fn visit_frames(w: *mut u64, h: usize, lo: usize, f: &mut dyn FnMut(usize)) {
             for i in 1..=(ra & RA_PC_MASK) as usize {
                 f(fp + i);
             }
-        } else if let Some((_, m)) = frame_map(ra) {
-            for s in StackMaps::slots(m) {
+        } else if let Some(m) = frame_map(ra) {
+            for s in m.slots() {
                 f(fp + s);
             }
         }
@@ -125,10 +125,10 @@ pub fn scan_thread(tp: *mut u8, f: &mut dyn FnMut(*mut u64)) {
     } else if t.func != u32::MAX {
         let fun = code::get(t.func);
         let m = fun
-            .maps
+            .maps()
             .at_poll(t.pc)
             .unwrap_or_else(|| panic!("no poll map for {} at pc {}", crate::printer::to_string(fun.name, true), t.pc));
-        for s in StackMaps::slots(m) {
+        for s in m.slots() {
             f(unsafe { st.add(t.fp + s) });
         }
         visit_frames(st, t.fp, 0, &mut |i| f(unsafe { st.add(i) }));

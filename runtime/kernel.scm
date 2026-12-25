@@ -1997,7 +1997,7 @@
 ;; ran, each with errors ignored. PRIM is `close-port' or `close-fdes'.
 (define (%rvm-close-finalizing prim about x)
   (let ((fd+procs (%fdes-finalizers-take! x)))
-    (for-each (lambda (f) (catch #t (lambda () (f (car fd+procs))) (lambda args #f)))
+    (for-each (lambda (f) (%clean-up (lambda () (f (car fd+procs)))))
               (cdr fd+procs))
     (prim x)))
 ;; The Fibers library's own C extension (rvm/src/runtime/epoll.rs); its

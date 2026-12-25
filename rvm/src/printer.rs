@@ -512,7 +512,7 @@ fn print_procedure(v: Value, out: &mut String) {
     out.push_str("#<procedure ");
     let name = crate::runtime::system::procedure_name(v);
     let dbg = match o::is(v, T_CLOSURE) {
-        true => Dbg::decode(&crate::code::full(o::closure_code(v)).dbg),
+        true => Dbg::decode(crate::code::full(o::closure_code(v)).dbg),
         false => Dbg::default(),
     };
     if name != o::FALSE {
