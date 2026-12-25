@@ -1,6 +1,7 @@
 //! The dispatch loop.
 
-use super::control::{self, Ctl};
+use super::call::{self, Callee};
+use super::control;
 use super::globals::{CompileEnv, globals};
 use super::ops;
 use super::safepoint;
@@ -12,7 +13,7 @@ use crate::ir::cps::Program;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::passes::Options;
 use crate::passes::effects::{self, Summary};
-use crate::runtime::{self, CONTROL, Error};
+use crate::runtime::{self, Error};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// A compiled unit that no code refers to yet: its functions and the id of
@@ -458,9 +459,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                 }};
             }
-            // --- call dispatch -------------------------------------------
-            // Dispatch the procedure at stack[nfp] with `nargs` arguments.
-            // `tail`: the callee frame replaces the frame at `fp`.
+            // --- calls ---------------------------------------------------
             if resume {
                 resume = false;
                 pending_dispatch = false;
@@ -469,156 +468,45 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                 ret_from!();
                 continue 'run;
             }
+            // Call the procedure at stack[nfp] with `nargs` arguments.
+            // `tail`: the callee frame replaces the frame at `fp`.
             if pending_dispatch {
-                loop {
-                    // A failed tail call has overwritten its frame's slots.
-                    let dpc = if tail { RA_PC_MASK } else { (pc as u64).wrapping_sub(1) };
-                    let known = std::mem::replace(&mut pending_known, u32::MAX);
-                    let p = Value(w!(nfp));
-                    if known == u32::MAX && !p.is_heap() {
-                        err_pc = dpc;
-                        break 'run Error::not_a_procedure(p);
+                let known = std::mem::replace(&mut pending_known, u32::MAX);
+                let next = if known != u32::MAX {
+                    Callee::Function(known)
+                } else {
+                    t.func = func;
+                    call::callee(t, nfp, &mut nargs, tail)
+                };
+                match next {
+                    Callee::Function(f) => {
+                        func = f;
+                        fun = code::get_in(fslots, func);
+                        fp = nfp;
+                        if fp + fun.frame_len as usize > t.cx.limit {
+                            err_pc = RA_PC_MASK;
+                            break 'run Error::stack_overflow();
+                        }
+                        let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
+                        if !DEBUG && !n.is_null() {
+                            let st = crate::jit::enter(n, t, fp, nargs, 0);
+                            native_done!(fp, st);
+                        }
+                        code = &fun.code;
+                        pc = 0;
                     }
-                    let h = if known == u32::MAX { o::header(p) } else { o::T_CLOSURE as u64 };
-                    match h as u16 {
-                        o::T_CLOSURE => {
-                            func = if known == u32::MAX { o::closure_code(p) } else { known };
-                            fun = code::get_in(fslots, func);
-                            fp = nfp;
-                            if fp + fun.frame_len as usize > t.cx.limit {
-                                err_pc = RA_PC_MASK;
-                                break 'run Error::stack_overflow();
-                            }
-                            let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
-                            if !DEBUG && !n.is_null() {
-                                let st = crate::jit::enter(n, t, fp, nargs, 0);
-                                native_done!(fp, st);
-                            }
-                            code = &fun.code;
-                            pc = 0;
-                            break;
+                    Callee::Done => {
+                        nret = t.nret;
+                        if tail {
+                            // Values are at fp: return from this frame.
+                            ret_from!();
                         }
-                        o::T_PRIM => {
-                            let id = o::prim_id(p);
-                            let pd = &reg.prims[id as usize];
-                            if nargs < pd.min || nargs > pd.max {
-                                err_pc = dpc;
-                                break 'run Error::wrong_num_args(p);
-                            }
-                            if pd.flags & CONTROL != 0 {
-                                t.fp = fp;
-                                t.func = func;
-                                match control::call(t, id, nfp, nargs, fp) {
-                                    Ctl::Value(v) => {
-                                        setw!(nfp, v.0);
-                                        nret = 1;
-                                    }
-                                    Ctl::Values(n) => nret = n,
-                                    Ctl::Redispatch(n) => {
-                                        nargs = n;
-                                        continue;
-                                    }
-                                    Ctl::Return | Ctl::Goto => unwind!(),
-                                    Ctl::Err(e) => {
-                                        err_pc = dpc;
-                                        break 'run e;
-                                    }
-                                }
-                            } else {
-                                let args: &[Value] = unsafe {
-                                    std::slice::from_raw_parts(st.add(nfp + 1) as *const Value, nargs)
-                                };
-                                let (sfp, sfunc) = (t.fp, t.func);
-                                if pd.flags & crate::runtime::BLOCKS != 0 {
-                                    // Publish the frame: the primitive may
-                                    // enter native code (thread::blocking).
-                                    t.fp = nfp;
-                                    t.func = super::thread::NATIVE_TOP;
-                                    t.native_nargs = nargs;
-                                    t.can_native = true;
-                                }
-                                let r = runtime::call_prim(&mut t.ctx, pd, p, args);
-                    t.can_native = false;
-                                t.fp = sfp;
-                                t.func = sfunc;
-                                match r {
-                                    Ok(v) => {
-                                        if t.ctx.drain != FALSE {
-                                            // Hand buffered output to Scheme,
-                                            // which returns `v`.
-                                            let port = std::mem::replace(&mut t.ctx.drain, FALSE);
-                                            match crate::runtime::ports::drain_proc() {
-                                                Some(d) => {
-                                                    setw!(nfp, d.0);
-                                                    setw!(nfp + 1, port.0);
-                                                    setw!(nfp + 2, v.0);
-                                                    nargs = 2;
-                                                    continue;
-                                                }
-                                                None => {}
-                                            }
-                                        }
-                                        setw!(nfp, v.0);
-                                        nret = 1;
-                                    }
-                                    Err(Error::Redirect(f, about)) => {
-                                        if nfp + nargs + 66 > t.cx.stack_words {
-                                            err_pc = dpc;
-                                            break 'run Error::stack_overflow();
-                                        }
-                                        for i in (1..=nargs).rev() {
-                                            let w = unsafe { *st.add(nfp + i) };
-                                            setw!(nfp + i + 2, w);
-                                        }
-                                        setw!(nfp + 2, about.0);
-                                        setw!(nfp + 1, p.0);
-                                        setw!(nfp, f.0);
-                                        nargs += 2;
-                                        continue;
-                                    }
-                                    Err(e) => {
-                                        t.prim_frame = nfp;
-                                        t.prim_nargs = nargs;
-                                        err_pc = dpc;
-                                        break 'run e;
-                                    }
-                                }
-                            }
-                            if tail {
-                                // Values are at fp: return from this frame.
-                                ret_from!();
-                            }
-                            break;
-                        }
-                        o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
-                            setw!(nfp, o::get(p, 1).0);
-                            continue;
-                        }
-                        o::T_STRUCT if h & o::F_DISPATCH != 0 => {
-                            let m = crate::runtime::goops::dispatch_target(p, nargs, &|i| Value(w!(nfp + 1 + i)));
-                            setw!(nfp, m.0);
-                            continue;
-                        }
-                        o::T_CONT => {
-                            let apply = match globals().lookup("%continuation-apply") {
-                                Some(a) => a,
-                                None => {
-                                    err_pc = dpc;
-                                    break 'run Error::unsupported("continuations without the prelude");
-                                }
-                            };
-                            for i in (1..=nargs).rev() {
-                                setw!(nfp + i + 1, w!(nfp + i));
-                            }
-                            setw!(nfp + 1, p.0);
-                            setw!(nfp, apply.0);
-                            nargs += 1;
-                            continue;
-                        }
-                        _ => {
-                            err_pc = dpc;
-                            break 'run Error::not_a_procedure(p);
-                        }
+                    }
+                    Callee::Unwind => unwind!(),
+                    Callee::Raise(e) => {
+                        // A failed tail call has overwritten its frame's slots.
+                        err_pc = if tail { RA_PC_MASK } else { (pc as u64).wrapping_sub(1) };
+                        break 'run e;
                     }
                 }
             }
