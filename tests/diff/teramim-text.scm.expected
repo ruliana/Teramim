@@ -1,0 +1,53 @@
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#(1 25.0 "é😀")
+(("a"))
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+"d1:ad1:ci3e1:di2ee1:bi1ee"
+#<eof>
+#<eof>
+#<eof>
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+misc-error
+529
+()
+()
+"#| the tax |#\n(define tax 2) ; %\n"
+"(define a 1)\n\n(define b 2)\n"
+()
+()
+()
+((open 0 0) (atom 0 1) (string 1 3) (atom 1 7) (close 1 14))

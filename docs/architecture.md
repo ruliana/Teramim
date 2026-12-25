@@ -873,27 +873,17 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   instruction runs on stencils as before. Functions over 4,000
   instructions are not looked at.
 
-**Specs and packed vectors** (`runtime/lib/teramim/spec.scm`, 2026-12-23)
-- **No new analysis.** A spec expands to plain tests before the body.
-  Guile's type inference reads them, on one condition: the branch that
-  fails must be a `throw`, which it knows not to return (`error` is a
-  call like any other).
-- **A failing test must be one instruction.** Guile peels a loop, and so
-  moves checks out of it, only if the loop has one exit besides single
-  `throw/value` terms. The tests throw one value and a constant message
-  for that reason.
+**What the compiler does for such loops**
+- **Checks before the loop.** Guile's type inference reads plain tests,
+  if the branch that fails is a `throw`, which it knows not to return
+  (`error` is a call like any other). It peels a loop, and so moves checks
+  out of it, only if the loop has one exit besides single `throw/value`
+  terms: one value and a constant message.
 - **Records that are not made.** An accessor right after a constructor
   is folded by CSE: the vtable read gives the vtable the structure was
   made with, `(eq? x x)` is true, the field read gives the stored value
   (`language/cps/cse.scm`, `rvm/lower-effects.scm`). The structure is
-  then unused and goes. A packed vector is a bytevector whose
-  `NAME-ref` makes a record this way.
-- **`#:pure`** is not checked in calls: the proof (`%effect-of`, 10.6)
-  follows the definitions as they are, and at the definition later ones
-  may be missing. `check-spec` asks when the tests run.
-- **Measured** (x86-64, 1M points of two numbers, against a vector of
-  SRFI 9 records): sum 10 to 3 ms, update of a field 35 to 4 ms, 8
-  bytes a point instead of 40.
+  then unused and goes (`tests/diff/records-not-made.scm`).
 
 **Tier 2: speculative inlining** (`rvm/src/jit/spec.rs`, P3 of the
 speculative-compilation plan, 2026-12-21)
