@@ -3,7 +3,7 @@
 //! properties (symbols.c, srcprop.c, procprop.c), and the process
 //! interface (posix.c, filesys.c, version.c, load.c variables).
 
-use super::{Builder, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC};
+use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC};
 use crate::object::{self as o, hashtab as ht, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::{Mutex, OnceLock};
@@ -411,7 +411,7 @@ pub fn register(b: &mut Builder) {
         o::fluid_set(a[0], UNDEFINED);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "fluid-bound?", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "fluid-bound?", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         if !o::is_fluid(a[0]) {
             return Err(Error::wrong_type("fluid-bound?", 1, "fluid", a[0]));
         }
@@ -463,7 +463,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(props)
     });
-    prim!(b, "syntax-session-id", 0, 0, PURE, |c, a| Ok(Value::fix(1)));
+    prim!(b, "syntax-session-id", 0, 0, PURE | READS_STATE, |c, a| Ok(Value::fix(1)));
 
     // --- macros (macros.c): payload [name, type, binding]
     prim!(b, "make-syntax-transformer", 3, 3, ALLOCATES, |c, a| {
@@ -508,7 +508,7 @@ pub fn register(b: &mut Builder) {
 
     // --- source properties (srcprop.c)
     prim!(b, "supports-source-properties?", 1, 1, PURE, |c, a| Ok(Value::bool(supports_source_props(a[0]))));
-    prim!(b, "source-properties", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "source-properties", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         Ok(srcprops_alist(table_ref(tables().srcprops, a[0])))
     });
     prim!(b, "set-source-properties!", 2, 2, 0, |c, a| {
@@ -517,7 +517,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "source-property", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "source-property", 2, 2, ALLOCATES | READS_STATE, |c, a| {
         let p = srcprops_alist(table_ref(tables().srcprops, a[0]));
         Ok(assq(p, a[1]).map(|h| o::get(h, 1)).unwrap_or(FALSE))
     });

@@ -21,7 +21,7 @@ use super::thread::*;
 use crate::code::{self, bytecode::*, debug::Dbg};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
-use crate::runtime::{ALLOCATES, Builder, Error, R};
+use crate::runtime::{ALLOCATES, Builder, Error, R, READS_STATE};
 
 fn fix(x: usize) -> Value {
     Value::fix(x as i64)
@@ -159,7 +159,7 @@ fn sym(d: &Dbg, i: u32) -> Value {
 
 pub fn register(b: &mut Builder) {
     // (%stack-frames k): a vector of the headers of the frames of K, newest first.
-    prim!(b, "%stack-frames", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "%stack-frames", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         let w = slice("%stack-frames", a[0])?;
         let mut hs = Vec::new();
         let mut h = w.len();
@@ -207,7 +207,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::vector(&[o::intern(kind), fix(func as usize), pc, fix(fp), fix(nslots)]))
     });
     // (%frame-live-slots k h): the slots that hold values, ascending.
-    prim!(b, "%frame-live-slots", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "%frame-live-slots", 2, 2, ALLOCATES | READS_STATE, |c, a| {
         let slots = frame("%frame-live-slots", a[0], a[1])?.map_or(vec![], |(_, _, ra)| live_slots(ra));
         Ok(o::list(&slots.into_iter().map(fix).collect::<Vec<_>>()))
     });

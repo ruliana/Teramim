@@ -2,7 +2,7 @@
 //! deprecated.c). Layout: word 0 is the length in bits, the bits follow in
 //! 64-bit words, least significant bit first. The collector scans nothing.
 
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{ALLOCATES, Builder, Error, FRESH, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::OnceLock;
@@ -141,7 +141,7 @@ pub fn register(b: &mut Builder) {
     o::register_literal_ctor("bitvector", literal);
 
     prim!(b, "bitvector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bitvector(a[0]))));
-    prim!(b, "make-bitvector", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "make-bitvector", 1, 2, ALLOCATES | FRESH, |c, a| {
         let v = make_checked(super::size_arg(a[0])?)?;
         if a.len() > 1 && a[1].is_true() && a[1] != o::UNDEFINED {
             fill(v, true);
@@ -177,21 +177,21 @@ pub fn register(b: &mut Builder) {
         let v = bv_arg(a[0], "bitvector-bit-clear?", 1)?;
         Ok(Value::bool(!get(v, idx(v, a[1], "bitvector-bit-clear?")?)))
     });
-    prim!(b, "bitvector-set-bit!", 2, 2, 0, |c, a| {
+    prim!(b, "bitvector-set-bit!", 2, 2, writes(0), |c, a| {
         let v = bv_arg(a[0], "bitvector-set-bit!", 1)?;
         put(v, idx(v, a[1], "bitvector-set-bit!")?, true);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bitvector-clear-bit!", 2, 2, 0, |c, a| {
+    prim!(b, "bitvector-clear-bit!", 2, 2, writes(0), |c, a| {
         let v = bv_arg(a[0], "bitvector-clear-bit!", 1)?;
         put(v, idx(v, a[1], "bitvector-clear-bit!")?, false);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bitvector-set-all-bits!", 1, 1, 0, |c, a| {
+    prim!(b, "bitvector-set-all-bits!", 1, 1, writes(0), |c, a| {
         fill(bv_arg(a[0], "bitvector-set-all-bits!", 1)?, true);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bitvector-clear-all-bits!", 1, 1, 0, |c, a| {
+    prim!(b, "bitvector-clear-all-bits!", 1, 1, writes(0), |c, a| {
         fill(bv_arg(a[0], "bitvector-clear-all-bits!", 1)?, false);
         Ok(UNSPECIFIED)
     });

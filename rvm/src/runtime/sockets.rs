@@ -8,7 +8,7 @@
 
 use super::bytevectors as bv;
 use super::system::{str_arg, sys_error};
-use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, VARIADIC, int_arg, ports};
+use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC, int_arg, ports};
 use crate::interp::thread::blocking;
 use crate::object::{self as o, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
@@ -642,7 +642,7 @@ pub fn register(b: &mut Builder) {
         converted?;
         Ok(o::list(&out))
     });
-    prim!(b, "gai-strerror", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "gai-strerror", 1, 1, ALLOCATES | READS_STATE, |_c, a| {
         // SAFETY: gai_strerror(3) returns a static string.
         Ok(c_string(unsafe { libc::gai_strerror(super::c_int(a[0])?) }))
     });

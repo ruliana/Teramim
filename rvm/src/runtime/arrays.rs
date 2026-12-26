@@ -9,7 +9,7 @@
 //! in runtime/kernel.scm, on top of the primitives here.
 
 use super::bytevectors as bv;
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{ALLOCATES, Builder, COMPARES, Error, PURE, R, VARIADIC};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use crate::runtime::numbers::{self, Num};
@@ -883,7 +883,7 @@ pub fn register(b: &mut Builder) {
         array_copy(a[0], a[1])?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "array-equal?", 0, VARIADIC, PURE, |c, a| {
+    prim!(b, "array-equal?", 0, VARIADIC, PURE | COMPARES, |c, a| {
         for w in a.windows(2) {
             if !array_equal(w[0], w[1], &mut o::equal)?? {
                 return Ok(FALSE);

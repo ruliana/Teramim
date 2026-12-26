@@ -690,9 +690,10 @@ Rules that keep it simple:
    fast loading, a longer one for hot functions. Every pass can dump its
    output.
 4. **Primitive flags carry what other components need to know:**
-   `allocates` (rooting rule and safepoints, section 4), `blocks`
-   (section 5, item 6), `pure` (effect analysis, and whether a lambda can
-   become an array kernel).
+   `ALLOCATES` (rooting rule and safepoints, section 4), `BLOCKS`
+   (section 5, item 6), and what the effect analysis (10.6) asks: `PURE`,
+   `READS_STATE`, `writes(i)`, `COMPARES`, `FRESH`. No other component
+   keeps a list of primitives with a property: a new row says all of it.
 5. **Per-thread state is one struct, shared state is another**, and the
    stack is a separate object inside the per-thread one (section 3).
 6. **An instruction and an operation each have one description.** What an
@@ -1214,7 +1215,7 @@ when pairs lost their header).
   the answer depends on nothing but the arguments and what they hold. That
   is what a cache of results needs. Whatever else a function sees comes
   from its top-level bindings, its captured variables and the primitives
-  that read the state (`STATEFUL`: fluids, the locale, address hashes,
+  that read the state (`READS_STATE`: fluids, the locale, address hashes,
   weak tables), so there is no need to look at each read: every function
   on the walk must have only sources that never change. A top-level
   binding is one if no loaded code has a `set!` for it (each unit lists

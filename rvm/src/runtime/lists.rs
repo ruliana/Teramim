@@ -1,6 +1,6 @@
 //! Pairs and lists plugin.
 
-use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, proper_list};
+use super::{ALLOCATES, Builder, COMPARES, EVERY_PAIR, Error, FRESH_LIST, PURE, R, VARIADIC, proper_list, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, Value, car, cons, equal, get, is_pair, list, list_with_tail};
 use crate::prim;
 
@@ -71,7 +71,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "caddr", 1, 1, PURE, |_c, a| cxr(a[0], "add", "caddr"));
     prim!(b, "cdddr", 1, 1, PURE, |_c, a| cxr(a[0], "ddd", "cdddr"));
     prim!(b, "cadddr", 1, 1, PURE, |_c, a| cxr(a[0], "addd", "cadddr"));
-    prim!(b, "set-car!", 2, 2, 0, |_c, a| {
+    prim!(b, "set-car!", 2, 2, writes(0), |_c, a| {
         if !o::is_mut(a[0], o::T_PAIR) {
             return Err(Error::wrong_type("set-car!", 1, "mutable pair", a[0]));
         }
@@ -85,7 +85,7 @@ pub fn register(b: &mut Builder) {
         o::set(a[0], 1, a[1]);
         Ok(o::UNSPECIFIED)
     });
-    prim!(b, "list", 0, VARIADIC, ALLOCATES, |_c, a| Ok(list(a)));
+    prim!(b, "list", 0, VARIADIC, ALLOCATES | FRESH_LIST, |_c, a| Ok(list(a)));
     prim!(b, "cons*", 1, VARIADIC, ALLOCATES, |_c, a| Ok(list_with_tail(&a[..a.len() - 1], a[a.len() - 1])));
     prim!(b, "length", 1, 1, PURE, |_c, a| {
         o::list_len(a[0]).map(|n| Value::fix(n as i64)).ok_or_else(|| Error::wrong_type_pos("length", 1, a[0]))
@@ -146,7 +146,7 @@ pub fn register(b: &mut Builder) {
         put(last_arg, &mut ret, loc);
         Ok(ret.unwrap())
     });
-    prim!(b, "reverse", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "reverse", 1, 1, ALLOCATES | FRESH_LIST, |_c, a| {
         o::list_len(a[0]).ok_or_else(|| Error::wrong_type("reverse", 1, "list", a[0]))?;
         let (mut acc, mut l) = (NIL, a[0]);
         while is_pair(l) {
@@ -155,7 +155,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(acc)
     });
-    prim!(b, "reverse!", 1, 2, 0, |_c, a| {
+    prim!(b, "reverse!", 1, 2, writes(0) | EVERY_PAIR | FRESH_LIST, |_c, a| {
         o::list_len(a[0]).ok_or_else(|| Error::wrong_type("reverse!", 1, "list", a[0]))?;
         let mut acc = a.get(1).copied().unwrap_or(NIL);
         let mut l = a[0];
@@ -167,7 +167,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(acc)
     });
-    prim!(b, "list-copy", 1, 1, ALLOCATES, |_c, a| Ok(list(&proper_list(a[0], "list-copy", 1)?)));
+    prim!(b, "list-copy", 1, 1, ALLOCATES | FRESH_LIST, |_c, a| Ok(list(&proper_list(a[0], "list-copy", 1)?)));
     prim!(b, "list-tail", 2, 2, PURE, |_c, a| {
         let mut l = a[0];
         for _ in 0..crate::runtime::to_ulong(a[1])? {
@@ -188,10 +188,10 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "memq", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eq_, "memq"));
     prim!(b, "memv", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eqv, "memv"));
-    prim!(b, "member", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], equal, "member"));
+    prim!(b, "member", 2, 2, PURE | COMPARES, |_c, a| mem_generic(a[0], a[1], equal, "member"));
     prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eq_, "assq"));
     prim!(b, "assv", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eqv, "assv"));
-    prim!(b, "assoc", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
+    prim!(b, "assoc", 2, 2, PURE | COMPARES, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
     // libguile: (eq? x ...) holds when every neighbouring pair does.
     prim!(b, "eq?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| crate::object::eq(w[0], w[1])))));
     prim!(b, "eqv?", 0, VARIADIC, PURE, |_c, a| Ok(Value::bool(a.windows(2).all(|w| o::eqv(w[0], w[1])))));
@@ -232,7 +232,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(head)
     }
-    prim!(b, "delete", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], equal));
+    prim!(b, "delete", 2, 2, ALLOCATES | COMPARES, |_c, a| del(a[0], a[1], equal));
     prim!(b, "delete!", 2, 2, 0, |_c, a| del_x(a[0], a[1], equal, false));
     prim!(b, "delq", 2, 2, ALLOCATES, |_c, a| del(a[0], a[1], eq_));
     prim!(b, "delq!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eq_, false));
@@ -241,7 +241,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "delq1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eq_, true));
     prim!(b, "delv1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], eqv, true));
     prim!(b, "delete1!", 2, 2, 0, |_c, a| del_x(a[0], a[1], equal, true));
-    prim!(b, "make-list", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "make-list", 1, 2, ALLOCATES | FRESH_LIST, |_c, a| {
         // list.c: at most an unsigned int.
         let n = crate::runtime::room(crate::runtime::in_range(a[0], 0, u32::MAX as usize)?, 32)?;
         let fill = a.get(1).copied().unwrap_or(NIL);
@@ -277,7 +277,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "acons", 3, 3, ALLOCATES, |_c, a| Ok(cons(cons(a[0], a[1]), a[2])));
     prim!(b, "assq-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eq_)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
     prim!(b, "assv-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], eqv)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
-    prim!(b, "assoc-ref", 2, 2, PURE, |_c, a| Ok(assf(a[1], a[0], equal)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
+    prim!(b, "assoc-ref", 2, 2, PURE | COMPARES, |_c, a| Ok(assf(a[1], a[0], equal)?.map(|h| get(h, 1)).unwrap_or(FALSE)));
     prim!(b, "assq-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], eq_));
     prim!(b, "assv-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], eqv));
     prim!(b, "assoc-set!", 3, 3, 0, |_c, a| aset(a[0], a[1], a[2], equal));
@@ -362,7 +362,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "sloppy-assq", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eq_)?.unwrap_or(FALSE)));
     prim!(b, "sloppy-assv", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], eqv)?.unwrap_or(FALSE)));
-    prim!(b, "sloppy-assoc", 2, 2, PURE, |_c, a| Ok(assf(a[0], a[1], equal)?.unwrap_or(FALSE)));
+    prim!(b, "sloppy-assoc", 2, 2, PURE | COMPARES, |_c, a| Ok(assf(a[0], a[1], equal)?.unwrap_or(FALSE)));
     // (scm_is_lisp_false: what Elisp takes for false.)
     prim!(b, "nil?", 1, 1, PURE, |_c, a| Ok(Value::bool(a[0] == o::ELISP_NIL || a[0] == FALSE || a[0] == NIL)));
 }

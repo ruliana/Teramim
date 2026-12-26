@@ -6,7 +6,7 @@
 //! fields start at 8. Unboxed ('u') fields hold fixnums here (Guile keeps
 //! raw words); `struct-ref/unboxed` returns them unchanged.
 
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value, hashtab as ht};
 use crate::prim;
 use std::sync::OnceLock;
@@ -343,7 +343,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(field(s, i))
     });
-    prim!(b, "struct-set!", 3, 3, 0, |c, a| {
+    prim!(b, "struct-set!", 3, 3, writes(0), |c, a| {
         let s = struct_arg(a[0], "struct-set!", 1)?;
         let i = field_index(s, a[1], "struct-set!")?;
         if field_unboxed(s, i) {

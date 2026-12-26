@@ -15,7 +15,7 @@
 //! On the core every buffer stays host-resident; a device plugin (the
 //! "extend Guile" project) adds the other transitions of the spec.
 
-use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
+use super::{ALLOCATES, Builder, Error, FRESH, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::prim;
 use super::numbers::Num;
@@ -427,7 +427,7 @@ pub fn register(b: &mut Builder) {
     b.begin_extension("scm_init_bytevectors");
     prim!(b, "bytevector?", 1, 1, PURE, |c, a| Ok(Value::bool(is_bv(a[0]))));
     prim!(b, "native-endianness", 0, 0, PURE, |c, a| Ok(o::intern("little")));
-    prim!(b, "make-bytevector", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "make-bytevector", 1, 2, ALLOCATES | FRESH, |c, a| {
         let v = make(super::room(super::size_arg(a[0])?, 1)?, 0);
         if let Some(&f) = a.get(1) {
             let x = super::int_arg(f, "make-bytevector", 2)?;
@@ -444,7 +444,7 @@ pub fn register(b: &mut Builder) {
         let y = bv_arg(a[1], "bytevector=?", 2)?;
         Ok(Value::bool(etype(x) == etype(y) && bytes(x) == bytes(y)))
     });
-    prim!(b, "bytevector-fill!", 2, 4, 0, |c, a| {
+    prim!(b, "bytevector-fill!", 2, 4, writes(0), |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-fill!", 1)?;
         let x = super::int_arg(a[1], "bytevector-fill!", 2)?;
         if !(-128..=255).contains(&x) {
@@ -454,7 +454,7 @@ pub fn register(b: &mut Builder) {
         bytes(v)[s..e].fill(x as u8);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bytevector-copy!", 5, 5, 0, |c, a| {
+    prim!(b, "bytevector-copy!", 5, 5, writes(2), |c, a| {
         let src = bv_arg(a[0], "bytevector-copy!", 1)?;
         let dst = mut_bv_arg(a[2], "bytevector-copy!", 3)?;
         // Guile converts the count first.
@@ -470,7 +470,7 @@ pub fn register(b: &mut Builder) {
         unsafe { std::ptr::copy(data(src).add(ss), data(dst).add(ds), n) };
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bytevector-copy", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "bytevector-copy", 1, 1, ALLOCATES | FRESH, |c, a| {
         let v = bv_arg(a[0], "bytevector-copy", 1)?;
         let b = bytes(v).to_vec();
         Ok(from_bytes(&b, 0))
@@ -510,13 +510,13 @@ pub fn register(b: &mut Builder) {
         let i = index(v, a[1], 1, "bytevector-s8-ref")?;
         Ok(Value::fix(bytes(v)[i] as i8 as i64))
     });
-    prim!(b, "bytevector-u8-set!", 3, 3, 0, |c, a| {
+    prim!(b, "bytevector-u8-set!", 3, 3, writes(0), |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-u8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-u8-set!")?;
         set_int(v, i, 1, false, End::Little, "bytevector-u8-set!", a[2])?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "bytevector-s8-set!", 3, 3, 0, |c, a| {
+    prim!(b, "bytevector-s8-set!", 3, 3, writes(0), |c, a| {
         let v = mut_bv_arg(a[0], "bytevector-s8-set!", 1)?;
         let i = index(v, a[1], 1, "bytevector-s8-set!")?;
         set_int(v, i, 1, true, End::Little, "bytevector-s8-set!", a[2])?;
@@ -557,8 +557,8 @@ pub fn register(b: &mut Builder) {
         set_int(v, i, size, signed, end, who, a[2])?;
         Ok(UNSPECIFIED)
     }
-    prim!(b, "bytevector-uint-set!", 5, 5, 0, |c, a| sized_set(a, "bytevector-uint-set!", false));
-    prim!(b, "bytevector-sint-set!", 5, 5, 0, |c, a| sized_set(a, "bytevector-sint-set!", true));
+    prim!(b, "bytevector-uint-set!", 5, 5, writes(0), |c, a| sized_set(a, "bytevector-uint-set!", false));
+    prim!(b, "bytevector-sint-set!", 5, 5, writes(0), |c, a| sized_set(a, "bytevector-sint-set!", true));
     fn to_list(a: &[Value], who: &str, signed: bool) -> R<Value> {
         let v = bv_arg(a[0], who, 1)?;
         let end = endianness(Some(&a[1]), who, 2)?;

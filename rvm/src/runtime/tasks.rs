@@ -25,7 +25,7 @@
 //! `state` is a fixnum changed by compare-and-swap; `value` is the thunk,
 //! then the result thunk (which returns the values or rethrows).
 
-use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, VARIADIC};
+use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC};
 use crate::heap;
 use crate::interp::thread::{self as vt, DS_DYNSTATE, DS_FLUID, Entry, TaskSave, Thread};
 use crate::object::{self as o, FALSE, Fluids, NIL, TRUE, UNSPECIFIED, Value};
@@ -548,7 +548,7 @@ pub fn register(b: &mut Builder) {
     crate::interp::safepoint::set_poll_hook(at_poll);
 
     // --- dynamic states (fluids.c, dynstack.c)
-    prim!(b, "current-dynamic-state", 0, 0, ALLOCATES, |c, a| Ok(current_dynamic_state()));
+    prim!(b, "current-dynamic-state", 0, 0, ALLOCATES | READS_STATE, |c, a| Ok(current_dynamic_state()));
     prim!(b, "dynamic-state?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], *T_DYNSTATE.get().unwrap()))));
     prim!(b, "set-current-dynamic-state", 1, 1, 0, |c, a| {
         Ok(swap_dynamic_state(me(), dynstate_arg(a[0], "set-current-dynamic-state")?))
@@ -565,7 +565,7 @@ pub fn register(b: &mut Builder) {
         WORKER_LOOP.get_or_init(|| o::root(a[0]));
         Ok(UNSPECIFIED)
     });
-    prim!(b, "%task-workers", 0, 0, PURE, |c, a| Ok(Value::fix(worker_count() as i64)));
+    prim!(b, "%task-workers", 0, 0, PURE | READS_STATE, |c, a| Ok(Value::fix(worker_count() as i64)));
     // Start the workers and the heartbeat (once; may wait for a pause).
     prim!(b, "%task-start!", 0, 0, BLOCKS, |c, a| {
         start();
@@ -747,7 +747,7 @@ pub fn register(b: &mut Builder) {
     // (%pure? f [steps [data ...]]): no, too, if the answer takes more
     // steps (#f: than usual); the arguments are elements of DATA, a list
     // or vector each.
-    prim!(b, "%pure?", 1, VARIADIC, ALLOCATES, |c, a| {
+    prim!(b, "%pure?", 1, VARIADIC, ALLOCATES | READS_STATE, |c, a| {
         let limit = match a.get(1) {
             Some(n) if *n != o::UNDEFINED && *n != FALSE => super::structs::index(*n, 1 << 40, "%pure?")?.min(MAX_STEPS),
             _ => MAX_STEPS,
@@ -759,7 +759,7 @@ pub fn register(b: &mut Builder) {
     // of ones that do not exist yet), then the operation (a symbol) or
     // what stopped the proof (a string). (%effect-of f #t): #f only if
     // its answer depends on nothing but its arguments, too.
-    prim!(b, "%effect-of", 1, 2, ALLOCATES, |c, a| {
+    prim!(b, "%effect-of", 1, 2, ALLOCATES | READS_STATE, |c, a| {
         let reads = a.get(1).is_some_and(|&x| x != o::UNDEFINED && x != FALSE);
         let Some((calls, effect)) = effect_of(a[0], MAX_STEPS, reads, &[]) else { return Ok(FALSE) };
         let last = match effect {

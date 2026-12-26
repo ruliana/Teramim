@@ -2,7 +2,7 @@
 //! is the kernel's `object::hashtab`; iteration with Scheme procedures is
 //! in runtime/kernel.scm.
 
-use super::{Builder, Error, R, ALLOCATES, PURE};
+use super::{ALLOCATES, Builder, COMPARES, Error, FRESH, PURE, R, READS_STATE, writes};
 use crate::object::{self as o, hashtab as ht, hashtab::Kind, FALSE, NIL, UNSPECIFIED, Value};
 use crate::prim;
 
@@ -129,29 +129,29 @@ fn bounded(kind: Kind, a: &[Value]) -> R<Value> {
 }
 
 macro_rules! family {
-    ($b:expr, $kind:expr, $ref:expr, $set:expr, $rem:expr, $get:expr, $create:expr) => {{
-        prim!($b, $ref, 2, 3, ALLOCATES, |c, a| {
+    ($b:expr, $kind:expr, $eq:expr, $ref:expr, $set:expr, $rem:expr, $get:expr, $create:expr) => {{
+        prim!($b, $ref, 2, 3, ALLOCATES | $eq, |c, a| {
             let t = table(a[0], $ref)?;
             check_kind(t, $kind, $ref)?;
             Ok(ht::lookup(t, a[1])?.unwrap_or(a.get(2).copied().unwrap_or(FALSE)))
         });
-        prim!($b, $set, 3, 3, 0, |c, a| {
+        prim!($b, $set, 3, 3, writes(0) | $eq, |c, a| {
             let t = table(a[0], $set)?;
             check_kind(t, $kind, $set)?;
             ht::insert(t, a[1], a[2])?;
             Ok(a[2])
         });
-        prim!($b, $rem, 2, 2, 0, |c, a| {
+        prim!($b, $rem, 2, 2, writes(0) | $eq, |c, a| {
             let t = table(a[0], $rem)?;
             check_kind(t, $kind, $rem)?;
             Ok(ht::remove(t, a[1])?.unwrap_or(FALSE))
         });
-        prim!($b, $get, 2, 2, ALLOCATES, |c, a| {
+        prim!($b, $get, 2, 2, ALLOCATES | $eq, |c, a| {
             let t = strong_table(a[0], "scm_hash_fn_get_handle")?;
             check_kind(t, $kind, $get)?;
             Ok(ht::get_handle(t, a[1])?.unwrap_or(FALSE))
         });
-        prim!($b, $create, 3, 3, 0, |c, a| {
+        prim!($b, $create, 3, 3, $eq, |c, a| {
             let t = strong_table(a[0], "scm_hash_fn_create_handle_x")?;
             check_kind(t, $kind, $create)?;
             Ok(ht::create_handle(t, a[1], a[2])?)
@@ -170,22 +170,22 @@ fn check_kind(t: Value, k: Kind, _who: &str) -> R<()> {
 }
 
 pub fn register(b: &mut Builder) {
-    prim!(b, "make-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
+    prim!(b, "make-hash-table", 0, 1, ALLOCATES | FRESH, |c, a| Ok(ht::make(
         Kind::Equal,
         0,
         size_arg(a)?
     )));
-    prim!(b, "make-weak-key-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
+    prim!(b, "make-weak-key-hash-table", 0, 1, ALLOCATES | READS_STATE, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_KEY,
         size_arg(a)?
     )));
-    prim!(b, "make-weak-value-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
+    prim!(b, "make-weak-value-hash-table", 0, 1, ALLOCATES | READS_STATE, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_VALUE,
         size_arg(a)?
     )));
-    prim!(b, "make-doubly-weak-hash-table", 0, 1, ALLOCATES, |c, a| Ok(ht::make(
+    prim!(b, "make-doubly-weak-hash-table", 0, 1, ALLOCATES | READS_STATE, |c, a| Ok(ht::make(
         Kind::Equal,
         ht::WEAK_KEY | ht::WEAK_VALUE,
         size_arg(a)?
@@ -200,14 +200,14 @@ pub fn register(b: &mut Builder) {
     prim!(b, "doubly-weak-hash-table?", 1, 1, PURE, |c, a| Ok(Value::bool(
         ht::is_table(a[0]) && ht::weakness(a[0]) == ht::WEAK_KEY | ht::WEAK_VALUE
     )));
-    family!(b, Kind::Eq, "hashq-ref", "hashq-set!", "hashq-remove!", "hashq-get-handle", "hashq-create-handle!");
-    family!(b, Kind::Eqv, "hashv-ref", "hashv-set!", "hashv-remove!", "hashv-get-handle", "hashv-create-handle!");
-    family!(b, Kind::Equal, "hash-ref", "hash-set!", "hash-remove!", "hash-get-handle", "hash-create-handle!");
-    prim!(b, "hash-clear!", 1, 1, 0, |c, a| {
+    family!(b, Kind::Eq, 0, "hashq-ref", "hashq-set!", "hashq-remove!", "hashq-get-handle", "hashq-create-handle!");
+    family!(b, Kind::Eqv, 0, "hashv-ref", "hashv-set!", "hashv-remove!", "hashv-get-handle", "hashv-create-handle!");
+    family!(b, Kind::Equal, COMPARES, "hash-ref", "hash-set!", "hash-remove!", "hash-get-handle", "hash-create-handle!");
+    prim!(b, "hash-clear!", 1, 1, writes(0), |c, a| {
         ht::clear(table(a[0], "hash-clear!")?);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "%hash-handles", 1, 1, ALLOCATES, |c, a| Ok(o::list(&ht::handles(table(a[0], "hash-fold")?))));
+    prim!(b, "%hash-handles", 1, 1, ALLOCATES | READS_STATE, |c, a| Ok(o::list(&ht::handles(table(a[0], "hash-fold")?))));
     prim!(b, "%hash-reverse-lookup", 2, 2, 0, |c, a| {
         let t = table(a[0], "module-reverse-lookup")?;
         for h in ht::handles(t) {
@@ -233,8 +233,8 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "%weak-table?", 1, 1, PURE, |c, a| Ok(Value::bool(ht::is_weak_table(a[0]))));
-    prim!(b, "hashq", 2, 2, PURE, |c, a| bounded(Kind::Eq, a));
-    prim!(b, "hashv", 2, 2, PURE, |c, a| bounded(Kind::Eqv, a));
+    prim!(b, "hashq", 2, 2, PURE | READS_STATE, |c, a| bounded(Kind::Eq, a));
+    prim!(b, "hashv", 2, 2, PURE | READS_STATE, |c, a| bounded(Kind::Eqv, a));
     prim!(b, "hash", 2, 2, PURE, |c, a| bounded(Kind::Equal, a));
     let _ = NIL;
 }

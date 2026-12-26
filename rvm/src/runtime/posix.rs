@@ -6,7 +6,7 @@
 //! collector can scan them; in the child they stay there.
 
 use super::system::{str_arg, sys_error};
-use super::{Builder, Ctx, Error, R, ALLOCATES, BLOCKS, PURE, VARIADIC, int_arg};
+use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, READS_STATE, VARIADIC, int_arg};
 use crate::interp::thread::blocking;
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -569,7 +569,7 @@ pub fn register(b: &mut Builder) {
         let all = super::env::with(|env| env.entries());
         Ok(o::list(&all.into_iter().map(|e| super::i18n::locale_text(e.to_bytes(), None)).collect::<Vec<_>>()))
     });
-    prim!(b, "getenv", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "getenv", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         let k = cstr(a[0], "getenv", 1)?;
         let v = super::env::with(|env| env.get(k.as_bytes()));
         Ok(v.map_or(FALSE, |v| super::i18n::locale_text(v, None)))
@@ -657,7 +657,7 @@ pub fn register(b: &mut Builder) {
         super::env::with(|_| unsafe { tzset() });
         Ok(UNSPECIFIED)
     });
-    prim!(b, "strftime", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "strftime", 2, 2, ALLOCATES | READS_STATE, |c, a| {
         let fmt = locale_cstr(a[0], "strftime", 1)?;
         let mut tm = vector_tm(a[1], "strftime")?;
         // The zone's name goes in the structure, as libguile's bdtime2c does.
@@ -674,7 +674,7 @@ pub fn register(b: &mut Builder) {
             cap *= 4;
         }
     });
-    prim!(b, "strptime", 2, 2, ALLOCATES, |c, a| {
+    prim!(b, "strptime", 2, 2, ALLOCATES | READS_STATE, |c, a| {
         let fmt = locale_cstr(a[0], "strptime", 1)?;
         let s = locale_cstr(a[1], "strptime", 2)?;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1168,7 +1168,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "strerror", 1, 1, ALLOCATES, |c, a| {
+    prim!(b, "strerror", 1, 1, ALLOCATES | READS_STATE, |c, a| {
         Ok(o::string(&super::system::strerror(super::c_int(a[0])?)))
     });
     prim!(b, "ttyname", 1, 1, 0, |c, a| {

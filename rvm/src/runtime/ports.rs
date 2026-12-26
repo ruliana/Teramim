@@ -30,7 +30,7 @@
 pub mod enc;
 
 use super::bytevectors as bv;
-use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, VARIADIC, int_arg};
+use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, FRESH, PURE, R, READS_STATE, VARIADIC, int_arg, writes};
 use crate::interp::thread::blocking;
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::{prim, printer};
@@ -1888,16 +1888,16 @@ pub fn register(b: &mut Builder) {
     let _ = FLUIDS.set(fluids);
 
     // --- root module: print.c, strports.c, and ports.c's early bindings
-    prim!(b, "%rvm-current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
-    prim!(b, "%rvm-current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
-    prim!(b, "%rvm-current-error-port", 0, 0, PURE, |_c, a| Ok(current_error()));
-    prim!(b, "%port-or-current", 1, 1, PURE, |_c, a| {
+    prim!(b, "%rvm-current-output-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_output()));
+    prim!(b, "%rvm-current-input-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_input()));
+    prim!(b, "%rvm-current-error-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_error()));
+    prim!(b, "%port-or-current", 1, 1, PURE | READS_STATE, |_c, a| {
         if a[0] == TRUE {
             return Ok(current_output());
         }
         out_port(a, 0, "display")
     });
-    prim!(b, "%put-string", 2, 2, BLOCKS, |c, a| {
+    prim!(b, "%put-string", 2, 2, BLOCKS | writes(1), |c, a| {
         let p = out_port(a, 1, "put-string")?;
         o::with_str(a[0], |s| put_str(c, p, s))?;
         Ok(UNSPECIFIED)
@@ -1910,7 +1910,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%object->string", 1, 1, ALLOCATES, |_c, a| Ok(o::string(&printer::to_string(a[0], true))));
     // (%print-simple x port write?): print `x`, or if there is something in
     // it that Scheme prints, return a list: a text, an object, a text ...
-    prim!(b, "%print-simple", 3, 3, BLOCKS, |c, a| {
+    prim!(b, "%print-simple", 3, 3, BLOCKS | writes(1), |c, a| {
         let p = if a[1] == TRUE { current_output() } else { out_arg(a[1], "display", 1)? };
         if !a[2].is_true() && o::is_string(a[0]) {
             o::with_str(a[0], |s| put_str(c, p, s))?;
@@ -1929,17 +1929,17 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::cons(o::string(&text[..end]), parts))
     });
-    prim!(b, "%print-simple-force", 3, 3, BLOCKS, |c, a| {
+    prim!(b, "%print-simple-force", 3, 3, BLOCKS | writes(1), |c, a| {
         let p = out_port(a, 1, "write")?;
         put_str(c, p, &print_for(p, a[0], a[2].is_true()))?;
         Ok(TRUE)
     });
-    prim!(b, "newline", 0, 1, BLOCKS, |c, a| {
+    prim!(b, "newline", 0, 1, BLOCKS | writes(0), |c, a| {
         let p = out_port(a, 0, "newline")?;
         put_str(c, p, "\n")?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "write-char", 1, 2, BLOCKS, |c, a| {
+    prim!(b, "write-char", 1, 2, BLOCKS | writes(1), |c, a| {
         if !a[0].is_char() {
             return Err(Error::wrong_type("write-char", 1, "character", a[0]));
         }
@@ -1949,14 +1949,14 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     // strports.c: string ports hold UTF-8.
-    prim!(b, "open-input-string", 1, 1, ALLOCATES, |_c, a| {
+    prim!(b, "open-input-string", 1, 1, ALLOCATES | FRESH, |_c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("open-input-string", 1, "string", a[0]));
         }
         let text = o::string_to_rust(a[0]);
         Ok(new_memory_port(F_IN | K_STRING, bv::from_bytes(text.as_bytes(), 0), text.len(), Some("UTF-8"), default_conv()))
     });
-    prim!(b, "open-output-string", 0, 0, ALLOCATES, |_c, a| {
+    prim!(b, "open-output-string", 0, 0, ALLOCATES | FRESH, |_c, a| {
         Ok(new_memory_port(F_OUT | K_STRING, FALSE, 0, Some("UTF-8"), default_conv()))
     });
     prim!(b, "get-output-string", 1, 1, ALLOCATES, |c, a| {
@@ -1968,7 +1968,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&decode_bytes(p, contents(p))?))
     });
     // (%rvm-read-line port) => (line . delimiter), as rdelim.c's %read-line.
-    prim!(b, "%rvm-read-line", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "%rvm-read-line", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = in_port(a, 0, "%read-line")?;
         restartable(c, p, |c| {
             let mut line = Vec::new();
@@ -2240,7 +2240,7 @@ pub fn register(b: &mut Builder) {
             Ok(new_port(K_VOID | mode_flags(&m, "%make-void-port")?, FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
         });
         for name in ["set-port-encoding!", "%set-port-encoding!"] {
-            b.add(name, 2, 2, 0, |_c, a| {
+            b.add(name, 2, 2, writes(0), |_c, a| {
                 let p = open_port_arg(a[0], "set-port-encoding!", 1)?;
                 let name = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("set-port-encoding!", 2, "string", a[1]))?;
                 set_encoding(p, Some(&name))?;
@@ -2254,21 +2254,21 @@ pub fn register(b: &mut Builder) {
             flush(c, p)?;
             Ok(UNSPECIFIED)
         });
-        prim!(b, "close-port", 1, 1, BLOCKS, |c, a| {
+        prim!(b, "close-port", 1, 1, BLOCKS | writes(0), |c, a| {
             let p = port_arg(a[0], "close-port", 1)?;
             close_port(c, p)
         });
-        prim!(b, "current-error-port", 0, 0, PURE, |_c, a| Ok(current_error()));
-        prim!(b, "current-warning-port", 0, 0, PURE, |_c, a| Ok(current_warning()));
+        prim!(b, "current-error-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_error()));
+        prim!(b, "current-warning-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_warning()));
     }
 
     // --- (ice-9 ports): the rest of ports.c
     b.begin_extension("scm_init_ice_9_ports");
     // (ice-9 ports) makes these two parameters; the root module must
     // not have them, or it would hide the parameters.
-    prim!(b, "current-input-port", 0, 0, PURE, |_c, a| Ok(current_input()));
-    prim!(b, "current-output-port", 0, 0, PURE, |_c, a| Ok(current_output()));
-    prim!(b, "current-load-port", 0, 0, PURE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().load)));
+    prim!(b, "current-input-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_input()));
+    prim!(b, "current-output-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_output()));
+    prim!(b, "current-load-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(fluid_val(FLUIDS.get().unwrap().load)));
     prim!(b, "port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "input-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && flags(a[0]) & F_IN != 0)));
     prim!(b, "output-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]) && flags(a[0]) & F_OUT != 0)));
@@ -2282,14 +2282,14 @@ pub fn register(b: &mut Builder) {
         }))
     });
     // Guile closes the whole port, even an input/output one (ports.c).
-    prim!(b, "close-input-port", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "close-input-port", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = a[0];
         if !is_port(p) || flags(p) & F_IN == 0 {
             return Err(Error::wrong_type("close-input-port", 1, "input port", p));
         }
         close_port(c, p).map(|_| UNSPECIFIED)
     });
-    prim!(b, "close-output-port", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "close-output-port", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = a[0];
         if !is_port(p) || flags(p) & F_OUT == 0 {
             return Err(Error::wrong_type("close-output-port", 1, "output port", p));
@@ -2303,7 +2303,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(conv_symbol(flags(port_arg(a[0], "port-conversion-strategy", 1)?)))
     });
-    prim!(b, "set-port-conversion-strategy!", 2, 2, 0, |_c, a| {
+    prim!(b, "set-port-conversion-strategy!", 2, 2, writes(0), |_c, a| {
         let conv = conv_flag(a[1]).ok_or_else(|| Error::wrong_type("set-port-conversion-strategy!", 2, "conversion strategy", a[1]))?;
         if !a[0].is_true() {
             if let Some(fl) = CONV_FLUID.get() {
@@ -2315,15 +2315,15 @@ pub fn register(b: &mut Builder) {
         set_flags(p, (flags(p) & !C_MASK) | conv);
         Ok(UNSPECIFIED)
     });
-    prim!(b, "read-char", 0, 1, BLOCKS, |c, a| {
+    prim!(b, "read-char", 0, 1, BLOCKS | writes(0), |c, a| {
         let p = in_port(a, 0, "read-char")?;
         read_char(c, p, false)
     });
-    prim!(b, "peek-char", 0, 1, BLOCKS, |c, a| {
+    prim!(b, "peek-char", 0, 1, BLOCKS | writes(0), |c, a| {
         let p = in_port(a, 0, "peek-char")?;
         read_char(c, p, true)
     });
-    prim!(b, "unread-char", 1, 2, BLOCKS, |c, a| {
+    prim!(b, "unread-char", 1, 2, BLOCKS | writes(1), |c, a| {
         if !a[0].is_char() {
             return Err(Error::wrong_type("unread-char", 1, "character", a[0]));
         }
@@ -2331,7 +2331,7 @@ pub fn register(b: &mut Builder) {
         unget_char(c, p, a[0].char_val())?;
         Ok(a[0])
     });
-    prim!(b, "unread-string", 1, 2, BLOCKS, |c, a| {
+    prim!(b, "unread-string", 1, 2, BLOCKS | writes(1), |c, a| {
         if !o::is_string(a[0]) {
             return Err(Error::wrong_type("unread-string", 1, "string", a[0]));
         }
@@ -2414,7 +2414,7 @@ pub fn register(b: &mut Builder) {
         o::set(p, ALIST, o::cons(o::cons(a[1], a[2]), o::get(p, ALIST)));
         Ok(UNSPECIFIED)
     });
-    prim!(b, "put-char", 2, 2, BLOCKS, |c, a| {
+    prim!(b, "put-char", 2, 2, BLOCKS | writes(0), |c, a| {
         let p = out_arg(a[0], "put-char", 1)?;
         if !a[1].is_char() {
             return Err(Error::wrong_type("put-char", 2, "character", a[1]));
@@ -2423,7 +2423,7 @@ pub fn register(b: &mut Builder) {
         put_str(c, p, a[1].char_val().encode_utf8(&mut buf))?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "put-string", 2, 4, BLOCKS, |c, a| {
+    prim!(b, "put-string", 2, 4, BLOCKS | writes(0), |c, a| {
         let p = out_arg(a[0], "put-string", 1)?;
         put_str(c, p, &substring_arg(a, 1, "put-string")?)?;
         Ok(UNSPECIFIED)
@@ -2742,7 +2742,7 @@ pub fn register(b: &mut Builder) {
         let _ = CONV_FLUID.set(o::root(a[0]));
         Ok(UNSPECIFIED)
     });
-    prim!(b, "%rvm-locale-encoding", 0, 0, ALLOCATES, |_c, _a| Ok(o::string(&locale_encoding())));
+    prim!(b, "%rvm-locale-encoding", 0, 0, ALLOCATES | READS_STATE, |_c, _a| Ok(o::string(&locale_encoding())));
     prim!(b, "%set-port-name-canonicalization-fluid!", 1, 1, 0, |_c, a| {
         let _ = CANON_FLUID.set(o::root(a[0]));
         Ok(UNSPECIFIED)
@@ -2877,13 +2877,13 @@ pub fn register(b: &mut Builder) {
     // ISO-8859-1 with the `error` strategy.
     b.begin_extension("scm_init_r6rs_ports");
     prim!(b, "eof-object", 0, 0, PURE, |_c, a| Ok(EOF));
-    prim!(b, "open-bytevector-input-port", 1, 2, ALLOCATES, |_c, a| {
+    prim!(b, "open-bytevector-input-port", 1, 2, ALLOCATES | FRESH, |_c, a| {
         let src = bv_arg(a[0], "open-bytevector-input-port", 1)?;
         Ok(new_memory_port(F_IN | K_BVIN, bv::from_bytes(bv::bytes(src), 0), bv::len(src), None, C_ERROR))
     });
-    prim!(b, "%open-bytevector-output-port", 0, 0, ALLOCATES, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
+    prim!(b, "%open-bytevector-output-port", 0, 0, ALLOCATES | FRESH, |_c, a| Ok(new_memory_port(F_OUT | K_BVOUT, FALSE, 0, None, C_ERROR)));
     // The bytes written so far; the port starts over (R6RS).
-    prim!(b, "%bytevector-output-port-extract!", 1, 1, 0, |c, a| {
+    prim!(b, "%bytevector-output-port-extract!", 1, 1, writes(0), |c, a| {
         let p = port_arg(a[0], "get-bytevector", 1)?;
         flush(c, p)?;
         let out = bv::from_bytes(contents(p), 0);
@@ -2892,7 +2892,7 @@ pub fn register(b: &mut Builder) {
         set_fx(p, SLEN, 0);
         Ok(out)
     });
-    prim!(b, "get-u8", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "get-u8", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = in_arg(a[0], "get-u8", 1)?;
         let s = fill_input(c, p, 1)?;
         match s.held().first() {
@@ -2906,14 +2906,14 @@ pub fn register(b: &mut Builder) {
             }
         }
     });
-    prim!(b, "lookahead-u8", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "lookahead-u8", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = in_arg(a[0], "lookahead-u8", 1)?;
         Ok(match fill_input(c, p, 1)?.held().first() {
             Some(&x) => Value::fix(x as i64),
             None => EOF,
         })
     });
-    prim!(b, "get-bytevector-n", 2, 2, BLOCKS, |c, a| {
+    prim!(b, "get-bytevector-n", 2, 2, BLOCKS | writes(0), |c, a| {
         let p = in_arg(a[0], "get-bytevector-n", 1)?;
         let n = super::room(super::size_arg(a[1])?, 1)?;
         let v = read_bytes(c, p, n)?;
@@ -2930,7 +2930,7 @@ pub fn register(b: &mut Builder) {
         bv::bytes(dst)[start..start + v.len()].copy_from_slice(&v);
         Ok(Value::fix(v.len() as i64))
     });
-    prim!(b, "get-bytevector-some", 1, 1, BLOCKS, |c, a| {
+    prim!(b, "get-bytevector-some", 1, 1, BLOCKS | writes(0), |c, a| {
         let p = in_arg(a[0], "get-bytevector-some", 1)?;
         let s = fill_input(c, p, 1)?;
         if s.len() == 0 {
@@ -2977,7 +2977,7 @@ pub fn register(b: &mut Builder) {
             Ok(Value::fix(j as i64))
         })
     });
-    prim!(b, "put-u8", 2, 2, BLOCKS, |c, a| {
+    prim!(b, "put-u8", 2, 2, BLOCKS | writes(0), |c, a| {
         let p = out_arg(a[0], "put-u8", 1)?;
         let x = int_arg(a[1], "put-u8", 2)?;
         if !(0..=255).contains(&x) {
@@ -2986,7 +2986,7 @@ pub fn register(b: &mut Builder) {
         put_bytes(c, p, &[x as u8])?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "put-bytevector", 2, 4, BLOCKS, |c, a| {
+    prim!(b, "put-bytevector", 2, 4, BLOCKS | writes(0), |c, a| {
         let p = out_arg(a[0], "put-bytevector", 1)?;
         let src = bv_arg(a[1], "put-bytevector", 2)?;
         let (start, count) = bv_range(a, 2, bv::len(src), "put-bytevector")?;
