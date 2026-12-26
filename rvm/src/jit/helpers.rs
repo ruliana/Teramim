@@ -105,19 +105,19 @@ pub extern "C" fn char_numeric_fast(x: u64) -> u64 {
 fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime::R<Value>, tail: u32) -> u32 {
     match call::ended(t, nfp, &mut nargs, p, r) {
         None => unsafe { dispatch(t, nfp, nargs, u32::MAX, tail) },
-        Some(Callee::Raise(e)) => {
+        Some(Callee::Raise) => {
             // A known primitive is called without its object in the frame.
             t.set_word(nfp, p.0);
-            raise_at_call(t, nfp, tail != 0, e)
+            raise_at_call(t, nfp, tail != 0)
         }
         Some(_) => RETURN,
     }
 }
 
-/// Publish where a failed call raises: in the caller's frame at the
+/// Publish where a failed call raises `t.err`: in the caller's frame at the
 /// call, or (a tail call, whose frame is gone) in the callee's frame.
 #[inline(always)]
-fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool, e: Error) -> u32 {
+fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) -> u32 {
     if tail {
         t.fp = nfp;
         t.pc = NO_PC;
@@ -128,7 +128,6 @@ fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool, e: Error) -> u32 {
         t.func = (ra_ >> 32) as u32;
         t.pc = ra_ as u32 - 1;
     }
-    t.err = Some(e);
     ERROR
 }
 
@@ -145,7 +144,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
             Callee::Function(id) => id,
             Callee::Done => return RETURN,
             Callee::Unwind => return UNWIND,
-            Callee::Raise(e) => return raise_at_call(t, nfp, tail, e),
+            Callee::Raise => return raise_at_call(t, nfp, tail),
         };
         let mut f = code::get(id);
         if f.native.load(Acquire).is_null() {

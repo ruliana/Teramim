@@ -16,7 +16,9 @@ pub enum Callee {
     Done,
     /// Control went elsewhere: `t.unwind_*` say where.
     Unwind,
-    Raise(Error),
+    /// It failed with `t.err` (here it would make every answer as large as
+    /// an error).
+    Raise,
 }
 
 /// Take the call of the procedure in the frame at `nfp`, on `nargs`
@@ -35,7 +37,7 @@ fn other(t: &mut Thread, nfp: usize, nargs: &mut usize, tail: bool) -> Callee {
     loop {
         let p = t.val(nfp);
         if !p.is_heap() {
-            return Callee::Raise(Error::not_a_procedure(p));
+            return raise(t, Error::not_a_procedure(p));
         }
         let h = o::header(p);
         match h as u16 {
@@ -52,13 +54,19 @@ fn other(t: &mut Thread, nfp: usize, nargs: &mut usize, tail: bool) -> Callee {
             }
             o::T_CONT => {
                 let Some(apply) = globals().lookup("%continuation-apply") else {
-                    return Callee::Raise(Error::unsupported("continuations without the prelude"));
+                    return raise(t, Error::unsupported("continuations without the prelude"));
                 };
                 instead(t, nfp, nargs, apply, &[p]);
             }
-            _ => return Callee::Raise(Error::not_a_procedure(p)),
+            _ => return raise(t, Error::not_a_procedure(p)),
         }
     }
+}
+
+#[cold]
+fn raise(t: &mut Thread, e: Error) -> Callee {
+    t.err = Some(e);
+    Callee::Raise
 }
 
 /// Call `f` in the frame at `nfp`, on `first` and then the arguments that
@@ -77,11 +85,12 @@ fn instead(t: &mut Thread, nfp: usize, nargs: &mut usize, f: Value, first: &[Val
 }
 
 /// Run the primitive `p`; None: the frame holds another call.
+#[inline(always)]
 fn primitive(t: &mut Thread, p: Value, nfp: usize, nargs: &mut usize, tail: bool) -> Option<Callee> {
     let id = o::prim_id(p);
     let pd = &runtime::registry().prims[id as usize];
     if *nargs < pd.min || *nargs > pd.max {
-        return Some(Callee::Raise(Error::wrong_num_args(p)));
+        return Some(raise(t, Error::wrong_num_args(p)));
     }
     if pd.flags & CONTROL == 0 {
         if let Some(v) = short(t, nfp, id, *nargs) {
@@ -91,6 +100,16 @@ fn primitive(t: &mut Thread, p: Value, nfp: usize, nargs: &mut usize, tail: bool
         }
         let r = run(t, pd, p, nfp, *nargs);
         return ended(t, nfp, nargs, p, r);
+    }
+    // The one that programs call all the time, and that needs no frame.
+    if id == control::ids().apply {
+        return match control::spread(t, nfp, *nargs) {
+            Ok(n) => {
+                *nargs = n;
+                None
+            }
+            Err(e) => Some(raise(t, e)),
+        };
     }
     if tail {
         t.fp = nfp;
@@ -114,7 +133,7 @@ fn primitive(t: &mut Thread, p: Value, nfp: usize, nargs: &mut usize, tail: bool
             return None;
         }
         Ctl::Return | Ctl::Goto => Callee::Unwind,
-        Ctl::Err(e) => Callee::Raise(e),
+        Ctl::Err(e) => raise(t, e),
     })
 }
 
@@ -169,7 +188,7 @@ pub fn ended(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runtime
         }
         Err(Error::Redirect(f, about)) => {
             if nfp + *nargs + 66 > t.cx.stack_words {
-                return Some(Callee::Raise(Error::stack_overflow()));
+                return Some(raise(t, Error::stack_overflow()));
             }
             instead(t, nfp, nargs, f, &[p, about]);
             None
@@ -177,7 +196,7 @@ pub fn ended(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runtime
         Err(e) => {
             t.prim_frame = nfp;
             t.prim_nargs = *nargs;
-            Some(Callee::Raise(e))
+            Some(raise(t, e))
         }
     }
 }

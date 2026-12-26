@@ -455,12 +455,6 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
     }
     let ids = ids();
     let arg = |t: &Thread, i: usize| t.val(nfp + 1 + i);
-    if id == ids.apply {
-        return match spread(t, nfp, nargs) {
-            Ok(n) => Ctl::Redispatch(n),
-            Err(e) => Ctl::Err(e),
-        };
-    }
     if id == ids.values {
         for i in 0..nargs {
             let v = t.word(nfp + 1 + i);

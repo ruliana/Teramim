@@ -500,10 +500,10 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         }
                     }
                     Callee::Unwind => unwind!(),
-                    Callee::Raise(e) => {
+                    Callee::Raise => {
                         // A failed tail call has overwritten its frame's slots.
                         err_pc = if tail { NO_PC as u64 } else { (pc as u64).wrapping_sub(1) };
-                        break 'run e;
+                        break 'run t.err.take().unwrap();
                     }
                 }
             }
