@@ -2602,6 +2602,15 @@ This plan only guarantees they need no change to the core.
   digits live in a Rust allocation outside the GC heap, so each bignum
   needs a finalizer and its memory is invisible to the collector unless
   reported. It sits behind the numeric primitives, so it can be swapped.
+- **Huge integers:** from 250 words (about 4,800 digits) on, products are
+  Teramim's own (`runtime/huge.rs`, `runtime/ntt.rs`), 2026-12-26, and so
+  are division, square roots, powers, reading and printing, which come down
+  to products. dashu's transforms are scalar 64-bit integer arithmetic; ours
+  keep residues of 49 bits in doubles, where AVX2 and NEON multiply several
+  at once. Milliseconds for 4 million digits, against dashu and GMP 6.3:
+  product 25, 193, 48; reading 82, 454, 133; quotient 115, 861, 150;
+  printing 278, 1380, 306. Not GMP: slower here, and it needs a C
+  build. An x86-64 processor without AVX2 and FMA keeps dashu for all.
 - **Unicode data:** libunistring, 2026-12-09. It is
   the library Guile uses, so case mapping and categories match on the
   same machine; Rust's tables follow another Unicode version and have
