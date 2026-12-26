@@ -551,7 +551,7 @@ struct Held {
     ty: u16,
     /// Some access writes it.
     set: bool,
-    /// A bytevector's data, a string's characters, else the object.
+    /// A bytevector's data, a string's characters (`plain`), else the object.
     data: R,
     /// Its elements (a bytevector's bytes, at least 8; a structure's
     /// fields).
@@ -2176,32 +2176,44 @@ impl<'a> Gen<'a> {
         g.alui(Op::Add, d, r, 40);
         g.bind(out);
     }
-    /// Where character 0 of the string in X[0] is, and how many
-    /// characters are at their index from there: all of an ASCII string's,
-    /// none (0) of another's.
+    /// What to hold of the string in X[0]. Characters at their index (an
+    /// ASCII string, whole or shared): where character 0 is, and how many.
+    /// Otherwise the length is 0, and the first word is the buffer of a
+    /// whole string with an index table, or 0 (`locate` finds the rest).
     fn plain(&mut self, data: R, len: R) {
-        let (whole, go, ascii) = (self.a().label(), self.a().label(), self.a().label());
+        let (whole, go, ascii, done) = (self.a().label(), self.a().label(), self.a().label(), self.a().label());
         self.flag(X[0], o::F_SHARED, whole, Cc::Eq);
         let g = self.a();
         g.ld(len, X[0], 8);
         g.ld(data, X[0], 24);
         g.ld(X[0], X[0], 16);
         g.ld(X[0], X[0], 8);
+        g.movi(X[1], 0);
         g.jmp(go);
         g.bind(whole);
         g.movi(data, 0);
         g.ld(X[0], X[0], 8);
         g.ld32(len, X[0], 12);
+        g.mov(X[1], X[0]);
         g.bind(go);
-        g.alu(Op::Add, data, data, X[0]);
-        g.alui(Op::Add, data, data, 16);
         // Word 1: byte length | character count << 32, equal for ASCII.
-        g.ld32(X[3], X[0], 8);
-        g.ld32(X[0], X[0], 12);
-        g.cmp(X[3], X[0]);
+        g.ld32(X[2], X[0], 8);
+        g.ld32(X[3], X[0], 12);
+        g.cmp(X[2], X[3]);
         g.jcc(Cc::Eq, ascii);
         g.movi(len, 0);
+        g.mov(data, X[1]);
+        self.flag(X[0], o::F_WIDE, done, Cc::Eq);
+        let g = self.a();
+        g.movi(data, 0);
+        g.jmp(done);
         g.bind(ascii);
+        g.alu(Op::Add, data, data, X[0]);
+        g.alui(Op::Add, data, data, 16);
+        g.cmpi(len, 0);
+        g.jcc(Cc::Ne, done);
+        g.movi(data, 0);
+        g.bind(done);
     }
     /// To `l` when the object in `r` has header flag `f` (`c`: Ne) or not (Eq).
     fn flag(&mut self, r: R, f: u64, l: Lab, c: Cc) {
@@ -2233,10 +2245,25 @@ impl<'a> Gen<'a> {
     /// 32-bit word, and the code goes to `wide`. (`object::View::locate`.)
     fn locate(&mut self, i: usize, a: S, mask: i32, wide: Lab) {
         let l = self.slow(i);
+        let (whole, ascii, any, table) = (self.a().label(), self.a().label(), self.a().label(), self.a().label());
+        if let Some((data, len)) = self.holds(i, a, o::T_STRING) {
+            let g = self.a();
+            // An index past the end of an ASCII string.
+            g.cmpi(len, 0);
+            g.jcc(Cc::Ne, l);
+            g.cmpi(data, 0);
+            g.jcc(Cc::Eq, any);
+            g.mov(X[0], data);
+            g.ld32(X[2], X[0], 8);
+            g.ld32(X[3], X[0], 12);
+            g.cmp(X[1], X[3]);
+            g.jcc(Cc::Ult, table);
+            g.jmp(l);
+        }
+        self.a().bind(any);
         let r = self.get(i, a, X[0]);
         self.a().mov(X[0], r);
         self.header(X[0], mask, o::T_STRING, l);
-        let (whole, ascii) = (self.a().label(), self.a().label());
         self.flag(X[0], o::F_SHARED, whole, Cc::Eq);
         let g = self.a();
         g.ld(X[3], X[0], 8);
@@ -2256,6 +2283,7 @@ impl<'a> Gen<'a> {
         self.flag(X[0], o::F_WIDE, wide, Cc::Ne);
         // The table entry of the character's block (`utf8::locate`).
         let g = self.a();
+        g.bind(table);
         g.alui(Op::Add, X[2], X[2], 7);
         g.alui(Op::And, X[2], X[2], -8);
         g.alu(Op::Add, X[2], X[2], X[0]);

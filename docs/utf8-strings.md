@@ -55,8 +55,9 @@ Machine code reads every string, whatever its form:
   in, where character 0 is and how many characters are at their index from
   there: all of an ASCII string's (a shared substring's too), none of
   another's. A read compares the index with that count, and one that is not
-  below it takes the lookup above, in the same loop. So ASCII pays nothing
-  for the other strings, and the others never leave the loop.
+  below it takes the lookup above, in the same loop. (`Gen::plain` and
+  `Gen::locate`.) So ASCII pays nothing for the other strings, and the
+  others never leave the loop.
 - **Other code** (`S_string_ref`, `S_string_set` in
   `rvm/stencils/stencils.rs`) reads plain ASCII strings inline and calls
   one small helper for the rest.
@@ -102,6 +103,28 @@ character read including the decode, 100,000-character strings:
 | Greek | 1.85 | 0.5 | 5.5 | 9.6 | 8.0 | 28 |
 | Chinese | 2.90 | 0.5 | 4.7 | 8.8 | 7.7 | 29 |
 | Emoji | 4.00 | 0.5 | 4.2 | 8.7 | 7.5 | 30 |
+
+The bit planes replaced it on 2026-12-25. Machine code can read them
+without vector instructions, so a loop over a string that is not ASCII no
+longer leaves its registers at each character. Nanoseconds per character on
+1,000,000 characters, the same kind of VM, best of 14 runs, Guile 3.0.12 at
+-O2 ("calls": the loop also calls a procedure; "random": index not in order):
+
+| Text | In order: before | After | Guile | Calls: before | After | Guile | Random: before | After | Guile |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ASCII | 1.1 | 1.2 | 2.7 | 2.5 | 2.9 | 7.5 | 1.8 | 1.9 | 5.5 |
+| ASCII, one `é` | 12.7 | 2.9 | 2.7 | 13.1 | 7.0 | 7.7 | 18.5 | 4.8 | 5.5 |
+| Portuguese | 17.1 | 4.1 | 2.7 | 16.6 | 7.6 | 7.8 | 23.2 | 6.3 | 5.5 |
+| Greek | 14.3 | 3.3 | 2.8 | 14.0 | 9.1 | 8.0 | 33.0 | 8.7 | 9.1 |
+| Chinese | 15.6 | 4.2 | 2.8 | 15.2 | 9.8 | 7.9 | 35.3 | 11.0 | 9.5 |
+| Emoji | 16.2 | 4.5 | 2.8 | 16.0 | 10.4 | 7.9 | 37.9 | 11.3 | 17.9 |
+| ASCII, shared substring | 10.5 | 1.2 | 2.9 | 9.6 | 5.3 | 7.6 | 11.4 | 1.9 | 5.7 |
+| Widened by `string-set!` | 10.4 | 2.8 | 2.7 | 10.0 | 5.5 | 7.8 | 33.8 | 6.0 | 6.1 |
+
+What it costs: the table is 0.31 bytes per character (was 0.19), and strings
+of up to 64 bytes that are not ASCII have one too: 500,000 strings of about 13
+bytes in a vector take 80 MB of peak RSS, 64 before. Copying Portuguese
+text takes 1.3 ns per character, 0.8 before.
 
 PyPy stores an offset every 4th character (24 bytes per 64 characters);
 Swift one per 64 UTF-16 units. Space, bytes per character: ASCII 1
