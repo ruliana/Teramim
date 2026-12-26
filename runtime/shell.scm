@@ -44,11 +44,28 @@
                   (list file)
                   (meta-args (cddr args))))
         args))
+  ;; Guile's text for `--help' ends the program; Teramim's comes after it.
+  (define (with-more-help args thunk)
+    (catch 'quit thunk
+      (lambda (key . status)
+        (if (and (equal? status '(0)) (or (member "--help" args) (member "-h" args)))
+            (display "
+Commands of Teramim (each has --help):
+  tera check FILE...   what is wrong in files, without running them
+  tera test FILE...    run SRFI 64 tests; print the failures, exit with 1
+  tera doc NAME        what a name is, and which module to import it from
+  tera-repl            operate a running REPL from a shell or a program:
+                       evaluate, look into errors, replace functions
+Guides: share/doc/tera/agents.md and manual.md under the installation, or
+https://github.com/ruliana/Teramim/tree/main/docs
+"))
+        (apply throw key status))))
   (let* ((args (program-arguments))
          (args (cons (car args) (meta-args (cdr args)))))
     ;; GUILE_AUTO_COMPILE as libguile reads it; the options may change it.
     (set! %load-should-auto-compile (not (equal? (getenv "GUILE_AUTO_COMPILE") "0")))
-    (let ((form ((@ (ice-9 command-line) compile-shell-switches) args "tera")))
+    (let ((form (with-more-help args
+                 (lambda () ((@ (ice-9 command-line) compile-shell-switches) args "tera")))))
       ;; Compiled code here is rvm's, made by `primitive-load': boot-9's
       ;; `load' must never write Guile bytecode.
       (%rvm-auto-compile! %load-should-auto-compile)

@@ -21,7 +21,7 @@
             lex lx-type lx-start lx-end lx-line lx-col lx-text matching-close
             text->lines col->index
             paren-diagnosis
-            edit-distance))
+            edit-distance similar-names module-names modules-exporting))
 
 ;;; ------------------------------------------------------------------
 ;;; Output
@@ -1167,7 +1167,12 @@ in order, so it does not exist yet when this line runs." (code s) (1+ (cadr late
          ;; procedure called.
          ;; A stack overflow: the call the innermost frames repeat.
          (rec (and (eq? key 'stack-overflow) (recursion frames)))
+         ;; An import of a module that is not there.
+         (missing (match (cons key args)
+                    (('misc-error _ "~A ~S" ("no code for module" (? pair? name)) . _) name)
+                    (_ #f)))
          (loc (cond (rec (car rec))
+                    ((and missing (import-place missing)))
                     ((pair? users)
                      (if (and callee (pair? (cdr users))) (cadr users) (car users)))
                     (else (error-call-place key args))))
@@ -1338,7 +1343,11 @@ are this one, and the recursion never reaches a case that stops."
 position (the last thing a procedure does) uses no stack.")))
                      (list "likely cause: a recursion that never reaches its base case, or one too deep for the stack.")))))
       (else
-       (result (guile-message key args) (list (and ex (expression-mark ex "here"))) '())))))
+       (if missing
+           (result (format #f "there is no module ~a" (show missing))
+                   (list (and ex (expression-mark ex "not found")))
+                   (missing-module-hints missing (and loc (fi-file loc))))
+           (result (guile-message key args) (list (and ex (expression-mark ex "here"))) '()))))))
 
 ;; A call (error "message" ...) whose frame a tail call replaced: found
 ;; by its message in the program's file.  A place as `frame-info' makes
@@ -1365,6 +1374,101 @@ position (the last thing a procedure does) uses no stack.")))
                      (vector #f (resolve-file file) (lx-line prev2) (lx-col prev2) #f #t))
                     (else (lp (cdr ls) (car ls) prev)))))))
     (_ #f)))
+
+;;; A module that is not there: (error "no code for module" NAME), from
+;;; an import.  Nothing says which file has the import, so it is looked
+;;; for in the program's file and in the files of the program it imports.
+
+(define (list-text? text l)
+  (and (eq? (lx-type l) 'open) (char=? (lx-paren text l) #\()))
+
+;; The lists of names in TEXT, each as (NAMES . LEXEME).
+(define (name-lists text)
+  (define lexemes (lex text))
+  (let lp ((ls lexemes) (acc '()))
+    (if (null? ls)
+        (reverse acc)
+        (let ((close (and (list-text? text (car ls)) (matching-close ls (car ls)))))
+          (let ((datum (and close
+                            (false-if-exception
+                             (call-with-input-string (span-text text (cons (car ls) close)) read)))))
+            (lp (cdr ls)
+                (if (and (pair? datum) (list? datum) (symbol? (car datum))
+                         (every (lambda (x) (or (symbol? x) (exact-integer? x))) datum))
+                    (acons datum (car ls) acc)
+                    acc)))))))
+
+(define (module-file-name name)
+  (string-join (map (lambda (x) (format #f "~a" x)) name) "/"))
+
+;; The place of the import of NAME, as `frame-info' makes it.
+(define (import-place name)
+  (let lp ((files (append (map car (fluid-ref text-cache))
+                          (or (false-if-exception (list (car (command-line)))) '())))
+           (seen '()))
+    (match files
+      (() #f)
+      ((file . rest)
+       (let ((text (and (not (member file seen)) (file-text file))))
+         (if (not text)
+             (lp rest seen)
+             (let ((lists (name-lists text)))
+               (cond ((assoc name lists)
+                      => (lambda (found)
+                           (let ((l (cdr found)))
+                             (vector #f (resolve-file file) (lx-line l) (lx-col l) #f #t))))
+                     (else
+                      (lp (append rest
+                                  (filter (lambda (f) (and f (not (library-file? f))))
+                                          (map (lambda (x) (%search-load-path (module-file-name (car x))))
+                                               lists)))
+                          (cons file seen)))))))))))
+
+;; The modules there are below DIR, by their file names.
+(define (modules-below dir depth)
+  (let walk ((dir (string-trim-right dir #\/)) (names '()) (depth depth))
+    (append-map
+     (lambda (e)
+       (let ((path (string-append dir "/" e)))
+         (cond ((string-prefix? "." e) '())
+               ((string-suffix? ".scm" e)
+                (list (reverse (cons (string->symbol (string-drop-right e 4)) names))))
+               ((and (> depth 1) (eq? 'directory (false-if-exception (stat:type (stat path)))))
+                (walk path (cons (string->symbol e) names) (1- depth)))
+               (else '()))))
+     (directory-entries dir))))
+
+(define (directory-entries dir)
+  (let ((d (false-if-exception (opendir dir))))
+    (if (not d)
+        '()
+        (let lp ((acc '()))
+          (let ((e (readdir d)))
+            (if (eof-object? e)
+                (begin (closedir d) acc)
+                (lp (cons e acc))))))))
+
+(define (missing-module-hints name file)
+  (let* ((wanted (string->symbol (format #f "~a" name)))
+         (depth (length name))
+         (near (similar-names wanted
+                              (map (lambda (m) (string->symbol (format #f "~a" m)))
+                                   (append-map (lambda (dir) (modules-below dir depth)) %load-path))))
+         (tail (string-append (module-file-name name) ".scm"))
+         ;; The file may be there, in a directory that is not searched.
+         (dir (let lp ((dirs (let up ((d (or (false-if-exception (dirname (canonicalize-path file))) (getcwd))) (n 0))
+                               (if (or (= n 4) (string=? d "/"))
+                                   (list (getcwd))
+                                   (cons* d (string-append d "/src") (string-append d "/lib") (up (dirname d) (1+ n)))))))
+                (cond ((null? dirs) #f)
+                      ((file-exists? (string-append (car dirs) "/" tail)) (car dirs))
+                      (else (lp (cdr dirs)))))))
+    (cond (dir (list (format #f "likely cause: ~a is there, but its directory is not searched: start with `tera -L ~a`."
+                             (string-append dir "/" tail) dir)))
+          ((pair? near)
+           (list (format #f "likely cause: a typo. Did you mean ~a?"
+                         (string-join (map (lambda (x) (code (symbol->string x))) near) " or "))))
+          (else (list (format #f "no directory of the load path has ~a; `-L DIR` adds one." tail))))))
 
 (define (procedure-source-place proc)
   (let ((src ((@ (system vm program) program-source) proc 0)))
@@ -1600,9 +1704,13 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
 ;; Print the error KEY ARGS, raised where STACK (or #f) was made.  TYPED
 ;; is the source of the code typed at the REPL: an alist from file name
 ;; to text.  Returns (TITLE PLACE) of the diagnosis, or #f.
+;; What the program wrote before comes first, also where its output and
+;; its errors go to one pipe.
 ;; The port is not flushed: what the caller writes next (the REPL, its
 ;; prompt) goes out with the report, as Guile's does.
 (define (report-error port key args stack typed)
+  (when (eq? port (current-error-port))
+    (false-if-exception (flush-all-ports)))
   (with-fluids ((text-cache typed) (summary #f))
     (parameterize ((*color* (color? port)))
       (let ((frames (stack-frames stack)))

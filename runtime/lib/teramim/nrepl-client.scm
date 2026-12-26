@@ -10,7 +10,8 @@
   #:use-module (teramim bencode)
   #:use-module (teramim json)
   #:use-module (teramim nrepl)
-  #:export (main repl-here send receive status?))
+  #:export (main repl-here send receive status?
+            print-json print-problems problems-status print-doc))
 
 (define usage "usage: tera-repl COMMAND [OPTION...]
 Operates a running Teramim REPL.
@@ -30,7 +31,7 @@ Operates a running Teramim REPL.
   reload             run the definitions that changed in the files (they
                      reload by themselves, unless the REPL's user said no)
   complete PREFIX    the names that start with PREFIX
-  doc NAME           what a name is
+  doc NAME           what a name is, and the module to import it from
   port [N]           open a port of this machine, for nREPL clients that
                      cannot use a socket file; writes .nrepl-port
   check FILE         what is wrong in a file, without running it
@@ -265,13 +266,30 @@ the command could not run; 3 when it took too long.
                       (assoc-ref p "severity") (assoc-ref p "message")))
             problems))
 
-(define (print-doc answer)
-  (match (assoc-ref answer "info")
-    (() (fail "no such name there"))
-    (info
+;; The exit status of a check.  A warning may be wrong; an error keeps the
+;; file from running.
+(define (problems-status problems)
+  (if (any (lambda (p) (equal? (assoc-ref p "severity") "error")) problems) 1 0))
+
+;; What `lookup' answered about a name.  Returns the exit status.
+(define (print-doc name info similar)
+  (match info
+    (()
+     (format (current-error-port) "no module here has the name `~a'~a~%" name
+             (match similar
+               (() "")
+               (names (format #f ". Did you mean ~a?" (string-join names " or ")))))
+     2)
+    (_
      (format #t "~a ~a ~a  ~a~%" (assoc-ref info "type") (assoc-ref info "name")
              (or (assoc-ref info "arglists-str") "") (place info))
-     (when (assoc-ref info "doc") (format #t "~a~%" (assoc-ref info "doc"))))))
+     (match (and=> (assoc-ref info "modules") vector->list)
+       (#f #f)
+       ((module . others)
+        (format #t "not imported: add (use-modules ~a)~a~%" module
+                (if (null? others) "" (format #f "; also in ~a" (string-join others ", "))))))
+     (when (assoc-ref info "doc") (format #t "~a~%" (assoc-ref info "doc")))
+     0)))
 
 (define (main args)
   (call-with-values (lambda () (parse (cdr args)))
@@ -357,7 +375,13 @@ the command could not run; 3 when it took too long.
                (lambda (a)
                  (for-each (lambda (c) (format #t "~a~%" (assoc-ref c "candidate")))
                            (vector->list (assoc-ref a "completions"))))))
-         (("doc" name) (ask `(("op" . "lookup") ("sym" . ,name) ,@(module) ,(session)) print-doc))
+         (("doc" name)
+          (let* ((answer (request (force port)
+                                  `(("op" . "lookup") ("sym" . ,name) ,@(module) ,(session))))
+                 (info (assoc-ref answer "info")))
+            (cond (json? (print-json answer) (if (null? info) 2 0))
+                  (else (print-doc name info
+                                   (vector->list (or (assoc-ref answer "similar") #())))))))
          (("port" . (or () (_)))
           (ask `(("op" . "tera/port")
                  ("port" . ,(match words
@@ -370,12 +394,7 @@ the command could not run; 3 when it took too long.
                  ("code" . ,(call-with-input-file file get-string-all #:guess-encoding #t))
                  ("file-path" . ,(canonicalize-path file)))
                (lambda (a) (print-problems file (vector->list (assoc-ref a "problems"))))
-               ;; A warning may be wrong; an error keeps the file from running.
-               (lambda (a)
-                 (if (any (lambda (p) (equal? (assoc-ref p "severity") "error"))
-                          (vector->list (assoc-ref a "problems")))
-                     1
-                     0))))
+               (lambda (a) (problems-status (vector->list (assoc-ref a "problems"))))))
          (("lsp") ((@ (teramim lsp) serve-editor)))
          (("serve") (serve))
          ((or () ("help")) (display usage) 0)
