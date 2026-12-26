@@ -531,6 +531,9 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         {
                             ev |= (t.hooks & HOOK_NEXT) | std::mem::take(&mut abort_ev);
                         }
+                        if fun.stops.at(pc as u32) {
+                            ev |= HOOK_STOP;
+                        }
                         if ev != 0 {
                             hook_ev = ev;
                             err_pc = pc as u64;

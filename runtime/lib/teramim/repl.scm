@@ -22,6 +22,7 @@
             repl-error error-name error-owner error-key error-frames
             error-report error-summary error-index
             error-frame-index error-retry error-return
+            frame-variables
             error-restart set-error-restart! current-error
             open-error! close-error! close-errors-of! open-errors find-error))
 
@@ -177,6 +178,15 @@
         (lambda (k . args) (in-prompt (lambda () (apply k args))))))
     (lambda ()
       (in-prompt (lambda () (%call-in-frame frame tag thunk))))))
+
+;; The variables of a frame that hold a value: name -> value.
+(define (frame-variables frame)
+  (delete-duplicates
+   (filter-map (lambda (b)
+                 (let ((v (false-if-exception (binding-ref b))))
+                   (and (not (unspecified? v)) (cons (binding-name b) v))))
+               (frame-bindings frame))
+   (lambda (a b) (eq? (car a) (car b)))))
 
 ;;; Open errors, newest first.
 

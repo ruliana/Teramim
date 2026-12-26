@@ -2208,6 +2208,20 @@ and 66.
   its event); kernel procedures are invisible, as the C functions they
   stand for are in Guile; a hook that leaves non-locally gets the trace
   level it had restored.
+- **Breakpoints** (`tera --batch`, `runtime/lib/teramim/batch.scm`) are
+  places in the code: `Func.stops`, the sorted pcs where a function
+  stops, one of the hook events. The debug engine asks it at each label
+  start and entry, so the cost does not grow with their number, and a
+  function without any has an empty list. A trap of Guile's compares every event with
+  its own address instead. `%function-places` gives the pcs where a
+  function can stop. `(%batch-debugger! compiled stop)` installs the two
+  procedures: one is told of each file of the program after it is
+  compiled and before it runs, which is when its breakpoints are set, so
+  a file that loads late has them too; the other runs at a stop, in the
+  thread that stopped. While there are breakpoints every new thread
+  starts in the debug engine and loops are not divided by themselves.
+  The program is compiled as for `--debug`; its loops are neither peeled
+  nor rotated, because the copy of a turn has no variables to show.
 - **`(teramim tls)`** is TLS for `(web client)`, on rustls
   (`rvm/src/runtime/tls.rs`). A connection in Rust turns bytes into bytes
   and never touches a socket; the Scheme module moves them through the

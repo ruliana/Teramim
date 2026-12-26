@@ -354,15 +354,6 @@
 (define (named-error name)
   (or (find-error name) (error "no such open error:" name)))
 
-;; The variables of a frame that hold a value: name -> value.
-(define (frame-variables frame)
-  (delete-duplicates
-   (filter-map (lambda (b)
-                 (let ((v (false-if-exception (binding-ref b))))
-                   (and (not (unspecified? v)) (cons (binding-name b) v))))
-               (frame-bindings frame))
-   (lambda (a b) (eq? (car a) (car b)))))
-
 (define (place-fields source)
   (match source
     ((_ (? string? file) line . column)

@@ -84,6 +84,9 @@ PATHS = {
 # The other programs find every module the same way: two forms for them.
 ALL_PATHS = {"import", "late", "load-from-path", "load", "define-module", "thread", "future"}
 
+# Options that only tera has; Guile runs the program without them.
+BATCH = ["--batch", "--catch", "nothing"]
+
 
 def ways(program):
     file, rest = f"p/{program}.scm", ["x", "-y"]
@@ -106,6 +109,9 @@ def ways(program):
         "--no-debug": ["--no-debug", file, *rest],
         "-O0": ["-O0", file, *rest],
         "--r7rs": ["--r7rs", file, *rest],
+        # The batch debugger, waiting for an error that never comes.
+        "--batch": [*BATCH, file, *rest],
+        "--batch -c": [*BATCH, "-c", PROGRAMS[program], *rest],
     }
 
 
@@ -129,6 +135,8 @@ def run(exe, d, program, way, path):
         env.update(XDG_CACHE_HOME=f"{d}/{path}")
     env.update({k: v.replace("@", d) for k, v in variables.items()})
     args = [a.replace("@", d) for a in options] + ways(program)[way]
+    if exe == GUILE:
+        args = [a for a in args if a not in BATCH]
     text = PROGRAMS[program] if way == "-" else "line one\n"
     start = time.time()
     try:

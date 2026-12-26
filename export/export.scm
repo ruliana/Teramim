@@ -116,7 +116,13 @@
                                            (string-prefix? %rvm-modules-dir f))))
                       (lset-difference* (loaded-module-files) %loaded-before)))
     (newline %cps-out)
-    (emit-program (lower cps (opts-for-level level)) %cps-out live?)))
+    ;; In a program under a debugger a loop is as it is written: a copy of
+    ;; its first turn has no variables to show.
+    (let ((opts (opts-for-level level)))
+      (emit-program (lower cps (if live?
+                                   (cons* '(#:peel-loops? . #f) '(#:rotate-loops? . #f) opts)
+                                   opts))
+                    %cps-out live?))))
 
 ;; A fresh (guile-user) for the program: its imports, nothing of the
 ;; exporter's, under the name the program runs in.  Since Guile 3.0.10 an

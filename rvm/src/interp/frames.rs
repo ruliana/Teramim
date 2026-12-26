@@ -247,6 +247,31 @@ pub fn register(b: &mut Builder) {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
         Ok(u32::try_from(id).ok().and_then(code::try_full).map_or(FALSE, |f| f.name))
     });
+    // (%function-places id) => ((pc . entry?) ...): where a breakpoint can
+    // stop, in order. ENTRY?: a clause has just taken its arguments.
+    prim!(b, "%function-places", 1, 1, ALLOCATES, |c, a| {
+        let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };
+        let Some(f) = u32::try_from(id).ok().and_then(code::try_full) else { return Ok(o::NIL) };
+        // The debug engine runs no hook before an instruction that takes
+        // arguments or values, and a loop's poll has a label of its own.
+        let stops = |&(pc, poll): &(u32, bool)| {
+            let ins = &f.code[pc as usize];
+            if poll { matches!(ins, I::Enter) } else { !matches!(ins, I::Enter | I::Arity { .. } | I::ArityKw { .. } | I::Recv { .. } | I::Recv1 { .. }) }
+        };
+        let mut l: Vec<_> = f.maps().places().filter(stops).collect();
+        l.sort();
+        let l: Vec<Value> = l.into_iter().map(|(pc, entry)| o::cons(fix(pc as usize), Value::bool(entry))).collect();
+        Ok(o::list(&l))
+    });
+    // (%function-stop! id pc): the frame of the function stops there, in
+    // every thread, and `%rvm-run-hooks' calls the stop procedure.
+    prim!(b, "%function-stop!", 2, 2, 0, |c, a| {
+        let f = if a[0].is_fix() { u32::try_from(a[0].fix_val()).ok().and_then(code::try_full) } else { None };
+        if let (Some(f), true) = (f, a[1].is_fix()) {
+            f.stops.add(a[1].fix_val() as u32);
+        }
+        Ok(crate::object::UNSPECIFIED)
+    });
     // (%function-references id): see `references`.
     prim!(b, "%function-references", 1, 1, ALLOCATES, |c, a| {
         let id = if a[0].is_fix() { a[0].fix_val() } else { -1 };

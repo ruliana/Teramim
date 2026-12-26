@@ -271,10 +271,69 @@ the file or at the prompt, and go on:
   done twice.
 - `,return EXP` goes on as if the call had returned that value.
 
-**What it costs.** Code compiled this way ran 7% slower over 17
-benchmarks, and up to 27% slower for functions that do little but call
-themselves, because calls cannot be compiled into their callers. `tera
+**What it costs.** Code compiled this way ran 20% slower over 17
+benchmarks, because calls cannot be compiled into their callers: 11 of
+them within 15%, those that do little but call functions or read vectors
+20% to 40%, and a loop of plain arithmetic four times. `tera
 FILE` without `--debug` compiles as always.
+
+## Debugging without a prompt
+
+`tera --batch` runs a program with breakpoints from the command line and
+never waits for input: for scripts, CI and coding agents. There is no need
+to add prints to the program. `tera --help` has the short version.
+
+```console
+$ tera --batch --break 'shop.scm:12 log: n={n} total={(+ n tax)}' shop.scm
+[shop.scm:12] n=3 total=8
+[shop.scm:12] n=4 total=9
+```
+
+- `--break WHERE` stops at `FILE:LINE`, or where the program calls a
+  function: `--break price`. A line without code means the next one that
+  has some.
+- `--catch KEY` stops where an error is raised, also one that the program
+  catches. KEY is the key (`wrong-type-arg`), the type (`&message`) or
+  `all`.
+
+Both can be given several times, before the program's name. After the
+place comes what to do there:
+
+| | |
+|---|---|
+| nothing | shows the calls, the lines around and the variables, and ends the program |
+| `if: EXPR` | stops only when EXPR is true; goes before the others |
+| `log: TEXT` | prints TEXT, with the value of each `{EXPR}`, and goes on |
+| `do: COMMANDS` | runs the commands and goes on |
+| `pre: COMMANDS` | runs the commands and ends the program |
+
+Commands are separated by ` ;; `. Each is an expression, or one of:
+`locals`, `bt` (the calls), `up` and `down` (to another call), `step` (to
+the next line that runs), `next` (the same, but not into calls) and
+`finish` (until the function returns; shows the value).
+
+```console
+$ tera --batch --break 'price if: (> n 100) pre: locals ;; next ;; (* 2 n)' shop.scm
+$ tera --batch --catch wrong-type-arg shop.scm
+$ tera --batch --break shop.scm:12 -L . -c '(use-modules (shop)) (price 3)'
+```
+
+- Expressions see the variables of the function and the names of its
+  module, and can change those. With `--catch`, `exception` is the error.
+  A variable that the rest of the function does not need may have no value
+  any more; arguments always have one.
+- The debugger prints to the error output; the program's own output and
+  input stay as they are.
+- The exit status is the program's. It is 0 when the debugger ended the
+  program, which it says in its last line, and 1 when a breakpoint could
+  not be set. A breakpoint that nothing reached is reported at the end.
+- Breakpoints work in every thread, future and fiber. Steps follow the
+  thread that stopped. Loops do not divide themselves over the processors
+  while there are breakpoints, so the lines come in order.
+- Only the program's own files can have breakpoints, not Guile's library,
+  nor a file that defines several modules.
+- The program runs interpreted: about four times slower on code that does
+  little but call functions.
 
 ## In an editor
 

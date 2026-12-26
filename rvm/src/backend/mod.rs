@@ -512,6 +512,7 @@ impl<'a> FnC<'a> {
             warm: std::sync::atomic::AtomicU32::new(0),
             quick: Default::default(),
             calm: Default::default(),
+            stops: Default::default(),
             entries: entries.into(),
             effects: Default::default(),
             summary: &[],

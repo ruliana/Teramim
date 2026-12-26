@@ -44,19 +44,38 @@
                   (list file)
                   (meta-args (cddr args))))
         args))
-  (let* ((args (program-arguments))
-         (args (cons (car args) (meta-args (cdr args)))))
+  ;; The options of the batch debugger, which is loaded for them alone, go
+  ;; before the program's name.  RUN gets the other arguments and a
+  ;; procedure to call the program with.
+  (define (with-batch-options args run)
+    (define (option? names) (or-map (lambda (a) (member a names)) args))
+    (define (batch name) (module-ref (resolve-interface '(teramim batch)) name))
+    (cond
+     ((and (pair? args) (member (car args) '("-h" "--help")))
+      ((@@ (ice-9 command-line) shell-usage) "tera" #f)
+      (display (batch 'batch-usage))
+      (exit 0))
+     ((option? '("--batch" "--break" "--catch"))
+      (call-with-values (lambda () ((batch 'batch-options) args))
+        (lambda (options rest batch?)
+          (if batch?
+              (run (cons "--debug" rest)
+                   (lambda (program) ((batch 'call-with-breakpoints) options program)))
+              (run rest (lambda (program) (program)))))))
+     (else (run args (lambda (program) (program))))))
+  (define (run args call)
     ;; GUILE_AUTO_COMPILE as libguile reads it; the options may change it.
     (set! %load-should-auto-compile (not (equal? (getenv "GUILE_AUTO_COMPILE") "0")))
-    (let ((form ((@ (ice-9 command-line) compile-shell-switches) args "tera")))
+    (let ((form ((@ (ice-9 command-line) compile-shell-switches) (cons (car (program-arguments)) args) "tera")))
       ;; Compiled code here is rvm's, made by `primitive-load': boot-9's
       ;; `load' must never write Guile bytecode.
       (%rvm-auto-compile! %load-should-auto-compile)
       (set! %load-should-auto-compile #f)
       ;; scm_exit_status of what the form returns (a script quits itself).
-      (let ((result (eval form (current-module))))
+      (let ((result (call (lambda () (eval form (current-module))))))
         (exit (cond ((null? result) 0)
                     ((not (pair? result)) 1)
                     ((integer? (car result)) (car result))
                     ((car result) 0)
-                    (else 1)))))))
+                    (else 1))))))
+  (with-batch-options (meta-args (cdr (program-arguments))) run))

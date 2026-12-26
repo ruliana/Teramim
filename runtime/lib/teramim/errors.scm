@@ -16,7 +16,8 @@
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match)
   #:use-module (system vm frame)
-  #:export (report-error
+  #:export (report-error report-stop report-place
+            resolve-file
             own-frame-index
             lex lx-type lx-start lx-end lx-line lx-col lx-text matching-close
             text->lines col->index
@@ -1621,3 +1622,35 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
                     (when name
                       (out port (paint 'note "note") ": in " (code (symbol->string* name)) "\n")))))))))))
     (fluid-ref summary)))
+
+;;; What the batch debugger prints.
+
+;; Where the program stopped for the reason TITLE, in the frame INDEX of
+;; STACK: the calls that led there, and the lines around.
+(define (report-stop port title stack index)
+  (with-fluids ((text-cache '()))
+    (parameterize ((*color* (color? port)))
+      (let* ((frames (stack-frames stack))
+             (fi (list-ref frames index)))
+        (render-backtrace port frames fi)
+        (out port (paint 'bold "stopped") ": " title "\n")
+        (render-place port fi 2)))))
+;; Only the place, for a step.
+(define (report-place port frame)
+  (with-fluids ((text-cache '()))
+    (parameterize ((*color* (color? port)))
+      (render-place port (frame-info frame) 0))))
+
+(define (render-place port fi context)
+  (let* ((line (fi-line fi))
+         (text (and line (file-text (fi-file fi)))))
+    (out port (paint 'gutter " --> ") (where-string (fi-file fi) line (fi-col fi) (fi-name fi)) "\n")
+    (when text
+      (let* ((lines (text->lines text))
+             (from (max 0 (- line context)))
+             (to (min (1- (vector-length lines)) (+ line context))))
+        (out port "\n")
+        (render-marks port lines
+                      (cons (list line (fi-col fi) 1 "here" 'hint)
+                            (map (lambda (n) (list n 0 0 #f #f)) (iota (1+ (- to from)) from))))
+        (out port "\n")))))
