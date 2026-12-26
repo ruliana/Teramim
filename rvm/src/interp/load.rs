@@ -113,6 +113,9 @@ pub fn default_load_path() -> Vec<String> {
 /// they are a part of the environment (a comment to export.scm), and with
 /// it of the file's name in the cache.
 pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
+    if library_file(file) {
+        return env;
+    }
     let own = library_path();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for d in path.iter().filter(|d| !own.contains(d)).filter_map(|d| std::fs::canonicalize(d).ok()) {
@@ -120,7 +123,7 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
             dirs.push(d);
         }
     }
-    if dirs.is_empty() || library_file(file) {
+    if dirs.is_empty() {
         return env;
     }
     let h = dirs.iter().fold(0xcbf29ce484222325, |h, d| fnv(b":", fnv(d.as_os_str().as_encoded_bytes(), h)));
@@ -130,14 +133,16 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
 /// Whether `file` comes with Teramim: the compiler, one of our modules or
 /// one of Guile's.
 fn library_file(file: &Path) -> bool {
-    static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
-    let dirs = DIRS.get_or_init(|| {
-        [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)]
-            .iter()
-            .filter_map(|d| std::fs::canonicalize(d).ok())
-            .collect()
+    // The directories as the load path has them, and as they are.
+    static DIRS: std::sync::OnceLock<[Vec<PathBuf>; 2]> = std::sync::OnceLock::new();
+    let [named, real] = DIRS.get_or_init(|| {
+        let named = [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)].map(PathBuf::from);
+        let real = named.iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
+        [named.into(), real]
     });
-    std::fs::canonicalize(file).is_ok_and(|f| dirs.iter().any(|d| f.starts_with(d)))
+    let within = |f: &Path, dirs: &[PathBuf]| dirs.iter().any(|d| f.starts_with(d));
+    let plain = !file.components().any(|c| c == std::path::Component::ParentDir);
+    plain && within(file, named) || std::fs::canonicalize(file).is_ok_and(|f| within(&f, real))
 }
 
 fn string_list(v: Value) -> Vec<String> {
@@ -1194,6 +1199,8 @@ struct ProgramLoads {
     old: Vec<Key>,
     /// This run's loads after boot, in order.
     now: Vec<Key>,
+    /// The same, to look one up.
+    seen: std::collections::HashSet<Key>,
     /// Whether the file holds `now` (rewritten once `now` stops being a
     /// prefix of `old`).
     diverged: bool,
@@ -1229,6 +1236,7 @@ pub fn start_prefetch(program: Option<&str>) {
                 frozen: !more.is_empty() && std::env::var_os("RVM_EXPORT_CHILD").is_some(),
                 old: more.clone(),
                 now: Vec::new(),
+                seen: Default::default(),
                 diverged: false,
             });
         let seen: std::collections::HashSet<Key> = keys.iter().cloned().collect();
@@ -1314,7 +1322,7 @@ fn parsed(file: &Path, env: &str, kernel: bool) -> Parsed {
     } else if let Some(p) = PROGRAM_LOADS.lock().unwrap().as_mut() {
         // The manifest holds the last run's loads: rewritten when this
         // run departs from it, appended to after that.
-        if !p.frozen && !p.now.contains(&key) {
+        if !p.frozen && p.seen.insert(key.clone()) {
             p.now.push(key.clone());
             let n = p.now.len();
             // From the first file that differs from the last run's list,
@@ -1602,9 +1610,19 @@ pub fn register(b: &mut Builder) {
     // library or define-library (or the file cannot be read here).
     prim!(b, "%rvm-module-file?", 1, 1, 0, |_c, a| {
         let Some(path) = o::string_or_symbol(a[0]) else { return Ok(o::TRUE) };
-        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(o::TRUE) };
-        let mut r = crate::ir::sexp::Reader::new(&text);
-        Ok(Value::bool(match r.read() {
+        use std::io::Read;
+        // The start of the file most often has all of the form.
+        const START: u64 = 8 << 10;
+        let form = |limit: u64| {
+            let mut text = Vec::with_capacity(START as usize);
+            std::fs::File::open(&path).and_then(|f| f.take(limit).read_to_end(&mut text)).map_err(|e| e.to_string())?;
+            crate::ir::sexp::Reader::new(std::str::from_utf8(&text).map_err(|e| e.to_string())?).read()
+        };
+        let first = match form(START) {
+            Ok(Some(f)) => Ok(Some(f)),
+            _ => form(u64::MAX),
+        };
+        Ok(Value::bool(match first {
             Ok(Some(crate::ir::sexp::Sexp::List(items, _))) => {
                 matches!(items.first().and_then(|x| x.sym()), Some("define-module" | "library" | "define-library"))
             }

@@ -3379,10 +3379,27 @@
           (else
            (loop (+ done 1) look (f (car l) acc) (cdr l))))))
 
+;; `import' looks its interfaces up each time it runs, by matching the
+;; import set as syntax.  Most are the plain name of a module.
+(define (%resolve-r6rs-interface/plain general)
+  (lambda (import-set)
+    (if (and (list? import-set)
+             (pair? import-set)
+             (and-map symbol? import-set)
+             (not (memq (car import-set) '(library only except prefix rename)))
+             ;; (srfi :1) stands for (srfi srfi-1).
+             (or (not (eq? (car import-set) 'srfi))
+                 (and (pair? (cdr import-set))
+                      (string-prefix? "srfi-" (symbol->string (cadr import-set))))))
+        (resolve-interface import-set #:version '())
+        (general import-set))))
+
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
   (set-procedure-property! %dynamic-wind 'documentation (procedure-documentation dynamic-wind))
   (variable-set! (module-variable the-root-module 'dynamic-wind) %dynamic-wind)
+  (let ((resolve (module-variable the-root-module 'resolve-r6rs-interface)))
+    (variable-set! resolve (%resolve-r6rs-interface/plain (variable-ref resolve))))
   (if %autopar?
       (variable-set! (module-variable the-root-module 'map) (%map/auto map))))
