@@ -11,10 +11,10 @@
 //! - complex: pointer-free; payload [re bits, im bits]. As in Guile, an
 //!   inexact zero imaginary part stays complex; an exact zero makes a real.
 
-use super::{Builder, Error, PURE, R, VARIADIC};
+use super::{Builder, Error, PURE, R, VARIADIC, huge};
 use crate::object::{self as o, FALSE, TRUE, Value, flonum, flonum_val, is_flonum};
 use crate::prim;
-use dashu_base::{Abs, BitTest, DivRem, Gcd, Signed, SquareRootRem, UnsignedAbs};
+use dashu_base::{Abs, BitTest, DivRem, Gcd, Signed, UnsignedAbs};
 use dashu_int::{IBig, Sign, UBig};
 use dashu_ratio::RBig;
 use std::cmp::Ordering;
@@ -371,7 +371,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
             match op {
                 Op::Add => norm_int(a + b),
                 Op::Sub => norm_int(a - b),
-                Op::Mul => norm_int(a * b),
+                Op::Mul => norm_int(huge::mul(a, b)),
                 Op::Div => {
                     if b.is_zero() {
                         return Err(Error::overflow("divide"));
@@ -704,7 +704,7 @@ pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
         // which was 60% of a bignum spigot.)
         if x.rank() == 0 && y.rank() == 0 && !matches!(mode, Round::Round | Round::Centered) {
             let d = y.ibig();
-            let (q0, r0) = x.ibig().div_rem(d.clone());
+            let (q0, r0) = huge::div_rem(x.ibig(), d.clone());
             let same = r0.signum() == d.signum();
             let step: i8 = match mode {
                 _ if r0.is_zero() => 0,
@@ -820,7 +820,7 @@ fn to_inexact(v: Value, who: &str) -> R<Value> {
 }
 
 fn isqrt(b: &IBig) -> (IBig, IBig) {
-    let (s, r) = b.unsigned_abs().sqrt_rem();
+    let (s, r) = huge::sqrt_rem(&b.unsigned_abs());
     (IBig::from(s), IBig::from(r))
 }
 
@@ -1023,7 +1023,7 @@ fn exact_pow(b: &IBig, e: u64) -> R<IBig> {
     if (b.bit_len() as u128).saturating_sub(1) * e as u128 > 1 << 32 {
         return Err(Error::overflow("integer-expt"));
     }
-    Ok(b.pow(e as usize))
+    Ok(huge::pow(b, e as usize))
 }
 
 fn expt(a: Value, b: Value) -> R<Value> {
@@ -1374,7 +1374,7 @@ fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
         return Err(Error::overflow(who));
     }
     let floor_mod = |x: IBig| -> IBig {
-        let r = x % &m;
+        let r = huge::div_rem(x, m.clone()).1;
         if !r.is_zero() && r.signum() != m.signum() { r + &m } else { r }
     };
     let mut base = floor_mod(n);
@@ -1391,9 +1391,9 @@ fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
     let mut e = k.unsigned_abs();
     while !e.is_zero() {
         if e.bit(0) {
-            acc = floor_mod(&acc * &base);
+            acc = floor_mod(huge::mul(acc, base.clone()));
         }
-        base = floor_mod(&base * &base);
+        base = floor_mod(huge::mul(base.clone(), base));
         e >>= 1;
     }
     Ok(val(norm_int(acc)))
@@ -1402,7 +1402,8 @@ fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
 // ---------------------------------------------------------------- printing
 
 fn digits(b: &IBig, radix: u32) -> String {
-    if radix == 10 { b.to_string() } else { format!("{}", b.in_radix(radix)) }
+    let sign = if b.is_negative() { "-" } else { "" };
+    format!("{sign}{}", huge::digits(&b.unsigned_abs(), radix))
 }
 
 fn float_str(f: f64) -> String {
@@ -1676,7 +1677,7 @@ impl Ureal {
             Ureal::N(n) => n,
             Ureal::Dec { m, p } => {
                 let ten = IBig::from(10u8);
-                if p >= 0 { norm_int(m * ten.pow(p as usize)) } else { norm_rat(RBig::from_parts_signed(m, ten.pow((-p) as usize))) }
+                if p >= 0 { norm_int(huge::mul(m, huge::pow(&ten, p as usize))) } else { norm_rat(RBig::from_parts_signed(m, huge::pow(&ten, (-p) as usize))) }
             }
         }
     }
@@ -1729,7 +1730,7 @@ fn digits_value(digits: &str, radix: u32) -> IBig {
     if radix == 10 && digits.len() <= 18 {
         IBig::from(digits.bytes().fold(0i64, |n, c| n * 10 + (c - b'0') as i64))
     } else {
-        UBig::from_str_radix(digits, radix).unwrap_or(UBig::ZERO).into()
+        huge::parse(digits, radix).into()
     }
 }
 
@@ -1741,30 +1742,20 @@ impl NumReader<'_> {
     /// Digits of `radix`, then `#`s standing for zeros (which make the
     /// number inexact).
     fn uinteger(&mut self, radix: u32, x: &mut Exactness) -> Result<IBig, Bad> {
-        let digit = |c: u8| {
-            let c = decimal_digit(c).map_or(c, |d| b'0' + d) as char;
-            c.to_digit(36).filter(|&d| d < radix).map(|_| c)
-        };
-        if !self.b.get(self.i).is_some_and(|&c| c.is_ascii() && digit(c).is_some()) {
+        let ascii = |c: u8| decimal_digit(c).map_or(c, |d| b'0' + d) as char;
+        let digit = |c: u8| ascii(c).to_digit(36).is_some_and(|d| d < radix);
+        let rest = &self.b[self.i..];
+        if !rest.first().is_some_and(|&c| c.is_ascii() && digit(c)) {
             return Err(Bad::Syntax);
         }
-        let mut hash = false;
-        let mut text = String::new();
-        while !self.at_end() {
-            let c = self.b[self.i];
-            if c == b'#' {
-                hash = true;
-                text.push('0');
-            } else if let Some(d) = digit(c).filter(|_| !hash) {
-                text.push(d);
-            } else {
-                break;
-            }
-            self.i += 1;
-        }
-        if hash {
+        let digits = rest.iter().take_while(|&&c| digit(c)).count();
+        let hashes = rest[digits..].iter().take_while(|&&c| c == b'#').count();
+        self.i += digits + hashes;
+        if hashes > 0 {
             *x = Exactness::Inexact;
         }
+        let zeros = std::iter::repeat_n('0', hashes);
+        let text: String = rest[..digits].iter().map(|&c| ascii(c)).chain(zeros).collect();
         Ok(if radix <= 36 {
             digits_value(&text, radix)
         } else {
@@ -1802,7 +1793,7 @@ impl NumReader<'_> {
                 digits.push((b'0' + d) as char);
             }
             p = -(digits.len() as i64);
-            m = m * IBig::from(10u8).pow(digits.len()) + digits_value(&digits, 10);
+            m = huge::mul(m, huge::pow(&IBig::from(10u8), digits.len())) + digits_value(&digits, 10);
             lx = Exactness::Inexact;
             decimal = true;
         }
