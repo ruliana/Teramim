@@ -798,6 +798,13 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   function hot compiles it (microseconds) and publishes its entry; OSR at
   loop heads. Functions the JIT refuses stay interpreted (only `Decode`
   stubs, which `code::full` replaces first).
+- **Two steps up.** A function that calls something is compiled plain
+  first, with polls that count (`Func::warm`). After 100 times the
+  threshold more (`RVM_HOT`) tier 2 compiles it, and a frame of the plain
+  code leaves for the new code at its next loop head
+  (`helpers::poll_counted`). Inlining costs three times the compile time
+  and twice the machine code of plain code: with one step an import spent
+  12% of its time on it, for functions that ran a few thousand times.
 - **Status-return protocol.** A compiled function
   `f(thread, fp, nargs, entry_pc) -> status` returns RETURN, TAILCALL,
   UNWIND, ERROR or FATAL (`jit/mod.rs`). Non-tail calls recurse natively
@@ -946,7 +953,8 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 
 **Tier 2: speculative inlining** (`rvm/src/jit/spec.rs`, P3 of the
 speculative-compilation plan, 2026-12-21)
-- **When.** At tier-up (`jit::tier_up`) the frame that got hot is live.
+- **When.** At the second step (`jit::tier_two`) the frame that got hot is
+  live.
   A call whose callee comes from a slot written at most once (an
   argument, a free variable reached through `FreeRef` chains, a constant,
   a top-level box, a call hint) takes the procedure in that slot now as
@@ -1022,7 +1030,8 @@ speculative-compilation plan, 2026-12-21)
   Code already running finishes as it is.
 - **Known gap:** a rebuild that finds nothing to inline leaves baseline
   code for good.
-- **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_JIT_DEBUG=1` names the
+- **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_HOT=1` makes it follow
+  the plain code at once; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.
 

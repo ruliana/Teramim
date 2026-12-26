@@ -29,7 +29,7 @@ mod loops;
 pub mod spec;
 mod stencil;
 
-use crate::code;
+use crate::code::{self, Func};
 use crate::interp::thread::Thread;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -46,6 +46,8 @@ pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
 struct Config {
     enabled: bool,
     threshold: u32,
+    /// Runs of plain code before tier 2: a factor on `threshold` (RVM_HOT).
+    hot: u32,
     /// Tier 2 (`spec`); `RVM_SPEC=0` turns it off.
     spec: bool,
 }
@@ -66,7 +68,8 @@ fn config() -> &'static Config {
             .unwrap_or(1000u32)
             .max(1);
         let spec = std::env::var("RVM_SPEC").map(|v| v != "0").unwrap_or(true);
-        Config { enabled, threshold, spec }
+        let hot = std::env::var("RVM_HOT").ok().and_then(|s| s.parse().ok()).unwrap_or(100u32);
+        Config { enabled, threshold, hot: threshold.saturating_mul(hot), spec }
     })
 }
 
@@ -179,21 +182,47 @@ pub unsafe fn reset<T>(p: *const T, v: T) {
     unsafe { std::ptr::write(p.cast_mut(), v) }
 }
 
-/// Compile function `id` and publish its entry point. Functions the JIT
-/// cannot compile stay interpreted.
+/// Calls and loop turns of plain machine code after which tier 2 takes its
+/// place. Inlining takes three times the compile time and twice the
+/// machine code: most functions that get warm never pay that back.
+#[inline]
+pub fn hot() -> u32 {
+    config().hot
+}
+
+/// The plain code of function `id` ran `hot` times: compile it for tier 2,
+/// from the frame at `frame` that stopped at the poll `poll`, unless
+/// that was done.
+pub fn tier_two(id: u32, frame: *const u64, poll: u32) {
+    let _one = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
+    let f = code::full(id);
+    if spec::may_inline(f) {
+        compile(f, speculate(f, frame, poll));
+        spec::tried(id);
+    }
+}
+
+/// Compile function `id` and publish its entry point, first as plain code.
+/// Functions the JIT cannot compile stay interpreted.
 fn compile_now(id: u32, frame: *const u64, poll: u32) {
     let f = code::full(id);
     if !f.native.load(Relaxed).is_null() {
         return;
     }
+    let plain = config().spec && spec::may_inline(f);
+    compile(f, if plain { Some(stencil::Src { count: Some(&f.warm), ..stencil::Src::own(f) }) } else { speculate(f, frame, poll) });
+}
+
+fn speculate(f: &'static Func, frame: *const u64, poll: u32) -> Option<stencil::Src> {
+    // SAFETY: the frame's live slots hold values (its poll map).
+    config().spec.then(|| spec::build(f, poll, &|s| crate::object::Value(unsafe { *frame.add(s as usize) }))).flatten()
+}
+
+/// Compile `f`, from `src` if that can be compiled.
+fn compile(f: &'static Func, src: Option<stencil::Src>) {
+    let id = f.id;
     let t0 = std::time::Instant::now();
-    let tier2 = if config().spec {
-        // SAFETY: the frame's live slots hold values (its poll map).
-        spec::build(f, poll, &|s| crate::object::Value(unsafe { *frame.add(s as usize) }))
-    } else {
-        None
-    };
-    let r = match tier2.map(|src| stencil::compile(f, &src)) {
+    let r = match src.map(|src| stencil::compile(f, &src)) {
         Some(Ok(r)) => Ok(r),
         Some(Err(e)) => {
             if debug() > 0 {

@@ -193,7 +193,7 @@ macro_rules! holes {
 holes! {
     A B C D F N I1 I2 I3 PC FID FLEN PID IS1 K K2 K3 K4 KI INS SITE KF P0 P1 P2 P3 P4 P5
     T_POLL T_STACK T_FP T_FUNC T_PC T_NRET T_NARGS T_TAIL_FUNC T_NATIVE_LIMIT T_LIMIT_PTR T_ALLOC
-    H_SLOW H_POLL H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RET_LIST
+    H_SLOW H_POLL H_POLL_COUNTED H_CALL_SLOW H_ERROR H_ARITY_ERROR H_ARITY_FILL H_BIND_KW H_ALLOC H_RET_LIST
     H_PRIM_CALL H_THROW H_RESPEC H_PROMPT H_UNWIND H_WIND H_PUSH_FLUID H_PUSH_STATE H_PRIM H_PRIM_OBJECT H_DISPATCH H_FASTTAB H_STRING_REF H_STRING_SET
 }
 
@@ -409,6 +409,8 @@ macro_rules! RAISE_AT {
         return ERROR;
     } };
 }
+/// `jit::spec::BAIL`: the interpreter goes on at the pc.
+const RERUN: u32 = 1 << 31;
 macro_rules! RAISE {
     ($s:ident) => { RAISE_AT!($s, $s.fp, SM!(FID), SM!(PC)) };
 }
@@ -529,6 +531,24 @@ st!(S_poll, s, {
     if unlikely(LDX!(u32, s.t, T_POLL, 0) != 0) {
         UNLIKELY!();
         if H!(H_POLL(s.t => T, FPI!(s) => u64, SM!(FID) => u32, SM!(PC) => u32) -> u32) != 0 { RAISE!(s) }
+        RELOAD!(s);
+    }
+    next!(s)
+});
+// The poll of plain code that has calls tier 2 may inline: counted in the
+// word at K; from I1 on `helpers::poll_counted` has better code, and the
+// interpreter goes on here (RERUN: at this pc, with no error) to enter it.
+st!(S_poll_count, s, {
+    let c = &*(BIG!(K) as *const AtomicU32);
+    let n = c.load(Relaxed).wrapping_add(1);
+    c.store(n, Relaxed);
+    if unlikely(n >= SM!(I1) as u32 || LDX!(u32, s.t, T_POLL, 0) != 0) {
+        UNLIKELY!();
+        match H!(H_POLL_COUNTED(s.t => T, FPI!(s) => u64, SM!(FID) => u32, SM!(PC) => u32) -> u32) {
+            0 => {}
+            1 => RAISE!(s),
+            _ => RAISE_AT!(s, s.fp, SM!(FID), SM!(PC) as u32 | RERUN),
+        }
         RELOAD!(s);
     }
     next!(s)

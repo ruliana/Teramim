@@ -174,6 +174,8 @@ pub struct Func {
     pub native_body: AtomicPtr<u8>,
     /// Tier-up counter: calls plus loop back-edges.
     pub counter: AtomicU32,
+    /// The same in plain machine code, until tier 2 (`jit::poll_counted`).
+    pub warm: AtomicU32,
     /// Whether a call takes no time worth measuring (`runtime::loops`).
     pub quick: std::sync::atomic::AtomicU8,
     pub calm: AtomicU32,
@@ -379,6 +381,7 @@ fn empty(code: Box<[I]>) -> &'static Func {
         native: AtomicPtr::new(std::ptr::null_mut()),
         native_body: AtomicPtr::new(std::ptr::null_mut()),
         counter: AtomicU32::new(0),
+        warm: AtomicU32::new(0),
         quick: Default::default(),
         calm: Default::default(),
         entries: Box::new([]),

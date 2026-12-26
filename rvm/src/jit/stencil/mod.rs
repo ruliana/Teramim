@@ -258,6 +258,7 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::T_LIMIT_PTR => T_LIMIT_PTR,
         Sym::H_SLOW => h::slow as usize as i64,
         Sym::H_POLL => h::poll as usize as i64,
+        Sym::H_POLL_COUNTED => h::poll_counted as usize as i64,
         Sym::H_CALL_SLOW => h::call_slow as usize as i64,
         Sym::H_ERROR => h::error as usize as i64,
         Sym::H_ARITY_ERROR => h::arity_error as usize as i64,
@@ -741,11 +742,13 @@ pub struct Src {
     pub at: Box<[u32]>,
     /// The guard-miss counter of tier-2 code (`I::BailCount`).
     pub misses: *const std::sync::atomic::AtomicU32,
+    /// Where the code counts its polls, if it does (`helpers::poll_counted`).
+    pub count: Option<&'static std::sync::atomic::AtomicU32>,
 }
 
 impl Src {
     pub fn own(f: &'static Func) -> Src {
-        Src { code: &f.code, origin: Box::new([]), at: Box::new([]), misses: std::ptr::null() }
+        Src { code: &f.code, origin: Box::new([]), at: Box::new([]), misses: std::ptr::null(), count: None }
     }
     /// The function's pc that `pc` stands for, with its flags.
     pub fn origin(&self, pc: usize) -> u32 {
@@ -787,6 +790,10 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         // Return address and call hints by the function's own pc.
         let ret = ra(fid, (src.base(pc) + 1) as u32) as i64;
         let hint = |nargs| if src.own_pc(pc) { hint_target(f, src.base(pc), nargs) } else { None };
+        let poll = |b: &mut Builder| match src.count {
+            Some(c) => b.next(St::poll_count, &[(K, c as *const _ as i64), (I1, super::hot() as i64)]),
+            None => b.next(St::poll, &[]),
+        };
         match ins {
             I::Mov(d, s) => b.next(St::mov, &[(D, sl(d)), (A, sl(s))]),
             I::Const(d, v) => b.next(St::r#const, &[(D, sl(d)), (K, v.0 as i64)]),
@@ -798,10 +805,10 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
                 }
             }
             I::Loop(t) => {
-                b.next(St::poll, &[]);
+                poll(&mut b);
                 b.put(St::jmp, &[], Lbl::None, Lbl::Head(t as usize));
             }
-            I::Enter => b.next(St::poll, &[]),
+            I::Enter => poll(&mut b),
             I::Arity { req, opt, rest, alt } => {
                 let v = [(I1, req as i64), (I2, opt as i64)];
                 match (alt == NO_ALT, rest) {

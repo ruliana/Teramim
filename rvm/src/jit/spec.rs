@@ -88,6 +88,17 @@ const MAX_GROWTH: usize = 4000;
 /// Functions larger than this stay as they are.
 const MAX_BASE: usize = 20_000;
 
+/// Whether tier 2 may have something to inline in `f`, for which it was
+/// not tried yet.
+pub fn may_inline(f: &'static Func) -> bool {
+    f.code.len() <= MAX_BASE && f.code.iter().any(|i| matches!(i, I::Call { .. } | I::TailCall { .. })) && !rounds().contains_key(&f.id)
+}
+
+/// Tier 2 was tried for function `id`, whether it found something or not.
+pub fn tried(id: u32) {
+    rounds().entry(id).or_default();
+}
+
 /// Tier-2 code for `f`, found hot at the poll at `poll` of a frame whose
 /// slots `frame` reads; None when no call can be inlined.
 pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<Src> {
@@ -172,7 +183,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         }
     }
     let mut r = rounds();
-    let e = r.entry(f.id).or_insert(Round { rounds: 0, compiles: 0, misses: 0, deopted: false });
+    let e = r.entry(f.id).or_default();
     if e.compiles > 0 && !out.novel && !e.deopted {
         e.rounds += 1;
     }
@@ -187,7 +198,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     drop(r);
     let code: &'static [I] = Box::leak(out.code.into_boxed_slice());
     PUBLISHED.fetch_add(1, Release);
-    Some(Src { code, origin: out.origin.into(), at: at.into(), misses })
+    Some(Src { code, origin: out.origin.into(), at: at.into(), misses, count: None })
 }
 
 /// Tier-2 code built so far: `build` releases it, `ins` acquires.
@@ -213,6 +224,7 @@ pub const MISSES: u32 = 512;
 const ROUNDS: u8 = 3;
 
 /// A function's tier-2 history.
+#[derive(Default)]
 struct Round {
     /// Compiles that found no procedure of a new shape at a call site.
     rounds: u8,

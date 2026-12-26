@@ -23,10 +23,10 @@ WAYS = {
     "interpreter": {"RVM_JIT": "0"},
     "default": {},
     "compiled at once": {"RVM_JIT_THRESHOLD": "1"},
-    "compiled after 8": {"RVM_JIT_THRESHOLD": "8"},
-    "compiled after 60": {"RVM_JIT_THRESHOLD": "60"},
+    "compiled after 8": {"RVM_JIT_THRESHOLD": "8", "RVM_HOT": "10"},
+    "compiled after 60": {"RVM_JIT_THRESHOLD": "60", "RVM_HOT": "1"},
     "no speculation": {"RVM_JIT_THRESHOLD": "60", "RVM_SPEC": "0"},
-    "GC stress": {"RVM_JIT_THRESHOLD": "60", "RVM_GC_STRESS": "997"},
+    "GC stress": {"RVM_JIT_THRESHOLD": "60", "RVM_HOT": "4", "RVM_GC_STRESS": "997"},
 }
 
 PRELUDE = """
