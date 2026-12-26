@@ -1,0 +1,32 @@
+0
+(6 2 3)
+(syntax-error (#f "source expression failed to match any pattern" #f receive #f))
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+#t
+(unbound-variable (#f "Unbound variable: ~S" (for-import) #f))
+((no such module) misc-error)
+((srfi 9999) misc-error)
+((srfi :9999) misc-error)
+((srfi) misc-error)
+((only) misc-error)
+((only (srfi srfi-1) no-such-name) misc-error)
+((rnrs base (7)) misc-error)
+((rnrs base (5)) misc-error)
+(() syntax-error)
+((1 2) syntax-error)
+("x" syntax-error)
+((ice-9 "x") syntax-error)
+((ice-9 . match) syntax-error)
+((for (ice-9 q) run expand) done)
+7
+8
