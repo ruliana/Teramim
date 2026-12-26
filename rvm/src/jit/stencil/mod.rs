@@ -568,10 +568,10 @@ extern "C" fn fp_abs(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { fix_w(((a as i64) >> 2).wrapping_abs()) } else { 0 }
 }
 extern "C" fn fp_not(a: u64, _: u64) -> u64 {
-    bool_w(a == FALSE.0)
+    bool_w(!Value(a).is_true())
 }
 extern "C" fn fp_null(a: u64, _: u64) -> u64 {
-    bool_w(a == o::NIL.0)
+    bool_w(a == o::NIL.0 || a == o::ELISP_NIL.0)
 }
 extern "C" fn fp_even(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { bool_w(a & 4 == 0) } else { 0 }
@@ -618,32 +618,10 @@ extern "C" fn fp_exact(a: u64, _: u64) -> u64 {
     if a & 3 == 1 { TRUE_W } else { 0 }
 }
 extern "C" fn fp_assq(k: u64, l: u64) -> u64 {
-    let mut l = Value(l);
-    loop {
-        if l == NIL {
-            return FALSE.0;
-        }
-        let (Some(e), Some(rest)) = (o::car(l), o::cdr(l)) else { return 0 };
-        match o::car(e) {
-            Some(x) if x.0 == k => return e.0,
-            Some(_) => {}
-            None => return 0,
-        }
-        l = rest;
-    }
+    crate::runtime::lists::assq(Value(k), Value(l)).map_or(0, |v| v.0)
 }
 extern "C" fn fp_memq(k: u64, l: u64) -> u64 {
-    let mut l = Value(l);
-    loop {
-        if l == NIL {
-            return FALSE.0;
-        }
-        let (Some(x), Some(rest)) = (o::car(l), o::cdr(l)) else { return 0 };
-        if x.0 == k {
-            return l.0;
-        }
-        l = rest;
-    }
+    crate::runtime::lists::memq(Value(k), Value(l)).map_or(0, |v| v.0)
 }
 extern "C" fn fp_eq(a: u64, b: u64) -> u64 {
     let heap = |x: u64| x & 7 == 0 || x & 7 == o::PAIR_TAG;
