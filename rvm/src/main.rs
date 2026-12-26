@@ -219,7 +219,9 @@ fn main() {
     let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
     let (mode, file, argv) = match args.as_slice() {
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), [&[f.clone()], r].concat()),
-        [f, ..] if auto_compile && !f.starts_with('-') && f != "\\" => ("run", f.clone(), args.clone()),
+        [f, ..] if auto_compile && !f.starts_with('-') && f != "\\" => {
+            ("run", interp::load::readable_again(Path::new(f)).to_string_lossy().into_owned(), args.clone())
+        }
         _ => ("run", shell(), [&[arg0], &args[..]].concat()),
     };
     // Signals go to the threads that run Scheme code: every other thread

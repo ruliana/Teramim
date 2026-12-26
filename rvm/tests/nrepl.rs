@@ -109,6 +109,43 @@ fn interrupts() {
     r.end();
 }
 
+/// A client that ends before its code does, as in `tera-repl eval ... |
+/// head` or when a time limit of its own kills it, leaves the session to
+/// the next one.
+#[test]
+fn clients_that_go_away() {
+    let r = Repl::start("gone");
+    let lines = "(let lp ((i 0)) (display i) (newline) (when (< i 100000) (lp (+ i 1))))";
+    for kill in [false, true] {
+        let mut c = command(&r.dir).args(["eval", lines]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut out = BufReader::new(c.stdout.take().unwrap());
+        out.read_line(&mut String::new()).unwrap();
+        if kill {
+            // SAFETY: a signal to our own child; `exec` keeps its number.
+            unsafe { libc::kill(c.id() as i32, libc::SIGKILL) };
+        }
+        drop(out);
+        c.wait().unwrap();
+        assert!(r.ok(&["eval", "(+ 1 1)"]).ends_with("= 2\n"));
+    }
+    r.end();
+}
+
+#[test]
+fn check_a_file() {
+    let r = Repl::start("check");
+    let check = |text: &str| {
+        std::fs::write(r.dir.join("f.scm"), text).unwrap();
+        r.run(&["check", "f.scm"]).0
+    };
+    assert_eq!(check("(define (f x) x)"), 0);
+    // A warning may be wrong, and the file runs.
+    assert_eq!(check("(define (f x) (no-such-name x))"), 0);
+    assert_eq!(check("(define (f x) (car x)"), 1);
+    assert_eq!(check("(let ((x)) x)"), 1);
+    r.end();
+}
+
 #[test]
 fn errors_stay_open() {
     let r = Repl::start("err");
