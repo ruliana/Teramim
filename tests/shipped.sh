@@ -120,7 +120,7 @@ check "building does not copy an installed build" "$(taken)/ $(here)" "macro.scm
 # not run any more, the format's number changes (docs/releasing.md).
 old=tests/shipped/format-1
 fresh
-"$RVM" -L "$old/src" -C "$old/compiled" -c '(use-modules (old all)) (for-each (lambda (r) (write r) (newline)) (results))' >"$d/old.txt" 2>&1
+"$RVM" -L "$old/src" -C "$old/compiled" -c '(use-modules (old all)) (set-port-encoding! (current-output-port) "UTF-8") (for-each (lambda (r) (write r) (newline)) (results))' >"$d/old.txt" 2>&1
 check "code of an earlier release" "$(diff "$old/results.txt" "$d/old.txt" && taken)" "all.scm shapes.scm "
 check "what shipped code may name is there" "$("$RVM" tests/shipped/names.scm check tests/shipped/names.txt 2>&1)" ""
 names=$(cat "$d/cache"/*.cps | LC_ALL=C grep -a -o -E '\(continue [0-9]+ \((primcall|prim) [^ )]+|\(branch [0-9]+ [0-9]+ [^ ]+' | sed 's/.* //' | sort -u | "$RVM" tests/shipped/names.scm used tests/shipped/names.txt 2>&1)
