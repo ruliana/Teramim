@@ -1,0 +1,44 @@
+name: Benchmarks
+# Measures the published Linux x86-64 archive of a release against stock
+# Guile and adds the results to that release as bench.json.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to measure (v1.2.3)
+        required: true
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install the release
+        run: |
+          (sudo apt-get update -qq || true) >/dev/null
+          sudo apt-get install -y -qq time >/dev/null
+          gh release download "$TAG" -D /tmp/dist -p 'tera-*-x86_64-unknown-linux-gnu.tar.gz' -p SHA256SUMS
+          (cd /tmp/dist && sha256sum --ignore-missing -c SHA256SUMS)
+          mkdir /tmp/tera
+          tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+      - name: Set A's programs
+        run: bench/fetch-r7rs.sh
+      - name: Run
+        run: RVM=/tmp/tera/bin/tera bench/harness.py run --set ABP --runs 3 -o /tmp/bench.json
+      - name: Report
+        if: always()
+        run: bench/harness.py report /tmp/bench.json | tee "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: /tmp/bench.json
+      - name: Add the results to the release
+        run: gh release upload "$TAG" /tmp/bench.json --clobber
