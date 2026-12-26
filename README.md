@@ -41,14 +41,55 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## Coming in the next release
+## What's new in 1.1.6
 
-- **Removed: specs.** The module `(teramim spec)` of 1.1.4 and 1.1.5
-  (`define/spec`, `define-record/spec`, `define-packed`, `check-spec`) is
-  gone. A program that uses it needs its own copy of the module's
+**Two things are gone.** Check these before you upgrade:
+
+- **`(teramim spec)`** (`define/spec`, `define-record/spec`,
+  `define-packed`, `check-spec`), new in 1.1.4. A program that uses it
+  needs its own copy of the module's
   [files in 1.1.5](https://github.com/ruliana/teramim/tree/v1.1.5/runtime/lib/teramim).
+- **`(gnutls)`**. A program that imports it stops working. `https` in
+  `(web client)` now needs nothing installed: TLS is part of `tera`, and
+  the new `(teramim tls)` puts it on any port. TLS 1.0 and 1.1 are no
+  longer supported ([manual](docs/manual.md#https)).
 
-## What's new in 1.1.5
+New and better:
+
+- **Less memory.** Small collections skip Teramim's own modules, `sort`
+  uses one extra vector, and symbols, fluids and procedures that nothing
+  uses are freed. A program that catches exceptions in a loop no longer
+  grows.
+- **Large programs**, such as compilers, run and import faster, and
+  their machine code takes less memory.
+- **Compiling is faster.** Imports compile in parallel, and a file
+  whose content did not change is not compiled again.
+- **Libraries can ship compiled code** (`tera-guild compile -o`).
+- **Huge integers** multiply, divide, read and print several times
+  faster: at 4 million digits, faster than GMP, which Guile uses.
+- **Loops over text with accents** are 3 to 4 times faster.
+- **`define/memoize`**, and `%pure?` proves more functions, so more
+  loops run on all cores by themselves.
+- **Recursion** goes up to 22 million calls deep, from 5 million.
+
+Fixes:
+
+- **Crash:** a hot loop with a `case` that goes back to the start of the
+  loop could end the process.
+- **Limits:** when memory, threads, files or disk run out, or the cache
+  directory cannot be written, a program goes on or gets an error it can
+  catch.
+- **Threads** may change the same string, port or environment without a
+  lock and without a crash. A cancelled thread no longer leaves a mutex
+  locked.
+- **`write` of circular or deeply nested data** could take minutes or
+  never end.
+- **`memoize`** did not warn about a variable that code outside any
+  function changes.
+- What the test suites of Nyacc, Goblins and Hoot found, which now run
+  on Teramim.
+
+## What changed in 1.1.5
 
 - **Fix: memory corruption, crashes and hangs in programs with
   threads.** The collector could free an object that a future had just
@@ -91,7 +132,7 @@ tera -c '(display 42)'  # evaluate an expression
 - **Editors.** Geiser works. `tera-repl lsp` is a language server, and
   `teramim-vscode.vsix` on the release page is the VS Code extension.
 - **`https`** works in `(web client)`, through the installed GnuTLS.
-- **Specs** (`define/spec`), removed after 1.1.5.
+- **Specs** (`define/spec`), removed in 1.1.6.
 - **Loops without calls or allocation** keep their variables in
   registers.
 - **Compiled files:** `compile-file`, `load-compiled` and
@@ -189,17 +230,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.5-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.5-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.6-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.5/tera-1.1.5-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.5-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.5-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.6-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.6-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -209,9 +250,7 @@ export PATH="$PWD/tera-1.1.5-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.5-aarch64-apple-darwin`.
-- **`https`** in 1.1.5 needs GnuTLS (`libgnutls30` on Debian and Ubuntu,
-  `brew install gnutls` on macOS). Later builds have TLS inside.
+  `xattr -dr com.apple.quarantine tera-1.1.6-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later
@@ -301,8 +340,7 @@ works the same way, except what is listed under
 
 Measured on a 4-vCPU cloud VM against Guile 3.0.12 with its JIT
 (`compile-file -O3`), on 2026-12-25. Wall time including start-up, warm
-caches, median of 3 runs per program. Measured on the main branch;
-release 1.1.5 takes about 18% more memory on set B. Raw data:
+caches, median of 3 runs per program. Raw data:
 [bench/baselines/2026-12-25-cloud-vm-4.json](bench/baselines/2026-12-25-cloud-vm-4.json).
 
 | | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
@@ -367,7 +405,7 @@ themselves on macOS or need glibc; Apple's French locale). See
 
 Other differences a Guile user should know: [docs/manual.md](docs/manual.md).
 Bugs found in Guile itself, and what Teramim does about each (G1 to
-G59): [docs/guile-bugs.md](docs/guile-bugs.md).
+G66): [docs/guile-bugs.md](docs/guile-bugs.md).
 
 ## How it works
 
