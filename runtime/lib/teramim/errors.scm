@@ -1600,6 +1600,8 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
 ;; Print the error KEY ARGS, raised where STACK (or #f) was made.  TYPED
 ;; is the source of the code typed at the REPL: an alist from file name
 ;; to text.  Returns (TITLE PLACE) of the diagnosis, or #f.
+;; The port is not flushed: what the caller writes next (the REPL, its
+;; prompt) goes out with the report, as Guile's does.
 (define (report-error port key args stack typed)
   (with-fluids ((text-cache typed) (summary #f))
     (parameterize ((*color* (color? port)))
@@ -1617,6 +1619,5 @@ To run several expressions in a branch, wrap them in (begin ...); for several te
                 (when (and (not loc) (pair? frames))
                   (let ((name (fi-name (list-ref frames (own-index frames)))))
                     (when name
-                      (out port (paint 'note "note") ": in " (code (symbol->string* name)) "\n"))))))))))
-      (force-output port))
+                      (out port (paint 'note "note") ": in " (code (symbol->string* name)) "\n")))))))))))
     (fluid-ref summary)))
