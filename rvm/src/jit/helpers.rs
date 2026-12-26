@@ -4,14 +4,14 @@
 
 use super::{ERROR, FATAL, RETURN, TAILCALL, UNWIND};
 use crate::code::{self, bytecode::*};
-use crate::interp::control::{self, Ctl};
-use crate::interp::globals::globals;
+use crate::interp::call::{self, Callee};
+use crate::interp::control;
 use crate::interp::ops;
 use crate::interp::run::{Exit, Start, run};
 use crate::interp::safepoint;
 use crate::interp::thread::*;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
-use crate::runtime::{self, CONTROL, Error};
+use crate::runtime::{self, Error};
 use std::sync::atomic::Ordering::Acquire;
 
 #[inline(always)]
@@ -25,67 +25,6 @@ fn fail(t: &mut Thread, e: Error) -> u32 {
     1
 }
 
-/// Run primitive `p` (row `pd`) on the `nargs` arguments above `nfp`.
-#[inline(always)]
-fn call_prim_at(t: &mut Thread, pd: &runtime::PrimDef, p: Value, nfp: usize, nargs: usize) -> runtime::R<Value> {
-    let args: &[Value] = unsafe { std::slice::from_raw_parts(t.cx.stack.add(nfp + 1) as *const Value, nargs) };
-    if pd.flags & runtime::BLOCKS == 0 {
-        return runtime::call_prim(&mut t.ctx, pd, p, args);
-    }
-    // Publish the frame: the primitive may enter native code
-    // (thread::blocking).
-    let (sfp, sfunc) = (t.fp, t.func);
-    t.fp = nfp;
-    t.func = crate::interp::thread::NATIVE_TOP;
-    t.native_nargs = nargs;
-    t.can_native = true;
-    let r = runtime::call_prim(&mut t.ctx, pd, p, args);
-    t.can_native = false;
-    t.fp = sfp;
-    t.func = sfunc;
-    r
-}
-
-/// Act on the result of primitive `p`, called with the frame at `nfp`.
-/// True: its value is at `nfp` (one value). False: the frame now holds
-/// another call to dispatch (a Scheme slow path), with `nargs` updated.
-#[inline(always)]
-fn prim_result(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runtime::R<Value>) -> runtime::R<bool> {
-    match r {
-        Ok(v) => {
-            if t.ctx.drain != FALSE {
-                // Hand buffered output to Scheme, which returns `v`.
-                let port = std::mem::replace(&mut t.ctx.drain, FALSE);
-                if let Some(d) = crate::runtime::ports::drain_proc() {
-                    t.set_word(nfp, d.0);
-                    t.set_word(nfp + 1, port.0);
-                    t.set_word(nfp + 2, v.0);
-                    *nargs = 2;
-                    return Ok(false);
-                }
-            }
-            t.set_word(nfp, v.0);
-            t.nret = 1;
-            Ok(true)
-        }
-        Err(Error::Redirect(f, about)) => {
-            if nfp + *nargs + 66 > t.cx.stack_words {
-                return Err(Error::stack_overflow());
-            }
-            for i in (1..=*nargs).rev() {
-                let w = t.word(nfp + i);
-                t.set_word(nfp + i + 2, w);
-            }
-            t.set_word(nfp + 2, about.0);
-            t.set_word(nfp + 1, p.0);
-            t.set_word(nfp, f.0);
-            *nargs += 2;
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// Call primitive `id` (not a control primitive; arity checked by the
 /// compiler) with the frame at address `base`: what `dispatch` does for
 /// it, without the dispatch. `tail` as there.
@@ -95,7 +34,7 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
     let pd = &reg.prims[id as usize];
     let nfp = unsafe { base.offset_from(t.cx.stack) } as usize;
     let p = reg.objects[id as usize];
-    let r = call_prim_at(t, pd, p, nfp, nargs);
+    let r = call::run(t, pd, p, nfp, nargs);
     if let Ok(v) = r {
         if t.ctx.drain == FALSE {
             unsafe { *base = v.0 };
@@ -106,19 +45,6 @@ pub unsafe extern "C" fn prim(t: *mut Thread, base: *mut u64, nargs: usize, id: 
     prim_slow(t, nfp, nargs, p, r, tail)
 }
 
-/// The short form of primitive `id` on the arguments of the frame at
-/// `nfp` (see `stencil::fast_table`), when it has one and it decides.
-#[inline(always)]
-fn fast_word(t: &Thread, nfp: usize, id: u16, nargs: usize) -> Option<u64> {
-    super::prim_fast(id, nargs as u16, t.word(nfp + 1), if nargs == 2 { t.word(nfp + 2) } else { 0 })
-}
-
-/// Call the primitive object in the callee slot of the frame at `base`
-/// (a callee that turned out to be a primitive: `(sort l <)`). What
-/// `prim` cannot do itself (a wrong argument count, a control
-/// primitive) goes to `dispatch`.
-/// A GOOPS dispatcher called from JIT code: what to call instead, for
-/// the `nargs` arguments at `args` (`runtime::goops::dispatch_target`).
 /// A GOOPS dispatcher `d` at a call site (stencils.rs, `unwrap_struct`;
 /// `g`: the applicable struct whose procedure it is, or 0): what to call
 /// for the `nargs` arguments at `args`; refills the site's cache.
@@ -127,10 +53,14 @@ pub unsafe extern "C" fn goops_dispatch(g: u64, d: u64, args: *const u64, nargs:
     runtime::goops::dispatch_site(Value(g), Value(d), nargs as usize, &|i| Value(unsafe { *args.add(i) }), site).0
 }
 
+/// Call the primitive object in the callee slot of the frame at `base`
+/// (a callee that turned out to be a primitive: `(sort l <)`). What
+/// `prim` cannot do itself (a wrong argument count, a control
+/// primitive) goes to `dispatch`.
 pub unsafe extern "C" fn prim_object(t: *mut Thread, base: *mut u64, nargs: usize) -> u32 {
     let id = o::prim_id(Value(unsafe { *base }));
     let nfp = unsafe { base.offset_from(th(t).cx.stack) } as usize;
-    if let Some(v) = fast_word(th(t), nfp, id, nargs) {
+    if let Some(v) = call::short(th(t), nfp, id, nargs) {
         unsafe { *base = v };
         th(t).nret = 1;
         return RETURN;
@@ -196,35 +126,32 @@ pub extern "C" fn char_numeric_fast(x: u64) -> u64 {
 #[cold]
 #[inline(never)]
 fn prim_slow(t: &mut Thread, nfp: usize, mut nargs: usize, p: Value, r: runtime::R<Value>, tail: u32) -> u32 {
-    match prim_result(t, nfp, &mut nargs, p, r) {
-        Ok(true) => RETURN,
-        Ok(false) => unsafe { dispatch(t, nfp, nargs, u32::MAX, tail) },
-        Err(e) => {
-            raise_at_call(t, nfp, tail != 0);
+    match call::ended(t, nfp, &mut nargs, p, r) {
+        None => unsafe { dispatch(t, nfp, nargs, u32::MAX, tail) },
+        Some(Callee::Raise) => {
             // A known primitive is called without its object in the frame.
             t.set_word(nfp, p.0);
-            t.prim_frame = nfp;
-            t.prim_nargs = nargs;
-            t.err = Some(e);
-            ERROR
+            raise_at_call(t, nfp, tail != 0)
         }
+        Some(_) => RETURN,
     }
 }
 
-/// Publish where a failed call raises: in the caller's frame at the
+/// Publish where a failed call raises `t.err`: in the caller's frame at the
 /// call, or (a tail call, whose frame is gone) in the callee's frame.
 #[inline(always)]
-fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) {
+fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) -> u32 {
     if tail {
         t.fp = nfp;
-        t.pc = RA_PC_MASK as u32;
+        t.pc = NO_PC;
     } else {
         let delta = t.word(nfp - 2) as usize;
         let ra_ = t.word(nfp - 1);
         t.fp = nfp - delta;
         t.func = (ra_ >> 32) as u32;
-        t.pc = ((ra_ & RA_PC_MASK) - 1) as u32;
+        t.pc = ra_ as u32 - 1;
     }
+    ERROR
 }
 
 /// Call or tail-call the procedure in the frame at `nfp` with `nargs`
@@ -233,110 +160,14 @@ fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) {
 /// function is `t.func`; otherwise the caller wrote the frame header.
 pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, known: u32, tail: u32) -> u32 {
     let t = th(t);
-    let reg = runtime::registry();
     let (mut nargs, mut known, mut tail) = (nargs, known, tail != 0);
     loop {
-        macro_rules! raise {
-            ($e:expr) => {{
-                let e = $e;
-                raise_at_call(t, nfp, tail);
-                t.err = Some(e);
-                return ERROR;
-            }};
-        }
-        let id = if known != u32::MAX {
-            std::mem::replace(&mut known, u32::MAX)
-        } else {
-            let p = t.val(nfp);
-            if !p.is_heap() {
-                raise!(Error::not_a_procedure(p));
-            }
-            let h = o::header(p);
-            match h as u16 {
-                o::T_CLOSURE => o::closure_code(p),
-                o::T_PRIM => {
-                    let id = o::prim_id(p);
-                    let pd = &reg.prims[id as usize];
-                    if nargs < pd.min || nargs > pd.max {
-                        raise!(Error::wrong_num_args(p));
-                    }
-                    if id == control::ids().apply {
-                        match control::spread(t, nfp, nargs) {
-                            Ok(n) => {
-                                nargs = n;
-                                continue;
-                            }
-                            Err(e) => raise!(e),
-                        }
-                    }
-                    if pd.flags & CONTROL != 0 {
-                        if !tail {
-                            let delta = t.word(nfp - 2) as usize;
-                            t.fp = nfp - delta;
-                            t.func = (t.word(nfp - 1) >> 32) as u32;
-                        } else {
-                            t.fp = nfp;
-                        }
-                        let cfp = t.fp;
-                        match control::call(t, id, nfp, nargs, cfp) {
-                            Ctl::Value(v) => {
-                                t.set_word(nfp, v.0);
-                                t.nret = 1;
-                                return RETURN;
-                            }
-                            Ctl::Values(n) => {
-                                t.nret = n;
-                                return RETURN;
-                            }
-                            Ctl::Redispatch(n) => {
-                                nargs = n;
-                                continue;
-                            }
-                            Ctl::Return | Ctl::Goto => return UNWIND,
-                            Ctl::Err(e) => raise!(e),
-                        }
-                    }
-                    if let Some(v) = fast_word(t, nfp, id, nargs) {
-                        t.set_word(nfp, v);
-                        t.nret = 1;
-                        return RETURN;
-                    }
-                    let r = call_prim_at(t, pd, p, nfp, nargs);
-                    match prim_result(t, nfp, &mut nargs, p, r) {
-                        Ok(true) => return RETURN,
-                        Ok(false) => continue,
-                        Err(e) => {
-                            t.prim_frame = nfp;
-                            t.prim_nargs = nargs;
-                            raise!(e)
-                        }
-                    }
-                }
-                o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
-                    t.set_word(nfp, o::get(p, 1).0);
-                    continue;
-                }
-                o::T_STRUCT if h & o::F_DISPATCH != 0 => {
-                    let m = runtime::goops::dispatch_target(p, nargs, &|i| t.val(nfp + 1 + i));
-                    t.set_word(nfp, m.0);
-                    continue;
-                }
-                o::T_CONT => {
-                    let apply = match globals().lookup("%continuation-apply") {
-                        Some(a) => a,
-                        None => raise!(Error::unsupported("continuations without the prelude")),
-                    };
-                    for i in (1..=nargs).rev() {
-                        let v = t.word(nfp + i);
-                        t.set_word(nfp + i + 1, v);
-                    }
-                    t.set_word(nfp + 1, p.0);
-                    t.set_word(nfp, apply.0);
-                    nargs += 1;
-                    continue;
-                }
-                _ => raise!(Error::not_a_procedure(p)),
-            }
+        let next = if known != u32::MAX { Callee::Function(known) } else { call::callee(t, nfp, &mut nargs, tail) };
+        let id = match next {
+            Callee::Function(id) => id,
+            Callee::Done => return RETURN,
+            Callee::Unwind => return UNWIND,
+            Callee::Raise => return raise_at_call(t, nfp, tail),
         };
         let mut f = code::get(id);
         if f.native.load(Acquire).is_null() {
@@ -345,7 +176,7 @@ pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, know
         if nfp + f.frame_len as usize > t.cx.limit {
             t.fp = nfp;
             t.func = id;
-            t.pc = RA_PC_MASK as u32;
+            t.pc = NO_PC;
             t.err = Some(Error::stack_overflow());
             return ERROR;
         }

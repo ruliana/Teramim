@@ -30,20 +30,30 @@ fn eqv(a: Value, b: Value) -> o::Eq {
 }
 
 /// memq, memv, member (list.c): the list must end in ().
-fn mem_generic(x: Value, l0: Value, eq: fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
-    let mut l = l0;
+#[inline(always)]
+fn mem_generic(x: Value, l0: Value, eq: impl Fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
+    // `slow` goes at half the speed: they meet only on a circular list.
+    let (mut l, mut slow, mut step) = (l0, l0, false);
     while is_pair(l) {
         if eq(x, get(l, 0))? {
             return Ok(l);
         }
         l = get(l, 1);
+        if step {
+            slow = get(slow, 1);
+            if l == slow {
+                break;
+            }
+        }
+        step = !step;
     }
     if l == NIL || l == o::ELISP_NIL { Ok(FALSE) } else { Err(Error::wrong_type(who, 2, "list", l0)) }
 }
 
 /// assq, assv, assoc (alist.c): every element up to the match must be a
 /// pair and the list must end in (). The sloppy forms are `assf` below.
-fn ass_generic(x: Value, l0: Value, eq: fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
+#[inline(always)]
+fn ass_generic(x: Value, l0: Value, eq: impl Fn(Value, Value) -> o::Eq, who: &str) -> R<Value> {
     let mut l = l0;
     while is_pair(l) {
         let e = get(l, 0);
@@ -58,6 +68,13 @@ fn ass_generic(x: Value, l0: Value, eq: fn(Value, Value) -> o::Eq, who: &str) ->
         l = get(l, 1);
     }
     if l == NIL || l == o::ELISP_NIL { Ok(FALSE) } else { Err(Error::wrong_type(who, 2, "association list", l0)) }
+}
+
+pub fn memq(x: Value, l: Value) -> R<Value> {
+    mem_generic(x, l, eq_, "memq")
+}
+pub fn assq(x: Value, l: Value) -> R<Value> {
+    ass_generic(x, l, eq_, "assq")
 }
 
 pub fn register(b: &mut Builder) {
@@ -186,10 +203,16 @@ pub fn register(b: &mut Builder) {
         }
         Ok(l)
     });
-    prim!(b, "memq", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eq_, "memq"));
+    prim!(b, "memq", 2, 2, PURE, |_c, a| memq(a[0], a[1]));
     prim!(b, "memv", 2, 2, PURE, |_c, a| mem_generic(a[0], a[1], eqv, "memv"));
-    prim!(b, "member", 2, 2, PURE | COMPARES, |_c, a| mem_generic(a[0], a[1], equal, "member"));
-    prim!(b, "assq", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eq_, "assq"));
+    // Unlike the two above, Guile looks at the whole list first.
+    prim!(b, "member", 2, 2, PURE | COMPARES, |_c, a| {
+        if o::list_len(a[1]).is_none() {
+            return Err(Error::wrong_type("member", 2, "list", a[1]));
+        }
+        mem_generic(a[0], a[1], equal, "member")
+    });
+    prim!(b, "assq", 2, 2, PURE, |_c, a| assq(a[0], a[1]));
     prim!(b, "assv", 2, 2, PURE, |_c, a| ass_generic(a[0], a[1], eqv, "assv"));
     prim!(b, "assoc", 2, 2, PURE | COMPARES, |_c, a| ass_generic(a[0], a[1], equal, "assoc"));
     // libguile: (eq? x ...) holds when every neighbouring pair does.

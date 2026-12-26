@@ -455,12 +455,6 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
     }
     let ids = ids();
     let arg = |t: &Thread, i: usize| t.val(nfp + 1 + i);
-    if id == ids.apply {
-        return match spread(t, nfp, nargs) {
-            Ok(n) => Ctl::Redispatch(n),
-            Err(e) => Ctl::Err(e),
-        };
-    }
     if id == ids.values {
         for i in 0..nargs {
             let v = t.word(nfp + 1 + i);
@@ -534,7 +528,7 @@ pub fn call(t: &mut Thread, id: u16, nfp: usize, nargs: usize, fp: usize) -> Ctl
         }
         t.fp = hfp;
         t.func = func;
-        t.pc = (e.c & RA_PC_MASK) as u32;
+        t.pc = e.c as u32;
         t.nret = vals.len();
         t.unwind_base = hfp - 2;
         t.unwind_kind = UNWIND_GOTO;

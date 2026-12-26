@@ -706,6 +706,12 @@ Rules that keep it simple:
    follows from the row. A primcall without a row is a primitive of the
    registry. With `RVM_CHECK=1` the backend refuses code that uses a word
    where a value belongs, or the reverse.
+7. **Calls and stopped frames each have one owner.** What to do with a
+   callee that is no closure is decided in `interp/call.rs`, for the
+   interpreter and for native code. What a frame waits for, and so how it
+   goes on and which of its slots are live, is a `Waits`
+   (`code/bytecode.rs`), written into its return address and read back from
+   it; nothing else looks at the bits.
 
 How each requirement lands:
 

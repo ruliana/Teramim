@@ -4,7 +4,7 @@
 
 use super::thread::Thread;
 use crate::heap;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 
 /// GC stress mode (`RVM_GC_STRESS=N`): collect at every N-th safepoint
 /// poll. Every poll takes the slow path.
@@ -73,7 +73,9 @@ pub fn collect(t: &mut Thread) {
 /// Returns whether the thread has asyncs to run now: the caller then
 /// raises `Error::Interrupt` at the poll.
 pub fn poll_slow(t: &mut Thread) -> bool {
-    t.poll.store(if t.sticky_poll || t.trace_level > 0 { 1 } else { 0 }, Relaxed);
+    // (Not a plain store: what a thread did before it set the flag that this
+    // clears is seen below.)
+    t.poll.swap(if t.sticky_poll || t.trace_level > 0 { 1 } else { 0 }, SeqCst);
     if super::det::on() {
         t.poll.store(1, Relaxed);
         super::det::at_poll(t);
@@ -104,8 +106,11 @@ pub fn poll_slow(t: &mut Thread) -> bool {
         return false;
     }
     // In a guard asyncs wait for its end: every poll until then asks again.
-    if t.intr.pending() && t.cx.in_guard() {
-        t.poll.store(1, Relaxed);
+    // (The guard first: an async may arrive between two looks at `intr`.)
+    if t.cx.in_guard() {
+        if t.intr.pending() {
+            t.poll.store(1, Relaxed);
+        }
         return false;
     }
     t.intr.noticed()

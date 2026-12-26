@@ -29,23 +29,72 @@ pub const NO_REST: S = S::MAX;
 /// single-value receive binds a rest list that nothing reads).
 pub const DROP_REST: S = S::MAX - 1;
 
-/// Return-address flag: the frame raised an exception at this pc and can
-/// never be resumed; the GC scans it with the pc's label map.
-pub const RA_RAISE: u64 = 1 << 30;
-/// With RA_RAISE: the frame stopped at an arithmetic or comparison
-/// instruction whose operands a primitive generic (GOOPS) took over; the
-/// generic's value completes the instruction (`goops::op_generic`).
-/// Without RA_RAISE: the frame was interrupted at a safepoint poll to
-/// run asyncs and takes the poll again when they return.
-pub const RA_GENERIC: u64 = 1 << 29;
-/// With RA_GENERIC: the frame was stopped to run VM hooks (the debug
-/// engine); the callee returns the trace level to put back.
-pub const RA_HOOKED: u64 = 1 << 28;
-pub const RA_PC_MASK: u64 = (1 << 28) - 1;
+/// What a frame waits for while the frame above it runs, and so how it
+/// goes on when that returns. The word below the frame above, the return
+/// address, says it: a function in the upper half and a pc in the lower.
+/// `Call` is the one that code makes and follows by itself (`ra`): it has
+/// no flag. A new way to stop a frame is a case here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waits {
+    /// For a call: it goes on at `pc`, after the call.
+    Call { func: u32, pc: u32 },
+    /// For what interrupted it at the poll at `pc`, asyncs or (`hooked`, in
+    /// the debug engine, at a label too) VM hooks: it takes the poll again.
+    Poll { func: u32, pc: u32, hooked: bool },
+    /// For the primitive generic (GOOPS) that took over the operands of the
+    /// instruction at `pc`: the generic's value completes the instruction
+    /// (`goops::op_generic`).
+    Operation { func: u32, pc: u32 },
+    /// For the handler of the error it raised at `pc`; it never goes on.
+    /// `NO_PC`: no slot of it is live, for a tail call or the arguments of
+    /// its own call have taken their place.
+    Raise { func: u32, pc: u32 },
+    /// A primitive on its `nargs` arguments: for the handler of the error it
+    /// raised or, not `raised`, for Scheme code that C code calls.
+    Primitive { nargs: usize, raised: bool },
+    /// It has returned, and is its `nret` values: for a return hook.
+    Return { nret: usize },
+}
+
+/// The pc of a frame none of whose slots are live.
+pub const NO_PC: u32 = (1 << 28) - 1;
+const RAISED: u64 = 1 << 30;
+const STOPPED: u64 = 1 << 29;
+const HOOKED: u64 = 1 << 28;
+/// In place of the function, for frames of none.
+const PRIMITIVE: u32 = u32::MAX - 1;
+const RETURNED: u32 = u32::MAX - 2;
 
 #[inline(always)]
 pub fn ra(func: u32, pc: u32) -> u64 {
     ((func as u64) << 32) | pc as u64
+}
+
+impl Waits {
+    pub fn word(self) -> u64 {
+        match self {
+            Waits::Call { func, pc } => ra(func, pc),
+            Waits::Poll { func, pc, hooked } => ra(func, pc) | STOPPED | if hooked { HOOKED } else { 0 },
+            Waits::Operation { func, pc } => ra(func, pc) | STOPPED | RAISED,
+            Waits::Raise { func, pc } => ra(func, pc) | RAISED,
+            Waits::Primitive { nargs, raised } => ra(PRIMITIVE, nargs as u32) | if raised { RAISED } else { 0 },
+            Waits::Return { nret } => ra(RETURNED, nret as u32),
+        }
+    }
+    #[inline(always)]
+    pub fn of(ra: u64) -> Waits {
+        let (func, pc) = ((ra >> 32) as u32, ra as u32 & NO_PC);
+        if ra & (RAISED | STOPPED) == 0 && func < RETURNED {
+            return Waits::Call { func, pc };
+        }
+        match (func, ra & RAISED != 0, ra & STOPPED != 0) {
+            (PRIMITIVE, raised, _) => Waits::Primitive { nargs: pc as usize, raised },
+            (RETURNED, ..) => Waits::Return { nret: pc as usize },
+            (_, true, true) => Waits::Operation { func, pc },
+            (_, true, false) => Waits::Raise { func, pc },
+            (_, false, _) => Waits::Poll { func, pc, hooked: ra & HOOKED != 0 },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

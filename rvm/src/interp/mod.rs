@@ -1,6 +1,7 @@
 //! Interpreter (kernel): dispatch loop, calling convention, continuations,
 //! dynamic stack, and the stack walking the GC needs.
 
+pub mod call;
 pub mod control;
 pub mod det;
 pub mod fiber;

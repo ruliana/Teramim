@@ -161,7 +161,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     if !out.deopts.is_empty() {
         let mut d = deopts();
         let first = d.len() as u32;
-        if (first as usize + out.deopts.len()) as u64 > RA_PC_MASK {
+        if (first as usize + out.deopts.len()) > NO_PC as usize {
             return None;
         }
         d.extend(out.deopts);
@@ -264,9 +264,9 @@ pub fn bail(pc: u64) -> Option<Bail> {
     if pc & BAIL as u64 == 0 {
         None
     } else if pc & DEOPT as u64 != 0 {
-        Some(Bail::Deopt((pc & RA_PC_MASK) as usize))
+        Some(Bail::Deopt((pc as u32 & NO_PC) as usize))
     } else {
-        Some(Bail::Rerun((pc & RA_PC_MASK) as usize))
+        Some(Bail::Rerun((pc as u32 & NO_PC) as usize))
     }
 }
 

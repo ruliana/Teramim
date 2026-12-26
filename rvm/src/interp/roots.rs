@@ -23,30 +23,28 @@ pub fn walk_links(w: *mut u64, mut h: usize, lo: usize, visit: &mut dyn FnMut(us
     }
 }
 
-/// The live-slot map of a frame suspended with return address `ra`.
+/// Visit the slots that hold values of a frame with return address `ra`.
 #[inline]
-pub(super) fn frame_map(ra: u64) -> Option<Map> {
-    let func = (ra >> 32) as u32;
-    let pc = (ra & RA_PC_MASK) as u32;
-    let f = code::get(func);
-    if ra & (RA_RAISE | RA_GENERIC) == RA_GENERIC {
-        // Interrupted at a safepoint poll to run asyncs, or at the start
-        // of a label to run VM hooks: both have exact maps.
-        let m = f.maps().at_poll(pc).or_else(|| if ra & RA_HOOKED != 0 { f.maps().at_label(pc) } else { None });
-        return match m {
-            Some(m) => Some(m),
-            None => panic!("no poll map for {} at pc {}", crate::printer::to_string(f.name, true), pc),
-        };
-    }
-    if ra & RA_RAISE != 0 {
-        if pc as u64 == RA_PC_MASK {
-            return None;
+pub(super) fn frame_slots(ra: u64, visit: &mut dyn FnMut(usize)) {
+    let missing = |what: &str, func: u32, pc: u32| -> ! {
+        panic!("no {} map for {} at pc {}", what, crate::printer::to_string(code::get(func).name, true), pc)
+    };
+    let map: Option<Map> = match Waits::of(ra) {
+        Waits::Call { func, pc } => Some(code::get(func).maps().at_call(pc).unwrap_or_else(|| missing("stack", func, pc))),
+        // Both a poll and the start of a label have exact maps.
+        Waits::Poll { func, pc, hooked } => {
+            let maps = code::get(func).maps();
+            let m = maps.at_poll(pc).or_else(|| if hooked { maps.at_label(pc) } else { None });
+            Some(m.unwrap_or_else(|| missing("poll", func, pc)))
         }
-        return f.maps().at_pc(pc);
-    }
-    match f.maps().at_call(pc) {
-        Some(m) => Some(m),
-        None => panic!("no stack map for {} at return pc {}", crate::printer::to_string(f.name, true), pc),
+        Waits::Raise { pc: NO_PC, .. } => None,
+        Waits::Raise { func, pc } | Waits::Operation { func, pc } => code::get(func).maps().at_pc(pc),
+        // (Its slot 0 need not have the primitive.)
+        Waits::Primitive { nargs, .. } => return (1..=nargs).for_each(visit),
+        Waits::Return { nret } => return (0..nret).for_each(visit),
+    };
+    if let Some(m) = map {
+        m.slots().for_each(visit);
     }
 }
 
@@ -55,22 +53,7 @@ pub(super) fn frame_map(ra: u64) -> Option<Map> {
 fn visit_frames(w: *mut u64, h: usize, lo: usize, f: &mut dyn FnMut(usize)) {
     walk_links(w, h, lo, &mut |fp, h| {
         let ra = unsafe { *w.add(h - 1) };
-        if (ra >> 32) as u32 == RETURN_TOP {
-            // Returned values that a return hook looks at.
-            for i in 0..(ra & RA_PC_MASK) as usize {
-                f(fp + i);
-            }
-        } else if (ra >> 32) as u32 == NATIVE_TOP {
-            // A blocking primitive that native code called back from
-            // (`run::call_from_native`): its arguments.
-            for i in 1..=(ra & RA_PC_MASK) as usize {
-                f(fp + i);
-            }
-        } else if let Some(m) = frame_map(ra) {
-            for s in m.slots() {
-                f(fp + s);
-            }
-        }
+        frame_slots(ra, &mut |s| f(fp + s));
     });
 }
 

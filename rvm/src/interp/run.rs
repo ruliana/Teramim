@@ -1,6 +1,7 @@
 //! The dispatch loop.
 
-use super::control::{self, Ctl};
+use super::call::{self, Callee};
+use super::control;
 use super::globals::{CompileEnv, globals};
 use super::ops;
 use super::safepoint;
@@ -12,7 +13,7 @@ use crate::ir::cps::Program;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::passes::Options;
 use crate::passes::effects::{self, Summary};
-use crate::runtime::{self, CONTROL, Error};
+use crate::runtime::{self, Error};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// A compiled unit that no code refers to yet: its functions and the id of
@@ -117,7 +118,7 @@ pub fn call_from_native(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<
         return Err(Error::stack_overflow());
     }
     t.set_word(fp - 2, (fp - sfp) as u64);
-    t.set_word(fp - 1, ra(super::thread::NATIVE_TOP, sn as u32));
+    t.set_word(fp - 1, Waits::Primitive { nargs: sn, raised: false }.word());
     t.set_word(fp, proc_.0);
     for (i, a) in args.iter().enumerate() {
         t.set_word(fp + 1 + i, a.0);
@@ -195,11 +196,6 @@ pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Ex
     }
 }
 
-#[inline(always)]
-fn ra_func(ra: u64) -> u32 {
-    (ra >> 32) as u32
-}
-
 /// Place a call to the Scheme procedure `throw` in a new frame at
 /// `callee`, `delta` words above its caller's frame, which `ra`
 /// describes. Returns `callee`, with the call set up.
@@ -232,10 +228,10 @@ fn place_raise(t: &mut Thread, callee: usize, delta: usize, ra: u64, e: &Error) 
 }
 
 /// Raise `e` above the frame at `fp`, which raised at `pc` (or
-/// `RA_PC_MASK`: frame has no live slots).
+/// `NO_PC`: frame has no live slots).
 pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> Result<usize, Error> {
     let delta = code::get(func).frame_len as usize + 2;
-    place_raise(t, fp + delta, delta, ra(func, pc as u32) | RA_RAISE, e)
+    place_raise(t, fp + delta, delta, Waits::Raise { func, pc: pc as u32 }.word(), e)
 }
 
 /// Raise `e` above the frame of the primitive that failed: the primitive
@@ -243,7 +239,7 @@ pub fn setup_raise(t: &mut Thread, fp: usize, func: u32, pc: u64, e: &Error) -> 
 /// (as `call_from_native` lays one out).
 fn setup_prim_raise(t: &mut Thread, p: usize, nargs: usize, e: &Error) -> Result<usize, Error> {
     let delta = 1 + nargs + 2;
-    place_raise(t, p + delta, delta, ra(super::thread::NATIVE_TOP, nargs as u32) | RA_RAISE, e)
+    place_raise(t, p + delta, delta, Waits::Primitive { nargs, raised: true }.word(), e)
 }
 
 /// One engine of `run`. DEBUG: call the VM hooks, stay out of native code.
@@ -350,47 +346,49 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                     let rv = if nret > 0 { Value(w!(fp)) } else { crate::object::UNSPECIFIED };
                     fp -= delta;
-                    func = ra_func(ra_);
-                    if DEBUG && ra_ & RA_HOOKED != 0 {
-                        // The hook runner returned.
-                        t.end_hook_runs(fp);
-                        hooked = (fp, (ra_ & RA_PC_MASK) as usize);
-                    }
-                    if DEBUG && func == super::thread::RETURN_TOP {
-                        // A return hook ran: the frame goes on returning.
-                        t.fp = fp;
-                        t.nret = (ra_ & RA_PC_MASK) as usize;
-                        hooked = NOWHERE;
-                        resume = true;
-                        continue 'run;
-                    }
-                    if ra_ & (RA_GENERIC | RA_RAISE) == RA_GENERIC {
-                        // Asyncs ran at a safepoint poll: take the poll again.
+                    let waits = Waits::of(ra_);
+                    if let Waits::Call { func: f, pc: at } | Waits::Poll { func: f, pc: at, .. } | Waits::Operation { func: f, pc: at } = waits {
+                        func = f;
                         fun = code::get_in(fslots, func);
                         code = &fun.code;
-                        pc = (ra_ & RA_PC_MASK) as usize;
-                    } else if ra_ & RA_GENERIC != 0 {
-                        // A primitive generic completed an instruction.
-                        fun = code::get_in(fslots, func);
-                        code = &fun.code;
-                        let at = (ra_ & RA_PC_MASK) as usize;
-                        pc = crate::runtime::goops::op_generic_resume(&code[at], at, rv, &mut |d, v| {
-                            unsafe { *st.add(fp + d as usize) = v.0 }
-                        });
-                    } else {
-                        if ra_ & RA_RAISE != 0 {
-                            // The frame raises again where it raised.
-                            if func == super::thread::NATIVE_TOP {
-                                t.prim_frame = fp;
-                                t.prim_nargs = (ra_ & RA_PC_MASK) as usize;
-                                func = ra_func(w!(fp - 1));
+                        pc = at as usize;
+                    }
+                    match waits {
+                        Waits::Call { .. } => {}
+                        Waits::Poll { hooked: ran, .. } => {
+                            if DEBUG && ran {
+                                // The hook runner returned.
+                                t.end_hook_runs(fp);
+                                hooked = (fp, pc);
                             }
-                            err_pc = ra_ & RA_PC_MASK;
+                        }
+                        Waits::Operation { .. } => {
+                            pc = crate::runtime::goops::op_generic_resume(&code[pc], pc, rv, &mut |d, v| {
+                                unsafe { *st.add(fp + d as usize) = v.0 }
+                            });
+                        }
+                        Waits::Return { nret: n } => {
+                            // A return hook ran: the frame goes on returning.
+                            t.end_hook_runs(fp);
+                            t.fp = fp;
+                            t.nret = n;
+                            hooked = NOWHERE;
+                            resume = true;
+                            continue 'run;
+                        }
+                        // The frame raises again where it raised.
+                        Waits::Raise { .. } | Waits::Primitive { .. } => {
+                            (func, err_pc) = match waits {
+                                Waits::Raise { func, pc } => (func, pc as u64),
+                                Waits::Primitive { nargs, .. } => {
+                                    t.prim_frame = fp;
+                                    t.prim_nargs = nargs;
+                                    ((w!(fp - 1) >> 32) as u32, nargs as u64)
+                                }
+                                _ => unreachable!(),
+                            };
                             break 'run Error::misc(None, "non-continuable exception handler returned", vec![]);
                         }
-                        fun = code::get_in(fslots, func);
-                        code = &fun.code;
-                        pc = (ra_ & RA_PC_MASK) as usize;
                     }
                 }};
             }
@@ -458,9 +456,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                     }
                 }};
             }
-            // --- call dispatch -------------------------------------------
-            // Dispatch the procedure at stack[nfp] with `nargs` arguments.
-            // `tail`: the callee frame replaces the frame at `fp`.
+            // --- calls ---------------------------------------------------
             if resume {
                 resume = false;
                 pending_dispatch = false;
@@ -469,156 +465,45 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                 ret_from!();
                 continue 'run;
             }
+            // Call the procedure at stack[nfp] with `nargs` arguments.
+            // `tail`: the callee frame replaces the frame at `fp`.
             if pending_dispatch {
-                loop {
-                    // A failed tail call has overwritten its frame's slots.
-                    let dpc = if tail { RA_PC_MASK } else { (pc as u64).wrapping_sub(1) };
-                    let known = std::mem::replace(&mut pending_known, u32::MAX);
-                    let p = Value(w!(nfp));
-                    if known == u32::MAX && !p.is_heap() {
-                        err_pc = dpc;
-                        break 'run Error::not_a_procedure(p);
+                let known = std::mem::replace(&mut pending_known, u32::MAX);
+                let next = if known != u32::MAX {
+                    Callee::Function(known)
+                } else {
+                    t.func = func;
+                    call::callee(t, nfp, &mut nargs, tail)
+                };
+                match next {
+                    Callee::Function(f) => {
+                        func = f;
+                        fun = code::get_in(fslots, func);
+                        fp = nfp;
+                        if fp + fun.frame_len as usize > t.cx.limit {
+                            err_pc = NO_PC as u64;
+                            break 'run Error::stack_overflow();
+                        }
+                        let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
+                        if !DEBUG && !n.is_null() {
+                            let st = crate::jit::enter(n, t, fp, nargs, 0);
+                            native_done!(fp, st);
+                        }
+                        code = &fun.code;
+                        pc = 0;
                     }
-                    let h = if known == u32::MAX { o::header(p) } else { o::T_CLOSURE as u64 };
-                    match h as u16 {
-                        o::T_CLOSURE => {
-                            func = if known == u32::MAX { o::closure_code(p) } else { known };
-                            fun = code::get_in(fslots, func);
-                            fp = nfp;
-                            if fp + fun.frame_len as usize > t.cx.limit {
-                                err_pc = RA_PC_MASK;
-                                break 'run Error::stack_overflow();
-                            }
-                            let n = fun.native.load(std::sync::atomic::Ordering::Acquire);
-                            if !DEBUG && !n.is_null() {
-                                let st = crate::jit::enter(n, t, fp, nargs, 0);
-                                native_done!(fp, st);
-                            }
-                            code = &fun.code;
-                            pc = 0;
-                            break;
+                    Callee::Done => {
+                        nret = t.nret;
+                        if tail {
+                            // Values are at fp: return from this frame.
+                            ret_from!();
                         }
-                        o::T_PRIM => {
-                            let id = o::prim_id(p);
-                            let pd = &reg.prims[id as usize];
-                            if nargs < pd.min || nargs > pd.max {
-                                err_pc = dpc;
-                                break 'run Error::wrong_num_args(p);
-                            }
-                            if pd.flags & CONTROL != 0 {
-                                t.fp = fp;
-                                t.func = func;
-                                match control::call(t, id, nfp, nargs, fp) {
-                                    Ctl::Value(v) => {
-                                        setw!(nfp, v.0);
-                                        nret = 1;
-                                    }
-                                    Ctl::Values(n) => nret = n,
-                                    Ctl::Redispatch(n) => {
-                                        nargs = n;
-                                        continue;
-                                    }
-                                    Ctl::Return | Ctl::Goto => unwind!(),
-                                    Ctl::Err(e) => {
-                                        err_pc = dpc;
-                                        break 'run e;
-                                    }
-                                }
-                            } else {
-                                let args: &[Value] = unsafe {
-                                    std::slice::from_raw_parts(st.add(nfp + 1) as *const Value, nargs)
-                                };
-                                let (sfp, sfunc) = (t.fp, t.func);
-                                if pd.flags & crate::runtime::BLOCKS != 0 {
-                                    // Publish the frame: the primitive may
-                                    // enter native code (thread::blocking).
-                                    t.fp = nfp;
-                                    t.func = super::thread::NATIVE_TOP;
-                                    t.native_nargs = nargs;
-                                    t.can_native = true;
-                                }
-                                let r = runtime::call_prim(&mut t.ctx, pd, p, args);
-                    t.can_native = false;
-                                t.fp = sfp;
-                                t.func = sfunc;
-                                match r {
-                                    Ok(v) => {
-                                        if t.ctx.drain != FALSE {
-                                            // Hand buffered output to Scheme,
-                                            // which returns `v`.
-                                            let port = std::mem::replace(&mut t.ctx.drain, FALSE);
-                                            match crate::runtime::ports::drain_proc() {
-                                                Some(d) => {
-                                                    setw!(nfp, d.0);
-                                                    setw!(nfp + 1, port.0);
-                                                    setw!(nfp + 2, v.0);
-                                                    nargs = 2;
-                                                    continue;
-                                                }
-                                                None => {}
-                                            }
-                                        }
-                                        setw!(nfp, v.0);
-                                        nret = 1;
-                                    }
-                                    Err(Error::Redirect(f, about)) => {
-                                        if nfp + nargs + 66 > t.cx.stack_words {
-                                            err_pc = dpc;
-                                            break 'run Error::stack_overflow();
-                                        }
-                                        for i in (1..=nargs).rev() {
-                                            let w = unsafe { *st.add(nfp + i) };
-                                            setw!(nfp + i + 2, w);
-                                        }
-                                        setw!(nfp + 2, about.0);
-                                        setw!(nfp + 1, p.0);
-                                        setw!(nfp, f.0);
-                                        nargs += 2;
-                                        continue;
-                                    }
-                                    Err(e) => {
-                                        t.prim_frame = nfp;
-                                        t.prim_nargs = nargs;
-                                        err_pc = dpc;
-                                        break 'run e;
-                                    }
-                                }
-                            }
-                            if tail {
-                                // Values are at fp: return from this frame.
-                                ret_from!();
-                            }
-                            break;
-                        }
-                        o::T_STRUCT if h & o::F_APPLICABLE != 0 => {
-                            setw!(nfp, o::get(p, 1).0);
-                            continue;
-                        }
-                        o::T_STRUCT if h & o::F_DISPATCH != 0 => {
-                            let m = crate::runtime::goops::dispatch_target(p, nargs, &|i| Value(w!(nfp + 1 + i)));
-                            setw!(nfp, m.0);
-                            continue;
-                        }
-                        o::T_CONT => {
-                            let apply = match globals().lookup("%continuation-apply") {
-                                Some(a) => a,
-                                None => {
-                                    err_pc = dpc;
-                                    break 'run Error::unsupported("continuations without the prelude");
-                                }
-                            };
-                            for i in (1..=nargs).rev() {
-                                setw!(nfp + i + 1, w!(nfp + i));
-                            }
-                            setw!(nfp + 1, p.0);
-                            setw!(nfp, apply.0);
-                            nargs += 1;
-                            continue;
-                        }
-                        _ => {
-                            err_pc = dpc;
-                            break 'run Error::not_a_procedure(p);
-                        }
+                    }
+                    Callee::Unwind => unwind!(),
+                    Callee::Raise => {
+                        // A failed tail call has overwritten its frame's slots.
+                        err_pc = if tail { NO_PC as u64 } else { (pc as u64).wrapping_sub(1) };
+                        break 'run t.err.take().unwrap();
                     }
                 }
             }
@@ -715,7 +600,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         code = &fun.code;
                         pc -= 1;
                         if fp + fun.frame_len as usize > t.cx.limit {
-                            err_pc = RA_PC_MASK;
+                            err_pc = NO_PC as u64;
                             break 'run Error::stack_overflow();
                         }
                         continue;
@@ -822,7 +707,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         if nargs < req as usize {
                             if alt == NO_ALT {
                                 let p = get!(0);
-                                err_pc = RA_PC_MASK;
+                                err_pc = NO_PC as u64;
                                 break 'run Error::wrong_num_args_to(p, fun);
                             }
                             pc = alt as usize;
@@ -838,7 +723,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                                 continue;
                             }
                             Err(e) => {
-                                err_pc = RA_PC_MASK;
+                                err_pc = NO_PC as u64;
                                 break 'run e;
                             }
                         }
@@ -849,7 +734,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         if !ok {
                             if alt == NO_ALT {
                                 let p = get!(0);
-                                err_pc = RA_PC_MASK;
+                                err_pc = NO_PC as u64;
                                 break 'run Error::wrong_num_args_to(p, fun);
                             }
                             pc = alt as usize;
@@ -887,7 +772,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         fun = code::get_in(fslots, func);
                         fp = nfp;
                         if fp + fun.frame_len as usize > t.cx.limit {
-                            err_pc = RA_PC_MASK;
+                            err_pc = NO_PC as u64;
                             break 'run Error::stack_overflow();
                         }
                         let nat = fun.native.load(std::sync::atomic::Ordering::Acquire);
@@ -916,7 +801,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                         func = target;
                         fun = code::get_in(fslots, func);
                         if fp + fun.frame_len as usize > t.cx.limit {
-                            err_pc = RA_PC_MASK;
+                            err_pc = NO_PC as u64;
                             break 'run Error::stack_overflow();
                         }
                         let nat = fun.native.load(std::sync::atomic::Ordering::Acquire);
@@ -1160,7 +1045,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             continue;
         }
         if let Error::Interrupt = e {
-            if !DEBUG && t.trace_level > 0 && err_pc != RA_PC_MASK {
+            if !DEBUG && t.trace_level > 0 && err_pc != NO_PC as u64 {
                 switch_at!(err_pc);
             }
             // Call the kernel's async runner above the interrupted frame;
@@ -1173,26 +1058,25 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             let hooks = DEBUG && (ev != 0 || hooked == (fp, err_pc as usize));
             let f = code::get(func);
             let mut callee = fp + f.frame_len as usize + 2;
-            let mut ra_ = ra(func, err_pc as u32) | RA_GENERIC;
+            let mut waits = Waits::Poll { func, pc: err_pc as u32, hooked: hooks };
             if ev == HOOK_RETURN {
                 // The frame is now its values.
                 callee = callee.max(fp + nret + 2);
-                ra_ = ra(super::thread::RETURN_TOP, nret as u32) | RA_GENERIC;
+                waits = Waits::Return { nret };
             }
             match globals().lookup(if hooks { "%rvm-run-hooks" } else { "%rvm-run-asyncs" }) {
-                Some(run) if o::is_procedure(run) && callee + 64 <= t.cx.stack_words && err_pc != RA_PC_MASK => {
+                Some(run) if o::is_procedure(run) && callee + 64 <= t.cx.stack_words && err_pc != NO_PC as u64 => {
                     t.set_word(callee - 2, (callee - fp) as u64);
                     t.set_word(callee, run.0);
                     nfp = callee;
                     nargs = 0;
                     if hooks {
-                        ra_ |= RA_HOOKED;
                         t.set_word(callee + 1, Value::fix(ev as i64).0);
                         nargs = 1;
                         t.hook_runs.push(HookRun { fp: callee, level: t.trace_level, ret: (func, err_pc as u32) });
                         t.trace_level = 0;
                     }
-                    t.set_word(callee - 1, ra_);
+                    t.set_word(callee - 1, waits.word());
                     tail = false;
                     pending_dispatch = true;
                     let _ = (&mut pc, &mut code);
@@ -1201,14 +1085,14 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
                 _ => return Err(e),
             }
         }
-        if err_pc != RA_PC_MASK {
+        if err_pc != NO_PC as u64 {
             let f = code::get(func);
             let get = |sl: u16| Value(t.word(fp + sl as usize));
             if let Some((g, args)) = crate::runtime::goops::op_generic(&f.code[err_pc as usize], &e, &get) {
                 let callee = fp + f.frame_len as usize + 2;
                 if callee + args.len() + 64 <= t.cx.stack_words {
                     t.set_word(callee - 2, (callee - fp) as u64);
-                    t.set_word(callee - 1, ra(func, err_pc as u32) | RA_RAISE | RA_GENERIC);
+                    t.set_word(callee - 1, Waits::Operation { func, pc: err_pc as u32 }.word());
                     t.set_word(callee, g.0);
                     for (i, a) in args.iter().enumerate() {
                         t.set_word(callee + 1 + i, a.0);
