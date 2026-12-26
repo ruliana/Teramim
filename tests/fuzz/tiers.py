@@ -34,7 +34,13 @@ PRELUDE = """
 ;; How much fits before the stack or the memory ends differs between the
 ;; ways, and so does all that was done by then: `report' says only that.
 (define full? #f)
-(define (caught key) (if (memq key '(stack-overflow out-of-memory)) (set! full? #t)) key)
+(define (caught key)
+  (case key
+    ((stack-overflow) (set! full? #t))
+    ;; What fills the memory may be `log', which every later round would
+    ;; make longer still: the program ends here.
+    ((out-of-memory) (write 'full) (newline) (force-output) (primitive-exit 0)))
+  key)
 (define-syntax-rule (try e) (catch #t (lambda () e) (lambda (key . rest) (list 'error (caught key)))))
 (define (key->number key)
   (case (caught key) ((wrong-type-arg) 3) ((out-of-range) 4) ((goops-error) 5) (else 6)))
