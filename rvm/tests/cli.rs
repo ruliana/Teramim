@@ -111,7 +111,7 @@ fn guile_command_line() {
     assert!(out.starts_with("guile (GNU Guile) 3.0.12\nPackaged by Teramim ("), "{out}");
     assert_eq!(status, 0);
     let (out, status) = run(&["--help"]);
-    assert!(out.starts_with("Usage: tera [OPTION]... [FILE]...\n"), "{out}");
+    assert!(out.starts_with("Usage: tera [OPTION]... [FILE]...\n") && out.contains("\n  tera check FILE"), "{out}");
     assert_eq!(status, 0);
     assert_eq!(run(&["--no-such-switch"]).1, 1);
 
@@ -144,6 +144,56 @@ fn guile_command_line() {
 /// to the file: the compiler's memory must not grow with their square
 /// (800 forms took 1.9 GB). The first run exports the file in a process
 /// of its own; the second one, measured, compiles what that left.
+/// `tera check`, `tera test` and `tera doc`: no REPL, and an exit status.
+#[test]
+fn tools() {
+    let d = Dir(std::env::temp_dir().join(format!("tera-cli-tools-{}", std::process::id())));
+    std::fs::create_dir_all(d.0.join("lib/cart")).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(d.0.join(file), text).unwrap();
+    let run = |args: &[&str]| tera(&d, args, &[], "");
+    // Every syntax error, and the warnings of the rest.
+    write("bad.scm", "(define (f x)\n  (let ((y)) y))\n(define (g x) x)\n(if 1 2 3 4)\n(f 1)\n(g 1 2)\n(nope)\n");
+    let (out, status) = run(&["check", "bad.scm"]);
+    assert_eq!(status, 1);
+    let heads: Vec<&str> = out.lines().filter(|l| l.starts_with("bad.scm:")).collect();
+    assert_eq!(heads.len(), 4, "{out}");
+    for (head, start) in heads.iter().zip(["bad.scm:2:3: error: ", "bad.scm:4:1: error: ", "bad.scm:6:1: warning: ", "bad.scm:7:"]) {
+        assert!(head.starts_with(start), "{out}");
+    }
+    write("good.scm", "(use-modules (cart util))\n(display (price 1))\n");
+    write("lib/cart/util.scm", "(define-module (cart util) #:export (price))\n(define (price n) (* n 2))\n");
+    assert_eq!(run(&["check", "-L", "lib", "good.scm"]), (String::new(), 0));
+    assert_eq!(run(&["check", "good.scm"]).1, 1);
+    assert_eq!(run(&["check", "--json", "good.scm", "-L", "lib"]), ("{\"problems\":[]}\n".into(), 0));
+    assert_eq!(run(&["check", "nothing.scm"]).1, 2);
+
+    let test = |body: &str| format!("(use-modules (srfi srfi-64))\n(test-begin \"shop\")\n{body}\n(test-end)\n");
+    write("pass.scm", &test("(test-equal \"sum\" 3 (+ 1 2))"));
+    write("fail.scm", &test("(test-equal \"sum\" 3 (+ 1 1))\n(test-assert \"ok\" #t)\n(test-assert \"car\" (car '()))"));
+    write("error.scm", &test("(test-assert #t)\n(car '())"));
+    assert_eq!(run(&["test", "pass.scm"]), ("pass.scm: 1 passed, 0 failed\n".into(), 0));
+    let (out, status) = run(&["test", "fail.scm"]);
+    assert_eq!(status, 1);
+    assert!(out.starts_with("FAIL shop > sum  (") && out.contains("fail.scm:3)\n"), "{out}");
+    assert!(out.contains("  expected: 3\n  got:      2\n") && out.contains("but got ()\n"), "{out}");
+    assert!(out.ends_with("fail.scm: 1 passed, 2 failed\n"), "{out}");
+    assert_eq!(run(&["test", "error.scm"]).1, 1);
+    assert_eq!(run(&["test", "good.scm", "-L", "lib"]).1, 1);
+    let (out, status) = run(&["test", "pass.scm", "fail.scm"]);
+    assert!(out.ends_with("1 of 2 files failed: fail.scm\n"), "{out}");
+    assert_eq!(status, 1);
+
+    let (out, status) = run(&["doc", "fold"]);
+    assert!(out.contains("add (use-modules (srfi srfi-1))"), "{out}");
+    assert_eq!(status, 0);
+    assert!(!run(&["doc", "string-index"]).0.contains("use-modules"));
+    assert_eq!(run(&["doc", "lenght"]).1, 2);
+
+    // A program of that name is what runs, as in Guile.
+    write("check", "(display (command-line))");
+    assert_eq!(run(&["check", "x"]), ("(check x)".into(), 0));
+}
+
 /// A pipe gives a script only once; compiling reads it several times.
 #[test]
 fn script_from_a_pipe() {
