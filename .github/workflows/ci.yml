@@ -180,6 +180,8 @@ jobs:
         run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
       - name: Deterministic scheduler replays (RVM_DET_SEED)
         run: tests/stress/det-replay.sh
+      - name: An async that comes during a poll waits for the end of a guard
+        run: test "$(RVM_LOCAL_GC_STRESS=100000000 $RVM tests/stress/async-at-poll.scm)" = "(enter-again 0 0)"
       - name: Reader fuzz against stock Guile (60 s)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
