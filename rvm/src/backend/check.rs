@@ -2,13 +2,18 @@
 //! liveness independently of how the allocator chose slots. Runs when
 //! `RVM_CHECK=1` (the property tests set it).
 //!
+//! 0. A variable that holds a machine word or a double goes only where one
+//!    is expected, and nothing else goes there: the collector would take
+//!    the word for a value, or the operation the value for a word.
 //! 1. No two variables live at the same point share a slot.
 //! 2. Binding a variable never overwrites another variable that is still
 //!    live after the binding (even when the bound variable itself is dead).
 //! 3. Every map recorded at a call or poll holds exactly the slots of the
 //!    live value (non-raw) variables there, and no slot of a live raw one.
 
-use crate::ir::cps::{Cont, Label, Program};
+use crate::code::bytecode::Rep;
+use crate::ir::cps::{Cont, Exp, Label, Program, Term, Var};
+use crate::ir::ops;
 use crate::passes::liveness::FnInfo;
 use crate::passes::solver::BitSet;
 
@@ -24,6 +29,36 @@ fn pairwise(set: &BitSet, slot: &[S], info: &FnInfo, what: &str, l: Label) -> Re
             ));
         }
         owner.insert(slot[v], v);
+    }
+    Ok(())
+}
+
+pub fn check_reps(prog: &Program, info: &FnInfo) -> Result<(), String> {
+    for &l in &info.labels {
+        let Cont::Kargs { term, .. } = &prog.conts[l as usize] else { continue };
+        let check = |what: &str, v: Var, want: Rep| {
+            if want == Rep::Any || info.raw[info.vi(v)] == (want != Rep::Value) {
+                return Ok(());
+            }
+            Err(format!("P7: var {} at label {} is {}a value, for {}", v, l, if want == Rep::Value { "not " } else { "" }, what))
+        };
+        let values = |what: &str, vs: &[Var]| vs.iter().try_for_each(|&v| check(what, v, Rep::Value));
+        match term {
+            Term::Branch { op, args, .. } => args.iter().try_for_each(|&v| check(op, v, ops::test(op).argument()))?,
+            Term::Switch { arg, .. } => check("switch", *arg, Rep::Word)?,
+            Term::Prompt { tag, .. } => check("prompt", *tag, Rep::Value)?,
+            Term::Throw { args, .. } => values("throw", args)?,
+            Term::Continue { k, exp } => match exp {
+                Exp::Primcall { name, args, .. } => match ops::find(name) {
+                    Some(op) => args.iter().enumerate().try_for_each(|(i, &v)| check(name, v, op.argument(i).unwrap_or(Rep::Any)))?,
+                    None => values(name, args)?,
+                },
+                Exp::Call { proc, args } => values("a call", args).and_then(|_| check("a call", *proc, Rep::Value))?,
+                Exp::CallK { args, .. } => values("a known call", args)?,
+                Exp::Values(vs) if !matches!(prog.conts[*k as usize], Cont::Kargs { .. }) => values("a return", vs)?,
+                _ => {}
+            },
+        }
     }
     Ok(())
 }

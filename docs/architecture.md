@@ -447,7 +447,7 @@ only as good as it is.
 | P4 | Same output with GC stress on and off, for every generated program | R4 | M2.3 |
 | P5 | Random allocate, mutate, drop and collect sequences leave the heap equal to a simple model heap (reachable objects and their fields) | R4 | M2.3 |
 | P6 | Each compiler pass on versus off gives the same output | R5, R9 | M2.1, every new pass |
-| P7 | Slot allocation: no two variables that are live at the same point share a slot; every live reference slot is in the stack map | R4 | M2.1 |
+| P7 | Slot allocation: no two variables that are live at the same point share a slot; every live reference slot is in the stack map; words, doubles and values go only where an operation takes them | R4 | M2.1 |
 | P8 | Thread programs with schedule-independent results print the same as stock Guile, under a seeded random scheduler | R6 | M3.2 |
 | P9 | Arrays: fused equals unfused, and every backend equals the scalar fallback. Exact for `map`; a reordered float `reduce` is compared with a fixed order or a tolerance | R7 | extension |
 | P10 | Interpreter and JIT give the same output for every generated program, with GC stress on and off | R11 | M2.4 |
@@ -695,6 +695,16 @@ Rules that keep it simple:
    become an array kernel).
 5. **Per-thread state is one struct, shared state is another**, and the
    stack is a separate object inside the per-thread one (section 3).
+6. **An instruction and an operation each have one description.** What an
+   instruction reads, writes and jumps to is in `I::operands_mut` and
+   `I::target_mut` (`code/bytecode.rs`), with what each operand holds: a
+   value, a machine word or a double (`Rep`). Both parts of the JIT, the
+   backend and the debugger derive their facts from it. What a primcall is
+   (its instruction, whether it stores, the generic behind it) is a row of
+   `ir/ops.rs`; which variables hold words, and so stay out of stack maps,
+   follows from the row. A primcall without a row is a primitive of the
+   registry. With `RVM_CHECK=1` the backend refuses code that uses a word
+   where a value belongs, or the reverse.
 
 How each requirement lands:
 

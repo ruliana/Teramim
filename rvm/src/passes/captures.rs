@@ -13,6 +13,7 @@
 //! some use of a variable shows to others or writes to (`Captures::check`).
 
 use crate::ir::cps::*;
+use crate::ir::ops;
 use crate::ir::sexp::Sexp;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -64,23 +65,6 @@ pub struct Captures<'a> {
     loops: Vec<bool>,
     /// What each object is; `Value` while that is being found out.
     known: HashMap<Var, Capture>,
-}
-
-/// A primcall that reads (`false`) or writes (`true`) a place in its first
-/// argument.
-fn access(name: &str, param: &Sexp) -> Option<(bool, u32)> {
-    let index = || param.int().map(|i| i as u32);
-    Some(match name {
-        "box-ref" | "car" => (false, 0),
-        "cdr" => (false, 1),
-        "vector-ref/immediate" => (false, index()?),
-        "closure-ref" => (false, param.pair()?.0.int()? as u32),
-        "box-set!" | "set-car!" => (true, 0),
-        "set-cdr!" => (true, 1),
-        "vector-init!" | "vector-set!/immediate" => (true, index()?),
-        "closure-set!" => (true, param.pair()?.0.int()? as u32),
-        _ => return None,
-    })
 }
 
 impl<'a> Captures<'a> {
@@ -174,7 +158,7 @@ impl<'a> Captures<'a> {
                     }
                 }
                 Exp::Primcall { name, param, args } => {
-                    if let Some((write, i)) = access(name, param) {
+                    if let Some((write, i)) = ops::place(name, param) {
                         let x = if write { args.get(1) } else { vars.first() };
                         uses.entry(args[0]).or_default().extend(x.map(|x| (write, i, *x)));
                         continue;
@@ -251,7 +235,7 @@ impl<'a> Captures<'a> {
                 Term::Branch { .. } => {}
                 Term::Continue { k, exp: Exp::Values(vs) } if self.bound(*k).len() == vs.len() => {}
                 Term::Continue { exp: Exp::CallK { args, .. }, .. } => shown.extend(args),
-                Term::Continue { exp: Exp::Primcall { name, param, args }, .. } => match (access(name, param), &args[..]) {
+                Term::Continue { exp: Exp::Primcall { name, param, args }, .. } => match (ops::place(name, param), &args[..]) {
                     (Some((false, _)), [x]) => {
                         if name == "closure-ref"
                             && self.holds[*x as usize].contains(&OTHER)

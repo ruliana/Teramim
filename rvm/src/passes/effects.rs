@@ -28,6 +28,7 @@
 //! each of them must hold, or be, something that never changes.
 
 use crate::ir::cps::*;
+use crate::ir::ops;
 use crate::ir::sexp::{NIL as EMPTY, Sexp};
 use crate::object::{self as o, Value};
 use crate::passes::captures::{self, Capture, Captures};
@@ -480,58 +481,16 @@ pub fn static_name(name: &str) -> &'static str {
     n
 }
 
-/// Primcalls that write to their first argument.
-const STORES: &[&str] = &[
-    "set-car!", "box-set!", "vector-set!", "vector-set!/immediate", "struct-set!", "struct-set!/immediate", "string-set!",
-    "u8-set!", "s8-set!", "u16-set!", "s16-set!", "u32-set!", "s32-set!", "u64-set!", "s64-set!", "f32-set!", "f64-set!",
-];
-
-/// Primcalls with no effect: allocation, initialization, reads and
-/// arithmetic. The others are primitives by name, or count as effects.
-const HARMLESS: &[&str] = &[
-    "make-closure", "closure-ref", "closure-set!", "vector-init!", "struct-init!", "cache-ref", "cache-set!",
-    "cache-current-module!", "cached-toplevel-box", "cached-module-box", "lookup-bound-public", "lookup-bound-private",
-    "current-module",
-    "allocate-vector", "allocate-vector/immediate", "allocate-struct", "make-vector", "make-vector/immediate", "box",
-    "cons", "car", "cdr", "box-ref", "vector-length", "vector-ref", "vector-ref/immediate", "string-length", "string-ref",
-    "string-utf8-length", "struct-vtable", "struct-ref", "struct-ref/immediate", "fluid-ref", "symbol-hash",
-    "bv-length", "bv-contents", "u8-ref", "s8-ref", "u16-ref", "s16-ref", "u32-ref", "s32-ref", "u64-ref", "s64-ref",
-    "f32-ref", "f64-ref", "pointer-ref/immediate", "load-u64", "load-s64", "load-f64", "load-const/unlikely",
-    "char->integer", "integer->char", "add", "sub", "neg", "add/immediate", "sub/immediate", "mul", "mul/immediate",
-    "div", "quo", "rem", "mod", "sqrt", "abs", "inexact", "floor", "ceiling", "logand", "logand/immediate", "logior",
-    "logxor", "logsub", "lognot", "logbit?", "logtest", "lsh", "rsh", "lsh/immediate", "rsh/immediate", "scm->f64",
-    "f64->scm", "scm->u64", "scm->u64/truncate", "scm->s64", "u64->scm", "u64->scm/unlikely", "s64->scm",
-    "s64->scm/unlikely", "untag-fixnum", "tag-fixnum", "tag-fixnum/unlikely", "untag-char", "tag-char", "u64->s64",
-    "s64->u64", "assume-u64", "assume-s64", "s64->f64", "u64->f64", "fadd", "fsub", "fmul", "fdiv", "fadd/immediate",
-    "fsub/immediate", "fmul/immediate", "slsh", "slsh/immediate", "fsqrt", "fabs", "fneg", "ffloor", "fceiling", "fsin",
-    "fcos", "ftan", "fasin", "facos", "fatan", "fatan2", "uadd", "usub", "umul", "sadd", "ssub", "smul", "uadd/immediate",
-    "usub/immediate", "umul/immediate", "sadd/immediate", "ssub/immediate", "smul/immediate", "ulogand",
-    "ulogand/immediate", "ulogior", "ulogxor", "ulogsub", "ursh", "ulsh", "srsh", "ursh/immediate", "ulsh/immediate",
-    "srsh/immediate", "wind", "unwind", "push-fluid", "pop-fluid",
-];
-
-/// Primcalls that change the dynamic state or capture control. (A prompt,
-/// `wind`, `push-fluid` and what ends their extent do neither, once the call
-/// is over: compiled code pairs them. The unwinders that a jump runs are
-/// also called where nothing jumps, by `dynamic-wind`.)
-const CONTROL_OPS: &[&str] =
-    &["push-dynamic-state", "pop-dynamic-state", "fluid-set!", "call-with-current-continuation", "call/cc"];
-
-/// The primitive generics behind an operation, a bit each: GOOPS methods
-/// can extend them, and then it may run user code.
+/// The primitive generics behind the operation, test or primitive `op`, a
+/// bit each: GOOPS methods can extend them, and then it may run user code.
 fn generic_bits(op: &str) -> u128 {
+    if let Some(op) = ops::find(op) {
+        return op.generic.map_or(0, goops::generic_bit);
+    }
     let name = match op {
         // See `goops::order_generic`.
         "<" => return goops::generic_bit("<") | goops::generic_bit(">"),
         "<=" => return ["<", ">", "<=", ">="].into_iter().map(goops::generic_bit).sum(),
-        "add" | "add/immediate" => "+",
-        "sub" | "sub/immediate" | "neg" => "-",
-        "mul" | "mul/immediate" => "*",
-        "div" => "/",
-        "quo" => "quotient",
-        "rem" => "remainder",
-        "mod" => "modulo",
-        "inexact" | "scm->f64" => "exact->inexact",
         "heap-numbers-equal?" => "=",
         // These compare with `equal?`.
         "member"
@@ -645,10 +604,6 @@ fn join_all(xs: Vec<Abs>, ys: Vec<Abs>) -> Vec<Abs> {
 }
 
 /// Slot and length of a `closure-ref` or `closure-set!`: (index . length).
-fn slot_index(param: &Sexp) -> Option<u32> {
-    param.pair().and_then(|(i, _)| i.int()).map(|i| i as u32)
-}
-
 impl<'a> Unit<'a> {
     fn new(prog: &'a Program) -> Unit<'a> {
         let mut u = Unit {
@@ -790,14 +745,7 @@ impl<'a> Unit<'a> {
                         uses.remove(at);
                     }
                     Exp::Primcall { name, param, args } => {
-                        let slot = match name.as_str() {
-                            "closure-set!" => slot_index(param),
-                            "set-car!" => Some(0),
-                            "set-cdr!" => Some(1),
-                            "vector-init!" | "vector-set!/immediate" => param.int().map(|i| i as u32),
-                            _ => None,
-                        };
-                        if let (Some(i), [target, value]) = (slot, &args[..]) {
+                        if let (Some((true, i)), [target, value]) = (ops::place(name, param), &args[..]) {
                             self.stores.entry(*target).or_default().push((i, *value));
                             uses = vec![*value];
                         }
@@ -923,7 +871,7 @@ impl<'a> Unit<'a> {
             | "make-vector"
             | "make-vector/immediate"
             | "box" => Abs::Fresh,
-            "closure-ref" => self.slot(args[0], slot_index(param)?)?,
+            "closure-ref" => self.slot(args[0], ops::index(param)? as u32)?,
             "car" => self.held(args[0], Place::Car)?,
             "cdr" => self.held(args[0], Place::Cdr)?,
             "vector-ref/immediate" => self.held(args[0], Place::Vector(int(param) as u32))?,
@@ -949,7 +897,8 @@ impl<'a> Unit<'a> {
                     None => Abs::Unknown,
                 }
             }
-            n if HARMLESS.contains(&n) => Abs::Unknown,
+            "values" if args.len() == 1 => self.vals.get(&args[0])?.clone(),
+            n if ops::find(n).is_some() => Abs::Unknown,
             n => Abs::Prim(static_name(n)).returned(self.known(args)?),
         })
     }
@@ -1111,6 +1060,7 @@ impl<'a> Unit<'a> {
                         }
                         Exp::Primcall { name, args, .. } => {
                             let n = name.as_str();
+                            let effect = ops::find(n).map(|op| op.effect);
                             c.generics |= generic_bits(n);
                             if n == "set-cdr!" {
                                 // A store that decided what the pair is
@@ -1118,7 +1068,7 @@ impl<'a> Unit<'a> {
                                 if !self.makes_pair(args[0]) {
                                     acts.insert(Act::SetCdr(self.val(args[0]), self.val(args[1])));
                                 }
-                            } else if STORES.contains(&n) {
+                            } else if effect == Some(ops::Effect::Store) {
                                 if !(n == "set-car!" || n == "vector-set!/immediate") || !self.makes_env(args[0]) {
                                     acts.insert(Act::Write(static_name(n.trim_end_matches("/immediate")), self.val(args[0])));
                                 }
@@ -1126,11 +1076,11 @@ impl<'a> Unit<'a> {
                                 // The prompt of a tag made in the call is
                                 // in it too.
                                 acts.insert(Act::Write("abort-to-prompt", self.val(args[0])));
-                            } else if CONTROL_OPS.contains(&n) {
+                            } else if effect == Some(ops::Effect::Control) || matches!(n, "call-with-current-continuation" | "call/cc") {
                                 c.local = Some(static_name(n));
                             } else if n == "call-thunk/no-inline" {
                                 acts.insert(Act::Call(self.val(args[0]), Vec::new()));
-                            } else if !HARMLESS.contains(&n) || STATEFUL.contains(&n) {
+                            } else if effect.is_none() || STATEFUL.contains(&n) {
                                 acts.insert(Act::Call(Abs::Prim(static_name(n)), vals(args)));
                             }
                         }
