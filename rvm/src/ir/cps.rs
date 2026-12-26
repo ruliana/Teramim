@@ -1,6 +1,6 @@
 //! CPS as exported by `export/export.scm` (Guile's `unparse-cps` format).
 
-use super::sexp::Sexp;
+use super::sexp::{Reader, Sexp};
 
 pub type Label = u32;
 pub type Var = u32;
@@ -175,18 +175,27 @@ fn vars(vs: &[Sexp]) -> R<Vec<Var>> {
     vs.iter().map(int).collect()
 }
 
-/// Parse `(program (label . cont) ...)`.
-pub fn parse_program(form: &Sexp) -> R<Program> {
-    let parts = items(form)?;
-    if parts.first().and_then(|h| h.sym()) != Some("program") {
+/// The programs, `(program (label . cont) ...)`, of an exported text.
+pub fn parse_programs(text: &str) -> R<Vec<Program>> {
+    let mut r = Reader::new(text);
+    let mut programs = Vec::new();
+    while r.enter()? {
+        programs.push(parse_program(&mut r, text.len())?);
+    }
+    Ok(programs)
+}
+
+/// The program in the list `r` entered, of a text of `size` bytes.
+fn parse_program(r: &mut Reader, size: usize) -> R<Program> {
+    if r.item()?.as_ref().and_then(|h| h.sym()) != Some("program") {
         return Err("expected (program ...)".into());
     }
     let mut conts: Vec<Option<Cont>> = Vec::new();
     let mut strs = Strs::default();
     let mut srcs = Vec::new();
     let mut keep_arguments = false;
-    for entry in rest(parts, 1)? {
-        let e = items(entry)?;
+    while let Some(entry) = r.item()? {
+        let e = items(&entry)?;
         if at(e, 0)?.sym() == Some("sources") {
             // (sources "file" (label line column) ... "file" ...)
             let mut file = 0;
@@ -207,8 +216,8 @@ pub fn parse_program(form: &Sexp) -> R<Program> {
         }
         let label = int(at(e, 0)?)? as usize;
         let cont = parse_cont(rest(e, 1)?, &mut strs)?;
-        // Labels are dense, so none reaches the number of entries.
-        if label >= parts.len() {
+        // Labels are dense, and each takes some of the text.
+        if label >= size {
             return Err(format!("label {} out of range", label));
         }
         if conts.len() <= label {

@@ -15,6 +15,11 @@
 void tera_mi_fork_prepare(void) { mi_lock_acquire(&mi_heap_main()->theaps_lock); }
 void tera_mi_fork_release(void) { mi_lock_release(&mi_heap_main()->theaps_lock); }
 
+// Freed pages go back to the system after 10 ms, not after a second:
+// what a compile frees at once is not needed again soon (2 to 5% less
+// memory, no time lost in bench/apps, Hoot and Nyacc).
+void tera_mi_init(void) { mi_option_set_default(mi_option_purge_delay, 10); }
+
 // The process is about to exit: do not return its free memory page by
 // page first (some 300 madvise calls, 1 ms, after `hello`).
 void tera_mi_at_exit(void) { mi_option_set(mi_option_purge_delay, -1); }

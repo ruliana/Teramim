@@ -799,8 +799,9 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   loop heads. Functions the JIT refuses stay interpreted (only `Decode`
   stubs, which `code::full` replaces first).
 - **Two steps up.** A function that calls something is compiled plain
-  first, with polls that count (`Func::warm`). After 100 times the
-  threshold more (`RVM_HOT`) tier 2 compiles it, and a frame of the plain
+  first, with polls that count (`Func::warm`). After 300 times the
+  threshold more (`RVM_HOT`) for each 1000 instructions it has, tier 2
+  compiles it, and a frame of the plain
   code leaves for the new code at its next loop head
   (`helpers::poll_counted`). Inlining costs three times the compile time
   and twice the machine code of plain code: with one step an import spent
@@ -1031,7 +1032,7 @@ speculative-compilation plan, 2026-12-21)
 - **Known gap:** a rebuild that finds nothing to inline leaves baseline
   code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_HOT=1` makes it follow
-  the plain code at once; `RVM_JIT_DEBUG=1` names the
+  the plain code soon; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.
 

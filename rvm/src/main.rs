@@ -127,6 +127,7 @@ unsafe extern "C" {
     fn tera_mi_fork_prepare();
     fn tera_mi_fork_release();
     fn tera_mi_fork_child();
+    fn tera_mi_init();
     fn tera_mi_at_exit();
 }
 
@@ -186,6 +187,10 @@ fn main() {
         hook(i);
         std::process::abort();
     }));
+    #[cfg(not(feature = "tsan"))]
+    unsafe {
+        tera_mi_init()
+    };
     init_heap();
     #[cfg(not(feature = "tsan"))]
     unsafe {

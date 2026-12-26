@@ -85,13 +85,11 @@ const MAX_DEPTH: usize = 6;
 const MAX_SITE: usize = 400;
 /// Instructions tier 2 may add to a function.
 const MAX_GROWTH: usize = 4000;
-/// Functions larger than this stay as they are.
-const MAX_BASE: usize = 20_000;
 
 /// Whether tier 2 may have something to inline in `f`, for which it was
 /// not tried yet.
 pub fn may_inline(f: &'static Func) -> bool {
-    f.code.len() <= MAX_BASE && f.code.iter().any(|i| matches!(i, I::Call { .. } | I::TailCall { .. })) && !rounds().contains_key(&f.id)
+    f.code.iter().any(|i| matches!(i, I::Call { .. } | I::TailCall { .. })) && !rounds().contains_key(&f.id)
 }
 
 /// Tier 2 was tried for function `id`, whether it found something or not.
@@ -102,7 +100,7 @@ pub fn tried(id: u32) {
 /// Tier-2 code for `f`, found hot at the poll at `poll` of a frame whose
 /// slots `frame` reads; None when no call can be inlined.
 pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<Src> {
-    if f.code.len() > MAX_BASE || code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS) {
+    if code::is_lazy(f) || rounds().get(&f.id).is_some_and(|e| e.rounds >= ROUNDS) {
         return None;
     }
     let live: FxHashSet<S> = match f.maps().at_poll(poll) {
@@ -188,8 +186,10 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         e.rounds += 1;
     }
     // Each compile costs four times the misses of the one before, so a
-    // loop that more shapes share than it has variants for soon stops.
-    let pay = MISSES << (2 * e.compiles as u32).min(22);
+    // loop that more shapes share than it has variants for soon stops;
+    // and a larger function more misses, as it costs more.
+    let size = (f.code.len() / 256).max(1) as u32;
+    let pay = (MISSES << (2 * e.compiles as u32).min(20)).saturating_mul(size).min(1 << 31);
     // The miss counter lives as long as the code (a word per compile).
     let misses: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(MISSES.wrapping_sub(pay))));
     e.compiles += 1;
