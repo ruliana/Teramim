@@ -83,6 +83,12 @@ check "SIGPIPE stays ignored" "$(trap '' PIPE; "$tera" -c '(display (= SIG_IGN (
 moved=$(cd "$(mktemp -d /tmp/tera-moved-XXXXXX)" && pwd -P)
 cp -R "$prefix/." "$moved/"
 check "moved tree" "$(RVM_CACHE=$moved/cache "$moved/bin/tera" -c '(display (%library-dir))' 2>/dev/null)" "$moved/share/tera/guile/3.0"
+# That tree changes, and this one takes its cache over: the list of what a
+# start reads names a file that has to be compiled and is not this tree's.
+echo ';' >>"$moved/share/tera/runtime/cvars.scm"
+check "list of what a start reads" "$(grep -ac "$moved/share/tera/runtime/cvars.scm" "$moved/cache/boot-manifest")" 1
+rm -f "$moved"/cache/*.cps "$moved"/cache/*.rvc
+check "cache of another tree" "$(RVM_CACHE=$moved/cache "$tera" -c '(display "starts")' 2>/dev/null)" starts
 rm -rf "$moved"
 [ $fail -eq 0 ] || exit 1
 RVM=$tera DIFF_RECORDED=1 tests/run-diff.sh

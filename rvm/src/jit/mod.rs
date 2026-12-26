@@ -46,7 +46,8 @@ pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
 struct Config {
     enabled: bool,
     threshold: u32,
-    /// Runs of plain code before tier 2: a factor on `threshold` (RVM_HOT).
+    /// Runs of plain code before tier 2 (`hot`; RVM_HOT): times `threshold`,
+    /// for each 1000 instructions of the function.
     hot: u32,
     /// Tier 2 (`spec`); `RVM_SPEC=0` turns it off.
     spec: bool,
@@ -68,8 +69,8 @@ fn config() -> &'static Config {
             .unwrap_or(1000u32)
             .max(1);
         let spec = std::env::var("RVM_SPEC").map(|v| v != "0").unwrap_or(true);
-        let hot = std::env::var("RVM_HOT").ok().and_then(|s| s.parse().ok()).unwrap_or(100u32);
-        Config { enabled, threshold, hot: threshold.saturating_mul(hot), spec }
+        let hot = std::env::var("RVM_HOT").ok().and_then(|s| s.parse().ok()).unwrap_or(300u32);
+        Config { enabled, threshold, hot, spec }
     })
 }
 
@@ -182,12 +183,14 @@ pub unsafe fn reset<T>(p: *const T, v: T) {
     unsafe { std::ptr::write(p.cast_mut(), v) }
 }
 
-/// Calls and loop turns of plain machine code after which tier 2 takes its
-/// place. Inlining takes three times the compile time and twice the
+/// Calls and loop turns of the plain machine code of `f` after which tier 2
+/// takes its place: as many more as the function is larger, for so grows
+/// what it costs. Inlining takes three times the compile time and twice the
 /// machine code: most functions that get warm never pay that back.
 #[inline]
-pub fn hot() -> u32 {
-    config().hot
+pub fn hot(f: &Func) -> u32 {
+    let c = config();
+    (c.threshold as u64 * c.hot as u64 * f.code.len() as u64 / 1000).clamp(1, u32::MAX as u64 / 2) as u32
 }
 
 /// The plain code of function `id` ran `hot` times: compile it for tier 2,

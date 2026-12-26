@@ -791,7 +791,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         let ret = ra(fid, (src.base(pc) + 1) as u32) as i64;
         let hint = |nargs| if src.own_pc(pc) { hint_target(f, src.base(pc), nargs) } else { None };
         let poll = |b: &mut Builder| match src.count {
-            Some(c) => b.next(St::poll_count, &[(K, c as *const _ as i64), (I1, super::hot() as i64)]),
+            Some(c) => b.next(St::poll_count, &[(K, c as *const _ as i64), (I1, super::hot(f) as i64)]),
             None => b.next(St::poll, &[]),
         };
         match ins {

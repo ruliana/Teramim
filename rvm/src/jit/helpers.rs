@@ -258,7 +258,8 @@ pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) -> 
 /// `poll`, or 2: the count is up and the frame leaves for the code that
 /// took this one's place.
 pub unsafe extern "C" fn poll_counted(t: *mut Thread, fp: usize, func: u32, pc: u32) -> u32 {
-    if code::get(func).warm.load(Relaxed) >= super::hot() {
+    let f = code::get(func);
+    if f.warm.load(Relaxed) >= super::hot(f) {
         super::tier_two(func, unsafe { th(t).cx.stack.add(fp) }, pc);
         // Not an error, but the way out is that of one.
         th(t).err = Some(Error::Interrupt);

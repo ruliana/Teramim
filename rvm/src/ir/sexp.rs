@@ -269,6 +269,31 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Go into the next datum, a list, for `item` to read its items one by
+    /// one: a tree of a whole program takes 15 times the memory of its
+    /// text. False at the end of the input.
+    pub fn enter(&mut self) -> RResult<bool> {
+        self.skip_ws();
+        match self.peek() {
+            None => Ok(false),
+            Some(b'(') => {
+                self.pos += 1;
+                Ok(true)
+            }
+            Some(_) => self.err("expected a list"),
+        }
+    }
+
+    /// The next item of the list entered; None after its last.
+    pub fn item(&mut self) -> RResult<Option<Sexp>> {
+        self.skip_ws();
+        if self.peek() == Some(b')') {
+            self.pos += 1;
+            return Ok(None);
+        }
+        self.read()?.ok_or("eof in list".into()).map(Some)
+    }
+
     fn read_quoted(&mut self, name: &str, skip: usize) -> RResult<Option<Sexp>> {
         self.pos += skip;
         let d = self.read()?.ok_or("eof after quote")?;
@@ -722,13 +747,4 @@ pub fn parse_number(t: &str) -> Option<Sexp> {
         Some(_) => Some(Sexp::BigInt(t.into())),
         None => None,
     }
-}
-
-pub fn read_all(s: &str) -> RResult<Vec<Sexp>> {
-    let mut r = Reader::new(s);
-    let mut out = Vec::new();
-    while let Some(v) = r.read()? {
-        out.push(v);
-    }
-    Ok(out)
 }

@@ -1238,11 +1238,7 @@ fn store_code(file: &Path, env: &str, kernel: bool, w: crate::code::cache::Write
 
 /// Read and parse exported CPS text (no heap access: runs on any thread).
 pub fn parse_text(text: &str) -> Result<Vec<crate::ir::cps::Program>, String> {
-    let forms = crate::ir::sexp::read_all(text)?;
-    forms
-        .iter()
-        .map(|f| crate::ir::cps::parse_program(f).map_err(|e| format!("bad CPS: {}", e)))
-        .collect()
+    crate::ir::cps::parse_programs(text).map_err(|e| format!("bad CPS: {}", e))
 }
 
 /// Export (or fetch from the cache) and parse `file`.
@@ -1372,7 +1368,10 @@ pub fn start_prefetch(program: Option<&str>) {
     if std::env::var_os("RVM_NO_PREFETCH").is_some() {
         return;
     }
+    // (Another Teramim with this cache has its own files.)
     let mut keys = read_manifest(&manifest_path());
+    keys.retain(|k| library_file(&k.0));
+    let nboot = keys.len();
     if let Some(prog) = program {
         let path = program_manifest_path(prog);
         let more = read_manifest(&path);
@@ -1391,7 +1390,6 @@ pub fn start_prefetch(program: Option<&str>) {
     if keys.is_empty() {
         return;
     }
-    let nboot = read_manifest(&manifest_path()).len().min(keys.len());
     {
         let mut g = PREFETCH.lock().unwrap();
         let mut ready = std::collections::HashMap::new();
@@ -1410,11 +1408,13 @@ pub fn start_prefetch(program: Option<&str>) {
     // exporting one here could outlive the run (an orphaned exporter)
     // and do work for a file this run never loads.
     // An exporter's program files are the compiler itself (its manifest
-    // is frozen): export those here, in parallel, on a cold cache.
+    // is frozen): export those here, in parallel, on a cold cache. Only
+    // files of the library: another may have come compiled, which the
+    // loader finds out (`take_shipped` reads Scheme values).
     let compiler = std::env::var_os("RVM_EXPORT_CHILD").is_some()
         && PROGRAM_LOADS.lock().unwrap().as_ref().is_some_and(|p| p.frozen);
     let queue = std::sync::Arc::new(std::sync::Mutex::new(
-        order.into_iter().map(|(prog, _, k)| (prog == 1 && !compiler, k)).collect::<Vec<_>>(),
+        order.into_iter().map(|(prog, _, k)| (prog == 1 && !(compiler && library_file(&k.0)), k)).collect::<Vec<_>>(),
     ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     let mut fetchers = 0;
