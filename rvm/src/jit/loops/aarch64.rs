@@ -128,6 +128,9 @@ impl Asm {
     pub fn ld32(&mut self, d: R, base: R, off: i32) {
         self.mem(0xb940_0000, 0xb840_0000, 2, d, base, off);
     }
+    pub fn ld8(&mut self, d: R, base: R, off: i32) {
+        self.mem(0x3940_0000, 0x3840_0000, 0, d, base, off);
+    }
     /// Stores that make an object visible to other threads: release
     /// order, so that its contents are visible first.
     pub fn publish(&mut self, a: R, base: R, off: i32) {
@@ -267,6 +270,14 @@ impl Asm {
             Sh::Ror => 3,
         };
         self.dnm(0x9ac0_2000 | k << 10, d, a, b);
+    }
+    /// How many bits of r are set (through scratch `FX[0]`).
+    pub fn popcnt(&mut self, r: R) {
+        self.to_f(FX[0], r);
+        // cnt v.8b, v.8b; addv b, v.8b
+        self.dnm(0x0e20_5800, FX[0], FX[0], 0);
+        self.dnm(0x0e31_b800, FX[0], FX[0], 0);
+        self.from_f(r, FX[0]);
     }
     /// q = a / b truncated, r = the remainder (`X[0]`, `X[2]`; b is
     /// neither).

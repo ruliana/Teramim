@@ -132,6 +132,9 @@ impl Asm {
     pub fn ld32(&mut self, d: R, base: R, off: i32) {
         self.rm(None, false, &[0x8b], d, base, None, off);
     }
+    pub fn ld8(&mut self, d: R, base: R, off: i32) {
+        self.rm(None, false, &[0x0f, 0xb6], d, base, None, off);
+    }
     /// Stores that make an object visible to other threads (release
     /// order: every store here).
     pub fn publish(&mut self, a: R, base: R, off: i32) {
@@ -284,6 +287,10 @@ impl Asm {
         self.mov(1, b);
         self.mov(d, a);
         self.rr(None, true, &[0xd3], Self::sh(op), d);
+    }
+    /// How many bits of r are set. (A machine the stencils run on has it.)
+    pub fn popcnt(&mut self, r: R) {
+        self.rr(Some(0xf3), true, &[0x0f, 0xb8], r, r);
     }
     /// q = a / b truncated, r = the remainder (`X[0]`, `X[2]`; b is
     /// neither).

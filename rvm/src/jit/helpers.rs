@@ -86,6 +86,29 @@ pub extern "C" fn peek_char_fast(p: u64) -> u64 {
 pub extern "C" fn write_char_fast(ch: u64, p: u64) -> u64 {
     if runtime::ports::buffered_put(Value(p), Value(ch)) { crate::object::UNSPECIFIED.0 } else { 0 }
 }
+/// `string-ref` and `string-set!` of any string (the stencils do plain
+/// ASCII ones themselves); 0 when an operand is not right. (`utf8::locate`
+/// counts bits, which every machine the stencils run on does in one
+/// instruction.)
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "popcnt"))]
+pub unsafe extern "C" fn string_ref(s: u64, i: u64, to: *mut u64) -> u32 {
+    let (s, i) = (Value(s), Value(i));
+    if !o::is_string(s) || !i.is_fix() {
+        return 0;
+    }
+    let Some(c) = o::string_get(s, i.fix_val() as usize) else { return 0 };
+    unsafe { *to = Value::chr(c).0 };
+    1
+}
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "popcnt"))]
+pub unsafe extern "C" fn string_set(s: u64, i: u64, c: u64) -> u32 {
+    let (s, i, c) = (Value(s), Value(i), Value(c));
+    let ok = o::is_mut(s, o::T_STRING) && i.is_fix() && (i.fix_val() as usize) < o::string_len(s) && c.is_char();
+    if ok {
+        o::string_set(s, i.fix_val() as usize, c.char_val());
+    }
+    ok as u32
+}
 fn char_test(x: u64, f: fn(char) -> bool) -> u64 {
     let v = Value(x);
     if v.is_char() { Value::bool(f(v.char_val())).0 } else { 0 }

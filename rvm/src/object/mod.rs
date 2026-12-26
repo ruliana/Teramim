@@ -805,16 +805,14 @@ pub fn vector_items(v: Value) -> Vec<Value> {
 ///
 /// A buffer is UTF-8 unless it is wide (`F_WIDE`: UTF-32 code points).
 /// A UTF-8 buffer whose two lengths are equal is ASCII: index = offset.
-/// A UTF-8 buffer that is not ASCII and longer than `TABLE_MIN` bytes
-/// ends with its index table (`utf8`): one 12-byte entry per 64
-/// characters, built with the buffer and never changed, because a
-/// write in place keeps every character's width. A write that would
-/// change a width makes the string wide (`widen`), as Guile widens a
-/// narrow string.
+/// A UTF-8 buffer that is not ASCII ends with its index table (`utf8`):
+/// one 20-byte entry per 64 characters, built with the buffer and never
+/// changed, because a write in place keeps every character's width. A
+/// write that would change a width makes the string wide (`widen`), as
+/// Guile widens a narrow string. Compiled code reads all three kinds
+/// (`Gen::locate` in jit/loops).
 pub const T_STRBUF: u16 = 16;
 pub const F_WIDE: u64 = 1 << 25;
-/// Up to this many bytes a lookup counts from the start.
-const TABLE_MIN: usize = 64;
 
 #[inline(always)]
 fn buf_lens(buf: Value) -> (usize, usize) {
@@ -826,11 +824,11 @@ fn buf_data(buf: Value) -> *mut u8 {
     unsafe { ptr(buf).add(2) as *mut u8 }
 }
 #[inline(always)]
-fn buf_table(buf: Value, blen: usize) -> *const utf8::Entry {
-    unsafe { buf_data(buf).add(blen.div_ceil(8) * 8) as *const utf8::Entry }
+fn buf_table(buf: Value, blen: usize) -> *mut utf8::Entry {
+    unsafe { buf_data(buf).add(blen.div_ceil(8) * 8) as *mut utf8::Entry }
 }
 fn table_words(blen: usize, clen: usize) -> usize {
-    if blen == clen || blen <= TABLE_MIN { 0 } else { (utf8::entries(clen) * 12).div_ceil(8) }
+    if blen == clen { 0 } else { (utf8::entries(clen) * size_of::<utf8::Entry>()).div_ceil(8) }
 }
 /// A string holds fewer bytes of text than this.
 pub const MAX_TEXT: usize = u32::MAX as usize;
@@ -855,7 +853,7 @@ fn new_utf8(flags: u64, immortal: bool, blen: usize, clen: usize, fill: impl FnO
     };
     fill(bytes);
     if words > 1 + dw {
-        let t = unsafe { std::slice::from_raw_parts_mut(buf_table(buf, blen) as *mut utf8::Entry, utf8::entries(clen)) };
+        let t = unsafe { std::slice::from_raw_parts_mut(buf_table(buf, blen), utf8::entries(clen)) };
         utf8::build(bytes, t);
     }
     wrap(buf, flags, immortal)
@@ -1038,14 +1036,12 @@ impl View {
         if self.blen == self.clen {
             return i;
         }
-        if i >= self.clen {
-            return self.blen;
-        }
-        if self.blen <= TABLE_MIN {
-            return utf8::skip(self.bytes(), 0, i);
-        }
-        let t = unsafe { std::slice::from_raw_parts(buf_table(self.buf, self.blen), utf8::entries(self.clen)) };
-        utf8::locate(self.bytes(), t, i)
+        utf8::locate(self.table(), i)
+    }
+    /// The index of a UTF-8 buffer that is not ASCII.
+    #[inline(always)]
+    fn table(&self) -> &[utf8::Entry] {
+        unsafe { std::slice::from_raw_parts(buf_table(self.buf, self.blen), utf8::entries(self.clen)) }
     }
     #[inline(always)]
     fn get(&self, i: usize) -> char {
@@ -1081,6 +1077,12 @@ pub fn string_len(v: Value) -> usize {
 #[inline(always)]
 pub fn string_ref(v: Value, i: usize) -> char {
     view(v).get(i)
+}
+/// Character `i`, if the string has one.
+#[inline(always)]
+pub fn string_get(v: Value, i: usize) -> Option<char> {
+    let w = view(v);
+    (i < w.len).then(|| w.get(i))
 }
 pub fn string_set(v: Value, i: usize, c: char) {
     let w = view(v);
@@ -1272,10 +1274,7 @@ pub fn string_find(v: Value, a: usize, b: usize, right: bool, mut p: impl FnMut(
 pub fn with_text<R>(v: Value, f: impl FnOnce(&[u8], &dyn Fn(usize) -> usize, &dyn Fn(usize) -> usize) -> R) -> R {
     let w = view(v);
     if w.wide {
-        // No index: count in the converted copy.
-        let s = string_to_rust(v);
-        let b = s.as_bytes();
-        return f(b, &|i| utf8::skip(b, 0, i), &|p| utf8::count(&b[..p.min(b.len())]));
+        return with_text(string(&string_to_rust(v)), f);
     }
     let all = w.bytes();
     let (a, e) = (w.locate(0), w.locate(w.len));
@@ -1283,11 +1282,8 @@ pub fn with_text<R>(v: Value, f: impl FnOnce(&[u8], &dyn Fn(usize) -> usize, &dy
         let p = (a + p).min(e);
         let n = if w.blen == w.clen {
             p
-        } else if w.blen <= TABLE_MIN {
-            utf8::count(&all[..p])
         } else {
-            let t = unsafe { std::slice::from_raw_parts(buf_table(w.buf, w.blen), utf8::entries(w.clen)) };
-            utf8::rank(all, t, w.clen, p)
+            utf8::rank(all, w.table(), p)
         };
         n - w.base
     };
