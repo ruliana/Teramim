@@ -2365,7 +2365,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   (`%task-arm!`), so this never happens between the steal and the finish.
   It is not a throw: the fork's own `catch` and handlers must not see it. The same holds
   for every async (a signal handler may throw too): between the steal
-  and the finish they wait, except inside that catch. An escape from the
+  and the finish they wait, except inside that catch. A worker
+  between two forks takes its asyncs inside a catch of its own. An escape from the
   fork stops there as well: `%push-task!` puts a boundary on the dynamic
   stack that hides the prompts below it, which belong to whatever the
   thread was doing when it took the fork. Workers run

@@ -12,6 +12,7 @@ signal-in-finalizer.scm par  # signals
 signal-old-handler.scm par future thread  # the main thread, which waits, runs the handler
 par-cancel.scm par  # looks at the workers, which all copies share
 par-cancel-catch.scm par  # the same
+worker-asyncs.scm par future  # the thread that it interrupts may be running this program
 nil-options.scm par  # the options of the reader and the debugger
 forgotten-files.scm par  # uses up the descriptors of all copies
 shared-changes.scm par  # one environment for all

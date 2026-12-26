@@ -179,6 +179,9 @@ pub struct Thread {
     pub queue: usize,
     /// Tasks suspended under the stolen fork this thread is running.
     pub tasks: Vec<TaskSave>,
+    /// `TaskSave::armed` while it runs none. A worker sets it; 0, always
+    /// inside, for the threads of the program.
+    pub armed: usize,
     /// The values of its thread-local fluids (`object::fluids`).
     pub locals: Fluids,
     pub steal_rng: u64,
@@ -497,6 +500,7 @@ impl Thread {
             beat: AtomicU32::new(0),
             queue: 0,
             tasks: Vec::new(),
+            armed: 0,
             steal_rng: 0x9E37_79B9_7F4A_7C15,
             sticky_poll: false,
             // (Breakpoints stop every thread.)
