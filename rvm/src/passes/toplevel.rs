@@ -87,13 +87,6 @@ pub fn box_key(name: &str, param: &Sexp, fun: Label) -> Option<String> {
     }
 }
 
-/// A read of a variable's value: `box-ref`, or `scm-ref/immediate (box . 1)`,
-/// which `module_prim` emits.
-fn is_box_ref(name: &str, param: &Sexp) -> bool {
-    let value_field = || param.pair().is_some_and(|(b, i)| b.sym() == Some("box") && i.int() == Some(1));
-    name == "box-ref" || (name == "scm-ref/immediate" && value_field())
-}
-
 /// Record which variables hold the value of a cached binding (the box,
 /// then `box-ref` of it).
 fn find_top_procs(prog: &mut Program) {
@@ -112,8 +105,8 @@ fn find_top_procs(prog: &mut Program) {
     }
     let mut procs: rustc_hash::FxHashMap<Var, String> = Default::default();
     for c in &prog.conts {
-        if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, param, args } }, .. } = c {
-            if args.len() == 1 && is_box_ref(name, param) {
+        if let Cont::Kargs { term: Term::Continue { k, exp: Exp::Primcall { name, args, .. } }, .. } = c {
+            if name == "box-ref" {
                 if let (Some(key), Some(v)) = (boxes.get(&args[0]), first_var(prog, *k)) {
                     procs.insert(v, key.clone());
                 }
@@ -195,8 +188,8 @@ impl Lower {
             term: Term::Continue {
                 k,
                 exp: Exp::Primcall {
-                    name: "scm-ref/immediate".into(),
-                    param: Sexp::List(vec![Sexp::Sym("box".into())], Some(Box::new(Sexp::Int(1)))),
+                    name: "box-ref".into(),
+                    param: Sexp::Bool(false),
                     args: vec![bx],
                 },
             },

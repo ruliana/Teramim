@@ -91,8 +91,8 @@ fn references(id: u32) -> Vec<Value> {
                 }
                 _ => None,
             };
-            crate::jit::spec::writes(i, f, &mut |d| drop(slots.remove(&d)));
-            if crate::jit::spec::target(i).is_some() {
+            i.writes(f, &mut |d| drop(slots.remove(&d)));
+            if i.target().is_some() {
                 slots.clear();
             }
             slots.extend(made);

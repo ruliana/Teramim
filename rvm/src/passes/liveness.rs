@@ -1,91 +1,10 @@
 //! Liveness analysis for one function (kernel: stack maps depend on it).
 
 use super::solver::{BitSet, solve_backward};
+use crate::code::bytecode::Rep;
 use crate::ir::cps::*;
+use crate::ir::ops;
 use rustc_hash::FxHashMap as HashMap;
-
-/// Primcalls whose result is an unboxed machine word (f64, u64, s64) and
-/// so must never appear in a stack map.
-pub fn raw_result(name: &str) -> bool {
-    matches!(
-        name,
-        "scm->f64"
-            | "load-f64"
-            | "fadd"
-            | "fsub"
-            | "fmul"
-            | "fdiv"
-            | "fsqrt"
-            | "fabs"
-            | "fneg"
-            | "ffloor"
-            | "fceiling"
-            | "fsin"
-            | "fcos"
-            | "ftan"
-            | "fasin"
-            | "facos"
-            | "fatan"
-            | "fatan2"
-            | "fadd/immediate"
-            | "fmul/immediate"
-            | "fsub/immediate"
-            | "s64->f64"
-            | "u64->f64"
-            | "scm->u64"
-            | "scm->u64/truncate"
-            | "scm->s64"
-            | "load-u64"
-            | "load-s64"
-            | "uadd"
-            | "usub"
-            | "umul"
-            | "sadd"
-            | "ssub"
-            | "smul"
-            | "uadd/immediate"
-            | "usub/immediate"
-            | "umul/immediate"
-            | "sadd/immediate"
-            | "ssub/immediate"
-            | "smul/immediate"
-            | "ulogand"
-            | "ulogior"
-            | "ulogxor"
-            | "ulogsub"
-            | "ursh"
-            | "ulsh"
-            | "srsh"
-            | "ursh/immediate"
-            | "ulsh/immediate"
-            | "srsh/immediate"
-            | "slsh"
-            | "slsh/immediate"
-            | "untag-fixnum"
-            | "untag-char"
-            | "u64->s64"
-            | "s64->u64"
-            | "assume-u64"
-            | "assume-s64"
-            | "word-ref/immediate"
-            | "symbol-hash"
-            | "bv-length"
-            | "bv-contents"
-            | "string-utf8-length"
-            | "ulogand/immediate"
-            | "pointer-ref/immediate"
-            | "u8-ref"
-            | "s8-ref"
-            | "u16-ref"
-            | "s16-ref"
-            | "u32-ref"
-            | "s32-ref"
-            | "u64-ref"
-            | "s64-ref"
-            | "f32-ref"
-            | "f64-ref"
-    )
-}
 
 pub struct FnInfo {
     pub kfun: Label,
@@ -244,7 +163,8 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
         }
     }
 
-    // Unboxed variables.
+    // Unboxed variables: machine words and doubles, which must never appear
+    // in a stack map.
     let mut raw = vec![false; nv];
     loop {
         let mut changed = false;
@@ -265,25 +185,30 @@ pub fn analyze(prog: &Program, kfun: Label) -> FnInfo {
                     *changed = true;
                 }
             };
-            match exp {
-                Exp::Primcall { name, .. } if raw_result(name) => {
-                    if let Some(v) = kvs.first() {
-                        mark(var_index[v], &mut raw, &mut changed);
+            let same = |vs: &[Var], raw: &mut Vec<bool>, changed: &mut bool| {
+                for (a, b) in vs.iter().zip(kvs) {
+                    if raw[var_index[a]] {
+                        mark(var_index[b], raw, changed);
                     }
                 }
-                Exp::Code(_) => {
-                    if let Some(v) = kvs.first() {
-                        mark(var_index[v], &mut raw, &mut changed);
-                    }
-                }
+            };
+            let result = match exp {
+                Exp::Code(_) => Rep::Word,
                 Exp::Values(vs) => {
-                    for (a, b) in vs.iter().zip(kvs) {
-                        if raw[var_index[a]] {
-                            mark(var_index[b], &mut raw, &mut changed);
-                        }
-                    }
+                    same(vs, &mut raw, &mut changed);
+                    continue;
                 }
-                _ => {}
+                Exp::Primcall { name, args, .. } => match ops::find(name).map_or(Rep::Value, |op| op.result()) {
+                    Rep::Any => {
+                        same(args, &mut raw, &mut changed);
+                        continue;
+                    }
+                    r => r,
+                },
+                _ => Rep::Value,
+            };
+            if let (Rep::Word | Rep::Double, Some(v)) = (result, kvs.first()) {
+                mark(var_index[v], &mut raw, &mut changed);
             }
         }
         if !changed {

@@ -324,7 +324,6 @@ pub fn opi(op: OI, x: Value, imm: i64) -> R<u64> {
         OI::RshImm => num::ash(x, -imm, "ash")?.0,
         OI::MakeVectorImm => o::make_vector(crate::runtime::room(imm as usize, 8)?, x).0,
         OI::FreeRef => o::get(x, 1 + imm as usize).0,
-        OI::PairRef => o::get(x, imm as usize).0,
         OI::StructRefImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-ref", 1, "struct", x));
@@ -461,7 +460,6 @@ pub fn seti(op: OISet, x: Value, imm: i64, y: Value) -> R<()> {
             o::set(x, i, y)
         }
         OISet::FreeSet => o::closure_init_free(x, i as usize, y),
-        OISet::PairSet => o::set(x, i, y),
         OISet::StructSetImm => {
             if !o::is_struct(x) {
                 return Err(Error::wrong_type("struct-set!", 1, "struct", x));

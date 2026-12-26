@@ -175,8 +175,8 @@ pub fn compile(f: &Func, src: &Src, pins: &[S]) -> Code {
 fn succs(code: &[I], pc: usize, s: &mut Vec<usize>) {
     s.clear();
     let ins = &code[pc];
-    s.extend(spec::target(ins));
-    if !spec::ends(ins) {
+    s.extend(ins.target());
+    if !ins.ends() {
         s.push(pc + 1);
     }
 }
@@ -363,8 +363,8 @@ fn liveness(f: &Func, src: &Src) -> Live {
     let mut rd: Vec<Vec<S>> = Vec::with_capacity(code.len());
     for ins in code {
         let (mut w, mut r) = (Vec::new(), Vec::new());
-        spec::writes(ins, f, &mut |s| w.push(s));
-        spec::reads(ins, f, &mut |s| r.push(s));
+        ins.writes(f, &mut |s| w.push(s));
+        ins.reads(f, &mut |s| r.push(s));
         top = w.iter().chain(&r).fold(top, |m, &s| m.max(s as usize));
         wr.push(w);
         rd.push(r);
@@ -463,8 +463,8 @@ impl Facts {
     fn of(f: &Func, code: &[I]) -> Facts {
         let mut slots = Vec::new();
         for ins in code {
-            spec::writes(ins, f, &mut |s| slots.push(s));
-            spec::reads(ins, f, &mut |s| slots.push(s));
+            ins.writes(f, &mut |s| slots.push(s));
+            ins.reads(f, &mut |s| slots.push(s));
         }
         slots.sort_unstable();
         slots.dedup();
@@ -477,7 +477,7 @@ impl Facts {
     /// Slot `s` after `ins`, the instruction at `pc` (of the whole function).
     fn after(&self, f: &Func, ins: &I, pc: usize, s: S) -> Fact {
         let mut written = false;
-        spec::writes(ins, f, &mut |d| written |= d == s);
+        ins.writes(f, &mut |d| written |= d == s);
         if written { self.made[pc] } else { self.before[pc * self.slots.len() + self.slots.binary_search(&s).expect("named")] }
     }
 
@@ -511,7 +511,7 @@ impl Facts {
                     _ => Unknown,
                 };
                 self.made[i] = made;
-                spec::writes(ins, f, &mut |d| {
+                ins.writes(f, &mut |d| {
                     if let Ok(d) = self.slots.binary_search(&d) {
                         st[d] = made;
                     }
@@ -957,7 +957,7 @@ impl<'a> Gen<'a> {
             let pc = self.pcs[i];
             let ins = self.src.code[pc];
             self.ins(i, &ins);
-            if !spec::ends(&ins) && self.pcs.get(i + 1) != Some(&(pc + 1)) {
+            if !ins.ends() && self.pcs.get(i + 1) != Some(&(pc + 1)) {
                 let l = self.leave(i, pc + 1);
                 self.a().jmp(l);
             }
@@ -1868,12 +1868,6 @@ impl<'a> Gen<'a> {
                 self.a().ld(d, r, 8 * (2 + imm as i32));
                 self.put(i, d);
             }
-            I::OpI { op: OI::PairRef, a, imm, .. } => {
-                let r = self.get(i, a, X[0]);
-                let d = self.dst(i, X[0]);
-                self.a().ld(d, r, 8 * imm as i32 - 3);
-                self.put(i, d);
-            }
             I::OpI { op: op @ (OI::VectorRefImm | OI::StructRefImm), a, imm, .. } => {
                 let (r, off) = self.field(i, a, op == OI::StructRefImm, imm as i32, 0xffff);
                 let d = self.dst(i, X[0]);
@@ -2267,52 +2261,15 @@ fn defines(ins: &I) -> Option<S> {
 /// The slots of a loop's instruction: slot, whether it is the result,
 /// and how it is used.
 fn operands(ins: &I, f: &mut dyn FnMut(S, bool, Class)) {
-    use Class::*;
-    match *ins {
-        I::Mov(d, a) | I::Op1 { op: O1::Identity, d, a } => {
-            f(a, false, Any);
-            f(d, true, Any);
-        }
-        I::Raw(d, _) => f(d, true, Any),
-        I::Const(d, _) => f(d, true, Int),
-        I::Br1 { a, .. } | I::BrFalse { a, .. } | I::BrConst { a, .. } | I::BrImm { a, .. } | I::BrCmpI { a, .. } => f(a, false, Int),
-        I::Br2 { op, a, b, .. } => {
-            let c = if matches!(op, B2::F64Lt | B2::F64Le | B2::F64Eq) { Float } else { Int };
-            f(a, false, c);
-            f(b, false, c);
-        }
-        I::BrEq { a, b, .. } | I::BrLt { a, b, .. } | I::BrNumEq { a, b, .. } => {
-            f(a, false, Int);
-            f(b, false, Int);
-        }
-        I::Add { d, a, b } | I::Sub { d, a, b } => {
-            f(a, false, Int);
-            f(b, false, Int);
-            f(d, true, Int);
-        }
-        I::AddImm { d, a, .. } | I::SubImm { d, a, .. } | I::OpI { d, a, .. } => {
-            f(a, false, Int);
-            f(d, true, Int);
-        }
-        I::Op1 { op, d, a } => {
-            f(a, false, if matches!(op, O1::FSqrt | O1::F64ToScm) { Float } else { Int });
-            f(d, true, if matches!(op, O1::FSqrt | O1::S64ToF64 | O1::ScmToF64) { Float } else { Int });
-        }
-        I::Op2 { op, d, a, b } => {
-            let c = if matches!(op, O2::FAdd | O2::FSub | O2::FMul | O2::FDiv) { Float } else { Int };
-            f(a, false, c);
-            f(b, false, c);
-            f(d, true, if bv_ref(op).is_some_and(|x| x.2) { Float } else { c });
-        }
-        I::Set2 { a, b, .. } | I::SetI { a, b, .. } => {
-            f(a, false, Int);
-            f(b, false, Int);
-        }
-        I::Set3 { op, a, b, c } => {
-            f(a, false, Int);
-            f(b, false, Int);
-            f(c, false, if bv_set(op).is_some_and(|x| x.1) { Float } else { Int });
-        }
-        _ => {}
-    }
+    let class = |r| match r {
+        Rep::Any => Class::Any,
+        Rep::Double => Class::Float,
+        Rep::Value | Rep::Word => Class::Int,
+    };
+    let mut ins = *ins;
+    ins.operands_mut(&mut |o| match o {
+        Operand::Read(s, r) => f(*s, false, class(r)),
+        Operand::Write(s, r) => f(*s, true, class(r)),
+        _ => unreachable!("not `supported`"),
+    });
 }

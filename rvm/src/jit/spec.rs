@@ -143,7 +143,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     }
     for (i, ins) in out.code.iter_mut().enumerate() {
         if out.own[i]
-            && let Some(t) = target_mut(ins)
+            && let Some(t) = ins.target_mut()
         {
             *t = at[*t as usize];
         }
@@ -533,12 +533,12 @@ impl Body {
     fn scan(&mut self, pcs: &[usize]) {
         for &pc in pcs {
             let ins = &self.f.code[pc];
-            writes(ins, self.f, &mut |s| {
+            ins.writes(self.f, &mut |s| {
                 if let Some(w) = self.writes.get_mut(s as usize) {
                     *w = (*w + 1).min(2);
                 }
             });
-            if let Some(t) = target(ins) {
+            if let Some(t) = ins.target() {
                 self.targets.insert(t);
             }
             if let I::Switch { table, .. } = *ins {
@@ -552,7 +552,7 @@ impl Body {
         for &pc in pcs {
             let ins = &self.f.code[pc];
             let mut d = None;
-            writes(ins, self.f, &mut |s| d = Some(s));
+            ins.writes(self.f, &mut |s| d = Some(s));
             if let Some(d) = d
                 && self.writes.get(d as usize) == Some(&1)
                 && let Some(v) = self.eval(ins, pc, 0)
@@ -582,11 +582,11 @@ impl Body {
         while q > 0 && !self.targets.contains(&q) {
             q -= 1;
             let ins = &self.f.code[q];
-            if !plain(ins) {
+            if !ins.computes() {
                 break;
             }
             let mut hit = false;
-            writes(ins, self.f, &mut |d| hit |= d == s);
+            ins.writes(self.f, &mut |d| hit |= d == s);
             if hit {
                 return self.eval(ins, q, depth + 1);
             }
@@ -824,7 +824,7 @@ impl Out {
     }
     fn patch(&mut self, jumps: &[usize], to: usize) {
         for &j in jumps {
-            *target_mut(&mut self.code[j]).unwrap() = to as u32;
+            *self.code[j].target_mut().unwrap() = to as u32;
         }
     }
 
@@ -1014,7 +1014,7 @@ impl Out {
                 self.push(I::Unreachable, BAIL | DEOPT | d, false);
                 last = Some((d, at));
             }
-            *target_mut(&mut self.code[j]).unwrap() = last.unwrap().1 as u32;
+            *self.code[j].target_mut().unwrap() = last.unwrap().1 as u32;
         }
         let bail = self.code.len();
         self.push(I::BailCount, pm as u32, true);
@@ -1115,8 +1115,8 @@ impl Out {
         let mut fresh = vec![0u8; g.frame_len as usize];
         for &pc in &pcs {
             let ins = &g.code[pc];
-            let a = allocates(ins);
-            writes(ins, g, &mut |s| {
+            let a = ins.allocates();
+            ins.writes(g, &mut |s| {
                 if let Some(x) = fresh.get_mut(s as usize) {
                     *x |= if a { 1 } else { 2 };
                 }
@@ -1215,7 +1215,7 @@ impl Out {
                     if !is_fresh(a) && !matches!(ins, I::Set2 { op: O2Set::CacheSet, .. }) {
                         self.dirty = true;
                     }
-                    let Some(ri) = rename(ins, &ren) else { why!(g, pc, "{:?}", ins); return None };
+                    let Some(ri) = ins.renamed(&r) else { why!(g, pc, "{:?}", ins); return None };
                     self.region(ri);
                 }
                 I::PrimCall { id, .. } => {
@@ -1224,7 +1224,7 @@ impl Out {
                         why!(g, pc, "impure primitive");
                         return None;
                     }
-                    self.region(rename(ins, &ren)?);
+                    self.region(ins.renamed(&r)?);
                 }
                 I::Mov(..)
                 | I::Const(..)
@@ -1249,11 +1249,10 @@ impl Out {
                 | I::Op2 { .. }
                 | I::OpI { .. }
                 | I::MakeClosure { .. }
-                | I::MakePairEnv { .. }
                 | I::PrimFast { .. } => {
-                    let Some(ri) = rename(ins, &ren) else { why!(g, pc, "{:?}", ins); return None };
+                    let Some(ri) = ins.renamed(&r) else { why!(g, pc, "{:?}", ins); return None };
                     let j = self.region(ri);
-                    if let Some(t) = target(&ins) {
+                    if let Some(t) = ins.target() {
                         fix.push((j, t));
                     }
                 }
@@ -1277,7 +1276,7 @@ impl Out {
         }
         for (j, t) in fix {
             let Some(&tt) = map.get(&t) else { why!(g, t, "jump out of the clause"); return None };
-            *target_mut(&mut self.code[j]).unwrap() = tt as u32;
+            *self.code[j].target_mut().unwrap() = tt as u32;
         }
         self.stack.pop();
         self.levels.pop();
@@ -1430,11 +1429,8 @@ fn setup(body: &Body, pc: usize, ren: &dyn Fn(S) -> S) -> Setup {
     let mut start = pc;
     while start > 0 && !body.targets.contains(&start) {
         let ins = &f.code[start - 1];
-        let mut ok = matches!(
-            ins,
-            I::Mov(..) | I::Const(..) | I::Raw(..) | I::Code(..) | I::Op1 { .. } | I::Op2 { .. } | I::OpI { .. } | I::Add { .. } | I::Sub { .. } | I::AddImm { .. } | I::SubImm { .. }
-        );
-        writes(ins, f, &mut |d| ok &= in_frame(d));
+        let mut ok = ins.evaluates();
+        ins.writes(f, &mut |d| ok &= in_frame(d));
         if !ok {
             break;
         }
@@ -1444,7 +1440,7 @@ fn setup(body: &Body, pc: usize, ren: &dyn Fn(S) -> S) -> Setup {
     for q in start..pc {
         match f.code[q] {
             I::Mov(d, x) if in_frame(d) && !in_frame(x) => src[(d - cs) as usize] = (ren(x), Some(q)),
-            ins => writes(&ins, f, &mut |d| src[(d - cs) as usize] = (ren(d), None)),
+            ins => ins.writes(f, &mut |d| src[(d - cs) as usize] = (ren(d), None)),
         }
     }
     Setup { start, src }
@@ -1498,7 +1494,7 @@ fn reachable(g: &Func, start: usize) -> Option<Vec<usize>> {
         if seen.len() > MAX_SITE || matches!(ins, I::Loop(_)) {
             return None;
         }
-        if let Some(t) = target(ins) {
+        if let Some(t) = ins.target() {
             if t <= pc {
                 return None;
             }
@@ -1512,231 +1508,11 @@ fn reachable(g: &Func, start: usize) -> Option<Vec<usize>> {
                 todo.push(t as usize);
             }
         }
-        if !ends(ins) {
+        if !ins.ends() {
             todo.push(pc + 1);
         }
     }
     let mut v: Vec<usize> = seen.into_iter().collect();
     v.sort_unstable();
     Some(v)
-}
-
-/// Whether `ins` only computes into slots (the backward scan of
-/// `predict` goes on past it).
-fn plain(ins: &I) -> bool {
-    matches!(
-        ins,
-        I::Mov(..)
-            | I::Const(..)
-            | I::Raw(..)
-            | I::Code(..)
-            | I::Add { .. }
-            | I::Sub { .. }
-            | I::AddImm { .. }
-            | I::SubImm { .. }
-            | I::Op1 { .. }
-            | I::Op2 { .. }
-            | I::OpI { .. }
-            | I::MakeClosure { .. }
-            | I::MakePairEnv { .. }
-            | I::SetCode { .. }
-            | I::Set2 { .. }
-            | I::Set3 { .. }
-            | I::SetI { .. }
-            | I::PrimCall { .. }
-    )
-}
-
-/// Whether `ins` makes a new object in its result slot.
-fn allocates(ins: &I) -> bool {
-    matches!(
-        ins,
-        I::Op2 { op: O2::Cons | O2::MakeVector, .. }
-            | I::Op1 { op: O1::BoxNew | O1::AllocVector, .. }
-            | I::OpI { op: OI::MakeVectorImm | OI::AllocStruct, .. }
-            | I::MakeClosure { .. }
-            | I::MakePairEnv { .. }
-    )
-}
-
-/// The slots `ins` writes (calls aside: they write their frame).
-pub fn writes(ins: &I, f: &Func, w: &mut dyn FnMut(S)) {
-    match *ins {
-        I::Mov(d, _)
-        | I::Const(d, _)
-        | I::Raw(d, _)
-        | I::Code(d, _)
-        | I::Recv1 { d, .. }
-        | I::Add { d, .. }
-        | I::Sub { d, .. }
-        | I::AddImm { d, .. }
-        | I::SubImm { d, .. }
-        | I::Op1 { d, .. }
-        | I::Op2 { d, .. }
-        | I::OpI { d, .. }
-        | I::MakeClosure { d, .. }
-        | I::MakePairEnv { d }
-        | I::PrimCall { d, .. }
-        | I::PrimFast { d, .. } => w(d),
-        I::Recv { rest, list, .. } => {
-            for &d in f.lists[list as usize].iter() {
-                w(d);
-            }
-            if rest < DROP_REST {
-                w(rest);
-            }
-        }
-        I::Arity { req, opt, rest, .. } => {
-            for s in req + 1..=req + opt + rest as u16 {
-                w(s);
-            }
-        }
-        I::ArityKw { req, opt, rest, kw, .. } => {
-            for s in req + 1..=req + opt {
-                w(s);
-            }
-            let k = &f.kwargs[kw as usize];
-            for &(_, s) in k.keys.iter() {
-                w(s);
-            }
-            if rest {
-                w(k.rest_slot);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The slots `ins` reads.
-pub fn reads(ins: &I, f: &Func, r: &mut dyn FnMut(S)) {
-    match *ins {
-        I::Mov(_, a)
-        | I::Ret1(a)
-        | I::Br1 { a, .. }
-        | I::BrFalse { a, .. }
-        | I::BrConst { a, .. }
-        | I::BrCode { a, .. }
-        | I::BrImm { a, .. }
-        | I::BrCmpI { a, .. }
-        | I::Switch { a, .. }
-        | I::AddImm { a, .. }
-        | I::SubImm { a, .. }
-        | I::Op1 { a, .. }
-        | I::OpI { a, .. }
-        | I::Prompt { tag: a, .. }
-        | I::PushState { a }
-        | I::PrimFast { a, two: false, .. } => r(a),
-        I::Br2 { a, b, .. }
-        | I::BrEq { a, b, .. }
-        | I::BrLt { a, b, .. }
-        | I::BrNumEq { a, b, .. }
-        | I::Add { a, b, .. }
-        | I::Sub { a, b, .. }
-        | I::Op2 { a, b, .. }
-        | I::Set2 { a, b, .. }
-        | I::SetI { a, b, .. }
-        | I::SetCode { c: a, code: b }
-        | I::Wind { a, b }
-        | I::PushFluid { a, b }
-        | I::PrimFast { a, b, two: true, .. } => {
-            r(a);
-            r(b);
-        }
-        I::Set3 { a, b, c, .. } => {
-            r(a);
-            r(b);
-            r(c);
-        }
-        I::Call { f, nargs } | I::CallK { f, nargs, .. } | I::TailCall { f, nargs } | I::TailCallK { f, nargs, .. } => (f..=f + nargs).for_each(r),
-        I::PrimCall { f, nargs, .. } => (f + 1..=f + nargs).for_each(r),
-        I::Recv1 { f, .. } => r(f),
-        // (The values a call left, which the frame has.)
-        I::Recv { f: fs, list, .. } => (fs..fs + f.lists[list as usize].len() as S).for_each(r),
-        I::Ret { list } | I::Throw { list, .. } => f.lists[list as usize].iter().for_each(|&s| r(s)),
-        I::Arity { req, opt, rest, .. } | I::ArityKw { req, opt, rest, .. } => (0..=req + opt + rest as S).for_each(r),
-        I::Const(..)
-        | I::Raw(..)
-        | I::Code(..)
-        | I::Jmp(_)
-        | I::Loop(_)
-        | I::Enter
-        | I::Decode
-        | I::MakeClosure { .. }
-        | I::MakePairEnv { .. }
-        | I::BailCount
-        | I::Unwind
-        | I::PopFluid
-        | I::Unreachable => {}
-    }
-}
-
-/// Whether nothing follows `ins` by falling through.
-pub fn ends(ins: &I) -> bool {
-    matches!(ins, I::Jmp(_) | I::Loop(_) | I::Ret1(_) | I::Ret { .. } | I::TailCall { .. } | I::TailCallK { .. } | I::Throw { .. } | I::Unreachable | I::Switch { .. })
-}
-
-/// The pc a branch or jump of `ins` goes to.
-pub fn target(ins: &I) -> Option<usize> {
-    let mut i = *ins;
-    target_mut(&mut i).map(|t| *t as usize)
-}
-
-fn target_mut(ins: &mut I) -> Option<&mut u32> {
-    match ins {
-        I::Jmp(t)
-        | I::Loop(t)
-        | I::Br1 { t, .. }
-        | I::BrFalse { t, .. }
-        | I::Br2 { t, .. }
-        | I::BrEq { t, .. }
-        | I::BrLt { t, .. }
-        | I::BrNumEq { t, .. }
-        | I::BrConst { t, .. }
-        | I::BrCode { t, .. }
-        | I::BrImm { t, .. }
-        | I::BrCmpI { t, .. }
-        | I::PrimFast { t, .. } => Some(t),
-        I::Arity { alt, .. } | I::ArityKw { alt, .. } if *alt != NO_ALT => Some(alt),
-        _ => None,
-    }
-}
-
-/// `ins` with each slot `s` renamed `ren[s]`; None when the arguments
-/// of a primitive call would not stay in a row.
-fn rename(ins: I, ren: &[S]) -> Option<I> {
-    let r = |s: S| ren[s as usize];
-    let row = |f: S, n: u16| (1..=n).all(|i| r(f + i) == r(f) + i);
-    Some(match ins {
-        I::Mov(d, a) => I::Mov(r(d), r(a)),
-        I::Const(d, v) => I::Const(r(d), v),
-        I::Raw(d, v) => I::Raw(r(d), v),
-        I::Code(d, v) => I::Code(r(d), v),
-        I::Br1 { op, neg, a, t } => I::Br1 { op, neg, a: r(a), t },
-        I::BrFalse { neg, a, t } => I::BrFalse { neg, a: r(a), t },
-        I::Br2 { op, neg, a, b, t } => I::Br2 { op, neg, a: r(a), b: r(b), t },
-        I::BrEq { neg, a, b, t } => I::BrEq { neg, a: r(a), b: r(b), t },
-        I::BrLt { neg, a, b, t } => I::BrLt { neg, a: r(a), b: r(b), t },
-        I::BrNumEq { neg, a, b, t } => I::BrNumEq { neg, a: r(a), b: r(b), t },
-        I::BrConst { neg, a, t, c } => I::BrConst { neg, a: r(a), t, c },
-        I::BrCode { neg, a, t, code } => I::BrCode { neg, a: r(a), t, code },
-        I::BrImm { op, neg, a, t, imm } => I::BrImm { op, neg, a: r(a), t, imm },
-        I::BrCmpI { op, neg, a, t, imm } => I::BrCmpI { op, neg, a: r(a), t, imm },
-        I::Add { d, a, b } => I::Add { d: r(d), a: r(a), b: r(b) },
-        I::Sub { d, a, b } => I::Sub { d: r(d), a: r(a), b: r(b) },
-        I::AddImm { d, a, imm } => I::AddImm { d: r(d), a: r(a), imm },
-        I::SubImm { d, a, imm } => I::SubImm { d: r(d), a: r(a), imm },
-        I::Op1 { op, d, a } => I::Op1 { op, d: r(d), a: r(a) },
-        I::Op2 { op, d, a, b } => I::Op2 { op, d: r(d), a: r(a), b: r(b) },
-        I::OpI { op, d, a, imm } => I::OpI { op, d: r(d), a: r(a), imm },
-        I::Set2 { op, a, b } => I::Set2 { op, a: r(a), b: r(b) },
-        I::Set3 { op, a, b, c } => I::Set3 { op, a: r(a), b: r(b), c: r(c) },
-        I::SetI { op, a, b, imm } => I::SetI { op, a: r(a), b: r(b), imm },
-        I::MakeClosure { d, nfree } => I::MakeClosure { d: r(d), nfree },
-        I::SetCode { c, code } => I::SetCode { c: r(c), code: r(code) },
-        I::MakePairEnv { d } => I::MakePairEnv { d: r(d) },
-        I::PrimCall { d, id, f, nargs } if row(f, nargs) => I::PrimCall { d: r(d), id, f: r(f), nargs },
-        I::PrimFast { d, id, a, b, two, t } => I::PrimFast { d: r(d), id, a: r(a), b: r(b), two, t },
-        I::Jmp(t) => I::Jmp(t),
-        _ => return None,
-    })
 }
