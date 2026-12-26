@@ -25,6 +25,27 @@ EOF
 - `--json` makes `check` and `doc` print one line of JSON.
 - Do not start `tera` without a file: it is a prompt.
 
+## Debugging
+
+Do not add prints to see values while a program runs. Breakpoints on the
+command line print to the error output, and leave the program's own output,
+input and exit status alone:
+
+```sh
+tera --batch --break 'shop.scm:12 log: n={n} total={(+ n tax)}' shop.scm
+tera --batch --break 'price if: (> n 100)' shop.scm     # calls, source, variables; then ends
+tera --batch --break 'price pre: locals ;; next ;; (* 2 n)' shop.scm
+tera --batch --catch wrong-type-arg shop.scm            # also an error that the program catches
+```
+
+- A place is `FILE:LINE` or the name of a function of the program.
+- `log:` and `do: COMMANDS` go on; `pre: COMMANDS`, or nothing, ends the
+  program with 0.
+- A breakpoint that cannot be set exits with 1; one that nothing reached is
+  named at the end.
+
+All of it: [Debugging without a prompt](manual.md#debugging-without-a-prompt).
+
 ## A program that stays
 
 To keep data between steps, or to look into an error, use a REPL in the

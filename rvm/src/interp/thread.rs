@@ -179,6 +179,9 @@ pub struct Thread {
     pub queue: usize,
     /// Tasks suspended under the stolen fork this thread is running.
     pub tasks: Vec<TaskSave>,
+    /// `TaskSave::armed` while it runs none. A worker sets it; 0, always
+    /// inside, for the threads of the program.
+    pub armed: usize,
     /// The values of its thread-local fluids (`object::fluids`).
     pub locals: Fluids,
     pub steal_rng: u64,
@@ -410,6 +413,8 @@ pub const HOOK_APPLY: u8 = 1;
 pub const HOOK_RETURN: u8 = 2;
 pub const HOOK_NEXT: u8 = 4;
 pub const HOOK_ABORT: u8 = 8;
+/// A breakpoint (`Func::stops`), which is no thread's own.
+pub const HOOK_STOP: u8 = 16;
 pub const UNWIND_RETURN: u8 = 1;
 pub const UNWIND_GOTO: u8 = 2;
 /// The running fiber suspends: every activation on its stack returns.
@@ -495,9 +500,11 @@ impl Thread {
             beat: AtomicU32::new(0),
             queue: 0,
             tasks: Vec::new(),
+            armed: 0,
             steal_rng: 0x9E37_79B9_7F4A_7C15,
             sticky_poll: false,
-            trace_level: 0,
+            // (Breakpoints stop every thread.)
+            trace_level: crate::code::STOPS_SET.load(std::sync::atomic::Ordering::Relaxed) as i64,
             hooks: 0,
             hook_runs: Vec::new(),
             sw_nargs: 0,

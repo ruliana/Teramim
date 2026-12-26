@@ -36,12 +36,21 @@
     (%task-finish! g r)))
 
 (define (%worker-loop)
+  ;; The asyncs of a worker that runs no fork, such as `out-of-memory'
+  ;; after a collection of its own: what they throw is dropped, as there is
+  ;; nobody to get it.  From the first time on they wait outside this catch
+  ;; and the one in `%run-stolen'.
+  (define (run-asyncs unblock)
+    (catch #t
+      (lambda () (%task-arm!) (unblock) (%rvm-run-asyncs))
+      (lambda _ #f)))
   ;; A thread starts with asyncs blocked; a worker takes them, so that
   ;; cancelling the fork it runs interrupts it (`%task-cancel!').
-  (%rvm-block-asyncs! -1)
+  (run-asyncs (lambda () (%rvm-block-asyncs! -1)))
   (let loop ()
     (let ((g (%task-steal)))
       (if g (%run-stolen g) (%task-idle)))
+    (run-asyncs noop)
     (loop)))
 
 ;; (Not under stock Guile, which loads this file for its interface when

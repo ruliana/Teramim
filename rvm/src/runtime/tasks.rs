@@ -211,14 +211,14 @@ fn current_fork(t: &Thread) -> u64 {
     t.tasks.last().map_or(0, |s| s.fut)
 }
 
-/// Whether `t` runs a stolen fork but is outside the catch around its
-/// thunk (`asyncs::blocked`). A fiber that the thunk resumed has a dynamic
-/// stack of its own, all of it inside.
+/// Whether `t` runs a stolen fork, or is a worker, but is outside the
+/// catch (`%task-arm!`) where a throw of an async can go
+/// (`asyncs::blocked`). A fiber resumed inside has a dynamic stack of its
+/// own, all of it inside.
 pub fn asyncs_wait(t: &Thread) -> bool {
-    t.tasks.last().is_some_and(|s| {
-        let inside = t.fiber_saves.last().is_some_and(|f| f.tasks_len == t.tasks.len());
-        s.armed == usize::MAX || s.armed > t.cx.dynstack.len() && !inside
-    })
+    let armed = t.tasks.last().map_or(t.armed, |s| s.armed);
+    let inside = t.fiber_saves.last().is_some_and(|f| f.tasks_len == t.tasks.len());
+    armed == usize::MAX || armed > t.cx.dynstack.len() && !inside
 }
 
 /// Whether the stolen fork `t` runs, or a fork it descends from, was
@@ -808,11 +808,12 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(cancelled(me())))
     });
     // Inside the catch that runs a stolen fork's thunk (futures.scm
-    // `%run-stolen'): from here on, a cancel may end the run.
+    // `%run-stolen'): from here on, a cancel may end the run. Or, with no
+    // fork, inside the one for a worker's own asyncs (`%worker-loop').
     prim!(b, "%task-arm!", 0, 0, 0, |c, a| {
         let t = me();
         let depth = t.cx.dynstack.len();
-        t.tasks.last_mut().expect("%task-arm! without a task").armed = depth;
+        *t.tasks.last_mut().map_or(&mut t.armed, |s| &mut s.armed) = depth;
         // Cancelled before: its async may have come before the steal.
         if cancelled(t) {
             t.intr.cancel_task();

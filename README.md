@@ -48,6 +48,9 @@ tera -c '(display 42)'  # evaluate an expression
   exits with 1 when one fails, and `tera doc NAME` tells which module has
   a name ([guide](docs/agents.md)). A misspelled module gets a line number
   and a suggestion.
+- **Breakpoints without a prompt:** `tera --batch --break 'FILE:LINE log:
+  n={n}' FILE` prints values while a program runs, and `--catch` stops where
+  an error is raised ([manual](docs/manual.md#debugging-without-a-prompt)).
 
 ## What's new in 1.1.6
 

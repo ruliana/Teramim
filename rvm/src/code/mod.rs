@@ -107,6 +107,14 @@ impl StackMaps {
         let s = 8 * self.start(Self::HEAD + (0..3).map(|k| self.count(k)).sum::<usize>(), at + i);
         Some((pc_of(i), Map(&self.0[s..s + 8 * self.per()])))
     }
+    /// Where a stopped frame's variables are known: labels, and the polls
+    /// (`true`) at which a clause has its arguments.
+    pub fn places(self) -> impl Iterator<Item = (u32, bool)> {
+        [(2, false), (1, true)].into_iter().flat_map(move |(kind, poll)| {
+            let at = Self::HEAD + (0..kind).map(|k| self.count(k)).sum::<usize>();
+            (0..self.count(kind)).map(move |i| (word(self.0, at + i) as u32, poll))
+        })
+    }
     fn exact(self, kind: usize, pc: u32) -> Option<Map> {
         self.find(kind, pc).filter(|e| e.0 == pc).map(|e| e.1)
     }
@@ -179,6 +187,8 @@ pub struct Func {
     /// Whether a call takes no time worth measuring (`runtime::loops`).
     pub quick: std::sync::atomic::AtomicU8,
     pub calm: AtomicU32,
+    /// Where a breakpoint of the batch debugger stops.
+    pub stops: Stops,
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
     pub entries: Box<[u32]>,
     /// What it does besides computing: `Func::eff`, once asked for.
@@ -187,6 +197,35 @@ pub struct Func {
     pub summary: &'static [u8],
     /// The part of the cache file it came from (empty: compiled here).
     pub unit: &'static [u8],
+}
+
+/// The pcs of a function's breakpoints, sorted. The debug engine looks at
+/// every instruction, so asking whether there is one takes no lock.
+#[derive(Default)]
+pub struct Stops(AtomicPtr<Vec<u32>>);
+
+/// Whether any breakpoint was set: a new thread then starts in the debug
+/// engine.
+pub static STOPS_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Stops {
+    /// Each change leaks the list: another thread may be reading it.
+    pub fn add(&self, pc: u32) {
+        let mut v = self.get().to_vec();
+        if let Err(i) = v.binary_search(&pc) {
+            v.insert(i, pc);
+            self.0.store(Box::into_raw(Box::new(v)), std::sync::atomic::Ordering::Release);
+        }
+        STOPS_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn get(&self) -> &'static [u32] {
+        let p = self.0.load(std::sync::atomic::Ordering::Acquire);
+        // SAFETY: null, or a list that `add` leaked.
+        unsafe { p.as_ref() }.map_or(&[], |v| v)
+    }
+    pub fn at(&self, pc: u32) -> bool {
+        self.get().binary_search(&pc).is_ok()
+    }
 }
 
 /// A function's effects (`passes::effects::Summary`), with functions as
@@ -384,6 +423,7 @@ fn empty(code: Box<[I]>) -> &'static Func {
         warm: AtomicU32::new(0),
         quick: Default::default(),
         calm: Default::default(),
+        stops: Default::default(),
         entries: Box::new([]),
         effects: Default::default(),
         summary: &[],

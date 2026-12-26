@@ -1238,6 +1238,7 @@ impl LazyUnit {
         warm: AtomicU32::new(0),
             quick: Default::default(),
             calm: Default::default(),
+            stops: Default::default(),
             entries: f.entries,
             effects: Default::default(),
             summary: f.summary,

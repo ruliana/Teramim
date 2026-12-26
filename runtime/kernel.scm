@@ -289,7 +289,16 @@
 (define %vm-engine 'regular)
 (define (%compile-file path env)
   (let ((r (%rvm-compile-file path env (eq? %vm-engine 'debug))))
-    (if (string? r) (%rvm-raise-written r) r)))
+    (if (string? r) (%rvm-raise-written r))
+    (%file-compiled path)
+    r))
+;; What the batch debugger ((teramim batch)) does with a file whose code is
+;; there and has not run yet, and with a frame at a breakpoint.
+(define (%file-compiled path) #f)
+(define (%at-stop frame) #f)
+(define (%batch-debugger! compiled stop)
+  (set! %file-compiled compiled)
+  (set! %at-stop stop))
 ;; The files of the program that this process loaded for a REPL, as
 ;; ((PATH SECONDS NANOSECONDS) . MODULE), newest first, until the REPL
 ;; takes them to follow their changes ((teramim definitions)).
@@ -2188,7 +2197,7 @@
 ;; apply, return, next, abort.  While its trace level is positive the
 ;; debug engine (rvm/src/interp/run.rs) stops before an instruction that
 ;; has hooks to run and calls `%rvm-run-hooks' with the events (bits 1
-;; apply, 2 return, 4 next, 8 abort); hooks run with the level at 0, and
+;; apply, 2 return, 4 next, 8 abort, 16 a breakpoint); hooks run with the level at 0, and
 ;; it is put back when this returns.  A hook gets the live frame, which
 ;; is valid until the hook returns.  Next and
 ;; abort hooks run once per CPS label, not per instruction: that is
@@ -2216,7 +2225,8 @@
         (define (run bit i)
           (if (logtest events bit)
               (for-each (lambda (f) (f frame)) (vector-ref v i))))
-        (run 8 3) (run 1 0) (run 4 2) (run 2 1)))
+        (run 8 3) (run 1 0) (run 4 2) (run 2 1)
+        (if (logtest events 16) (%at-stop frame))))
   (%rvm-run-asyncs))
 (%register-extension!
  "scm_init_vm"

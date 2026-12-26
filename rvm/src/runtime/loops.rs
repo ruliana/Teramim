@@ -119,7 +119,8 @@ fn clock(f: Value, n: usize) -> Value {
     if !o::is_procedure(f) {
         return FALSE;
     }
-    if n < 2 || !on() {
+    // (At a breakpoint the calls are seen: they go in order.)
+    if n < 2 || !on() || crate::code::STOPS_SET.load(Relaxed) {
         return TRUE;
     }
     let short = if o::is(f, o::T_PRIM) {

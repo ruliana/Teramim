@@ -2208,6 +2208,20 @@ and 66.
   its event); kernel procedures are invisible, as the C functions they
   stand for are in Guile; a hook that leaves non-locally gets the trace
   level it had restored.
+- **Breakpoints** (`tera --batch`, `runtime/lib/teramim/batch.scm`) are
+  places in the code: `Func.stops`, the sorted pcs where a function
+  stops, one of the hook events. The debug engine asks it at each label
+  start and entry, so the cost does not grow with their number, and a
+  function without any has an empty list. A trap of Guile's compares every event with
+  its own address instead. `%function-places` gives the pcs where a
+  function can stop. `(%batch-debugger! compiled stop)` installs the two
+  procedures: one is told of each file of the program after it is
+  compiled and before it runs, which is when its breakpoints are set, so
+  a file that loads late has them too; the other runs at a stop, in the
+  thread that stopped. While there are breakpoints every new thread
+  starts in the debug engine and loops are not divided by themselves.
+  The program is compiled as for `--debug`; its loops are neither peeled
+  nor rotated, because the copy of a turn has no variables to show.
 - **`(teramim tls)`** is TLS for `(web client)`, on rustls
   (`rvm/src/runtime/tls.rs`). A connection in Rust turns bytes into bytes
   and never touches a socket; the Scheme module moves them through the
@@ -2351,7 +2365,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   (`%task-arm!`), so this never happens between the steal and the finish.
   It is not a throw: the fork's own `catch` and handlers must not see it. The same holds
   for every async (a signal handler may throw too): between the steal
-  and the finish they wait, except inside that catch. An escape from the
+  and the finish they wait, except inside that catch. A worker
+  between two forks takes its asyncs inside a catch of its own. An escape from the
   fork stops there as well: `%push-task!` puts a boundary on the dynamic
   stack that hides the prompts below it, which belong to whatever the
   thread was doing when it took the fork. Workers run
