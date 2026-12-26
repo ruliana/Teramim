@@ -19,6 +19,7 @@
 %frame-live-slots *
 %function-debug
 %function-name
+%function-places
 %function-references
 %future?
 %get-pre-modules-obarray *
