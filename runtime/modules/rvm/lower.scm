@@ -155,6 +155,23 @@
      (else (values x #f))))
   (encode x))
 
+;; CONT with (F CONSTANT) for the constant of the program it holds, if it
+;; holds one.  Everything else in a continuation is an annotation of the
+;; compiler (names, properties, the module of a top-level reference) that
+;; the loader's passes read: it is written plainly, also when it happens
+;; to be an object that a constant reaches too.
+(define (map-constant f cont)
+  (match cont
+    (($ $kargs names vars ($ $continue k src ($ $const val)))
+     (build-cont ($kargs names vars ($continue k src ($const (f val))))))
+    (($ $kargs names vars ($ $continue k src ($ $primcall 'load-const/unlikely param args)))
+     (build-cont ($kargs names vars
+                   ($continue k src ($primcall 'load-const/unlikely (f param) args)))))
+    (($ $kargs names vars ($ $branch kf kt src 'eq-constant? param args))
+     (build-cont ($kargs names vars
+                   ($branch kf kt src 'eq-constant? (f param) args))))
+    (_ cont)))
+
 ;; The pairs, vectors and strings reached more than once from the
 ;; constants of CPS (a hashq table, object -> id).
 (define (shared-constants cps)
@@ -184,17 +201,7 @@
             (when (< i (vector-length x))
               (visit (vector-ref x i))
               (lp (1+ i))))))))))
-  (intmap-fold
-   (lambda (k cont seed)
-     (match cont
-       (($ $kargs _ _ ($ $continue _ _ ($ $const val))) (visit val))
-       ;; The two parameters that are constants of the program; the
-       ;; others are annotations of the compiler.
-       (($ $kargs _ _ ($ $continue _ _ ($ $primcall 'load-const/unlikely param _)))
-        (visit param))
-       (($ $kargs _ _ ($ $branch _ _ _ 'eq-constant? param _)) (visit param))
-       (_ #f)))
-   cps #f)
+  (intmap-fold (lambda (k cont seed) (map-constant visit cont) #f) cps #f)
   shared)
 
 ;; KEEP-ARGUMENTS?: the functions keep their arguments until they return
@@ -202,10 +209,13 @@
 (define* (emit-program cps #:optional (port (current-output-port)) keep-arguments?)
   (define shared (shared-constants cps))
   (define written (make-hash-table))
+  (define none (make-hash-table))
   (display "(program\n" port)
   (when keep-arguments? (display "(keep-arguments)\n" port))
   (intmap-fold (lambda (k v _)
-                 (write (cons k (encode (unparse-cps v) shared written)) port)
+                 (let ((v (map-constant (lambda (x) (encode x shared written)) v)))
+                   ;; What `encode' made, it leaves as it is.
+                   (write (cons k (encode (unparse-cps v) none none)) port))
                  (newline port))
                cps #f)
   (emit-sources cps port)
