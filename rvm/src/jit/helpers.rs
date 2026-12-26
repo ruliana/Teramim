@@ -12,7 +12,7 @@ use crate::interp::safepoint;
 use crate::interp::thread::*;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
 use crate::runtime::{self, Error};
-use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
 #[inline(always)]
 fn th<'a>(t: *mut Thread) -> &'a mut Thread {
@@ -252,6 +252,19 @@ pub unsafe extern "C" fn poll(t: *mut Thread, fp: usize, func: u32, pc: u32) -> 
         return 1;
     }
     0
+}
+
+/// `poll` of code that counts its polls (`Func::warm`). Nonzero: as for
+/// `poll`, or 2: the count is up and the frame leaves for the code that
+/// took this one's place.
+pub unsafe extern "C" fn poll_counted(t: *mut Thread, fp: usize, func: u32, pc: u32) -> u32 {
+    if code::get(func).warm.load(Relaxed) >= super::hot() {
+        super::tier_two(func, unsafe { th(t).cx.stack.add(fp) }, pc);
+        // Not an error, but the way out is that of one.
+        th(t).err = Some(Error::Interrupt);
+        return 2;
+    }
+    unsafe { poll(t, fp, func, pc) }
 }
 
 /// A call to function `func` with the wrong number of arguments.
