@@ -276,6 +276,8 @@ fn memory_limit() -> usize {
 
 /// Bytes in use after the last global collection.
 static KEPT: AtomicUsize = AtomicUsize::new(0);
+/// Whether the last global collection left the heap at the memory limit.
+static AT_LIMIT: AtomicBool = AtomicBool::new(false);
 
 /// Is there memory and address range for a large object of `bytes`, next
 /// to what the last collection left?
@@ -760,6 +762,7 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     let extra = TASK_HEAPS.load(Relaxed) + ALLOCATING.load(Relaxed).saturating_sub(1);
     let limit = GLOBAL_BUDGET.load(Relaxed) + extra * LOCAL_MIN * 2;
     if g > limit {
+        m.asked = true;
         if !GLOBAL_REQ.swap(true, Relaxed) {
             poll_flag(thread_of(m)).store(1, Relaxed);
         }
@@ -1858,6 +1861,10 @@ fn max_boost() -> f64 {
 }
 
 pub fn request_collection() {
+    let m = super::current();
+    if !m.is_null() {
+        unsafe { (*m).asked = true };
+    }
     GLOBAL_REQ.store(true, SeqCst);
     for &tp in THREADS.lock().unwrap().iter() {
         poll_flag(tp).store(1, Relaxed);
@@ -1941,6 +1948,15 @@ pub fn safepoint(tls: *mut u8) {
         }
     }
     hs().park_at_poll();
+    // The collection this thread asked for has run, here or in another
+    // thread.
+    let m = vm_mutator(tls as usize);
+    if m.asked && !GLOBAL_REQ.load(SeqCst) {
+        m.asked = false;
+        if AT_LIMIT.load(Relaxed) {
+            (super::hooks().over_limit)();
+        }
+    }
 }
 
 /// How many mutator threads are registered.
@@ -2071,7 +2087,8 @@ fn global_collect() {
     let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
     let budget = (headroom(live).max(MIN_HEAP) as f64 * boost) as usize;
     // It ends where the memory does, and a program whose live data alone
-    // gets there is told (`out-of-memory`) before the system ends it.
+    // gets there is told (`out-of-memory`) before the system ends it: in
+    // the thread that asked for this collection (`safepoint`).
     let kept = USED_BLOCKS.load(Relaxed) * BLOCK + EXTERNAL.load(Relaxed);
     KEPT.store(kept, Relaxed);
     let last = memory_limit() / 16;
@@ -2079,9 +2096,7 @@ fn global_collect() {
     // (Half for the heap, half for the memory outside it.)
     let most = left.max(last) / 2;
     let budget = budget.min(most);
-    if left < last {
-        (super::hooks().over_limit)();
-    }
+    AT_LIMIT.store(left < last, Relaxed);
     GLOBAL_BUDGET.store(budget, Relaxed);
     let mut pool = POOL.lock().unwrap();
     pool.decommit(budget.div_ceil(BLOCK), end);

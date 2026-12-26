@@ -30,6 +30,10 @@ pub struct Mutator {
     /// allocated calls `VmHooks::over_limit` once and sets `over_limit`.
     pub limit_at: u64,
     pub over_limit: bool,
+    /// This thread's allocation asked for a global collection. If that one
+    /// leaves the heap at the memory limit, this thread is told, whichever
+    /// thread collected: another one may hold nothing and expect nothing.
+    pub asked: bool,
 }
 
 impl Mutator {
@@ -40,6 +44,7 @@ impl Mutator {
             allocated: 0,
             limit_at: u64::MAX,
             over_limit: false,
+            asked: false,
         }
     }
 }
@@ -282,8 +287,8 @@ pub struct VmHooks {
     pub scan_task: fn(*mut u8, &mut dyn FnMut(*mut u64)),
     /// Visit the scheduler's own roots (promoted forks waiting in deques).
     pub scan_tasks: fn(&mut dyn FnMut(*mut u64)),
-    /// The calling thread went past `Mutator::limit_at`, or its
-    /// collection left the heap at the memory limit.
+    /// The calling thread went past `Mutator::limit_at`, or the collection
+    /// it asked for left the heap at the memory limit.
     pub over_limit: fn(),
 }
 
