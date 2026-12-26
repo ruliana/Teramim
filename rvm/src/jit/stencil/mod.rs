@@ -275,6 +275,8 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_PUSH_STATE => h::push_state as usize as i64,
         Sym::H_PRIM => h::prim as usize as i64,
         Sym::H_PRIM_OBJECT => h::prim_object as usize as i64,
+        Sym::H_STRING_REF => h::string_ref as usize as i64,
+        Sym::H_STRING_SET => h::string_set as usize as i64,
         Sym::H_DISPATCH => h::goops_dispatch as usize as i64,
         Sym::H_FASTTAB => fast_table().as_ptr() as usize as i64,
         _ => return None,
