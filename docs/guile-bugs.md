@@ -56,7 +56,7 @@ Status values:
   - Interpreted (`guile --no-auto-compile file.scm`): `(#f "~A ~S" ("bad" 1) #f)`, from boot-9's `error`.
   - Compiled (`guild compile -O2`, then `load-compiled`): `(#f "bad ~S" (1) #f)`. The compiler folds a literal message into the format string.
 - **Expected:** One behavior. The printed message is the same either way, but the throw arguments differ.
-- **rvm:** fixed: the evaluator's arguments. When (language tree-il primitives) is loaded, the kernel wraps the `error` expander so that a call with a literal message is left to boot-9's `error` (`%after-load` in runtime/kernel.scm). Two tree-il.test lines assert the folding and are excluded. Test: tests/diff/guile-bugs.scm.
+- **rvm:** fixed: the evaluator's arguments. When (language tree-il primitives) is loaded, the kernel wraps the `error` expander so that a call with a literal message is left to boot-9's `error` (`%on-load` in runtime/kernel.scm). Two tree-il.test lines assert the folding and are excluded. Test: tests/diff/guile-bugs.scm.
 
 ## G5. Compiler crash folding `floor` of `floor` of a negative flonum constant (confirmed; fixed in 3.0.12)
 
@@ -152,7 +152,7 @@ Status values:
 - **Repro:** 2,000 times: `(let ((t (call-with-new-thread (lambda () i)))) (join-thread t) (thread-exited? t))`.
 - **Result:** `#f` in 171 of 2,000 joins on the 4-vCPU VM. `join-thread` (module/ice-9/threads.scm) returns as soon as the thread has stored its results, which happens inside the thread's thunk, before the thread terminates.
 - **Expected:** `#t` every time. Its docstring says it suspends "until the target thread terminates".
-- **rvm:** fixed: `join-thread` returns the values after the thread has exited (wrapper installed when (ice-9 threads) is loaded, runtime/kernel.scm `%after-load`); 0 of 2,000. A join that times out does not wait. Test: tests/diff/guile-bugs.scm.
+- **rvm:** fixed: `join-thread` returns the values after the thread has exited (wrapper installed when (ice-9 threads) is loaded, runtime/kernel.scm `%on-load`); 0 of 2,000. A join that times out does not wait. Test: tests/diff/guile-bugs.scm.
 
 ## G14. Quoted data differs between the evaluator and compiled code (quirk)
 

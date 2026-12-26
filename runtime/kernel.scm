@@ -329,14 +329,26 @@
                (if (and pre-unwind (car key)) (apply pre-unwind (car key) (car key)))
                (if (car key) (apply handler (car key) (car key)) (thunk)))))
 
+;; What the runtime changes or adds in Guile's own modules, each part a
+;; registration of its own: `(%on-load NAME PROC)' calls PROC with the
+;; module that file NAME defines, each time the file has been loaded.
+(define %loaded-hooks '())
+(define (%on-load name proc)
+  (set! %loaded-hooks (acons name proc %loaded-hooks)))
+(define (%file-module name)
+  (map string->symbol (string-split name #\/)))
+(define (%after-load name)
+  (for-each (lambda (hook)
+              (if (string=? (car hook) name)
+                  ((cdr hook) (resolve-module (%file-module name)))))
+            %loaded-hooks))
 ;; Runs THUNK once the module in file NAME is there: now, or when it
 ;; loads. For a module that has something to tell the compiler or the REPL,
 ;; which are large: a program that uses neither does not load them.
-(define %waiting '())
 (define (%when-loaded name thunk)
-  (if (resolve-module (map string->symbol (string-split name #\/)) #f #:ensure #f)
+  (if (resolve-module (%file-module name) #f #:ensure #f)
       (thunk)
-      (set! %waiting (acons name thunk %waiting))))
+      (%on-load name (lambda (module) (thunk)))))
 ;; Names the current module binds that Guile's compiler treats as its own
 ;; primitives (its add-interesting-primitive!).
 (define (%compiler-primitives . names)
@@ -347,126 +359,133 @@
                                 '%add-interesting-primitive!)))
           (for-each (lambda (name) (add! name module)) names))))))
 
-;; Automatic parallelism (docs/architecture.md 10.6): once a module that
-;; defines the one-vector `vector-map' is loaded, its binding is wrapped
-;; so that pure procedures run as latent forks ((rvm parallel)); so are
-;; `vector-for-each' and srfi-43's `vector-map', `vector-map!' and
-;; `vector-for-each'.
-(define (%after-load name)
-  (for-each (lambda (w) (if (string=? (car w) name) ((cdr w)))) %waiting)
-  ;; Guile's compiler on rvm (M6), with the first use of its language: a
-  ;; program that only imports (system base compile) never makes one.
-  (cond ((string=? name "language/tree-il/spec") (resolve-interface '(rvm compile)))
-        ;; What `%pure?' cannot see for itself: these two write to nothing
-        ;; but objects of their own.  (On a bad format string, `format'
-        ;; prints a report to the error port before it raises: that is
-        ;; part of the error.)
-        ((string=? name "ice-9/format")
-         (%stand-in! (module-ref (resolve-interface '(ice-9 format)) 'format) simple-format))
-        ((string=? name "srfi/srfi-1")
-         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'delete-duplicates)
-                     (lambda* (l #:optional (= equal?)) (= (car l) (car l)) (last-pair l)))
-         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'remove)
-                     (lambda (pred l) (pred (list-ref l 0)) (last-pair l)))
-         (%stand-in! (module-ref (resolve-interface '(srfi srfi-1)) 'append-reverse!)
-                     (lambda (l tail) (reverse! l) tail)))
-        ;; These fill a vlist of their own. (`vhash-cons' on another's
-        ;; vlist writes to the block they share.)
-        ((string=? name "ice-9/vlist")
-         (let ((vlist (resolve-interface '(ice-9 vlist))))
-           (%stand-in! (module-ref vlist 'list->vlist) (lambda (l) (vector l)))
-           (%stand-in! (module-ref vlist 'vlist-reverse) (lambda (v) (vector v)))
-           (%stand-in! (module-ref vlist 'vlist-map) (lambda (f v) (vector (f (struct-ref v 0)))))
-           (%stand-in! (module-ref vlist 'alist->vhash)
-                       (lambda* (l #:optional (hash hash)) (hash (car l) (length l)) (vector l))))))
-  ;; (system xref) reads who calls whom out of instructions: the ones that
-  ;; name a variable, here from `%function-references', in Guile's form.
-  (if (string=? name "system/vm/disassembler")
-      (module-set! (resolve-module '(system vm disassembler)) 'fold-program-code
-                   (lambda (proc seed program . options)
-                     (let lp ((refs (%function-references (%procedure-function program)))
-                              (seed seed))
-                       (if (null? refs)
-                           seed
-                           (let ((ref (car refs)))
-                             (lp (cdr refs)
-                                 (proc (cond
-                                        ((variable? ref)
-                                         (list 'toplevel-box #f ref #f #f #t))
-                                        ((= (vector-length ref) 2)
-                                         (list 'toplevel-box #f #f (vector-ref ref 0)
-                                               (vector-ref ref 1) #t))
-                                        (else
-                                         (list 'module-box #f #f (vector-ref ref 2)
-                                               (vector-ref ref 0) (vector-ref ref 1) #t)))
-                                       seed))))))))
-  ;; G4: Guile's compiler folds a literal message of `error' into the
-  ;; format string, so the throw arguments differ from the evaluator's.
-  ;; With a literal message the call is left alone, to boot-9's `error'.
-  (if (string=? name "language/tree-il/primitives")
-      (let* ((table (module-ref (resolve-module '(language tree-il primitives))
-                                '*primitive-expand-table*))
-             (tree-il (resolve-interface '(language tree-il)))
-             (const? (module-ref tree-il 'const?))
-             (const-exp (module-ref tree-il 'const-exp))
-             (make-const (module-ref tree-il 'make-const))
-             (make-seq (module-ref tree-il 'make-seq))
-             (make-call (module-ref tree-il 'make-call))
-             (make-module-ref (module-ref tree-il 'make-module-ref))
-             (expand (hashq-ref table 'error)))
-        (hashq-set! table 'error
-                    (lambda (src . args)
-                      (cond
-                       ;; Not a tail call in a program at a REPL: the frame
-                       ;; stays, to look at and to restart.
-                       ((eq? %vm-engine 'debug)
-                        (make-seq src
-                                  (make-call src (make-module-ref src '(guile) 'error #f) args)
-                                  (make-const src #f)))
-                       ((and (pair? args) (const? (car args)) (string? (const-exp (car args))))
-                        #f)
-                       (else (apply expand src args)))))))
-  ;; G13: Guile's `join-thread' returns when the thunk's values are
-  ;; stored, which is before the thread has exited.  Wait for the exit.
-  (if (string=? name "ice-9/threads")
-      (let* ((m (resolve-module '(ice-9 threads)))
-             (v (module-local-variable m 'join-thread))
-             (join (variable-ref v))
-             (data (module-ref m 'thread-join-data))
-             (results (module-ref m '%thread-results))
-             (thread-exited? (module-ref m 'thread-exited?))
-             (yield (module-ref m 'yield)))
-        (variable-set!
-         v (lambda (thread . rest)
-             (call-with-values (lambda () (apply join thread rest))
-               (lambda vals
-                 (if (results (car (data thread)))
-                     (let lp ()
-                       (if (not (thread-exited? thread))
-                           (begin (yield) (lp)))))
-                 (apply values vals)))))))
-  (let ((wraps (cond ((or (string=? name "rnrs/base") (string=? name "scheme/base"))
-                      '((vector-map . vector-map/auto)
-                        (vector-for-each . vector-for-each/auto)))
-                     ((string=? name "srfi/srfi-43")
-                      '((vector-map . srfi-43-vector-map/auto)
-                        (vector-map! . srfi-43-vector-map!/auto)
-                        (vector-for-each . srfi-43-vector-for-each/auto)))
-                     (else '()))))
-    (if (and %autopar? (string=? name "srfi/srfi-1"))
-        (let* ((m (resolve-module '(srfi srfi-1)))
-               (v (module-local-variable m 'map)))
+;; Guile's compiler on rvm (M6), with the first use of its language: a
+;; program that only imports (system base compile) never makes one.
+(%on-load "language/tree-il/spec"
+  (lambda (m) (resolve-interface '(rvm compile))))
+
+;; What `%pure?' cannot see for itself: these write to nothing but objects
+;; of their own.  (On a bad format string, `format' prints a report to the
+;; error port before it raises: that is part of the error.)
+(%on-load "ice-9/format"
+  (lambda (m) (%stand-in! (module-ref m 'format) simple-format)))
+(%on-load "srfi/srfi-1"
+  (lambda (m)
+    (%stand-in! (module-ref m 'delete-duplicates)
+                (lambda* (l #:optional (= equal?)) (= (car l) (car l)) (last-pair l)))
+    (%stand-in! (module-ref m 'remove)
+                (lambda (pred l) (pred (list-ref l 0)) (last-pair l)))
+    (%stand-in! (module-ref m 'append-reverse!)
+                (lambda (l tail) (reverse! l) tail))))
+;; These fill a vlist of their own. (`vhash-cons' on another's vlist writes
+;; to the block they share.)
+(%on-load "ice-9/vlist"
+  (lambda (m)
+    (%stand-in! (module-ref m 'list->vlist) (lambda (l) (vector l)))
+    (%stand-in! (module-ref m 'vlist-reverse) (lambda (v) (vector v)))
+    (%stand-in! (module-ref m 'vlist-map) (lambda (f v) (vector (f (struct-ref v 0)))))
+    (%stand-in! (module-ref m 'alist->vhash)
+                (lambda* (l #:optional (hash hash)) (hash (car l) (length l)) (vector l)))))
+
+;; (system xref) reads who calls whom out of instructions: the ones that
+;; name a variable, here from `%function-references', in Guile's form.
+(%on-load "system/vm/disassembler"
+  (lambda (m)
+    (module-set! m 'fold-program-code
+      (lambda (proc seed program . options)
+        (let lp ((refs (%function-references (%procedure-function program)))
+                 (seed seed))
+          (if (null? refs)
+              seed
+              (let ((ref (car refs)))
+                (lp (cdr refs)
+                    (proc (cond
+                           ((variable? ref)
+                            (list 'toplevel-box #f ref #f #f #t))
+                           ((= (vector-length ref) 2)
+                            (list 'toplevel-box #f #f (vector-ref ref 0)
+                                  (vector-ref ref 1) #t))
+                           (else
+                            (list 'module-box #f #f (vector-ref ref 2)
+                                  (vector-ref ref 0) (vector-ref ref 1) #t)))
+                          seed)))))))))
+
+;; G4: Guile's compiler folds a literal message of `error' into the
+;; format string, so the throw arguments differ from the evaluator's.
+;; With a literal message the call is left alone, to boot-9's `error'.
+(%on-load "language/tree-il/primitives"
+  (lambda (m)
+    (let* ((table (module-ref m '*primitive-expand-table*))
+           (tree-il (resolve-interface '(language tree-il)))
+           (const? (module-ref tree-il 'const?))
+           (const-exp (module-ref tree-il 'const-exp))
+           (make-const (module-ref tree-il 'make-const))
+           (make-seq (module-ref tree-il 'make-seq))
+           (make-call (module-ref tree-il 'make-call))
+           (make-module-ref (module-ref tree-il 'make-module-ref))
+           (expand (hashq-ref table 'error)))
+      (hashq-set! table 'error
+        (lambda (src . args)
+          (cond
+           ;; Not a tail call in a program at a REPL: the frame stays, to
+           ;; look at and to restart.
+           ((eq? %vm-engine 'debug)
+            (make-seq src
+                      (make-call src (make-module-ref src '(guile) 'error #f) args)
+                      (make-const src #f)))
+           ((and (pair? args) (const? (car args)) (string? (const-exp (car args))))
+            #f)
+           (else (apply expand src args))))))))
+
+;; G13: Guile's `join-thread' returns when the thunk's values are stored,
+;; which is before the thread has exited.  Wait for the exit.
+(%on-load "ice-9/threads"
+  (lambda (m)
+    (let* ((v (module-local-variable m 'join-thread))
+           (join (variable-ref v))
+           (data (module-ref m 'thread-join-data))
+           (results (module-ref m '%thread-results))
+           (thread-exited? (module-ref m 'thread-exited?))
+           (yield (module-ref m 'yield)))
+      (variable-set!
+       v (lambda (thread . rest)
+           (call-with-values (lambda () (apply join thread rest))
+             (lambda vals
+               (if (results (car (data thread)))
+                   (let lp ()
+                     (if (not (thread-exited? thread))
+                         (begin (yield) (lp)))))
+               (apply values vals))))))))
+
+;; Automatic parallelism (docs/architecture.md 10.6): the procedures that
+;; go over a sequence are wrapped, once the module that defines them is
+;; loaded, so that pure procedures run as latent forks ((rvm parallel)).
+;; WRAPS: each name in the module with that of its wrapper.
+(define (%auto-parallel name wraps)
+  (%on-load name
+    (lambda (m)
+      (if %autopar?
+          (let ((par (resolve-interface '(rvm parallel))))
+            (for-each
+             (lambda (w)
+               (let ((v (module-local-variable m (car w))))
+                 (if (and v (variable-bound? v))
+                     (variable-set! v ((module-ref par (cdr w)) (variable-ref v))))))
+             wraps))))))
+(let ((vectors '((vector-map . vector-map/auto)
+                 (vector-for-each . vector-for-each/auto))))
+  (%auto-parallel "rnrs/base" vectors)
+  (%auto-parallel "scheme/base" vectors))
+(%auto-parallel "srfi/srfi-43"
+                '((vector-map . srfi-43-vector-map/auto)
+                  (vector-map! . srfi-43-vector-map!/auto)
+                  (vector-for-each . srfi-43-vector-for-each/auto)))
+(%on-load "srfi/srfi-1"
+  (lambda (m)
+    (if %autopar?
+        (let ((v (module-local-variable m 'map)))
           (variable-set! v (%map/auto (variable-ref v)))
-          (set! %srfi-1-fold (module-ref m 'fold))))
-    (if (and (pair? wraps) %autopar?)
-        (let ((m (resolve-module (map string->symbol (string-split name #\/))))
-              (par (resolve-interface '(rvm parallel))))
-          (for-each
-           (lambda (w)
-             (let ((v (module-local-variable m (car w))))
-               (if (and v (variable-bound? v))
-                   (variable-set! v ((module-ref par (cdr w)) (variable-ref v))))))
-           wraps)))))
+          (set! %srfi-1-fold (module-ref m 'fold))))))
 
 (define* (primitive-load-path name #:optional (exception-on-not-found #t))
   (let ((path (%search-load-path name)))
