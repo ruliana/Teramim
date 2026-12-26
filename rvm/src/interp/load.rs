@@ -210,6 +210,47 @@ fn fnv(data: &[u8], mut h: u64) -> u64 {
     h
 }
 
+/// The copies of the files that can be read only once.
+static READ_ONCE: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+/// The file to compile when the program names `file`. Compiling reads a
+/// file several times, in two processes, and the error report reads it
+/// again. A pipe (`tera -s /dev/stdin`, `tera <(...)`) gives its text only
+/// once, so it is copied into the code cache, under a name made of the
+/// text. Called once for each load; `copy_of` then finds the copy.
+pub fn readable_again(file: &Path) -> PathBuf {
+    READ_ONCE.lock().unwrap().retain(|(f, _)| f != file);
+    if std::fs::metadata(file).map_or(true, |m| m.is_file() || m.is_dir()) {
+        return file.to_path_buf();
+    }
+    let copy = || -> std::io::Result<PathBuf> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let text = std::fs::read(file)?;
+        // Taking the compiler from the image settles where the cache is.
+        compiler_ready();
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let dir = cache_dir();
+        let path = dir.join(format!("{:016x}-{}", fnv(&text, 0xcbf29ce484222325), name));
+        let tmp = dir.join(format!(".{}.{}.tmp", name, std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        // Only for the user: a text in a pipe was for nobody else to read.
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(&text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(path)
+    };
+    // Without a copy, the error is the one of reading the file.
+    let Ok(path) = copy() else { return file.to_path_buf() };
+    READ_ONCE.lock().unwrap().push((file.to_path_buf(), path.clone()));
+    path
+}
+
+/// The copy that `readable_again` made of `file`, or `file`.
+fn copy_of(file: &str) -> String {
+    let all = READ_ONCE.lock().unwrap();
+    all.iter().find(|(f, _)| f == Path::new(file)).map_or_else(|| file.to_string(), |(_, c)| c.to_string_lossy().into_owned())
+}
+
 /// The directory of the code cache.
 pub fn cache_dir() -> PathBuf {
     STAND_IN.get().cloned().unwrap_or_else(chosen_cache_dir)
@@ -1668,6 +1709,7 @@ static HOME_CANON: std::sync::LazyLock<PathBuf> =
 /// searches where this program does.
 fn to_compile(who: &str, a: &[Value]) -> Result<(String, String), Error> {
     let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type(who, 1, "string", a[0]))?;
+    let path = copy_of(&path);
     let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
     let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
     let now = |name| globals().lookup(name).map(string_list).unwrap_or_default();
@@ -1798,7 +1840,7 @@ pub fn register(b: &mut Builder) {
     // (%rvm-module-file? path): the file's first form is define-module,
     // library or define-library (or the file cannot be read here).
     prim!(b, "%rvm-module-file?", 1, 1, 0, |_c, a| {
-        let Some(path) = o::string_or_symbol(a[0]) else { return Ok(o::TRUE) };
+        let Some(path) = o::string_or_symbol(a[0]).map(|p| copy_of(&p)) else { return Ok(o::TRUE) };
         use std::io::Read;
         // The start of the file most often has all of the form.
         const START: u64 = 8 << 10;
@@ -1825,7 +1867,7 @@ pub fn register(b: &mut Builder) {
     // G20), so such a file is evaluated.
     prim!(b, "%rvm-one-module-file?", 1, 1, 0, |_c, a| {
         let Some(path) = o::string_or_symbol(a[0]) else { return Ok(o::TRUE) };
-        let Ok(text) = std::fs::read(&path) else { return Ok(o::TRUE) };
+        let Ok(text) = std::fs::read(readable_again(Path::new(&path))) else { return Ok(o::TRUE) };
         let text = String::from_utf8_lossy(&text);
         Ok(Value::bool(text.lines().filter(|l| l.starts_with("(define-module")).count() <= 1))
     });

@@ -125,6 +125,45 @@ fn guile_command_line() {
 /// to the file: the compiler's memory must not grow with their square
 /// (800 forms took 1.9 GB). The first run exports the file in a process
 /// of its own; the second one, measured, compiles what that left.
+/// A pipe gives a script only once; compiling reads it several times.
+#[test]
+fn script_from_a_pipe() {
+    let d = Dir(std::env::temp_dir().join(format!("tera-cli-pipe-{}", std::process::id())));
+    std::fs::create_dir_all(&d.0).unwrap();
+    let script = "(define-syntax-rule (twice x) (* 2 x)) (write (list (twice 21) (command-line)))";
+    let want = ("(42 (\"/dev/stdin\" \"a\"))".to_string(), 0);
+    assert_eq!(tera(&d, &["/dev/stdin", "a"], &[], script), want);
+    assert_eq!(tera(&d, &["-s", "/dev/stdin", "a"], &[], script), want);
+    assert_eq!(tera(&d, &["-c", "(load \"/dev/stdin\")"], &[], "(write (car '(1)))"), ("1".to_string(), 0));
+    assert_eq!(tera(&d, &["/dev/stdin"], &[], "(write 1) (car 5)"), ("1".to_string(), 1));
+}
+
+/// `tera | head`: the REPL ends when nobody reads what it prints.
+#[test]
+fn prompt_without_a_reader() {
+    for input in ["", "5\n", "(car 5)\n(car 6)\n7\n"] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tera"))
+            .arg("-q")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // The REPL is up, and waits for input.
+        std::io::Read::read_exact(c.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        drop(c.stdout.take());
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while c.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > end {
+                c.kill().unwrap();
+                panic!("the REPL goes on after {input:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 #[test]
 fn memory_to_compile_a_long_file() {
     let d = std::env::temp_dir().join(format!("tera-long-{}", std::process::id()));

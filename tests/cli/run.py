@@ -100,6 +100,7 @@ def ways(program):
         "-c load absolute": ["-c", f'(load (string-append (getcwd) "/{file}"))', *rest],
         "-c primitive-load": ["-c", f'(primitive-load "{file}")', *rest],
         "-": ["-"],
+        "-s pipe": ["-s", "/dev/stdin", *rest],
         "--no-auto-compile": ["--no-auto-compile", file, *rest],
         "--fresh-auto-compile": ["--fresh-auto-compile", file, *rest],
         "--debug": ["--debug", file, *rest],
@@ -129,7 +130,7 @@ def run(exe, d, program, way, path):
         env.update(XDG_CACHE_HOME=f"{d}/{path}")
     env.update({k: v.replace("@", d) for k, v in variables.items()})
     args = [a.replace("@", d) for a in options] + ways(program)[way]
-    text = PROGRAMS[program] if way == "-" else "line one\n"
+    text = PROGRAMS[program] if way in ("-", "-s pipe") else "line one\n"
     start = time.time()
     try:
         p = subprocess.run([exe, *args], cwd=d, env=env, input=text.encode(), capture_output=True, timeout=120)

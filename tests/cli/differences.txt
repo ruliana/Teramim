@@ -9,3 +9,7 @@ unread 1 ""
 # -c '(primitive-load "p/load.scm")': the `load' in that file finds
 # p/side.scm, as with `load'. Guile looks for it in the load path only.
 load 0 "6"
+
+# A script from a pipe is compiled from a copy in the code cache, and that
+# is its file. Guile has no file name for it.
+current-filename 0 ""d9eabe545c9ebc5c-stdin""
