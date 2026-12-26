@@ -79,6 +79,7 @@ PATHS = {
     "-L other": (["-L", "other", "-L", "mods"], {}),
     "GUILE_LOAD_PATH": ([], {"GUILE_LOAD_PATH": "@/mods"}),
     "GUILE_LOAD_PATH relative": ([], {"GUILE_LOAD_PATH": "mods"}),
+    "GUILE_LOAD_COMPILED_PATH": (["-L", "mods"], {"GUILE_LOAD_COMPILED_PATH": "@/mods"}),
 }
 # The other programs find every module the same way: two forms for them.
 ALL_PATHS = {"import", "late", "load-from-path", "load", "define-module", "thread", "future"}

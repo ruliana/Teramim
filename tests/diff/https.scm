@@ -166,26 +166,31 @@
                     (lambda () (map (lambda (j) (gc) (get good "")) (iota 5)))))
                  (iota 8)))))
 
-;; One kernel thread, sockets that do not block: the slow answers overlap.
+;; One kernel thread, sockets that do not block: all wait for the slow
+;; answers at once (counted, not timed: a busy machine is slow too).
 (define (fiber-get path)
   ;; By hand: macOS has no SOCK_NONBLOCK for `open-socket-for-uri'.
   (let ((port (socket PF_INET SOCK_STREAM 0)))
     (connect port AF_INET INADDR_LOOPBACK good)
     (fcntl port F_SETFL (logior O_NONBLOCK (fcntl port F_GETFL)))
     (get good path #:port ((@@ (web client) tls-wrap) port "localhost"))))
-(let* ((start (get-internal-real-time))
+(let* ((waiting 0)
+       (most 0)
        (answers (run-fibers
                  (lambda ()
                    (let ((answers (make-channel)))
                      (for-each (lambda (i)
                                  (spawn-fiber
                                   (lambda ()
-                                    (put-message answers (outcome (fiber-get "slow"))))))
+                                    (set! waiting (1+ waiting))
+                                    (set! most (max most waiting))
+                                    (let ((answer (outcome (fiber-get "slow"))))
+                                      (set! waiting (1- waiting))
+                                      (put-message answers answer)))))
                                (iota 8))
                      (map (lambda (i) (get-message answers)) (iota 8))))
                  #:parallelism 1 #:hz 0)))
-  (show "8 fibers: " (delete-duplicates answers) ", together: "
-        (< (/ (- (get-internal-real-time) start) internal-time-units-per-second) 2)))
+  (show "8 fibers: " (delete-duplicates answers) ", together: " (= most 8)))
 
 (delete-file (string-append authorities "/authority.pem"))
 (rmdir nothing-trusted)

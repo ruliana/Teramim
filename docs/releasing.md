@@ -45,6 +45,33 @@ again (a pushed tag must be deleted first: `git push origin :v1.0.0`).
 When CI or the nightly run failed on the commit, the fix is a new commit
 on main, and that one needs both.
 
+## Compiled code
+
+Libraries ship what `tera-guild compile -o` writes, and a release runs the
+code of every earlier one of the same format (`CODE_FORMAT` in
+`rvm/src/interp/load.rs`). `tests/shipped.sh` runs code of the first
+release that had the format (`tests/shipped/format-N`) and compares what
+code may name with `tests/shipped/names.txt`.
+
+Add one to `CODE_FORMAT` when older code would not run, or would run
+wrong:
+
+- an operation or a primitive of `names.txt` is removed, or means
+  something else or takes other arguments (one more optional argument is
+  no reason: change the line);
+- the text of the CPS changes so that the older one is not read, or read
+  as something else;
+- a macro or a small procedure of a module of Teramim's or Guile's, copied
+  into the code that uses it, relies on something that changes: the fields
+  of a record, a private name;
+- the compiler made wrong code, and the fix must reach libraries that are
+  already compiled.
+
+Libraries are then compiled from source until they ship new files. With
+the change, replace `tests/shipped/format-N` by the next: compile its `src`
+again, with `tera-guild compile -L src -o compiled src/old/*.scm`. Never do
+that without the change: the old files are the test.
+
 ## Platform notes
 
 - Linux builds come from Ubuntu 24.04. They need glibc 2.35 or later

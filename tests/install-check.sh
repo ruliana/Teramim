@@ -55,7 +55,11 @@ check "site directory" "$("$tera" -c '(display (%site-dir))')" "$prefix/share/gu
 mkdir -p "$prefix/share/guile/site/3.0/sitelib"
 echo '(define-module (sitelib hello) #:export (hello)) (define (hello) "from site")' >"$prefix/share/guile/site/3.0/sitelib/hello.scm"
 check "module from the site directory" "$("$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null)" "from site"
-rm -rf "$prefix/share/guile/site/3.0/sitelib"
+# The library compiled, where its build files install that.
+TERA=$tera "$prefix/bin/tera-guild" compile -o "$prefix/lib/guile/3.0/site-ccache/sitelib/hello.go" "$prefix/share/guile/site/3.0/sitelib/hello.scm" >/dev/null 2>&1
+shipped=$RVM_CACHE/shipped
+check "compiled module from the site directory" "$(RVM_CACHE=$shipped "$tera" -c '(use-modules (sitelib hello)) (display (hello))' 2>/dev/null) $(cat "$shipped"/hello.scm-*.cps | grep -a -c '^; rvm-shipped')" "from site 1"
+rm -rf "$prefix/share/guile/site/3.0/sitelib" "$prefix/lib/guile/3.0/site-ccache/sitelib"
 # The compiler in the image serves a program with directories of its own.
 mkdir "$RVM_CACHE/dir"
 echo '(define-module (hello) #:export (hello)) (define (hello) "from -L")' >"$RVM_CACHE/dir/hello.scm"
