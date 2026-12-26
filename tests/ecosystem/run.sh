@@ -34,7 +34,7 @@ check() {
     log="$out/$name-$(basename "$t").log"
     (cd "$dir" && GUILE_LOAD_PATH="$path" timeout 600 "$RVM" -s "$t" >"$log" 2>&1); rc=$?
     lap "$name $t"
-    if [ $rc -eq 0 ] && ! grep -a -q -E '^# of unexpected failures|^(FAIL|ERROR): |[1-9][0-9]* failed|Failed: [1-9]|fail = [1-9]' "$log"; then
+    if [ $rc -eq 0 ] && ! grep -a -q -E '^(\*+ )?(# of unexpected failures|(FAIL|ERROR): )|[1-9][0-9]* failed|Failed: [1-9]|fail = [1-9]' "$log"; then
       pass=$((pass + 1))
     else
       fail=$((fail + 1)); echo "FAIL $name $t (exit $rc)"; tail -5 "$log"
@@ -98,8 +98,7 @@ nyacc() {
 
 # Distributed objects over Fibers.  guile-gnutls is a C extension: the
 # (gnutls) here is Teramim's own from before it had TLS built in.  Left out:
-# test-websocket.scm (2 of 3 time out on Guile too) and test-repl.scm (it
-# depends on how fast an error report is written), and the transports that
+# test-websocket.scm (2 of 3 time out on Guile too), and the transports that
 # need further packages (guile-noise, guile-bstructs).
 goblins() {
   fetch goblins https://files.spritely.institute/releases/guile-goblins/guile-goblins-0.19.0.tar.gz \
@@ -109,7 +108,7 @@ goblins() {
   git show "$gnutls:runtime/lib/gnutls.scm" >"$src/goblins/gnutls.scm" || return 1
   export abs_top_srcdir="$src/goblins"
   check goblins "$src/goblins" "$src/goblins" $(cd "$src/goblins" &&
-    find tests -name 'test-*.scm' ! -name test-websocket.scm ! -name test-repl.scm \
+    find tests -name 'test-*.scm' ! -name test-websocket.scm \
       ! -name test-noise.scm ! -name 'test-relay*.scm' ! -name test-unix-domain-socket.scm | sort)
 }
 
