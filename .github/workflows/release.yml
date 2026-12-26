@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      actions: read
+      actions: write
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -55,4 +55,6 @@ jobs:
           ls -l dist && cat dist/SHA256SUMS
           [ "$(ls dist/tera-*.tar.gz | wc -l)" = 3 ]
           gh release create "$TAG" dist/* --target "$(git rev-parse HEAD)" --generate-notes --title "Teramim $TAG" $pre
+          # Measure it, and update the numbers on the site and in the README.
+          [ -n "$pre" ] || gh workflow run bench.yml --ref main -f tag="$TAG"
 

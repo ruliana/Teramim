@@ -1,6 +1,6 @@
 // Teramim site: tabs, copy buttons, and charts drawn from the benchmark
-// baseline itself (bench.json is bench/baselines/2026-12-25-cloud-vm-4.json,
-// copied by .github/workflows/pages.yml), so the numbers cannot drift.
+// results of the latest release (bench.json). site/build.py fills the
+// numbers in the text from the same file.
 "use strict";
 
 // Tabs
@@ -165,18 +165,6 @@ function draw() {
     "</tbody></table>";
 }
 
-function stats() {
-  const set = (name, v) => document.querySelectorAll(`[data-stat="${name}"]`).forEach((e) => (e.textContent = v));
-  const a = rows(data, "A", "time");
-  set("faster-a", a.filter((r) => r.ratio > 1).length);
-  set("count-a", a.length);
-  set("geo-a", fmt(geo(a.map((r) => r.ratio))));
-  // Memory is shown as Teramim / Guile: how many times Guile's peak.
-  set("mem-a", (1 / geo(rows(data, "A", "mem").map((r) => r.ratio))).toFixed(1) + "x");
-  set("mem-b", (1 / geo(rows(data, "B", "mem").map((r) => r.ratio))).toFixed(1) + "x");
-  ticks(a);
-}
-
 for (const b of document.querySelectorAll(".seg button")) {
   b.addEventListener("click", () => {
     const key = b.dataset.set ? "set" : "metric";
@@ -190,7 +178,7 @@ fetch("bench.json")
   .then((r) => r.json())
   .then((j) => {
     data = j.programs;
-    stats();
+    ticks(rows(data, "A", "time"));
     draw();
     let t;
     addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => { draw(); ticks(rows(data, "A", "time")); }, 150); });
