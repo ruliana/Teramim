@@ -41,6 +41,17 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
+## Coming in the next release
+
+- **For agents and scripts:** `tera check FILE...` lists what is wrong in
+  files without running them, `tera test FILE...` runs SRFI 64 tests and
+  exits with 1 when one fails, and `tera doc NAME` tells which module has
+  a name ([guide](docs/agents.md)). A misspelled module gets a line number
+  and a suggestion.
+- **Breakpoints without a prompt:** `tera --batch --break 'FILE:LINE log:
+  n={n}' FILE` prints values while a program runs, and `--catch` stops where
+  an error is raised ([manual](docs/manual.md#debugging-without-a-prompt)).
+
 ## What's new in 1.1.6
 
 **Two things are gone.** Check these before you upgrade:

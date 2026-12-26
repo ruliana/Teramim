@@ -132,6 +132,16 @@ fn clients_that_go_away() {
 }
 
 #[test]
+fn doc_of_a_name_to_import() {
+    let r = Repl::start("doc");
+    assert!(r.ok(&["doc", "fold"]).contains("(use-modules (srfi srfi-1))"));
+    assert!(r.ok(&["doc", "--json", "match"]).contains("\"modules\":[\"(ice-9 match)\""));
+    let (code, _, err) = r.run(&["doc", "lenght"]);
+    assert!(code == 2 && err.contains("Did you mean length?"), "{err}");
+    r.end();
+}
+
+#[test]
 fn check_a_file() {
     let r = Repl::start("check");
     let check = |text: &str| {

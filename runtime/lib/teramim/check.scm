@@ -13,7 +13,7 @@
   #:use-module (system base compile)
   #:use-module (system base message)
   #:use-module ((teramim definitions) #:select (text-forms form-datum form-syntax))
-  #:export (check-text checked-module))
+  #:export (check-text problems checked-module))
 
 ;; Warnings that an unfinished text gets for no fault of its own are not
 ;; here (unused variables).
@@ -89,6 +89,37 @@
                           (match location (#(_ line _) line) (_ #f))
                           (match location (#(_ _ column) column) (_ #f)))
                   found))))
+  (define (broken! key args)
+    ;; Some syntax errors have no place: with the file, the report looks
+    ;; for the form there (as export.scm does).
+    (define located
+      (match (cons key args)
+        (('syntax-error who message #f . rest) `(,who ,message ((filename . ,path)) . ,rest))
+        (_ args)))
+    (set! found (cons (error-problem path text key located) found)))
+  (define (compile-forms forms module)
+    (unless (null? forms)
+      (parameterize ((current-warning-context note!))
+        (compile `(begin ,@(map form-syntax forms))
+                 #:from 'scheme #:to 'cps #:env module
+                 #:opts `(#:warnings ,warnings)))))
+  ;; A syntax error ends the compilation: the forms that have one are left
+  ;; out, and what they define is only a name.
+  (define (without-broken forms module)
+    (filter-map
+     (lambda (form)
+       (catch 'syntax-error
+         (lambda ()
+           (compile (form-syntax form) #:from 'scheme #:to 'tree-il #:env module #:opts '(#:warnings ()))
+           form)
+         (lambda (key . args)
+           (broken! key args)
+           (match (form-datum form)
+             (((or 'define 'define*) (or (? symbol? name) ((? symbol? name) . _)) . _)
+              (module-define! module name #f))
+             (_ #f))
+           #f)))
+     forms))
   (with-mutex lock
     (catch #t
       (lambda ()
@@ -99,11 +130,22 @@
                 (rest (match datums
                         ((('define-module . _) . _) (cdr forms))
                         (_ forms))))
-            (unless (null? rest)
-              (parameterize ((current-warning-context note!))
-                (compile `(begin ,@(map form-syntax rest))
-                         #:from 'scheme #:to 'cps #:env module
-                         #:opts `(#:warnings ,warnings)))))))
-      (lambda (key . args)
-        (set! found (cons (error-problem path text key args) found)))))
-  (reverse found))
+            (catch 'syntax-error
+              (lambda () (compile-forms rest module))
+              (lambda _
+                (set! found '())
+                (compile-forms (without-broken rest module) module))))))
+      (lambda (key . args) (broken! key args))))
+  (sort (reverse found)
+        (lambda (a b)
+          (< (or (vector-ref a 2) 0) (or (vector-ref b 2) 0)))))
+
+(define (problems text path)
+  "The problems of TEXT as alists, for the clients of a REPL and for `tera
+check': lines and columns from 1, in Guile's columns."
+  (map (match-lambda
+         (#(severity text line column)
+          `(("severity" . ,severity)
+            ("message" . ,text)
+            ,@(if line `(("line" . ,(+ line 1)) ("column" . ,(+ column 1))) '()))))
+       (check-text text path)))

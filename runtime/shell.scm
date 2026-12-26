@@ -54,6 +54,16 @@
      ((and (pair? args) (member (car args) '("-h" "--help")))
       ((@@ (ice-9 command-line) shell-usage) "tera" #f)
       (display (batch 'batch-usage))
+      (display "
+Commands of Teramim (each has --help):
+  tera check FILE...   what is wrong in files, without running them
+  tera test FILE...    run SRFI 64 tests; print the failures, exit with 1
+  tera doc NAME        what a name is, and which module to import it from
+  tera-repl            operate a running REPL from a shell or a program:
+                       evaluate, look into errors, replace functions
+Guides: share/doc/tera/agents.md and manual.md under the installation, or
+https://github.com/ruliana/Teramim/tree/main/docs
+")
       (exit 0))
      ((option? '("--batch" "--break" "--catch"))
       (call-with-values (lambda () ((batch 'batch-options) args))

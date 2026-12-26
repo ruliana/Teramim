@@ -204,3 +204,34 @@ fn errors_in_loaded_files() {
     );
     assert_eq!(status, Some(7), "{err}");
 }
+
+#[test]
+fn missing_module() {
+    let place = "main.scm:2:14\n";
+    check(
+        "module-typo",
+        "(use-modules (srfi srfi-1))\n(use-modules (ice-9 mtach))\n",
+        &["error: there is no module (ice-9 mtach)\n", place, "^^^^^^^^^^^^^ not found\n", "Did you mean `(ice-9 match)`?"],
+    );
+    // In a module of the program, and one whose directory is not searched.
+    let (err, _) = report(
+        "module-path",
+        &[
+            ("main.scm", "(add-to-load-path (dirname (current-filename)))\n(use-modules (shop))\n"),
+            ("shop.scm", "(define-module (shop)\n  #:use-module (nowhere at all))\n"),
+        ],
+    );
+    assert!(err.contains("error: there is no module (nowhere at all)\n") && err.contains("`-L DIR` adds one"), "{err}");
+}
+
+/// The output and the errors of a program in one pipe, in order.
+#[test]
+fn output_before_the_report() {
+    let dir = std::env::temp_dir().join(format!("tera-errors-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.scm"), "(display \"before\")\n(car 5)\n").unwrap();
+    let out = Command::new("sh").arg("-c").arg("\"$0\" main.scm 2>&1").arg(env!("CARGO_BIN_EXE_tera")).current_dir(&dir).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.find("before").unwrap() < text.find("error:").unwrap(), "{text}");
+}

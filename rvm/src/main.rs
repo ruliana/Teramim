@@ -219,6 +219,12 @@ fn main() {
     let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
     let (mode, file, argv) = match args.as_slice() {
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), [&[f.clone()], r].concat()),
+        // `tera check FILE`, `tera test FILE`, `tera doc NAME`: a tool, not
+        // a program, unless there is a program of that name.
+        [f, ..] if matches!(f.as_str(), "check" | "test" | "doc") && !Path::new(f).is_file() => {
+            let run = ["-c".to_string(), "((@ (teramim tools) main) (command-line))".into()];
+            ("run", shell(), [&[arg0], &run[..], &args[..]].concat())
+        }
         [f, ..] if auto_compile && !f.starts_with('-') && f != "\\" => {
             ("run", interp::load::readable_again(Path::new(f)).to_string_lossy().into_owned(), args.clone())
         }

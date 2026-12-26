@@ -32,8 +32,10 @@
   #:use-module (teramim bencode)
   #:use-module (teramim check)
   #:use-module (teramim definitions)
+  #:use-module ((teramim errors) #:select (modules-exporting module-names similar-names))
   #:use-module (teramim repl)
-  #:export (start-server! stop-server! serve serve-connection socket-directory))
+  #:export (start-server! stop-server! serve serve-connection socket-directory
+            lookup names-like))
 
 ;;; ------------------------------------------------------------------
 ;;; Connections and sessions
@@ -401,7 +403,7 @@
     ((file . line) `(("file" . ,file) ("line" . ,(+ line 1)) ("column" . 1)))
     (_ '())))
 
-(define (lookup name module)
+(define (describe name module)
   (let ((variable (module-variable module (string->symbol name))))
     (if (and variable (variable-bound? variable))
         (let ((v (variable-ref variable)))
@@ -414,6 +416,26 @@
                     ,@(place-fields (and (program? v) (program-source v 0))))
                   '())))
         '())))
+
+;; What NAME is in MODULE, or in an installed module that exports it:
+;; `modules' then has the modules to import it from, the usual one first.
+(define (lookup name module)
+  (match (describe name module)
+    (()
+     (let* ((modules (modules-exporting (string->symbol name)))
+            (found (any (lambda (m)
+                          (match (false-if-exception (describe name (resolve-interface m)))
+                            ((or #f ()) #f)
+                            (fields fields)))
+                        modules)))
+       (if found
+           `(,@found ("modules" . ,(list->vector (map object->string modules))))
+           '())))
+    (fields fields)))
+
+;; The names near NAME, which `lookup' did not find.
+(define (names-like name module)
+  (map symbol->string (similar-names (string->symbol name) (module-names module))))
 
 (define (arguments-text proc)
   (let* ((arguments (or (procedure-arguments proc) '()))
@@ -492,7 +514,11 @@
                                                          (message-module message session)))))))
     ("lookup"
      . ,(lambda (message session connection)
-          `(("info" . ,(lookup (required message "sym") (message-module message session))))))
+          (let* ((name (required message "sym"))
+                 (module (message-module message session))
+                 (info (lookup name module)))
+            `(("info" . ,info)
+              ,@(if (null? info) `(("similar" . ,(list->vector (names-like name module)))) '())))))
     ("tera/status"
      . ,(lambda _
           `(("pid" . ,(getpid))
@@ -530,18 +556,11 @@
                             (found found))))
                  (chosen (delete-duplicates (append-map named names) eq?)))
             `(("lines" . ,(list->vector (save-changes! chosen (field message "file"))))))))
-    ;; Problems have lines and columns from 1, in Guile's columns.
     ("tera/check"
      . ,(lambda (message session connection)
           `(("problems"
-             . ,(list->vector
-                 (map (match-lambda
-                        (#(severity text line column)
-                         `(("severity" . ,severity)
-                           ("message" . ,text)
-                           ,@(if line `(("line" . ,(+ line 1)) ("column" . ,(+ column 1))) '()))))
-                      (check-text (required message "code")
-                                  (or (field message "file-path") "text"))))))))
+             . ,(list->vector (problems (required message "code")
+                                        (or (field message "file-path") "text")))))))
     ("tera/port"
      . ,(lambda (message session connection)
           `(("port" . ,(open-port! (or (field message "port") 0))))))))

@@ -114,6 +114,8 @@ find:
   some installed module exports (with the `use-modules` to add), a name
   defined below its use or local to another procedure, names from other
   languages (`print`, `len`, `return`).
+- **Missing modules.** The import, and the module with a name like it, or
+  the directory to give to `-L` when the file is near the program.
 - **Bad values.** Which argument was wrong, as written, and its value;
   `()` from going past a list's end, `#f` from a lookup that found
   nothing (naming the lookups in the file), a length used as an index,
@@ -379,8 +381,26 @@ There, Ctrl+Enter (Cmd+Enter on macOS) runs the form at the cursor, and
 "Teramim: Run the file" is in the command palette. The setting
 `teramim.command` names `tera-repl` when it is not on `PATH`.
 
-`tera-repl check FILE` prints the same problems in a terminal; it needs a
-running REPL.
+`tera check FILE` prints the same problems in a terminal (next section).
+
+## Checking, testing and looking up
+
+Three commands that need no REPL. Each takes `-L DIR`; `check` and `doc`
+take `--json`. A program in the current directory named `check`, `test` or
+`doc` runs instead, as in Guile.
+
+- `tera check FILE...` prints `FILE:LINE:COLUMN: error: ...` for what is
+  wrong, without running the files; only their macros run. It finds every
+  syntax error, names that nothing defines and wrong numbers of arguments.
+  A paren that is missing hides the rest of its file. The exit status is 1
+  with an error; warnings alone leave it 0.
+- `tera test FILE...` runs SRFI 64 tests, each file in a process of its
+  own, and prints the failures and one line for each file. The exit status
+  is 1 when a test fails, an error ends a file, or a file has no test.
+  (`tera FILE` exits with 0 when tests fail, as `guile` does.)
+- `tera doc NAME` prints what a name is and its documentation, and the
+  module to import when it needs one. The exit status is 2 when no
+  installed module has the name.
 
 ## Operating the REPL from other programs
 

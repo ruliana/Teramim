@@ -47,6 +47,7 @@ check "script" "$("$tera" tests/diff/fib.scm 2>/dev/null)" "$(tail -n +2 tests/d
 check "repl" "$(echo '(display (+ 40 2))' | "$tera" 2>/dev/null | grep -c 42)" 1
 check "-c with a Guile module" "$("$tera" -c '(use-modules (srfi srfi-1)) (display (fold + 0 (iota 10)))')" 45
 check "repl command" "$(TERA=$tera "$prefix/bin/tera-repl" help | head -1)" "usage: tera-repl COMMAND [OPTION...]"
+check "the guides that --help names" "$(cd "$prefix/share/doc/tera" && ls | tr '\n' ' ')" "agents.md manual.md "
 # A public server, checked against the authorities the system trusts.
 check "https" "$("$tera" -c '(use-modules (web client) (web response)) (display (response? (http-head "https://github.com/")))' 2>&1)" "#t"
 check "guild" "$(TERA=$tera "$prefix/bin/tera-guild" help >/dev/null 2>&1; echo $?)" 0
