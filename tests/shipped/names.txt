@@ -1,0 +1,427 @@
+$sc-dispatch (2 0 #f)
+%class-of
+* (0 2 #t)
++ (0 2 #t)
+- (0 2 #t)
+/ (0 2 #t)
+1+ (1 0 #f)
+1- (1 0 #f)
+<
+<=
+=
+> (0 2 #t)
+>= (0 2 #t)
+abort-to-prompt (1 0 #t)
+abort-to-prompt* (2 0 #f)
+abs
+acons (3 0 #f)
+acos (1 0 #f)
+acosh (1 0 #f)
+add
+add/immediate
+allocate-struct
+allocate-vector
+allocate-vector/immediate
+angle (1 0 #f)
+append (0 0 #t)
+apply (2 0 #t)
+ash (2 0 #f)
+asin (1 0 #f)
+asinh (1 0 #f)
+assume-s64
+assume-u64
+atan (1 1 #f)
+atan2 (2 0 #f)
+atanh (1 0 #f)
+atomic-box-compare-and-swap! (3 0 #f)
+atomic-box-ref (1 0 #f)
+atomic-box-set! (2 0 #f)
+atomic-box-swap! (2 0 #f)
+bignum?
+bit-extract (3 0 #f)
+bitvector? (1 0 #f)
+box
+box-ref
+box-set!
+bv-contents
+bv-length
+bytevector-ieee-double-native-ref (2 0 #f)
+bytevector-ieee-double-native-set! (3 0 #f)
+bytevector-ieee-double-ref (3 0 #f)
+bytevector-ieee-double-set! (4 0 #f)
+bytevector-ieee-single-native-ref (2 0 #f)
+bytevector-ieee-single-native-set! (3 0 #f)
+bytevector-ieee-single-ref (3 0 #f)
+bytevector-ieee-single-set! (4 0 #f)
+bytevector-length (1 0 #f)
+bytevector-s16-native-ref (2 0 #f)
+bytevector-s16-native-set! (3 0 #f)
+bytevector-s16-ref (3 0 #f)
+bytevector-s16-set! (4 0 #f)
+bytevector-s32-native-ref (2 0 #f)
+bytevector-s32-native-set! (3 0 #f)
+bytevector-s32-ref (3 0 #f)
+bytevector-s32-set! (4 0 #f)
+bytevector-s64-native-ref (2 0 #f)
+bytevector-s64-native-set! (3 0 #f)
+bytevector-s64-ref (3 0 #f)
+bytevector-s64-set! (4 0 #f)
+bytevector-s8-ref (2 0 #f)
+bytevector-s8-set! (3 0 #f)
+bytevector-u16-native-ref (2 0 #f)
+bytevector-u16-native-set! (3 0 #f)
+bytevector-u16-ref (3 0 #f)
+bytevector-u16-set! (4 0 #f)
+bytevector-u32-native-ref (2 0 #f)
+bytevector-u32-native-set! (3 0 #f)
+bytevector-u32-ref (3 0 #f)
+bytevector-u32-set! (4 0 #f)
+bytevector-u64-native-ref (2 0 #f)
+bytevector-u64-native-set! (3 0 #f)
+bytevector-u64-ref (3 0 #f)
+bytevector-u64-set! (4 0 #f)
+bytevector-u8-ref (2 0 #f)
+bytevector-u8-set! (3 0 #f)
+bytevector?
+caaaar (1 0 #f)
+caaadr (1 0 #f)
+caaar (1 0 #f)
+caadar (1 0 #f)
+caaddr (1 0 #f)
+caadr (1 0 #f)
+caar (1 0 #f)
+cache-current-module!
+cache-ref
+cache-set!
+cached-module-box
+cached-toplevel-box
+cadaar (1 0 #f)
+cadadr (1 0 #f)
+cadar (1 0 #f)
+caddar (1 0 #f)
+cadddr (1 0 #f)
+caddr (1 0 #f)
+cadr (1 0 #f)
+call-with-current-continuation (1 0 #f)
+call-with-prompt (3 0 #f)
+call-with-values (2 0 #f)
+call/cc (1 0 #f)
+car
+cdaaar (1 0 #f)
+cdaadr (1 0 #f)
+cdaar (1 0 #f)
+cdadar (1 0 #f)
+cdaddr (1 0 #f)
+cdadr (1 0 #f)
+cdar (1 0 #f)
+cddaar (1 0 #f)
+cddadr (1 0 #f)
+cddar (1 0 #f)
+cdddar (1 0 #f)
+cddddr (1 0 #f)
+cdddr (1 0 #f)
+cddr (1 0 #f)
+cdr
+ceiling (1 0 #f)
+ceiling-quotient (2 0 #f)
+ceiling-remainder (2 0 #f)
+ceiling/ (2 0 #f)
+centered-quotient (2 0 #f)
+centered-remainder (2 0 #f)
+centered/ (2 0 #f)
+char->integer
+char<=? (0 0 #t)
+char<? (0 0 #t)
+char>=? (0 0 #t)
+char>? (0 0 #t)
+char?
+class-of (1 0 #f)
+closure-ref
+closure-set!
+complex?
+compnum?
+cons
+cons* (1 0 #t)
+cos (1 0 #f)
+cosh (1 0 #f)
+current-module
+current-thread (0 0 #f)
+define! (2 0 #f)
+div
+dynamic-state?
+dynamic-wind (3 0 #f)
+eof-object? (1 0 #f)
+eq-constant?
+eq?
+equal? (0 0 #t)
+eqv?
+error (0 0 #t)
+euclidean-quotient (2 0 #f)
+euclidean-remainder (2 0 #f)
+euclidean/ (2 0 #f)
+even? (1 0 #f)
+exact->inexact (1 0 #f)
+exact-integer-sqrt (1 0 #f)
+exact-integer?
+exact? (1 0 #f)
+exp (1 0 #f)
+expt (2 0 #f)
+f32-ref
+f32-set!
+f64-<
+f64-<=
+f64-=
+f64->scm
+f64-ref
+f64-set!
+fabs
+facos
+fadd
+fadd/immediate
+false?
+fasin
+fatan
+fatan2
+fceiling
+fcos
+fdiv
+ffloor
+fixnum?
+flonum?
+floor (1 0 #f)
+floor-quotient (2 0 #f)
+floor-remainder (2 0 #f)
+floor/ (2 0 #f)
+fluid-ref
+fluid-set!
+fluid?
+fmul
+fmul/immediate
+fneg
+fracnum?
+frame?
+fsin
+fsqrt
+fsub
+fsub/immediate
+ftan
+gcd (0 0 #t)
+heap-number?
+heap-numbers-equal?
+heap-object?
+imag-part (1 0 #f)
+imm-s64-<
+imm-u64-<
+inexact
+inexact? (1 0 #f)
+inf? (1 0 #f)
+integer->char
+integer-expt (2 0 #f)
+integer-length (1 0 #f)
+integer?
+keyword->symbol (1 0 #f)
+keyword?
+lcm (0 0 #t)
+length (1 0 #f)
+list (0 0 #t)
+list->vector (1 0 #f)
+list? (1 0 #f)
+load-const/unlikely
+load-f64
+load-s64
+load-u64
+log (1 0 #f)
+log10 (1 0 #f)
+logand
+logand/immediate
+logbit? (2 0 #f)
+logcount (1 0 #f)
+logior
+lognot
+logsub
+logtest
+logxor
+lookup-bound-private
+lookup-bound-public
+lsh
+lsh/immediate
+magnitude (1 0 #f)
+make-atomic-box (1 0 #f)
+make-closure
+make-polar (2 0 #f)
+make-prompt-tag (0 1 #f)
+make-rectangular (2 0 #f)
+make-struct/simple (1 0 #t)
+make-syntax-transformer (3 0 #f)
+make-variable (1 0 #f)
+make-vector
+make-vector/immediate
+map (2 0 #t)
+max (0 2 #t)
+memq (2 0 #f)
+memv (2 0 #f)
+min (0 2 #t)
+mod
+modulo (2 0 #f)
+modulo-expt (3 0 #f)
+mul
+mul/immediate
+mutable-bytevector? (1 0 #f)
+mutable-vector?
+nan? (1 0 #f)
+neg
+negative? (1 0 #f)
+nil?
+not (1 0 #f)
+null?
+number->string (1 1 #f)
+number?
+odd? (1 0 #f)
+pair?
+pop-dynamic-state
+pop-fluid
+positive? (1 0 #f)
+procedure?
+program?
+push-dynamic-state
+push-fluid
+quo
+quotient (2 0 #f)
+raise-exception (1 0 #f)
+rational? (1 0 #f)
+real-part (1 0 #f)
+real? (1 0 #f)
+rem
+remainder (2 0 #f)
+round (1 0 #f)
+round-quotient (2 0 #f)
+round-remainder (2 0 #f)
+round/ (2 0 #f)
+rsh
+rsh/immediate
+s16-ref
+s16-set!
+s32-ref
+s32-set!
+s64-<
+s64-=
+s64->f64
+s64->scm
+s64->scm/unlikely
+s64->u64
+s64-imm-<
+s64-imm-=
+s64-ref
+s64-set!
+s8-ref
+s8-set!
+sadd
+sadd/immediate
+scm->f64
+scm->s64
+scm->u64
+scm->u64/truncate
+scm-error (5 0 #f)
+set-car!
+set-cdr!
+sin (1 0 #f)
+sinh (1 0 #f)
+slsh
+slsh/immediate
+smob?
+smul
+smul/immediate
+sqrt
+srsh
+srsh/immediate
+ssub
+ssub/immediate
+string->number (1 1 #f)
+string->symbol (1 0 #f)
+string->utf8 (1 2 #f)
+string-length
+string-ref
+string-set!
+string-utf8-length
+string?
+stringbuf?
+struct-init!
+struct-ref
+struct-ref/immediate
+struct-set!
+struct-set!/immediate
+struct-vtable
+struct?
+sub
+sub/immediate
+symbol->keyword (1 0 #f)
+symbol->string (1 0 #f)
+symbol-hash
+symbol?
+syntax-violation (3 1 #f)
+tag-char
+tag-fixnum
+tag-fixnum/unlikely
+tan (1 0 #f)
+tanh (1 0 #f)
+throw (1 0 #t)
+thunk? (1 0 #f)
+truncate (1 0 #f)
+truncate-quotient (2 0 #f)
+truncate-remainder (2 0 #f)
+truncate/ (2 0 #f)
+u16-ref
+u16-set!
+u32-ref
+u32-set!
+u64-<
+u64-=
+u64->f64
+u64->s64
+u64->scm
+u64->scm/unlikely
+u64-imm-<
+u64-imm-=
+u64-ref
+u64-set!
+u8-ref
+u8-set!
+uadd
+uadd/immediate
+ulogand
+ulogand/immediate
+ulogior
+ulogsub
+ulogxor
+ulsh
+ulsh/immediate
+umul
+umul/immediate
+undefined?
+untag-char
+untag-fixnum
+unwind
+ursh
+ursh/immediate
+usub
+usub/immediate
+utf8->string (1 2 #f)
+values
+variable-bound? (1 0 #f)
+variable-ref (1 0 #f)
+variable-set! (2 0 #f)
+variable?
+vector (0 0 #t)
+vector-init!
+vector-length
+vector-ref
+vector-ref/immediate
+vector-set!
+vector-set!/immediate
+vector?
+weak-table?
+weak-vector?
+wind
+with-dynamic-state (2 0 #f)
+with-fluid* (3 0 #f)
+zero?

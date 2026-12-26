@@ -405,3 +405,21 @@ pub fn test(name: &str) -> Test {
         _ => Call,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Code that a library ships runs on every later release of the same
+    /// `CODE_FORMAT`, so the operations and tests it may name stay.
+    /// tests/shipped/names.txt lists them, and the primitives with their
+    /// arity, which tests/shipped.sh checks.
+    #[test]
+    fn shipped_code_finds_its_operations() {
+        const NAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/shipped/names.txt");
+        let names = std::fs::read_to_string(NAMES).unwrap();
+        let gone: Vec<&str> = names
+            .lines()
+            .filter(|l| !l.contains(' ') && super::find(l).is_none() && matches!(super::test(l), super::Test::Call))
+            .collect();
+        assert!(gone.is_empty(), "code that libraries ship may name {:?}: docs/releasing.md, Compiled code", gone);
+    }
+}

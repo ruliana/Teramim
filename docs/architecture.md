@@ -1920,8 +1920,24 @@ Deviations:
   stays `#f` so that boot-9's `load` never writes Guile bytecode.
   `--dump`, `--cache` and `--image` are tera's own tools.
   `tools/tera-guild` (module `(rvm guild)`): `compile` fills the code
-  cache, `disassemble` prints rvm code, `list`, `help`; there are no
-  `.go` files on a load path, so `compile -o` is refused.
+  cache, or with `-o` writes what a library ships (below),
+  `disassemble` prints rvm code, `list`, `help`.
+- **Shipped code** (`take_shipped` and `ship` in `load.rs`,
+  `tests/shipped.sh`). A library ships exported CPS, not `.rvc`: that is
+  the same for every machine and does not change with the backend. The
+  file is a cache entry without the paths of a machine: the source and
+  the dependencies are named as `%load-path` finds them, with their
+  content. Taking one makes it the entry of the cache, in the place where
+  the exporter would have run, and nothing after that knows of it. The
+  entry is marked, so that building a package does not copy the code of an
+  installed build. Teramim's own modules are not among the dependencies:
+  the format's number (`CODE_FORMAT`) stands for them, or every release
+  would refuse the code of the one before.
+  Measured, first run on 4 cores, Teramim's library already compiled: 30
+  files of Goblins 11.9 s from source, 1.2 s shipped, 0.07 s cached; the
+  45 test files of Goblins 43.7, 16.0 and 11 to 12 s. Making the machine's
+  code in parallel, in forks of the exporter as for missing imports, was
+  slower (1.6 s): most files take less time than their fork.
 - **check-guile.** `tests/guile-suite/check-guile.sh` runs Guile's own
   `guile-test` driver on `tera` the way `check-guile` does: one process,
   the evaluator. 172 of 176 files (the four in `check-guile-skip.txt`
@@ -2256,8 +2272,8 @@ and 66.
   `(system vm assembler)`, `(system vm linker)`, `(system vm elf)`,
   `(system vm dwarf)` and `with-target` run as Guile's Scheme
   (`tests/diff/assembler.scm` compiles to bytecode for two targets and
-  reads the ELF and DWARF back). A `.go` file on the compiled load path
-  is never read; the source is loaded.
+  reads the ELF and DWARF back). A `.go` file of Guile's on the compiled
+  load path is ignored; the source is loaded.
 - **`load` compiles again.** Since M8 a file loaded from a script was
   run by the evaluator (20 to 30 times slower): boot-9 gives
   `(guile-user)` an autoload of the compiler, which the kernel took for

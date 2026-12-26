@@ -23,6 +23,9 @@ first test file with a regression).
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,
   after a change to options, load paths, the code cache or ports of the
   process.
+- `tests/shipped.sh` (15 s): code that libraries ship, after a change to
+  the exported CPS, the operations, primitives or the code cache. When it
+  says that older code does not run: docs/releasing.md, Compiled code.
 - Before a push: the test files of every area the diff touches, and
   `tools/bootstrap.sh /tmp/boot` when the loader, the exporter, the
   cache or `runtime/kernel.scm` changed.

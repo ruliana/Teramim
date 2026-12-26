@@ -337,7 +337,8 @@ on a shared VM single programs move by 10% or more between runs.
   against `libguile.h` do not load. Bindings through `(system foreign)`
   work.
 - **No Guile bytecode.** Files that Guile compiled (`.go`) do not load.
-  Teramim has its own compiled form, cached in `~/.cache/rvm`.
+  Teramim has its own compiled form, cached in `~/.cache/rvm`, and a
+  library can ship files in that form (`tera-guild compile -o`).
 - **Young.** Guile has decades of use. Teramim was tested against
   Guile's test suite, differential tests, fuzzers and soak runs, but not
   against years of real programs.

@@ -425,10 +425,43 @@ tera itself.
 
 `compile #:to 'bytecode` and `compile-file` make Teramim's own form, and
 `load-thunk-from-memory`, `load-thunk-from-file` and `load-compiled` run
-it. The first line names the version; another version refuses the file.
-Guile's `.go` files are refused too, and `.go` files on the load path are
-not looked for: the code cache does that job. With a target named
-(`with-target`), `compile` still makes Guile's ELF for that machine.
+it. The first line names the format and the release: a release runs what
+it and earlier ones made, while the format is the same. Guile's `.go`
+files are refused. With a target named (`with-target`), `compile` still
+makes Guile's ELF for that machine.
+
+### Libraries that ship compiled code
+
+A program's first run compiles the libraries it imports, and the code
+cache keeps the result. A library that ships its code spares its users
+that: the first run of the core of Goblins (30 files) takes 1.2 s instead
+of 12.
+
+    mkdir -p ccache
+    tera-guild compile -L src -o ccache $(find src -name '*.scm')
+
+writes `ccache/NAME.go` for each module, under the name it has on the load
+path. With one source file `-o` can name the file, as `guild compile` of
+Guile does, so the build files of a library work with `GUILD=tera-guild`.
+`-O LEVEL` works; `-W` and `--target` are taken, but there are no
+warnings, and one file serves every machine `tera` runs on.
+
+The files are found where Guile finds its own: in the directories of
+`%load-compiled-path`, which are those of `-C DIR` and
+`GUILE_LOAD_COMPILED_PATH` and `PREFIX/lib/guile/3.0/site-ccache`.
+Guile's files have the same names, so do not install a library for both
+into one directory: each would ignore the other's files and compile.
+
+Shipped code is used when it was made from the source file that is there
+and from the same versions of the modules that one imports (of other
+libraries too, because macros and small procedures of theirs are copied
+into the code). What counts is the content of the files, not their time or
+their place. Otherwise the source is compiled as if nothing had been
+shipped; `RVM_TIME=1` says why, in a line `[shipped]`. At a REPL too: a
+module that came compiled behaves as Teramim's own do, and its other
+procedures may not see a definition replaced at the prompt. The source
+must be installed too. What `compile-file` writes does not say what it was made
+from, so only `load-compiled` takes that.
 
 ## Emacs
 

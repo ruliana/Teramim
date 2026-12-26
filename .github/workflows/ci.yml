@@ -157,6 +157,8 @@ jobs:
         run: tests/cache.sh
       - name: Imports compiled ahead, in parallel
         run: tests/imports.sh
+      - name: Code that libraries ship
+        run: tests/shipped.sh
       - name: Soak (120 s)
         run: $TERA tests/soak/soak.scm 120
       - name: Dead memory goes back to the system
@@ -446,6 +448,8 @@ jobs:
         run: tests/install-check.sh /tmp/tera
       - name: Imports compiled ahead, in parallel
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
+      - name: Code that libraries ship
+        run: RVM=/tmp/tera/bin/tera tests/shipped.sh
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
@@ -506,6 +510,8 @@ jobs:
         run: tests/install-check.sh /tmp/tera
       - name: Imports compiled ahead, in parallel
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
+      - name: Code that libraries ship
+        run: RVM=/tmp/tera/bin/tera tests/shipped.sh
       # AArch64 may show a thread's stores to the others in another order.
       - name: Threads that share objects and ports, 40 times
         run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
