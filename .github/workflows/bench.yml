@@ -2,6 +2,8 @@ name: Benchmarks
 # Measures the published Linux x86-64 archive of a release against stock
 # Guile and adds the results to that release as bench.json.
 on:
+  push:
+    branches: [claude/project-thread-3nxi6q]
   workflow_dispatch:
     inputs:
       tag:
@@ -15,7 +17,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ inputs.tag || 'v1.1.5' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Guile
@@ -40,5 +42,6 @@ jobs:
         with:
           name: bench
           path: /tmp/bench.json
-      - name: Add the results to the release
+      - if: inputs.tag
+        name: Add the results to the release
         run: gh release upload "$TAG" /tmp/bench.json --clobber
