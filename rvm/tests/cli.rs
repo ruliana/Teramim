@@ -119,6 +119,25 @@ fn guile_command_line() {
     let (out, status) = tera(&d, &[], &[], "(+ 40 2)\n");
     assert!(out.contains("$1 = 42"), "{out}");
     assert_eq!(status, 0);
+
+    // `load' at the prompt, where modules without a file are imported: the
+    // history of values, and one typed there. Compiled, unless a macro is in it.
+    std::fs::write(d.0.join("loaded.scm"), "(define (add a b) (+ a b n))\n").unwrap();
+    std::fs::write(d.0.join("doubles.scm"), "(define (add a b) (twice (+ a b)))\n").unwrap();
+    for (module, file, env, sum) in [
+        ("(define n 100)", "loaded.scm", "\"guile-user (", "142"),
+        ("(define-module (typed) #:export (n)) (define n 200) (define-module (guile-user)) (use-modules (typed))",
+            "loaded.scm", "\"guile-user (", "242"),
+        ("(define-module (typed)) (define-syntax-rule (twice x) (* 2 x)) (export twice) (define-module (guile-user)) (use-modules (typed))",
+            "doubles.scm", "#f", "84"),
+    ] {
+        let typed = format!(
+            "{module}\n(load \"{file}\")\n(display (list \"sum\" (add 40 2)))\n(write (%rvm-load-env \"x.scm\" \"guile-user\"))\n"
+        );
+        let (out, status) = tera(&d, &[], &[], &typed);
+        assert!(out.contains(&format!("(sum {sum})")) && out.contains(env), "{out}");
+        assert_eq!(status, 0);
+    }
 }
 
 /// The top level of a file is one function, with variables in proportion

@@ -216,7 +216,8 @@
 ;; The exporter expands a file loaded from (guile-user) in a fresh user
 ;; module with the same imports: "guile-user ((srfi srfi-1) ...)".  What
 ;; a name cannot say (an interface with a selection or a renamer, a
-;; macro defined in the module itself) leaves the file to the evaluator.
+;; macro defined in the module itself, or in a module that no file holds)
+;; leaves the file to the evaluator.
 (define (%rvm-user-env m)
   ;; What (guile-user) starts with: the imports of a fresh user module,
   ;; and the autoload of `compile' and `compile-file' that boot-9 gives
@@ -234,18 +235,36 @@
     (let* ((name (module-name u))
            (mod (resolve-module name #f #:ensure #f)))
       (and mod (eq? u (module-public-interface mod)) name)))
-  (define (local-macro?)
-    (hash-fold (lambda (sym var found)
-                 (or found (and (variable-bound? var) (macro? (variable-ref var)))))
-               #f (module-obarray m)))
+  ;; The exporter is another process: it finds a module by its file.
+  ;; `(value-history)' of the REPL has none, nor has a module typed at the
+  ;; prompt or defined in the program's own file.
+  (define (in-load-path? u)
+    (let* ((mod (resolve-module (module-name u) #f #:ensure #f))
+           (file (and mod (module-filename mod))))
+      (and (string? file) (not (absolute-file-name? file)) (%search-load-path file))))
+  (define (any-binding? pred u)
+    (hash-fold (lambda (sym var found) (or found (pred sym var))) #f (module-obarray u)))
+  (define (macro-binding? sym var)
+    (and (variable-bound? var) (macro? (variable-ref var))))
+  ;; Variables with names of their own: the expansion of a file is the same
+  ;; without them, and the names are looked up when the file runs.
+  (define (only-new-variables? u)
+    (and (null? (module-uses u))
+         (not (any-binding? (lambda (sym var)
+                              (or (macro-binding? sym var)
+                                  (module-variable (%root-module) sym)))
+                            u))))
   (let lp ((uses (module-uses m)) (names '()))
     (cond
      ((pair? uses)
-      (if (default? (car uses))
-          (lp (cdr uses) names)
-          (let ((name (named-interface (car uses))))
-            (and name (lp (cdr uses) (cons name names))))))
-     ((local-macro?) #f)
+      (let ((u (car uses)))
+        (cond
+         ((default? u) (lp (cdr uses) names))
+         ((and (in-load-path? u) (named-interface u))
+          => (lambda (name) (lp (cdr uses) (cons name names))))
+         ((only-new-variables? u) (lp (cdr uses) names))
+         (else #f))))
+     ((any-binding? macro-binding? m) #f)
      ;; (The list, empty too, says that the file is loaded: the loader
      ;; may use any of its definitions.)
      (else (string-append "guile-user " (object->string (reverse names)))))))
