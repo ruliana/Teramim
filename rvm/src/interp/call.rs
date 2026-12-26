@@ -33,6 +33,7 @@ pub fn callee(t: &mut Thread, nfp: usize, nargs: &mut usize, tail: bool) -> Call
     if p.is_heap() && o::is_closure(p) { Callee::Function(o::closure_code(p)) } else { other(t, nfp, nargs, tail) }
 }
 
+#[inline(always)]
 fn other(t: &mut Thread, nfp: usize, nargs: &mut usize, tail: bool) -> Callee {
     loop {
         let p = t.val(nfp);
