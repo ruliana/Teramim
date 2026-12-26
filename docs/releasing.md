@@ -36,6 +36,16 @@ commit, stops within a minute if not, and then publishes:
 4. The Release appears a minute or two later, at
    https://github.com/ruliana/teramim/releases.
 
+5. The Release starts workflow "Benchmarks", which takes about two hours:
+   it measures the published Linux x86-64 archive against Guile, adds
+   the results to the Release as `bench.json`, and publishes the site
+   again. Every benchmark number on the site and the README's table come
+   from that file (`site/build.py`); nobody edits them. When the run
+   fails, or an output was wrong, the numbers stay those of the release
+   before: start it again from
+   [the workflow's page](https://github.com/ruliana/teramim/actions/workflows/bench.yml)
+   with the tag.
+
 To see whether a commit is ready: `tools/tested.sh COMMIT`.
 
 A pushed tag `vVERSION-SUFFIX` (`v1.1.0-rc1`) makes a prerelease. A tag

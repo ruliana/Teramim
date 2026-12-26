@@ -1,10 +1,11 @@
 name: Pages
-# Publishes site/ to GitHub Pages. The page reads the benchmark baseline
-# as bench.json, so its numbers are the README's raw data.
+# Publishes site/ to GitHub Pages. Its benchmark numbers, and the
+# README's, are those of the latest release that has a bench.json;
+# bench.yml starts this workflow when it has added one.
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'assets/logo/**', 'bench/baselines/2026-12-25-cloud-vm-4.json', '.github/workflows/pages.yml']
+    paths: ['site/**', 'assets/logo/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,13 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Assemble the site
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p _site
-          cp site/* _site/
-          cp bench/baselines/2026-12-25-cloud-vm-4.json _site/bench.json
-          cp assets/logo/favicon.svg _site/favicon.svg
-          cp assets/logo/teramim.svg _site/logo.svg
-          cp assets/logo/teramim-light.png _site/logo.png
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            [.[] | select(.prerelease | not) | select(any(.assets[]; .name == "bench.json"))][0].tag_name')
+          gh release download "$tag" -p bench.json -D /tmp/bench
+          site/build.py /tmp/bench/bench.json _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -24,9 +24,9 @@ tera -c '(display 42)'  # evaluate an expression
   compiler and the standard library are Guile's. Teramim replaces
   libguile and Guile's bytecode VM, plus a few modules tied to them
   ([runtime/](runtime)).
-- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64 and AArch64). 50 of
-  56 r7rs-benchmarks programs are faster than Guile with its JIT, 2.33x
-  by geometric mean ([numbers](#performance)).
+- **Faster:** an interpreter plus a copy-and-patch JIT (x86-64 and
+  AArch64). Most r7rs-benchmarks programs are faster than on Guile with
+  its JIT ([numbers](#performance)).
 - **Parallel:** futures, `par-map` and threads run on a work-stealing
   scheduler with per-task heaps and a garbage collector that marks in
   parallel. Fibers is bundled.
@@ -346,39 +346,29 @@ works the same way, except what is listed under
 
 ## Performance
 
-Measured on a 4-vCPU cloud VM against Guile 3.0.12 with its JIT
-(`compile-file -O3`), on 2026-12-25. Wall time including start-up, warm
-caches, median of 3 runs per program. Raw data:
-[bench/baselines/2026-12-25-cloud-vm-4.json](bench/baselines/2026-12-25-cloud-vm-4.json).
+Every release is measured against Guile 3.0.12 with its JIT
+(`compile-file -O3`), and this table is made from the results:
 
-| | Programs | Faster than Guile | Speed-up (geometric mean) | Peak memory vs Guile |
-|---|---|---|---|---|
-| [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) (set A) | 56 | 50 | 2.33x | 1.9x |
-| Library and I/O programs (set B, [bench/apps](bench/apps)) | 23 | 17 | 1.82x | 1.6x |
+[![The latest release's speed and memory against Guile. The site has the same numbers as text.](https://ruliana.github.io/Teramim/performance.svg)](https://ruliana.github.io/Teramim/#speed)
 
-- Largest gains: `sumfp` 23.8x, `fibfp` 10.6x, `ray` 8.6x, `ctak` 7.9x.
-- Slower than Guile: `ack` 0.66x, `pi` 0.72x, `triangl` 0.85x,
-  `chudnovsky` 0.91x, `compiler` 0.94x, `conform` 0.99x (set A); `repl`
-  0.46x, `hello` 0.64x, `rationals` 0.67x, `bytevectors` 0.73x, `alists`
-  0.94x, `match` 0.99x (set B).
-- Memory, set A: from 0.97x Guile's (`fft`) to 2.7x (`compiler`); set B:
-  from 0.39x (`flonum-kernel`) to 3.0x (`vectors`).
-- Parallel `par-map` ([bench/par](bench/par)), 1 to 4 cores: about
-  0.65 s to 0.25 s (Guile: 1.0 s to 0.28 s).
+Set A is [r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks),
+set B is [bench/apps](bench/apps), and `par-map` is
+[bench/par/parmap.scm](bench/par/parmap.scm). Means are geometric. Each
+program is on [the site](https://ruliana.github.io/Teramim/#speed), and
+the raw data is `bench.json` on the release page.
 
-Reproduce with `bench/harness.py run --set AB` (set A needs
+Reproduce with `bench/harness.py run --set ABP` (set A needs
 `bench/fetch-r7rs.sh`). These are one machine and one set of runs:
 on a shared VM single programs move by 10% or more between runs.
 
 ## Why not use Teramim
 
-- **Memory.** Peak resident memory is 1.9x Guile's on the r7rs set and
-  1.6x on set B. Code compiled at run time is never freed.
+- **Memory.** Peak resident memory is higher than Guile's on both sets
+  ([numbers](#performance)). Code compiled at run time is never freed.
   Causes and plans: [docs/memory-plan.md](docs/memory-plan.md) and
   [docs/manual.md](docs/manual.md#memory-that-is-never-returned).
-- **Start-up.** `hello world` takes about 14 ms against Guile's 8 ms
-  (median of 40 runs on the same VM).
-  For many short-lived processes, Guile is faster.
+- **Start-up.** `hello world` takes longer than on Guile
+  ([numbers](#performance)). For many short-lived processes, Guile is faster.
 - **No C extensions.** There is no libguile, so extensions written in C
   against `libguile.h` do not load. Bindings through `(system foreign)`
   work.
