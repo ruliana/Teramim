@@ -33,6 +33,7 @@ for n in 4 5 6 7 8 9 10; do check "at most $n processes" threads.scm nproc $n; d
 check "more threads than mappings" many-threads.scm env
 check "memory, 4 GB of addresses" memory.scm prlimit --as=4000000000
 check "memory, half a GB of addresses" memory.scm prlimit --as=500000000
+check "memory, beside other threads" bystanders.scm prlimit --as=12000000000
 check "memory after a stack overflow" stacks.scm env
 "$tera" -c '(display "lost")' >/dev/full 2>"$tmp/err"; status=$?
 lap "full disk at exit"

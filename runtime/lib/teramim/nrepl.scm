@@ -44,7 +44,9 @@
   (port connection-port)
   (lock connection-lock))
 
-;; A client that has gone gets nothing; what runs for it goes on.
+;; A client that has gone gets nothing; what runs for it goes on.  It may
+;; go before the write or during it: `serve-connection' closes the port
+;; under the same lock.
 (define (send connection message)
   (let ((bytes (bencode message))
         (port (connection-port connection)))
@@ -52,11 +54,12 @@
     (call-with-blocked-asyncs
      (lambda ()
        (with-mutex (connection-lock connection)
-         (catch 'system-error
-           (lambda ()
-             (put-bytevector port bytes)
-             (force-output port))
-           (lambda _ #f)))))))
+         (unless (port-closed? port)
+           (catch 'system-error
+             (lambda ()
+               (put-bytevector port bytes)
+               (force-output port))
+             (lambda _ #f))))))))
 
 (define-record-type <session>
   (make-session name lock wake queue input module running line thread)

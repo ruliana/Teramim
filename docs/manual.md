@@ -20,6 +20,9 @@ what differs, what is left out, and the settings.
 - A source file is compiled the first time it runs and its code is
   cached, as with Guile's auto-compilation. `GUILE_AUTO_COMPILE=0` and
   `--no-auto-compile` run files in the evaluator, as in Guile.
+- A script can come from a pipe: `tera -s /dev/stdin`, `tera <(...)`. It
+  is copied into the code cache and compiled there, and error reports
+  name that copy.
 
 ## What is left out
 
@@ -422,7 +425,8 @@ $ tera-repl interrupt
   code can use; `--full` prints all of it.
 - `eval` and `load` stop after 30 seconds; `--timeout SECONDS` changes
   that. Code that reads input finds its end.
-- The exit status is 0, 1 when the code failed, 2 when the command could
+- The exit status is 0, 1 when the code failed or `check` found an error
+  (warnings alone leave it 0), 2 when the command could
   not run, 3 when it took too long.
 
 `tera-repl serve` is a REPL without a terminal. With several REPLs

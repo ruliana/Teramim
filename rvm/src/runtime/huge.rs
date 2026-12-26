@@ -3,7 +3,8 @@
 //! products. Below a few hundred words, and on a processor without fused
 //! multiply-add, dashu does it all.
 use super::ntt::{self, Factor};
-use dashu_base::{BitTest, DivRem, SquareRootRem};
+use crate::runtime::R;
+use dashu_base::{BitTest, DivRem, EstimatedLog2, SquareRootRem};
 use dashu_int::{IBig, Sign, UBig};
 
 const W: usize = u64::BITS as usize;
@@ -15,6 +16,21 @@ fn huge(words: usize) -> bool {
 
 fn len(a: &UBig) -> usize {
     a.as_words().len()
+}
+
+/// Is there memory for `products` products of `words` words? A product
+/// takes at most 16 times its own: 1.5 residues for a word, modulo four
+/// primes, for two factors; the roots; and the product, twice. Asked for
+/// what the program calls, and not again for the steps inside.
+fn room(words: usize, products: usize) -> R<()> {
+    if huge(words) {
+        super::room(words, 16 * products * size_of::<u64>())?;
+    }
+    Ok(())
+}
+
+fn words(a: &IBig) -> usize {
+    a.as_sign_words().1.len()
 }
 
 /// `2^(64 words)`.
@@ -79,18 +95,32 @@ fn times(a: &UBig, b: &UBig) -> UBig {
     }
 }
 
-pub fn mul(a: IBig, b: IBig) -> IBig {
+pub fn mul(a: IBig, b: IBig) -> R<IBig> {
+    room(words(&a) + words(&b), 1)?;
+    Ok(product(a, b))
+}
+
+/// `mul`, where the program holds a text of the product's size.
+pub fn product(a: IBig, b: IBig) -> IBig {
     let ((s, a), (t, b)) = (a.into_parts(), b.into_parts());
     IBig::from_parts(s * t, times(&a, &b))
 }
 
-pub fn pow(b: &IBig, e: usize) -> IBig {
+pub fn pow(b: &IBig, e: usize) -> R<IBig> {
+    // (Of 0 the logarithm is minus infinity, and the size 0.)
+    let bits = b.log2_bounds().0 as f64 * e as f64;
+    room(bits as usize / W, 1)?;
+    Ok(raise(b, e))
+}
+
+/// `pow`, where the program holds a text of the power's size.
+pub fn raise(b: &IBig, e: usize) -> IBig {
     if !huge(b.bit_len().saturating_mul(e) / W) {
         return b.pow(e);
     }
-    let half = pow(b, e / 2);
-    let square = mul(half.clone(), half);
-    if e % 2 == 1 { mul(square, b.clone()) } else { square }
+    let half = raise(b, e / 2);
+    let square = product(half.clone(), half);
+    if e % 2 == 1 { product(square, b.clone()) } else { square }
 }
 
 /// `2^(128 n) / d`, a few units off, for `d` of `n` words with its highest
@@ -183,14 +213,21 @@ fn divide(a: &UBig, b: &UBig) -> (UBig, UBig) {
 }
 
 /// The quotient toward zero and its remainder.
-pub fn div_rem(a: IBig, b: IBig) -> (IBig, IBig) {
+pub fn div_rem(a: IBig, b: IBig) -> R<(IBig, IBig)> {
+    // (The divisor and its reciprocal stay transformed.)
+    room(words(&a), 2)?;
     let ((s, a), (t, b)) = (a.into_parts(), b.into_parts());
     let (q, r) = divide(&a, &b);
-    (IBig::from_parts(s * t, q), IBig::from_parts(s, r))
+    Ok((IBig::from_parts(s * t, q), IBig::from_parts(s, r)))
 }
 
 /// The integer square root, and what its square leaves of `a`.
-pub fn sqrt_rem(a: &UBig) -> (UBig, UBig) {
+pub fn sqrt_rem(a: &UBig) -> R<(UBig, UBig)> {
+    room(len(a), 1)?;
+    Ok(root(a))
+}
+
+fn root(a: &UBig) -> (UBig, UBig) {
     if !huge(len(a) / 8) {
         return a.sqrt_rem();
     }
@@ -199,7 +236,7 @@ pub fn sqrt_rem(a: &UBig) -> (UBig, UBig) {
     let k = a.bit_len() / 4;
     let (low, high) = a.clone().split_bits(2 * k);
     let (low, middle) = low.split_bits(k);
-    let (s, r) = sqrt_rem(&high);
+    let (s, r) = root(&high);
     let (q, u) = divide(&((r << k) + middle), &(&s << 1));
     let mut r = IBig::from((u << k) + low) - IBig::from(times(&q, &q));
     let mut s = (s << k) + q;
@@ -348,10 +385,10 @@ mod tests {
     fn roots() {
         for n in [2000, 2001, 4100, 4500] {
             for a in samples(n, 5) {
-                assert_eq!(sqrt_rem(&a), a.sqrt_rem(), "{n} words");
+                assert_eq!(root(&a), a.sqrt_rem(), "{n} words");
                 let square = a.sqr();
-                assert_eq!(sqrt_rem(&square), (a.clone(), UBig::ZERO), "square of {n} words");
-                assert_eq!(sqrt_rem(&(square - UBig::ONE)), (&a - UBig::ONE, (&a - UBig::ONE) << 1), "less than a square");
+                assert_eq!(root(&square), (a.clone(), UBig::ZERO), "square of {n} words");
+                assert_eq!(root(&(square - UBig::ONE)), (&a - UBig::ONE, (&a - UBig::ONE) << 1), "less than a square");
             }
         }
     }
@@ -374,7 +411,7 @@ mod tests {
     #[test]
     fn powers() {
         for (b, e) in [(3i64, 100_001), (-7, 33_333), (10, 20_000), (-2, 65_537)] {
-            assert_eq!(pow(&IBig::from(b), e), IBig::from(b).pow(e), "{b}^{e}");
+            assert_eq!(raise(&IBig::from(b), e), IBig::from(b).pow(e), "{b}^{e}");
         }
     }
 }

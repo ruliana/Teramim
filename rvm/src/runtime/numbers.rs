@@ -371,7 +371,7 @@ pub fn arith_num(op: Op, x: Num, y: Num) -> R<Num> {
             match op {
                 Op::Add => norm_int(a + b),
                 Op::Sub => norm_int(a - b),
-                Op::Mul => norm_int(huge::mul(a, b)),
+                Op::Mul => norm_int(huge::mul(a, b)?),
                 Op::Div => {
                     if b.is_zero() {
                         return Err(Error::overflow("divide"));
@@ -704,7 +704,7 @@ pub fn divide(mode: Round, a: Value, b: Value, who: &str) -> R<(Value, Value)> {
         // which was 60% of a bignum spigot.)
         if x.rank() == 0 && y.rank() == 0 && !matches!(mode, Round::Round | Round::Centered) {
             let d = y.ibig();
-            let (q0, r0) = huge::div_rem(x.ibig(), d.clone());
+            let (q0, r0) = huge::div_rem(x.ibig(), d.clone())?;
             let same = r0.signum() == d.signum();
             let step: i8 = match mode {
                 _ if r0.is_zero() => 0,
@@ -819,9 +819,9 @@ fn to_inexact(v: Value, who: &str) -> R<Value> {
     })
 }
 
-fn isqrt(b: &IBig) -> (IBig, IBig) {
-    let (s, r) = huge::sqrt_rem(&b.unsigned_abs());
-    (IBig::from(s), IBig::from(r))
+fn isqrt(b: &IBig) -> R<(IBig, IBig)> {
+    let (s, r) = huge::sqrt_rem(&b.unsigned_abs())?;
+    Ok((IBig::from(s), IBig::from(r)))
 }
 
 fn csqrt(re: f64, im: f64) -> (f64, f64) {
@@ -866,21 +866,21 @@ pub fn sqrt(v: Value) -> R<Value> {
         n @ (Num::I(_) | Num::B(_)) => {
             let b = n.ibig();
             if b.is_negative() {
-                let (s, r) = isqrt(&b);
+                let (s, r) = isqrt(&b)?;
                 if r.is_zero() {
                     // Guile has no exact complex numbers.
                     return Ok(val(Num::C(0.0, s.to_f64().value())));
                 }
                 return Ok(val(Num::C(0.0, big_sqrt_f64(&-b))));
             }
-            let (s, r) = isqrt(&b);
+            let (s, r) = isqrt(&b)?;
             if r.is_zero() { val(norm_int(s)) } else { flonum(big_sqrt_f64(&b)) }
         }
         Num::Q(q) => {
             let (n, d) = (q.numerator(), IBig::from(q.denominator().clone()));
             if q.is_positive() {
-                let (sn, rn) = isqrt(n);
-                let (sd, rd) = isqrt(&d);
+                let (sn, rn) = isqrt(n)?;
+                let (sd, rd) = isqrt(&d)?;
                 if rn.is_zero() && rd.is_zero() {
                     return Ok(val(norm_rat(RBig::from_parts_signed(sn, sd))));
                 }
@@ -903,7 +903,7 @@ fn exact_integer_sqrt(v: Value) -> R<(Value, Value)> {
     if b.is_negative() {
         return Err(Error::wrong_type("exact-integer-sqrt", 1, "exact non-negative integer", v));
     }
-    let (s, r) = isqrt(&b);
+    let (s, r) = isqrt(&b)?;
     Ok((val(norm_int(s)), val(norm_int(r))))
 }
 
@@ -1023,7 +1023,7 @@ fn exact_pow(b: &IBig, e: u64) -> R<IBig> {
     if (b.bit_len() as u128).saturating_sub(1) * e as u128 > 1 << 32 {
         return Err(Error::overflow("integer-expt"));
     }
-    Ok(huge::pow(b, e as usize))
+    huge::pow(b, e as usize)
 }
 
 fn expt(a: Value, b: Value) -> R<Value> {
@@ -1373,27 +1373,27 @@ fn modulo_expt(n: Value, k: Value, m: Value) -> R<Value> {
     if m.is_zero() {
         return Err(Error::overflow(who));
     }
-    let floor_mod = |x: IBig| -> IBig {
-        let r = huge::div_rem(x, m.clone()).1;
-        if !r.is_zero() && r.signum() != m.signum() { r + &m } else { r }
+    let floor_mod = |x: IBig| -> R<IBig> {
+        let r = huge::div_rem(x, m.clone())?.1;
+        Ok(if !r.is_zero() && r.signum() != m.signum() { r + &m } else { r })
     };
-    let mut base = floor_mod(n);
+    let mut base = floor_mod(n)?;
     if k.is_negative() {
         // Inverse modulo m.
         let (g, s, _) = dashu_base::ExtendedGcd::gcd_ext(base.clone(), m.clone());
         if !IBig::from(g).is_one() {
             return Err(Error::overflow(who));
         }
-        base = floor_mod(s);
+        base = floor_mod(s)?;
         k = -k;
     }
-    let mut acc = floor_mod(IBig::ONE);
+    let mut acc = floor_mod(IBig::ONE)?;
     let mut e = k.unsigned_abs();
     while !e.is_zero() {
         if e.bit(0) {
-            acc = floor_mod(huge::mul(acc, base.clone()));
+            acc = floor_mod(huge::mul(acc, base.clone())?)?;
         }
-        base = floor_mod(huge::mul(base.clone(), base));
+        base = floor_mod(huge::mul(base.clone(), base)?)?;
         e >>= 1;
     }
     Ok(val(norm_int(acc)))
@@ -1677,7 +1677,7 @@ impl Ureal {
             Ureal::N(n) => n,
             Ureal::Dec { m, p } => {
                 let ten = IBig::from(10u8);
-                if p >= 0 { norm_int(huge::mul(m, huge::pow(&ten, p as usize))) } else { norm_rat(RBig::from_parts_signed(m, huge::pow(&ten, (-p) as usize))) }
+                if p >= 0 { norm_int(huge::product(m, huge::raise(&ten, p as usize))) } else { norm_rat(RBig::from_parts_signed(m, huge::raise(&ten, (-p) as usize))) }
             }
         }
     }
@@ -1793,7 +1793,7 @@ impl NumReader<'_> {
                 digits.push((b'0' + d) as char);
             }
             p = -(digits.len() as i64);
-            m = huge::mul(m, huge::pow(&IBig::from(10u8), digits.len())) + digits_value(&digits, 10);
+            m = huge::product(m, huge::raise(&IBig::from(10u8), digits.len())) + digits_value(&digits, 10);
             lx = Exactness::Inexact;
             decimal = true;
         }

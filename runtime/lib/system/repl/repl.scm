@@ -1,10 +1,11 @@
 ;;; Read-Eval-Print Loop
 ;;;
-;;; Guile 3.0.12's module (module/system/repl/repl.scm), with four changes
+;;; Guile 3.0.12's module (module/system/repl/repl.scm), with five changes
 ;;; for Teramim: (rvm repl) comes with it; read, syntax and meta-command
 ;;; errors print as Teramim's error report; an expression that an error
-;;; ended has no values; and an interrupt (an async) that comes between two
-;;; steps of the loop waits for the next one.
+;;; ended has no values; an interrupt (an async) that comes between two
+;;; steps of the loop waits for the next one; and the loop ends when nobody
+;;; can read what it prints.
 
 ;; Copyright (C) 2001, 2009, 2010, 2011, 2013,
 ;;   2014 Free Software Foundation, Inc.
@@ -34,6 +35,7 @@
   #:use-module (system repl command)
   #:use-module (rvm repl)
   #:use-module (ice-9 control)
+  #:use-module ((ice-9 poll) #:select (make-empty-poll-set poll-set-add! poll poll-set-revents))
   #:export (start-repl run-repl %inhibit-welcome-message))
 
 
@@ -132,6 +134,16 @@
 ;;; The repl
 ;;;
 
+;; Whether nobody can read what the REPL prints any more: the program at
+;; the other end of a pipe has ended (`tera | head'), or the terminal has.
+(define (output-gone?)
+  (let ((port (current-output-port)))
+    (and (file-port? port)
+         (let ((set (make-empty-poll-set)))
+           (poll-set-add! set port 0)
+           (poll set 0)
+           (not (zero? (logand (poll-set-revents set 0) (logior POLLERR POLLHUP))))))))
+
 ;; Provide a hook for users to inhibit the welcome message.
 ;; For example, .guile might include
 ;; ((@ (system repl repl) %inhibit-welcome-message) #f)
@@ -177,6 +189,10 @@
                 (not (%inhibit-welcome-message)))
            (repl-welcome repl))
        (let prompt-loop ()
+         ;; Teramim: Guile dies of the first write to a broken pipe.  Here
+         ;; that is an error, which the REPL could not tell anyone.
+         (when (output-gone?)
+           (abort '(1)))
          (let ((exp (prompting-meta-read repl)))
            (cond
             ((eqv? exp *unspecified*))  ; read error or comment, pass

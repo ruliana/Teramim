@@ -13,7 +13,7 @@ matches, errors caught at every depth, and procedures and methods that
 change while they are hot. Everything they compute and every side effect
 is printed.
 """
-import os, random, subprocess, sys, tempfile, threading, time
+import os, random, resource, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TERA = os.environ.get("TERA", os.path.join(HERE, "../../rvm/target/release/tera"))
@@ -31,9 +31,13 @@ WAYS = {
 
 PRELUDE = """
 (use-modules (oop goops) (rnrs bytevectors) (srfi srfi-9) (ice-9 match))
-(define-syntax-rule (try e) (catch #t (lambda () e) (lambda (key . rest) (list 'error key))))
+;; How much fits before the stack or the memory ends differs between the
+;; ways, and so does all that was done by then: `report' says only that.
+(define full? #f)
+(define (caught key) (if (memq key '(stack-overflow out-of-memory)) (set! full? #t)) key)
+(define-syntax-rule (try e) (catch #t (lambda () e) (lambda (key . rest) (list 'error (caught key)))))
 (define (key->number key)
-  (case key ((wrong-type-arg) 3) ((out-of-range) 4) ((goops-error) 5) (else 6)))
+  (case (caught key) ((wrong-type-arg) 3) ((out-of-range) 4) ((goops-error) 5) (else 6)))
 ;; As `try', and always a number.
 (define-syntax-rule (try-number e)
   (let ((v (catch #t (lambda () e) (lambda (key . rest) (key->number key)))))
@@ -64,8 +68,13 @@ PRELUDE = """
   (let ((x a) (y b))
     (if (and (number? x) (number? y) (not (and (fixnum? x) (fixnum? y)))) (eqv? x y) (eq? x y))))
 (define-syntax-rule (flonum? e) (let ((x e)) (and (real? x) (inexact? x))))
+;; Stored as a value, every NaN is the same one; as a machine number it
+;; keeps the bits that integers written over it left there.
+(define-syntax-rule (one-nan e) (let ((x e)) (if (= x x) x +nan.0)))
 (define V #f) (define B #f) (define S #f) (define D #f)
 (define (reset!)
+  (set! full? #f)
+  (set! count 0)
   (set! log '())
   (set! V (vector 1 2 3 4 5 6 7 8))
   (set! B (make-bytevector 16 7))
@@ -80,7 +89,9 @@ PRELUDE = """
         ((vector? x) (list->vector (map show (vector->list x))))
         (else 'object)))
 (define (report x)
-  (write (list (show x) (show (list-head log (min 5 (length log)))) (length log) count (show V) B S D))
+  (write (if full?
+             'full
+             (list (show x) (show (list-head log (min 5 (length log)))) (length log) count (show V) B S D)))
   (newline)
   (reset!))
 """
@@ -152,7 +163,7 @@ PURE = """
 (max E E)                                 (abs E)
 """
 PURE_EFFECTS = ["(vector-set! v K E)", "(vector-set! V K E)", "(let ((t E)) (if (fixnum? t) (bytevector-u8-set! b B15 (logand t 255))))",
-                "(let ((t E)) (if (real? t) (bytevector-ieee-double-native-set! D (* 8 K) (exact->inexact t))))",
+                "(let ((t E)) (if (real? t) (bytevector-ieee-double-native-set! D (* 8 K) (one-nan (exact->inexact t)))))",
                 "(let ((t E)) (if (fixnum? t) (bytevector-s32-native-set! D (* 4 B15) (logand t 65535))))"]
 PURE_CONSTANTS = ["0", "1", "-1", "2", "7", "1.0", "0.5", "-2.5", "0.0", "1000000", "4611686018427387903", "'x"]
 INDEX = {"K7": 7, "K15": 15}
@@ -291,6 +302,9 @@ def main():
     first = int(sys.argv[2]) if len(sys.argv) > 2 else int(time.time())
     work = tempfile.mkdtemp(prefix="tera-fuzz-tiers-")
     os.mkdir(f"{work}/failures")
+    # Integers squared in a loop fill any memory: the programs share the
+    # machine's.
+    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
     end, lock = time.time() + seconds, threading.Lock()
     seeds, ran, slow, bad = iter(range(first, first + 10**9)), 0, 0, 0
     env = dict(os.environ, LC_ALL="C.UTF-8")

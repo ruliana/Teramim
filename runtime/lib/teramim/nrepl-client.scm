@@ -51,8 +51,8 @@ Operates a running Teramim REPL.
   --to FILE          for save: the file for new definitions
   --full             for eval: do not cut long values
 
-Exit status: 0; 1 when the code failed; 2 when the command could not run;
-3 when it took too long.
+Exit status: 0; 1 when the code failed or `check' found an error; 2 when
+the command could not run; 3 when it took too long.
 ")
 
 (define (fail text . args)
@@ -290,11 +290,12 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
         (evaluate (force port)
                   `(("cut" . ,(if (assoc-ref options "--full") 0 1)) ,(session) ,@message)
                   json? (number-option options "--timeout" 30)))
-      ;; One question with one answer, printed by PRINT.
-      (define (ask message print)
+      ;; One question with one answer, printed by PRINT.  STATUS makes the
+      ;; exit status from the answer.
+      (define* (ask message print #:optional (status (const 0)))
         (let ((answer (request (force port) message)))
           (if json? (print-json answer) (print answer))
-          0))
+          (status answer)))
       (define (error-fields name)
         `(("error" . ,name)
           ,@(match (assoc-ref options "--frame")
@@ -368,7 +369,13 @@ Exit status: 0; 1 when the code failed; 2 when the command could not run;
           (ask `(("op" . "tera/check")
                  ("code" . ,(call-with-input-file file get-string-all #:guess-encoding #t))
                  ("file-path" . ,(canonicalize-path file)))
-               (lambda (a) (print-problems file (vector->list (assoc-ref a "problems"))))))
+               (lambda (a) (print-problems file (vector->list (assoc-ref a "problems"))))
+               ;; A warning may be wrong; an error keeps the file from running.
+               (lambda (a)
+                 (if (any (lambda (p) (equal? (assoc-ref p "severity") "error"))
+                          (vector->list (assoc-ref a "problems")))
+                     1
+                     0))))
          (("lsp") ((@ (teramim lsp) serve-editor)))
          (("serve") (serve))
          ((or () ("help")) (display usage) 0)

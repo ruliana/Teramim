@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Benchmark harness: sets A (r7rs-benchmarks), B (bench/apps)
-and C (bench/typical: scripts, batch jobs and web requests).
+"""Benchmark harness: sets A (r7rs-benchmarks), B (bench/apps),
+C (bench/typical: scripts, batch jobs and web requests) and P (par-map
+of bench/par on 1 core and on 4).
 
-  harness.py run [--set A|B|C|AB|ABC] [--only N1,N2] [--runs 5] [--impl guile,rvm]
+  harness.py run [--set ABCP (any of them)] [--only N1,N2] [--runs 5] [--impl guile,rvm]
                  [-o results.json]
       Each program: one warm-up run per implementation (fills Guile's .go
-      and rvm's code cache), then RUNS alternating runs.  Records wall
+      and rvm's code cache), then RUNS alternating runs, or as many as
+      fit in a second (40 at most) for short programs.  Records wall
       seconds of every run, the median, peak RSS (KiB) and whether the
       output matched the expected result.  Saved after each program; an
-      existing -o file is resumed (its programs are skipped).
+      existing -o file is resumed (its programs are skipped).  Exits 1
+      when an output was wrong.
   harness.py report RESULTS.json [BASELINE.json]
       Table: Guile and rvm medians, speedup, RSS ratio, geometric means;
       with a baseline, rvm's change against it.
@@ -36,11 +39,13 @@ including start-up, median of alternating runs.
 import json
 import os
 import platform
+import re
 import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +82,11 @@ def guile_go(src, go):
                         % (src, go)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
+# Set P: cores to run bench/par/parmap.scm on.  Both implementations size
+# their pools from the affinity mask.
+SET_P = {'par-map-1': 1, 'par-map-4': 4}
+
+
 class Program:
     """Commands to run one program on each implementation."""
 
@@ -84,6 +94,7 @@ class Program:
         self.name = name
         self.set = bset
         self.stdin = None
+        self.prefix = []
         os.makedirs(WORK, exist_ok=True)
         if bset == 'A':
             src = os.path.join(WORK, name + '.scm')
@@ -102,9 +113,13 @@ class Program:
             self.cwd = WORK
             self.check = lambda out: b'3' in out
         else:
-            self.src = os.path.join(HERE, 'typical' if bset == 'C' else 'apps', name + '.scm')
+            if bset == 'P':
+                self.prefix = ['taskset', '-c', '0-%d' % (SET_P[name] - 1)]
+                self.src = os.path.join(HERE, 'par/parmap.scm')
+            else:
+                self.src = os.path.join(HERE, 'typical' if bset == 'C' else 'apps', name + '.scm')
             self.cwd = WORK
-            # Every program of sets B and C has its expected output (Guile's).
+            # Every program of sets B, C and P has its expected output (Guile's).
             with open(self.src[:-4] + '.expected', 'rb') as f:
                 self.expected = f.read()
             self.check = lambda out: out == self.expected
@@ -115,10 +130,10 @@ class Program:
                 return ['guile', '-q']
             go = os.path.join(WORK, self.name + '.' + self.set + '.go')
             guile_go(self.src, go)
-            return ['guile', '--no-auto-compile', '-c', '(load-compiled "%s")' % go]
+            return self.prefix + ['guile', '--no-auto-compile', '-c', '(load-compiled "%s")' % go]
         if self.src is None:
             return [RVM]
-        return [RVM, self.src]
+        return self.prefix + [RVM, self.src]
 
 
 def run_once(cmd, stdin_path, cwd):
@@ -131,25 +146,31 @@ def run_once(cmd, stdin_path, cwd):
         # A process group of its own: a timeout kills the program, not only `time`.
         p = subprocess.Popen(cmd, stdin=fin, stdout=out, stderr=subprocess.DEVNULL, cwd=cwd, env=env,
                              start_new_session=True)
-        deadline = t0 + TIMEOUT
-        while True:
-            pid, status = os.waitpid(p.pid, os.WNOHANG)
-            if pid:
-                break
-            if time.perf_counter() > deadline:
-                os.killpg(p.pid, signal.SIGKILL)
-                os.waitpid(p.pid, 0)
-                status = -1
-                break
-            time.sleep(0.002)
+        killer = threading.Timer(TIMEOUT, os.killpg, (p.pid, signal.SIGKILL))
+        killer.start()
+        code = p.wait()
         t = time.perf_counter() - t0
+        killer.cancel()
         if fin is not subprocess.DEVNULL:
             fin.close()
         out.seek(0)
         data = out.read()
         rss = int(peak.read() or 0)
-    code = os.waitstatus_to_exitcode(status) if status != -1 else 124
     return t, rss, code, data
+
+
+def version(cmd, line):
+    """The version number on that line of what `CMD --version' prints."""
+    text = subprocess.run([cmd, '--version'], stdout=subprocess.PIPE, text=True).stdout
+    return re.search(r'\d+(\.\d+)+[-\w.]*', text.split('\n')[line]).group()
+
+
+def cpu_model():
+    try:
+        with open('/proc/cpuinfo') as f:
+            return next(l.split(':', 1)[1].strip() for l in f if l.startswith('model name'))
+    except (OSError, StopIteration):
+        return platform.machine()
 
 
 def cmd_run(args):
@@ -181,13 +202,15 @@ def cmd_run(args):
             subprocess.run([sys.executable, os.path.join(HERE, 'typical/gen.py'), data], check=True)
         if 'POWER_REGEX' in os.environ:
             os.environ['GUILE_LOAD_PATH'] = ':'.join(filter(None, [os.environ['POWER_REGEX'], os.environ.get('GUILE_LOAD_PATH')]))
+    if 'P' in sets:
+        progs += [('P', n) for n in SET_P]
     if only:
         progs = [p for p in progs if p[1] in only]
-    results = {'meta': {'machine': platform.node(), 'cpus': os.cpu_count(),
+    results = {'meta': {'machine': platform.node(), 'cpus': os.cpu_count(), 'cpu': cpu_model(),
                         'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                         'runs': runs, 'rvm': RVM,
-                        'guile': subprocess.run(['guile', '--version'], stdout=subprocess.PIPE, text=True)
-                        .stdout.split('\n')[0] if 'guile' in impls else None},
+                        'tera': version(RVM, 1) if 'rvm' in impls else None,
+                        'guile': version('guile', 0) if 'guile' in impls else None},
                'programs': {}}
     # -o FILE that exists: resume, keeping the programs it already has
     # (a full run of both sets takes hours).
@@ -218,7 +241,9 @@ def cmd_run(args):
         for impl in impls:  # warm-up
             t, rss, code, out = run_once(cmds[impl], prog.stdin, prog.cwd)
             entry[impl] = {'times': [], 'rss_kb': 0, 'ok': code == 0 and prog.check(out), 'exit': code}
-        for _ in range(runs):
+        rounds, start = 0, time.perf_counter()
+        while rounds < runs or (rounds < 40 and time.perf_counter() - start < 1):
+            rounds += 1
             for impl in impls:
                 t, rss, code, out = run_once(cmds[impl], prog.stdin, prog.cwd)
                 e = entry[impl]
@@ -236,7 +261,10 @@ def cmd_run(args):
         print(line, flush=True)
         save()
     save()
-    return 0
+    wrong = [n for n, e in results['programs'].items() if not all(e[i]['ok'] for i in impls if i in e)]
+    if wrong:
+        print('output wrong: ' + ' '.join(wrong))
+    return 1 if wrong else 0
 
 
 def geomean(xs):
@@ -250,7 +278,7 @@ def geomean(xs):
 def cmd_report(path, base_path=None):
     r = json.load(open(path))['programs']
     base = json.load(open(base_path))['programs'] if base_path else {}
-    for bset in 'ABC':
+    for bset in 'ABCP':
         names = [n for n in r if r[n]['set'] == bset]
         if not names:
             continue
