@@ -286,6 +286,11 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, env: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
     interp::schedule::init();
+    // (In turns the program is read before anything runs: the numbers of
+    // open files are the program's to see.)
+    while interp::schedule::turns() && !text.is_finished() {
+        std::thread::sleep(std::time::Duration::from_micros(100));
+    }
     interp::load::start_prefetch(Some(&file));
     // Leaked: other threads (workers, the collector) may look at this
     // thread's stack until the process exits.

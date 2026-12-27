@@ -14,5 +14,6 @@ pub mod run;
 pub mod safepoint;
 pub mod schedule;
 pub mod thread;
+pub mod trace;
 
 pub use run::call_closure;

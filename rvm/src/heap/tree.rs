@@ -1836,7 +1836,12 @@ static LOCAL_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
 static LAST_PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 
+/// (In turns the clock stands still in a collection, so the size of the
+/// heap does not follow how long one took.)
 fn now_ns() -> u64 {
+    if schedule::turns() {
+        return schedule::elapsed().as_nanos() as u64;
+    }
     crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64)
 }
 

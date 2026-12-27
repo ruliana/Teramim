@@ -103,17 +103,18 @@ static WORKER_LOOP: OnceLock<&'static o::Root> = OnceLock::new();
 static STEALS: AtomicU64 = AtomicU64::new(0);
 static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Worker threads besides the caller: `RVM_WORKERS`, or the cores this
-/// process may run on minus one (as Guile's futures). In turns, as on four
-/// cores everywhere.
+/// How many processors this process may run on. In turns, four everywhere.
+pub fn processors() -> usize {
+    if schedule::turns() { 4 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) }
+}
+
+/// Worker threads besides the caller: `RVM_WORKERS`, or the processors
+/// minus one (as Guile's futures).
 pub fn worker_count() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("RVM_WORKERS").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-            if schedule::turns() {
-                return 3;
-            }
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).saturating_sub(1)
+            processors() - 1
         })
     })
 }

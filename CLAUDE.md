@@ -11,6 +11,14 @@ After a change in `runtime/kernel.scm` it takes seconds, not a bootstrap.
 it from `TERA` (and `RVM`): `export TERA=$(./lab build)/bin/tera RVM=$TERA`.
 Any number of builds and runs can go at the same time.
 
+## Debugging
+
+A failure that comes and goes, a crash, or a wrong value: start with
+`./lab hunt PROGRAM`. It finds a schedule that fails every time, and the
+first wrong value. `./lab run` shows any event of a run and who wrote a value,
+`./lab diff` the first event where two builds or two schedules differ
+(docs/lab.md).
+
 ## Test loop
 
 While working on a change, run only what the change affects. The full

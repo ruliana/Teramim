@@ -115,18 +115,15 @@ def fetch(refspec, wanted):
 
 
 class Build:
-    """A build in the store."""
+    """A build in the store, or in DIR."""
 
-    def __init__(self, id, label):
-        self.id, self.label, self.dir = id, label, f"{STORE}/builds/{id}"
+    def __init__(self, id, label, dir=None):
+        self.id, self.label, self.dir = id, label, dir or f"{STORE}/builds/{id}"
+        self.cache = f"{self.dir}/cache"
 
     @property
     def tera(self):
         return f"{self.dir}/bin/tera"
-
-    @property
-    def cache(self):
-        return f"{self.dir}/cache"
 
     def files(self):
         with open(f"{self.dir}/sources.json") as f:
@@ -137,7 +134,13 @@ class Build:
 
 
 def build(name):
-    """The build that NAME means, made if the store has none."""
+    """The build that NAME means, made if the store has none; or the
+    installed tree in the directory NAME."""
+    if os.path.isfile(f"{name}/bin/tera"):
+        found = Build(name, name, os.path.abspath(name))
+        found.cache = os.environ.get("RVM_CACHE") or f"{STORE}/caches/{hashlib.sha256(found.dir.encode()).hexdigest()[:12]}"
+        os.makedirs(found.cache, exist_ok=True)
+        return found
     wanted = source(name)
     found = Build(wanted.id, wanted.label)
     with locked(wanted.id):
