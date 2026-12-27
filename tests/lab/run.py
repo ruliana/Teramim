@@ -51,6 +51,69 @@ def test_update_reaches_what_changed(tmp):
     assert says(second, "(list (%lab-test) ((@ (lab user) f)))") == "(1 (2 x x))"
 
 
+def lab(*arguments):
+    """The status and the output of `./lab ARGUMENTS`."""
+    p = subprocess.run([f"{ROOT}/lab", *arguments], capture_output=True, text=True)
+    assert p.returncode < 2 and not p.stderr, p.stderr
+    return p.returncode, p.stdout
+
+
+def program(tmp, text):
+    with open(f"{tmp}/program.scm", "w") as f:
+        f.write(text)
+    return f"{tmp}/program.scm"
+
+
+WRITER = """(define v (make-vector 3 0))
+(define (fill i) (vector-set! v i (* i i)))
+(define (show v) (write v))
+(set! fill fill) (set! show show)
+(for-each fill '(0 1 2 2))
+(show v)
+"""
+
+
+def test_run_shows_events_and_who_wrote(tmp):
+    file = program(tmp, WRITER)
+    status, text = lab("run", file, "--build", INSTALLED, "--show", "1..100000")
+    assert status == 0 and "output    #(0 1 4)" in text, text
+    event = next(line.split()[0] for line in text.splitlines() if " show " in line and "v=vector/3[0 1 4]" in line)
+    status, text = lab("run", file, "--build", INSTALLED, "--who", f"{event}:v[2]")
+    assert f"v[2] = 4 at event {event}" in text and f"0 -> 4  fill, {file}:2" in text, text
+
+
+def test_programs_run_in_contexts(tmp):
+    for context in "thread", "future", "par", "async":
+        status, text = lab("run", "tests/diff/fib.scm", "--build", INSTALLED, "--in", context)
+        assert status == 0 and "output    " in text, text
+
+
+def test_diff_names_the_first_event(tmp):
+    file = program(tmp, WRITER)
+    here = [file, "--build", INSTALLED]
+    status, text = lab("diff", *here, "--at", "seed=1", "--at", "seed=1 jit=1")
+    assert status == 0 and text.startswith("SAME, event by event"), text
+    clock = program(tmp, "(define (f x) x)\n(set! f f)\n(f (get-internal-run-time))\n(write (f (random 1000000 (random-state-from-platform))))\n")
+    status, text = lab("diff", clock, "--build", INSTALLED, "--at", "seed=1", "--at", "seed=2")
+    assert status == 1 and "DIFFERENT RESULT" in text and "output line 1" in text, text
+
+
+def test_hunt_finds_the_event(tmp):
+    """A program that asks a guardian before any collection must have run."""
+    file = program(tmp, """(define g (make-guardian))
+(define (f i) (g (list i)) i)
+(set! f f)
+(for-each f '(1 2 3))
+(write (if (g) 'collected 'kept))
+""")
+    status, text = lab("hunt", file, "--build", INSTALLED, "--in", "plain", "--time", "20")
+    assert status == 1 and "then    collected" in text and "fails 5 of 5 times" in text, text
+    schedule = text.split("--at '")[1].split("'")[0]
+    assert "output    collected" in lab("run", file, "--build", INSTALLED, "--at", schedule)[1]
+    status, text = lab("hunt", program(tmp, "(write 1)"), "--build", INSTALLED, "--in", "plain", "--time", "3")
+    assert status == 0 and text.startswith("NO FAILURE"), text
+
+
 def main():
     tests = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
     failed = 0

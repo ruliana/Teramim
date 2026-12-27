@@ -41,6 +41,8 @@ enum Action {
 #[derive(Default)]
 pub struct Schedule {
     turns: bool,
+    /// Events go to the trace (`interp::trace`), which needs turns.
+    traced: bool,
     seed: Option<u64>,
     /// Threads run together, and each yields or sleeps at random.
     pub jitter: Option<u64>,
@@ -90,9 +92,6 @@ impl Schedule {
         }
         s.at.sort_by_key(|a| a.0);
         s.turns |= s.seed.is_some() || !s.at.is_empty();
-        if s.turns {
-            s.beat.get_or_insert(BEAT);
-        }
         Some(s)
     }
 
@@ -119,10 +118,18 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Read the schedule, before anything asks for it.
 pub fn init() {
     let text = std::env::var("RVM_SCHEDULE").unwrap_or_default();
-    let Some(s) = Schedule::parse(&text) else {
+    let Some(mut s) = Schedule::parse(&text) else {
         eprintln!("tera: RVM_SCHEDULE is not a schedule: {} (docs/lab.md)", text);
         std::process::exit(2);
     };
+    s.traced = super::trace::init().unwrap_or_else(|text| {
+        eprintln!("tera: RVM_TRACE is not a trace: {} (docs/lab.md)", text);
+        std::process::exit(2);
+    });
+    s.turns |= s.traced;
+    if s.turns {
+        s.beat.get_or_insert(BEAT);
+    }
     TURNS.store(s.turns, Relaxed);
     // (Zero is a fixed point of the generator.)
     RNG.store(s.seed.unwrap_or(0).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, Relaxed);
@@ -183,6 +190,9 @@ pub fn event(t: &mut Thread) {
     }
     t.polls += 1;
     let n = if s.turns { EVENTS.fetch_add(1, Relaxed) + 1 } else { t.polls };
+    if s.traced {
+        super::trace::event(t, n);
+    }
     if s.turns {
         ring(t);
     }
@@ -296,9 +306,10 @@ pub fn worked() -> Duration {
     Duration::from_nanos(work())
 }
 
-/// The time since some moment before the program: in turns, by its events.
+/// The time since some moment before the program: in turns, by its events,
+/// and since 1000 s before, so that a time looks like one in a trace.
 pub fn elapsed() -> Duration {
-    if turns() { Duration::from_nanos(clock()) } else { origin().elapsed() }
+    if turns() { Duration::from_secs(1000) + Duration::from_nanos(clock()) } else { origin().elapsed() }
 }
 
 fn origin() -> Instant {
@@ -521,6 +532,7 @@ pub fn child() {
         crate::jit::reset(&ST, Mutex::new(Turns { holder: me(), ..NOBODY }));
         crate::jit::reset(&TIMERS, Mutex::new(Vec::new()));
     }
+    super::trace::child();
 }
 
 /// The calling thread, whose turn it is, waits for something and gives its
@@ -693,7 +705,7 @@ mod tests {
     #[test]
     fn parses() {
         let s = Schedule::parse("7=gc /50=own-gc 3=switch check").unwrap();
-        assert!(s.turns && s.check && s.beat == Some(BEAT));
+        assert!(s.turns && s.check);
         assert!(s.at == [(3, Action::Switch), (7, Action::Gc)] && s.every == [(50, Action::OwnGc)]);
         let s = Schedule::parse("jit=1 hot=4").unwrap();
         assert!(!s.acts() && s.jit == Some(1) && s.hot == Some(4));

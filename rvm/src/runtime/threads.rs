@@ -549,10 +549,10 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(o::get(a[0], 0) == TRUE))
     });
     prim!(b, "total-processor-count", 0, 0, PURE, |c, a| Ok(Value::fix(
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as i64
+        super::tasks::processors() as i64
     )));
     prim!(b, "current-processor-count", 0, 0, PURE | READS_STATE, |c, a| Ok(Value::fix(
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as i64
+        super::tasks::processors() as i64
     )));
     prim!(b, "make-mutex", 0, 1, ALLOCATES, |c, a| {
         let kind = match a.first() {

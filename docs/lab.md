@@ -81,4 +81,60 @@ else runs, and the clock starts at the same moment in every run. The random
 numbers of the system come from the seed. What stays different from run to
 run is what the world does: other processes, the network, files.
 
+The commands below run every program with `seed=1 check`, unless `--at` says
+otherwise.
+
+## Commands for one program
+
+PROGRAM is a file, or a file of Guile's test-suite (`r6rs-ports.test`).
+`--in thread`, `future`, `par` or `async` runs it inside one
+(`tests/contexts/in-context.scm`). `--build` takes any name of a build; a
+build from before the schedule is refused. Each answer ends with the command
+that gives it again.
+
+**`./lab run PROGRAM`** does a run and says how it ended. `--show 530..534`
+prints these events in full: procedure, place, variables. `--who '534:v[2]'`
+says who wrote the third word of variable `v` of event 534, by running the
+program again and watching that address (`v[1][0]` goes into structures; a
+pair is `[0]` and `[1]`).
+
+    $ ./lab run who.scm --who '534:v[2]'
+      v[2] = 298 at event 534, written 27 times
+              139  0 -> 4  fill, who.scm:2
+              331  4 -> 202  _, who.scm:5
+        ...
+
+**`./lab diff PROGRAM`** compares two runs: two builds (`--build A --build B`)
+or two schedules (`--at A --at B`; `jit=4000000000` is the interpreter). It
+says whether they answer the same, which procedures have more events in one of
+them, and the first state that differs. Events are exact where seconds are
+not: twice as many are twice the work. Use it to see what a change did to a
+program, or what a collection at one event did.
+
+**`./lab hunt PROGRAM`** searches, for a minute (`--time`), for a schedule
+under which the program fails. It tries one action at one event of each place
+that the program passes, alone, in a future and in `par-map`. A run fails if
+it crashes, does not end, or answers something else than without the action.
+Then it says how rare that is, and the first wrong value:
+
+    $ ./lab hunt r6rs-ports.test
+    FAILS with gc at event 1,047,711, in plain
+      where     get-line, rnrs/io/ports.scm:500
+      found     run 247, 33 s; 1 of 298 runs fail: gc in plain
+      first difference
+        first 1447270  %rvm-port-fill! kernel.scm:2892 | port=port/15[21907 ...] | need=1
+        then  1447293  %rvm-port-fill! kernel.scm:2892 | port=port/15[13703 ...] | need=0
+      replay    ./lab run r6rs-ports.test --at 'seed=1 check 1047711=gc'   fails 5 of 5 times
+
+(The bug of 1.1.0 where a port read from another one, put back.) The number
+of an event belongs to one build and one program: after a change, hunt again.
+
+What it cannot find: a race inside the Rust code, between two events
+(`tests/tsan.sh`, `jitter=N`), and what needs two unlucky moments. A program
+that asks a guardian, or leaves a port open, without a `(gc)` before it looks
+shows the collector, and hunt says so: that is a fault of the program.
+
+The commands read a trace that the VM writes (`RVM_TRACE`,
+`rvm/src/interp/trace.rs`).
+
 `tests/lab/run.py` tests the lab.

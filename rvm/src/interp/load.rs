@@ -1491,6 +1491,9 @@ pub fn start_prefetch(program: Option<&str>) {
         order.into_iter().map(|(prog, _, k)| (prog == 1 && !(compiler && library_file(&k.0)), k)).collect::<Vec<_>>(),
     ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
+    // (None in turns: the numbers of the files that they open are seen by
+    // the program, in its own.)
+    let n = if super::schedule::turns() { 0 } else { n };
     let mut fetchers = 0;
     for _ in 0..n {
         let q = queue.clone();
@@ -1527,7 +1530,7 @@ pub fn start_prefetch(program: Option<&str>) {
         fetchers += fetcher.is_ok() as usize;
     }
     if fetchers == 0 {
-        // The system has no more threads: the loader reads every file.
+        // Or the system has no more threads: the loader reads every file.
         *PREFETCH.lock().unwrap() = None;
     }
 }

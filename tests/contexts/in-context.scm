@@ -19,7 +19,8 @@
       (save-module-excursion
         (lambda ()
           (set-current-module (make-fresh-user-module))
-          (load file))))))
+          ;; (`load' looks for a relative name next to this file.)
+          (load (canonicalize-path file)))))))
 
 (define (handler)
   (let ((port (make-soft-port
