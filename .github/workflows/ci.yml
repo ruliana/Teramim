@@ -159,6 +159,8 @@ jobs:
         run: tests/imports.sh
       - name: Code that libraries ship
         run: tests/shipped.sh
+      - name: The lab
+        run: tests/lab/run.py
       - name: Soak (120 s)
         run: $TERA tests/soak/soak.scm 120
       - name: Dead memory goes back to the system

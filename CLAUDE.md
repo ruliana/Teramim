@@ -2,6 +2,15 @@
 
 Read docs/principles.md and docs/architecture.md first.
 
+## Builds
+
+`./lab build` prints the directory of a complete build of the working tree
+(docs/lab.md): installed, with a code cache of its own, without Guile.
+After a change in `runtime/kernel.scm` it takes seconds, not a bootstrap.
+`./lab build 1.1.3`, `pr/212` or a commit is that build. Test scripts take
+it from `TERA` (and `RVM`): `export TERA=$(./lab build)/bin/tera RVM=$TERA`.
+Any number of builds and runs can go at the same time.
+
 ## Test loop
 
 While working on a change, run only what the change affects. The full
@@ -27,8 +36,9 @@ first test file with a regression).
   the exported CPS, the operations, primitives or the code cache. When it
   says that older code does not run: docs/releasing.md, Compiled code.
 - Before a push: the test files of every area the diff touches, and
-  `tools/bootstrap.sh /tmp/boot` when the loader, the exporter, the
-  cache or `runtime/kernel.scm` changed.
+  `tools/bootstrap.sh /tmp/boot` when the loader, the exporter or the
+  cache changed. CI does it for every change.
+- `tests/lab/run.py` (40 s) after a change to `tools/lab` or to `--image`.
 - Run the whole suite locally (`tests/guile-suite/check.sh /tmp/gs`) only
   to regenerate `known-differences.txt`
   (`python3 tests/guile-suite/triage.py /tmp/gs/missing.txt`), or when a
@@ -70,9 +80,5 @@ GOOPS, `-L` and the cache), each tested alone.
 - After a change to `rvm/stencils/stencils.rs`:
   `cd rvm/stencils && cargo run --release` (rustup fetches the pinned
   nightly), rebuild, commit the new tables with it.
-- After a change under `rvm/src/runtime`, `rvm/src/object` or
-  `printer.rs` the code cache is stale: `rvm/target/release/tera tools/seed.scm`.
-  After editing `runtime/kernel.scm` or `export/export.scm`:
-  `touch rvm/src/main.rs`, rebuild, seed.
-- Do not rebuild, seed or edit runtime `.scm` files while a suite run or
-  a bootstrap is going; never run two suite runs at once.
+- The binary in `rvm/target` borrows Guile's library and compiles what is
+  not in its cache: run the tests on `./lab build` instead.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Teramim's laboratory (docs/lab.md): ./lab --help
+exec python3 "$(dirname "$0")/tools/lab" "$@"
