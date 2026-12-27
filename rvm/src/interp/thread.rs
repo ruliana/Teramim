@@ -318,7 +318,7 @@ pub fn blocking_sched<R>(f: impl FnOnce() -> R) -> R {
 /// next turn after that, and then `f` gets 0: it has not to wait any more.
 /// A signal ends the wait as it does the call: -1, with EINTR.
 pub fn blocking_fds<R: From<i8>>(fds: &[libc::pollfd], millis: i32, f: impl FnOnce(i32) -> R) -> R {
-    if !(schedule::turns() && enter_native()) {
+    if !(schedule::turns() && fds.iter().all(|p| crate::runtime::sys::polls(p.fd)) && enter_native()) {
         return blocking(|| f(millis));
     }
     let r = if schedule::wait_fds(fds, u64::try_from(millis).ok().map(std::time::Duration::from_millis)) {

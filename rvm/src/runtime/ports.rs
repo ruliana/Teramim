@@ -717,7 +717,10 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
     match kind(p) {
         K_FILE => {
             let fd = fd_of(p);
-            let (at, len) = (src.as_ptr() as usize, src.len());
+            // In turns no write may wait: a descriptor that is ready takes
+            // this much at once (POSIX, for a pipe).
+            let most = if crate::interp::schedule::turns() { libc::PIPE_BUF } else { usize::MAX };
+            let (at, len) = (src.as_ptr() as usize, src.len().min(most));
             loop {
                 // SAFETY: `at` points at `len` bytes that outlive the call.
                 let n = blocking_fd(fd, libc::POLLOUT, || unsafe { libc::write(fd, at as *const _, len) });

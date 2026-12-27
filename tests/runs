@@ -54,6 +54,7 @@ differs tests/diff/ports-gc.scm in par  # another copy opens the number of a des
 differs tests/diff/repl-server-http.scm in par  # stops the servers of all copies
 # a module, a binding of (guile), the random state, a counter of names.
 differs tests/diff/imports-late.scm in par
+differs tests/diff/primitive-generics.scm in par  # the methods that one adds to `=' are there for all
 differs tests/diff/quoted-names.scm in par  # each copy defines <point> again in the module of all
 differs tests/diff/late-imports.scm in par
 differs tests/diff/random.scm in par

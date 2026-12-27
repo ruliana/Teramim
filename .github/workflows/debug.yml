@@ -4,23 +4,25 @@ permissions: {actions: read, contents: read}
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: tera-macos, path: /tmp/dist, run-id: 52178857402, github-token: "${{ github.token }}"}
+      - run: brew install libunistring coreutils; echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: rvm}
+      - run: cargo build --release --manifest-path rvm/Cargo.toml
       - run: |
           mkdir /tmp/tera; tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
-          export RVM_CACHE=/tmp/cache; T=/tmp/tera/bin/tera; $T -c 1; $T tests/diff/blocking-calls.scm; $T tests/diff/https.scm >/dev/null
-          cat > /tmp/w.scm <<'S'
-          (use-modules (ice-9 threads))
-          (define t (call-with-new-thread (lambda () (let ((s (socketpair PF_UNIX SOCK_STREAM 0))) (recv! (car s) (make-bytevector 3))))))
-          S
-          for p in blocking-calls https; do
-            RVM_SCHEDULE="seed=1 check" $T tests/diff/$p.scm >/tmp/$p.out 2>&1 & P=$!
-            sleep 60; ps -o pid,time,etime,stat -p $P; cat /tmp/$p.out
-            sample $P 3 -mayDie 2>/dev/null | grep -v '^ *$' | head -400 | cut -c1-170
-            lsof -p $P | tail -40; kill -9 $P
-          done
-          for s in "seed=1" "seed=2" "turns" "seed=1 check"; do echo "== $s"; time RVM_SCHEDULE="$s" perl -e 'alarm 20; exec @ARGV' $T tests/diff/blocking-calls.scm; done
-          for s in "" "seed=1" "seed=1 check" check; do echo "== $s"; time RVM_SCHEDULE="$s" perl -e 'alarm 60; exec @ARGV' $T tests/diff/stack-overflow-again.scm >/dev/null; done
+          for l in $(otool -L /tmp/tera/bin/tera | awk '/@/{print $1}'); do echo bundled $l; done
+          sed -n 1,80p tools/install.sh
+          cp /tmp/tera/share/tera/tera.rvi /tmp/i.rvi; rm -rf /tmp/tera; tools/install.sh /tmp/tera /tmp/i.rvi
+          T=/tmp/tera/bin/tera; export RVM_CACHE=/tmp/cache; $T -c 1; $T tests/diff/stack-overflow-again.scm
+          for s in "" "seed=1" "seed=1 check" check; do echo "== $s"; time RVM_SCHEDULE="$s" $T tests/diff/stack-overflow-again.scm >/dev/null; done
+          RVM_SCHEDULE="seed=1 check" $T tests/diff/stack-overflow-again.scm & P=$!; sleep 3; sample $P 3 -mayDie | sed -n '/Sort by top/,$p' | head -40; wait
+      - run: ./lab prove --build /tmp/tera tests/diff/{blocking-calls,https,popen,primitive-generics,pipe-threads}.scm --times
+        if: always()
+      - run: ./lab prove --build /tmp/tera tests/diff/stack-overflow-again.scm --times --at 'seed=1 check'
+        if: always()

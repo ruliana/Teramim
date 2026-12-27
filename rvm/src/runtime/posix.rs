@@ -304,28 +304,20 @@ fn do_spawn(file: &CString, argv: &[CString], env: Option<&[CString]>, fds: [i32
         for i in 0..3 {
             libc::posix_spawn_file_actions_adddup2(&mut fa, slots[i], i as i32);
         }
-        let mut open: Vec<i32> = std::fs::read_dir("/dev/fd")
-            .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
-            .unwrap_or_default();
-        for &s in &slots {
-            if !open.contains(&s) {
-                open.push(s);
-            }
+        for s in slots {
+            libc::posix_spawn_file_actions_addclose(&mut fa, s);
         }
-        for fd in open {
-            // Only descriptors that are open now: the listing's own is not
-            // (macOS fails the spawn on closing one that is not open).
-            if fd > 2 && libc::fcntl(fd, libc::F_GETFD) != -1 {
-                libc::posix_spawn_file_actions_addclose(&mut fa, fd);
-            }
-        }
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        libc::posix_spawnattr_init(&mut attr);
+        super::sys::spawn_closes_rest(&mut fa, &mut attr);
         let mut pid: libc::pid_t = 0;
         let r = if use_path {
-            libc::posix_spawnp(&mut pid, file.as_ptr(), &fa, std::ptr::null(), ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
+            libc::posix_spawnp(&mut pid, file.as_ptr(), &fa, &attr, ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
         } else {
-            libc::posix_spawn(&mut pid, file.as_ptr(), &fa, std::ptr::null(), ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
+            libc::posix_spawn(&mut pid, file.as_ptr(), &fa, &attr, ptrs.as_ptr() as *const *mut _, envptr as *const *mut _)
         };
         libc::posix_spawn_file_actions_destroy(&mut fa);
+        libc::posix_spawnattr_destroy(&mut attr);
         if r != 0 { Err(r) } else { Ok(pid) }
     }
 }
