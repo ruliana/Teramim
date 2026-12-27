@@ -80,9 +80,11 @@
                            (set-port-encoding! p (or (false-if-exception (file-encoding p)) "UTF-8"))
                            (let lp ((acc '()))
                              (let ((c (read-char p)))
-                               (if (eof-object? c)
-                                   (list->string (reverse acc))
-                                   (lp (cons c acc))))))))))
+                               (cond ((eof-object? c) (list->string (reverse acc)))
+                                     ;; Not a text: with -c, the program
+                                     ;; that runs is tera itself.
+                                     ((char=? c #\nul) #f)
+                                     (else (lp (cons c acc)))))))))))
                (when t (fluid-set! text-cache (acons f t (fluid-ref text-cache))))
                t)))))
 

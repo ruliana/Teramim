@@ -1830,11 +1830,18 @@ principle). Measured on the 4-vCPU cloud VM.
   - Export children run with every `RVM_*` variable stripped except the
     cache and optimization-level ones. `RVM_GC_STRESS` used
     to leak into them.
-- **Bootstrap image** (`rvm --image build|install|restage`,
+- **Bootstrap image** (`rvm --image build|install|restage|update`,
   `tools/bootstrap.sh`).
   - Stage 0 is stock Guile. Stages 1 to 3 are rvm. Stage 2 and stage 3
     are byte-identical. Stage 1 cannot be: its macros carry Guile's
     psyntax session ids.
+  - `tera --image update BASE OUT` makes the image of this tree from the
+    image of an earlier one: it exports the files that changed, then the
+    files that import one whose code changed, until no code changes; every
+    file when the compiler changed. The files the compiler cannot start
+    without are exported by an earlier tera (`RVM_STAGE0`), as stage 0 is
+    by Guile. The result is byte for byte what the bootstrap gives.
+    `./lab build` uses it (docs/lab.md).
   - The `fresh-machine` CI job (M12; it replaced `no-guile`) unpacks
     the release archive, which carries the stage-2 image, in a container
     with neither Guile nor Rust and passes all diff tests against
@@ -2504,7 +2511,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Install (step 1, PR 81).** `make install` and the release archive
   put the binary, the runtime and a bootstrap image under a prefix; the
   first run fills the code cache from the image: the compiler and every
-  module of the library (`tools/libraries.scm`), so that a first use of
+  module of the library (`export/libraries.scm`), so that a first use of
   one compiles nothing. `interp::load::Layout`
   decides once, from where the executable is, whether the tree is an
   installed one or the source tree. CI job `fresh-machine` runs the

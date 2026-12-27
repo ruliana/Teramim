@@ -31,7 +31,7 @@ make_image() {
     # cache then holds every file of the compiler, exported by Guile.
     RVM_CACHE=$c0 RVM_EXPORTER=guile "$RVM" export/export.scm --env guile-user tools/seed.scm >/dev/null
     # And the library's modules, by the compiler that is there now.
-    RVM_CACHE=$c0 "$RVM" tools/libraries.scm >/dev/null
+    RVM_CACHE=$c0 "$RVM" export/libraries.scm >/dev/null
     RVM_CACHE=$c0 "$RVM" --image build "$out/stage0.rvi"
     rm -rf "$c0"
   fi

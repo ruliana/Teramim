@@ -417,7 +417,7 @@ fn image_taken() -> bool {
 }
 
 /// Which exporter runs: rvm itself (self-hosted, the default since M7)
-/// or stock Guile (`RVM_EXPORTER=guile`, the stage-0 bootstrap). A run
+/// or the one of stage 0 (`RVM_EXPORTER=guile`, the bootstrap). A run
 /// that is itself an exporter (`RVM_EXPORT_CHILD`) uses rvm only when
 /// the whole compiler is cached; otherwise exporting a file of the
 /// compiler would start another exporter that needs that same file.
@@ -427,6 +427,17 @@ fn self_hosted() -> bool {
         Ok("rvm") => true,
         _ => std::env::var_os("RVM_EXPORT_CHILD").is_none() || compiler_ready(),
     }
+}
+
+/// The exporter for files of the compiler while there is no compiler
+/// (stage 0): the program `RVM_STAGE0` names, an earlier tera with its own
+/// library (tools/lab/builds.py), or else stock Guile.
+fn stage0() -> Option<std::ffi::OsString> {
+    std::env::var_os("RVM_STAGE0")
+}
+
+fn stage0_available() -> bool {
+    stage0().is_some() || guile_available()
 }
 
 fn guile_available() -> bool {
@@ -456,7 +467,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     let chain = std::env::var("RVM_EXPORT_CHAIN").unwrap_or_default();
     let cycle = chain.split('\n').any(|f| Path::new(f) == canon);
     let self_hosted = self_hosted() && !cycle;
-    if !self_hosted && !guile_available() {
+    if !self_hosted && !stage0_available() {
         if cycle {
             return Err(format!(
                 "cannot compile {}: compiling it needs it compiled (the code cache lacks it), \
@@ -521,6 +532,7 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
             "RVM_NO_PREFETCH",
             "RVM_GUILE_SRCDIR",
             "RVM_OPT_LEVEL",
+            "RVM_STAGE0",
         ];
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy();
@@ -532,13 +544,20 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         c.env_remove("GUILE_AUTO_COMPILE");
         c.env("RVM_EXPORT_CHILD", "1");
         c.env("RVM_EXPORT_CHAIN", format!("{}{}{}", chain, if chain.is_empty() { "" } else { "\n" }, canon.display()));
+        c.env("RVM_CACHE", cache_dir()).arg(exporter());
+        c
+    } else if let Some(tera) = stage0() {
+        // With its own cache, and nothing of what this one was told.
+        let mut c = Command::new(tera);
+        for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("RVM_")) {
+            c.env_remove(k);
+        }
         c
     } else {
         let mut c = Command::new("guile");
-        c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile");
+        c.env("GUILE_AUTO_COMPILE", "0").arg("--no-auto-compile").arg(exporter());
         c
     };
-    cmd.env("RVM_CACHE", cache_dir());
     for (name, added) in [("GUILE_LOAD_PATH", &PROGRAM_LOAD_PATH), ("GUILE_LOAD_COMPILED_PATH", &PROGRAM_COMPILED_PATH)] {
         let mut dirs = added.with(|p| p.borrow().clone());
         if !dirs.is_empty() {
@@ -547,7 +566,6 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
         }
     }
     let out = cmd
-        .arg(exporter())
         .arg("--env")
         .arg(env)
         .arg(file)
@@ -563,7 +581,7 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
     if !out.status.success() {
         return Err(format!(
             "{} export of {} failed:\n{}",
-            if self_hosted { "rvm" } else { "guile" },
+            if self_hosted { "rvm" } else { "stage 0" },
             file.display(),
             String::from_utf8_lossy(&out.stderr)
         ));
@@ -584,6 +602,23 @@ struct Stamp {
     name: String,
 }
 
+/// Our files that decide, with export/export.scm, what a file compiles to.
+pub const PASSES: [&str; 13] = [
+    "runtime/modules/rvm/lower.scm",
+    "runtime/modules/rvm/lower-effects.scm",
+    "runtime/modules/rvm/lower-types.scm",
+    "runtime/modules/language/cps/switch.scm",
+    "runtime/modules/language/cps/type-fold.scm",
+    "runtime/modules/language/cps/cse.scm",
+    "runtime/modules/language/cps/dce.scm",
+    "runtime/modules/language/cps/specialize-numbers.scm",
+    "runtime/modules/language/cps/rotate-loops.scm",
+    "runtime/modules/language/cps/licm.scm",
+    "runtime/modules/language/tree-il/peval.scm",
+    "runtime/modules/language/tree-il/fix-letrec.scm",
+    "runtime/modules/language/tree-il/letrectify.scm",
+];
+
 fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {}", file.display(), e))?;
     static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -592,9 +627,7 @@ fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
         // A self-hosted export folds constants with rvm's primitives.
         let h = fnv(env!("RVM_PRIMS_HASH").as_bytes(), h);
-        ["rvm/lower", "rvm/lower-effects", "rvm/lower-types", "language/cps/switch", "language/cps/type-fold", "language/cps/cse", "language/cps/dce", "language/cps/specialize-numbers", "language/cps/rotate-loops", "language/cps/licm", "language/tree-il/peval", "language/tree-il/fix-letrec", "language/tree-il/letrectify"].iter().fold(h, |h, f| {
-            fnv(&std::fs::read(format!("{}/runtime/modules/{}.scm", home(), f)).unwrap_or_default(), h)
-        })
+        PASSES.iter().fold(h, |h, f| fnv(&std::fs::read(Path::new(home()).join(f)).unwrap_or_default(), h))
     });
     let level = std::env::var("RVM_OPT_LEVEL").unwrap_or_else(|_| "3".into());
     let mut h = exp;

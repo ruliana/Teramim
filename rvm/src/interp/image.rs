@@ -2,7 +2,7 @@
 //!
 //! An image holds the exported CPS of every file rvm's compiler is made
 //! of (the boot files and the modules `export/export.scm` loads) and of
-//! the library's modules (what `tools/libraries.scm` loads), and
+//! the library's modules (what `export/libraries.scm` loads), and
 //! the Scheme sources of Guile's modules (`module/` of the pinned
 //! release), gzip-compressed. Installing it fills the code cache, so the
 //! compiler loads without exporting anything. An installed tera
@@ -15,6 +15,9 @@
 //! restage(stage 0), stage 2 = restage(stage 1); a sound self-hosted
 //! compiler gives byte-identical stages 1 and 2 (tools/bootstrap.sh).
 //!
+//! `update` makes the image of this tree from one of an earlier tree, and
+//! exports only what the change between them reaches.
+//!
 //! Format, before compression: the line `rvm-image 1`, then entries,
 //! each a header line `KIND\tENV\tPATH\tLENGTH` and LENGTH bytes. KIND is
 //! `src` (a Guile module source; PATH relative to the Guile data
@@ -26,7 +29,7 @@
 //! exporter's program).
 
 use super::load::{self, home};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -35,6 +38,13 @@ struct Entry {
     env: String,
     path: String,
     data: Vec<u8>,
+}
+
+impl Entry {
+    /// Whether this is the CPS of a file, not a source.
+    fn compiled(&self) -> bool {
+        matches!(self.kind.as_str(), "cps" | "prog" | "mod" | "exp")
+    }
 }
 
 /// The entries of an image, one at a time: a whole image is 300 MB.
@@ -92,13 +102,16 @@ fn write_image(path: &Path, entries: &[Entry]) -> Result<(), String> {
         raw.extend_from_slice(format!("{}\t{}\t{}\t{}\n", e.kind, e.env, e.path, e.data.len()).as_bytes());
         raw.extend_from_slice(&e.data);
     }
+    let n = entries.iter().filter(|e| e.compiled()).count();
     let tmp = path.with_extension("tmp");
     let f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {}", tmp.display(), e))?;
     // mtime 0 and no file name in the header: equal inputs give equal bytes.
     let mut gz = flate2::GzBuilder::new().mtime(0).write(f, flate2::Compression::best());
     gz.write_all(&raw).map_err(|e| e.to_string())?;
     gz.finish().map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    eprintln!("{}: {} compiled files, {} sources", path.display(), n, entries.len() - n);
+    Ok(())
 }
 
 /// `guile:REL` or `home:REL` for a source file, if it is in one of them.
@@ -149,10 +162,10 @@ fn compiled_files() -> Result<Vec<(&'static str, String, PathBuf)>, String> {
     }
     let mut seen = std::collections::HashSet::new();
     let mut v = Vec::new();
-    let libraries = PathBuf::from(format!("{}/tools/libraries.scm", home()));
+    let libraries = PathBuf::from(format!("{}/export/libraries.scm", home()));
     let mut mods = load::program_files(&libraries);
     if mods.is_empty() {
-        return Err("run tools/libraries.scm once (tools/bootstrap.sh does)".into());
+        return Err("run export/libraries.scm once (tools/bootstrap.sh does)".into());
     }
     let libraries = std::fs::canonicalize(libraries).map_err(|e| e.to_string())?;
     mods.retain(|(f, _)| *f != libraries);
@@ -194,6 +207,11 @@ fn source_entries(cps: &[Entry]) -> Result<Vec<Entry>, String> {
 
 /// `rvm --image build OUT`: an image from the current code cache.
 fn build(out: &Path) -> Result<(), String> {
+    write_image(out, &cached_entries()?)
+}
+
+/// The entries of an image from the current code cache.
+fn cached_entries() -> Result<Vec<Entry>, String> {
     let mut cps = Vec::new();
     for (kind, env, f) in compiled_files()? {
         let body = load::cached_cps_body(&f, &env)
@@ -211,11 +229,8 @@ fn build(out: &Path) -> Result<(), String> {
     if let Ok(data) = std::fs::read(format!("{}/3.0/guile-procedures.txt", load::layout().pkglibdir)) {
         all.push(Entry { kind: "lib".into(), env: String::new(), path: "3.0/guile-procedures.txt".into(), data });
     }
-    let n = cps.len();
     all.extend(cps);
-    write_image(out, &all)?;
-    eprintln!("{}: {} compiled files, {} sources", out.display(), n, all.len() - n);
-    Ok(())
+    Ok(all)
 }
 
 /// `tera --image unpack IMAGE PREFIX`: the files of Guile an install
@@ -251,7 +266,7 @@ pub fn install(image: &Path, note: &str) -> Result<(), String> {
         let of = match e.kind.as_str() {
             "src" => format!("guile:{}", e.path),
             "home" => format!("home:{}", e.path),
-            "cps" | "prog" | "mod" | "exp" => e.path.clone(),
+            _ if e.compiled() => e.path.clone(),
             _ => continue,
         };
         let file = untag(&of);
@@ -261,14 +276,15 @@ pub fn install(image: &Path, note: &str) -> Result<(), String> {
             }
             continue;
         }
-        if !same.contains(&of) {
+        if same.contains(&of) {
+            let body = std::str::from_utf8(&e.data).map_err(|e| e.to_string())?;
+            load::install_cps(&file, &e.env, body)?;
+            installed += 1;
+        } else {
             skipped += 1;
-            continue;
         }
-        let body = std::str::from_utf8(&e.data).map_err(|e| e.to_string())?;
-        load::install_cps(&file, &e.env, body)?;
-        installed += 1;
-        let canon = std::fs::canonicalize(&file).unwrap_or(file);
+        // Skipped or not, the compiler needs it, if it is still there.
+        let Ok(canon) = std::fs::canonicalize(&file) else { continue };
         match e.kind.as_str() {
             "cps" => boot.push((canon, e.env.clone())),
             "prog" => prog.push((canon, e.env.clone())),
@@ -289,50 +305,146 @@ pub fn install(image: &Path, note: &str) -> Result<(), String> {
 /// `rvm --image restage IN OUT`: re-export every compiled file of IN
 /// with rvm, running the compiler IN holds.
 fn restage(input: &Path, out: &Path) -> Result<(), String> {
-    let tmp = std::env::temp_dir().join(format!("rvm-restage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    // SAFETY: `rvm --image` runs before any other thread starts.
-    unsafe { std::env::set_var("RVM_CACHE", &tmp) };
+    let tmp = OwnCache::new()?;
     install(input, "")?;
-    let entries = read_image(input)?.collect::<Result<Vec<_>, _>>()?;
+    let mut entries = read_image(input)?.collect::<Result<Vec<_>, _>>()?;
+    export_again(&tmp.0, &mut entries, |_| true)?;
+    write_image(out, &entries)
+}
+
+/// `tera --image update BASE OUT`: the image of this tree, from the image
+/// of an earlier one. The files that changed are exported, by the compiler
+/// this tree has with them (`RVM_STAGE0` exports those it cannot start
+/// without), then the files that import one whose code changed, until no
+/// code changes. With a compiler that changed, every file is.
+fn update(base: &Path, out: &Path) -> Result<(), String> {
+    let tmp = OwnCache::new()?;
+    install(base, "")?;
+    let loaded = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .arg(Path::new(home()).join("export/libraries.scm"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !loaded.success() {
+        return Err("the library does not load".into());
+    }
+    let mut entries = cached_entries()?;
+    let old: HashMap<String, Vec<u8>> = read_image(base)?
+        .filter_map(|e| e.ok().filter(|e| e.kind == "home").map(|e| (e.path, e.data)))
+        .collect();
+    let of_tree = |e: &&Entry| e.kind == "home";
+    let mut changed: HashSet<String> = entries
+        .iter()
+        .filter(of_tree)
+        .filter(|e| old.get(&e.path) != Some(&e.data))
+        .map(|e| format!("home:{}", e.path))
+        .collect();
+    // (A module of ours that is gone uncovers Guile's.)
+    let here: HashSet<&str> = entries.iter().filter(of_tree).map(|e| e.path.as_str()).collect();
+    changed.extend(old.keys().filter(|p| !here.contains(p.as_str())).map(|p| format!("home:{}", p)));
+    let compiler = load::PASSES.iter().chain(&["export/export.scm"]).any(|f| changed.contains(&format!("home:{}", f)));
+    let mut reached: HashSet<String> = importers(&entries, &changed);
+    reached.extend(changed);
+    let concerned = reached.clone();
+    let mut all = compiler;
+    while all || !reached.is_empty() {
+        changed = export_again(&tmp.0, &mut entries, |e| all || reached.contains(&e.path))?;
+        changed.retain(|f| concerned.contains(f));
+        reached = importers(&entries, &changed);
+        all = false;
+    }
+    write_image(out, &entries)
+}
+
+/// The files that import one of `files`, directly or not: whose text names
+/// its module, `(web client)`, or its file, `"web/client`.
+fn importers(entries: &[Entry], files: &HashSet<String>) -> HashSet<String> {
+    let texts: Vec<(String, String)> = entries
+        .iter()
+        .filter_map(|e| {
+            let tag = match e.kind.as_str() {
+                "src" => "guile",
+                "home" => "home",
+                _ => return None,
+            };
+            let text = String::from_utf8_lossy(&e.data);
+            Some((format!("{}:{}", tag, e.path), text.split_whitespace().collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    let named = |file: &str| -> Option<[String; 2]> {
+        let dirs = ["home:runtime/lib/", "home:runtime/modules/", "guile:3.0/"];
+        let name = dirs.iter().find_map(|d| file.strip_prefix(d))?.strip_suffix(".scm")?;
+        Some([format!("({})", name.replace('/', " ")), format!("\"{}", name)])
+    };
+    let mut found = HashSet::new();
+    let mut names: Vec<_> = files.iter().filter_map(|f| named(f)).collect();
+    while let Some(name) = names.pop() {
+        for (file, text) in &texts {
+            if !found.contains(file) && name.iter().any(|n| text.contains(n.as_str())) {
+                found.insert(file.clone());
+                names.extend(named(file));
+            }
+        }
+    }
+    found
+}
+
+/// A code cache for this process and its children, removed at the end.
+struct OwnCache(PathBuf);
+
+impl OwnCache {
+    fn new() -> Result<OwnCache, String> {
+        let tmp = std::env::temp_dir().join(format!("rvm-restage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        // SAFETY: `rvm --image` runs before any other thread starts.
+        unsafe { std::env::set_var("RVM_CACHE", &tmp) };
+        Ok(OwnCache(tmp))
+    }
+}
+
+impl Drop for OwnCache {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Export the compiled files among `entries` that `wanted` names again,
+/// with the compiler in the cache `tmp`, and put them there once all are
+/// done. Returns those whose code is another now.
+fn export_again(tmp: &Path, entries: &mut [Entry], wanted: impl Fn(&Entry) -> bool + Sync) -> Result<HashSet<String>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // Each entry is re-exported by its own child process; run them on
-    // all cores. Order in the output follows the input.
+    // all cores.
     let jobs = std::env::var("RVM_IMAGE_JOBS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
-    let n = entries.len();
-    let slots: Vec<std::sync::Mutex<Option<Result<Entry, String>>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let entries = std::sync::Mutex::new(entries.into_iter().map(Some).collect::<Vec<_>>());
+    let work = std::sync::Mutex::new(entries.iter_mut().filter(|e| e.compiled() && wanted(e)));
+    let done = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|sc| {
         for _ in 0..jobs.max(1) {
             sc.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if i >= n {
-                    break;
-                }
-                let e = entries.lock().unwrap()[i].take().unwrap();
-                *slots[i].lock().unwrap() = Some(restage_entry(&exe, &tmp, e));
+                let Some(e) = work.lock().unwrap().next() else { break };
+                let new = export_entry(&exe, tmp, e);
+                done.lock().unwrap().push((e, new));
             });
         }
     });
-    let mut outv = Vec::with_capacity(n);
-    for s in slots {
-        outv.push(s.into_inner().unwrap().unwrap()?);
+    let mut changed = HashSet::new();
+    for (e, new) in done.into_inner().unwrap() {
+        let new = new?;
+        if e.data != new.as_bytes() {
+            load::install_cps(&untag(&e.path), &e.env, &new)?;
+            e.data = new.into_bytes();
+            changed.insert(e.path.clone());
+        }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
-    write_image(out, &outv)?;
-    eprintln!("{}: restaged", out.display());
-    Ok(())
+    Ok(changed)
 }
 
-fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
-    if !matches!(e.kind.as_str(), "cps" | "prog" | "mod" | "exp") {
-        return Ok(e);
-    }
+/// The CPS that `exe` exports for the file of `e`.
+fn export_entry(exe: &Path, tmp: &Path, e: &Entry) -> Result<String, String> {
     let file = untag(&e.path);
     let o = std::process::Command::new(exe)
         .env("RVM_CACHE", tmp)
@@ -349,21 +461,21 @@ fn restage_entry(exe: &Path, tmp: &Path, e: Entry) -> Result<Entry, String> {
         return Err(format!("export of {} failed:\n{}", file.display(), String::from_utf8_lossy(&o.stderr)));
     }
     let text = String::from_utf8(o.stdout).map_err(|x| x.to_string())?;
-    let body = match text.strip_prefix("; rvm-deps") {
+    Ok(match text.strip_prefix("; rvm-deps") {
         Some(r) => r.split_once('\n').map(|x| x.1).unwrap_or("").to_string(),
         None => text,
-    };
-    Ok(Entry { kind: e.kind, env: e.env, path: e.path, data: body.into_bytes() })
+    })
 }
 
-/// `rvm --image build|install|restage ...`.
+/// `rvm --image build|install|restage|update|unpack ...`.
 pub fn command(args: &[String]) -> i32 {
     let r = match args {
         [c, out] if c == "build" => build(Path::new(out)),
         [c, img] if c == "install" => install(Path::new(img), ""),
         [c, i, o] if c == "restage" => restage(Path::new(i), Path::new(o)),
+        [c, b, o] if c == "update" => update(Path::new(b), Path::new(o)),
         [c, i, p] if c == "unpack" => unpack(Path::new(i), Path::new(p)),
-        _ => Err("usage: tera --image build OUT | install IMAGE | restage IN OUT | unpack IMAGE PREFIX".into()),
+        _ => Err("usage: tera --image build OUT | install IMAGE | restage IN OUT | update BASE OUT | unpack IMAGE PREFIX".into()),
     };
     match r {
         Ok(()) => 0,
