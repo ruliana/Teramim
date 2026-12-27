@@ -52,7 +52,7 @@ proptest! {
         let mut c = Choices::new(&bytes);
         let src = number_program(&mut c);
         let g = guile(&src);
-        let env: Vec<(&str, &str)> = if jit { vec![("RVM_JIT_THRESHOLD", "1")] } else { vec![("RVM_JIT", "0")] };
+        let env: Vec<(&str, &str)> = if jit { vec![("RVM_SCHEDULE", "jit=1")] } else { vec![("RVM_JIT", "0")] };
         let r = rvm(&src, &env);
         prop_assume!(!r.guile_compiler_crashed(&src));
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
@@ -67,7 +67,7 @@ proptest! {
         let mut c = Choices::new(&bytes);
         let src = range_program(&mut c);
         let (g, r) = if compiled {
-            (guile_compiled(&src), rvm(&src, &[("RVM_JIT_THRESHOLD", "1")]))
+            (guile_compiled(&src), rvm(&src, &[("RVM_SCHEDULE", "jit=1")]))
         } else {
             (guile(&src), rvm(&src, &[("GUILE_AUTO_COMPILE", "0")]))
         };
@@ -81,7 +81,7 @@ proptest! {
     fn p4_gc_stress_same_output(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
         let src = gen_program(&bytes, Features { control: true, exceptions: true });
         let a = rvm(&src, &[]);
-        let b = rvm(&src, &[("RVM_GC_STRESS", "1")]);
+        let b = rvm(&src, &[("RVM_SCHEDULE", "/1=gc")]);
         if let Err(e) = same(&src, &a, "no-stress", &b, "stress") { prop_assert!(false, "{}", e); }
     }
 
@@ -92,7 +92,7 @@ proptest! {
         let mut c = Choices::new(&bytes);
         let src = heap_program(&mut c);
         let g = guile(&src);
-        let r = rvm(&src, &[("RVM_GC_STRESS", "1")]);
+        let r = rvm(&src, &[("RVM_SCHEDULE", "/1=gc")]);
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}", e); }
     }
 
@@ -106,10 +106,9 @@ proptest! {
         stress in any::<bool>(),
     ) {
         let src = gen_program(&bytes, Features { control: true, exceptions: true });
-        let mut env = vec![("RVM_JIT_THRESHOLD", threshold)];
-        if stress { env.push(("RVM_GC_STRESS", "1")); }
+        let schedule = format!("jit={threshold}{}", if stress { " /1=gc" } else { "" });
         let a = rvm(&src, &[("RVM_JIT", "0")]);
-        let b = rvm(&src, &env);
+        let b = rvm(&src, &[("RVM_SCHEDULE", schedule.as_str())]);
         if let Err(e) = same(&src, &a, "interpreter", &b, "jit") { prop_assert!(false, "{}", e); }
     }
 
@@ -156,33 +155,29 @@ proptest! {
         let mut c = Choices::new(&bytes);
         let src = thread_program(&mut c);
         let g = guile(&src);
-        let seed = seed.to_string();
-        let mut env = vec![("RVM_SCHED_SEED", seed.as_str())];
-        if stress {
-            env.push(("RVM_GC_STRESS", "211"));
-        }
-        let r = rvm(&src, &env);
+        let schedule = format!("jitter={seed}{}", if stress { " /211=gc" } else { "" });
+        let r = rvm(&src, &[("RVM_SCHEDULE", schedule.as_str())]);
         if let Err(e) = same(&src, &g, "guile", &r, "rvm") { prop_assert!(false, "{}\nstderr: {}", e, r.stderr); }
     }
 }
 
-/// Environment of one run of a parallel program: worker count, heartbeat
-/// interval (0: promote at every poll), scheduler seed, collector stress.
+/// Environment of one run of a parallel program: worker count, whether to
+/// promote at every poll, scheduler seed, collector stress.
 fn par_env(workers: usize, beat0: bool, seed: u64, local: u64, global: bool) -> Vec<(&'static str, String)> {
-    let mut env = vec![("RVM_WORKERS", workers.to_string())];
+    let mut schedule = String::new();
     if beat0 {
-        env.push(("RVM_HEARTBEAT_US", "0".into()));
+        schedule += "beat=1 ";
     }
     if seed > 0 {
-        env.push(("RVM_SCHED_SEED", seed.to_string()));
+        schedule += &format!("jitter={seed} ");
     }
     if local > 0 {
-        env.push(("RVM_LOCAL_GC_STRESS", local.to_string()));
+        schedule += &format!("/{local}=own-gc ");
     }
     if global {
-        env.push(("RVM_GC_STRESS", "97".into()));
+        schedule += "/97=gc";
     }
-    env
+    vec![("RVM_WORKERS", workers.to_string()), ("RVM_SCHEDULE", schedule)]
 }
 
 fn rvm_with(src: &str, env: &[(&'static str, String)]) -> Outcome {

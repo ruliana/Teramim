@@ -139,9 +139,11 @@ pub fn register(b: &mut Builder) {
     // The frame of a blocking primitive is published, as at a poll, so the
     // collection runs here; without one it runs at the next poll.
     b.add("gc", 0, 0, crate::runtime::BLOCKS, |_, _| {
-        if let Some(owed) = crate::heap::owed_to_others() {
+        // (In turns the others get theirs anyway.)
+        if let Some(owed) = crate::heap::owed_to_others().filter(|_| !super::schedule::turns()) {
             super::thread::blocking(|| std::thread::sleep(owed));
         }
+        super::schedule::takes(std::time::Duration::from_millis(1));
         crate::heap::request_full_collection();
         let t = super::thread::current();
         if unsafe { (*t).can_native } {

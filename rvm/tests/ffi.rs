@@ -19,11 +19,11 @@ fn structs_and_callbacks_match_c() {
         .expect("cc");
     assert!(cc.success(), "cc failed");
     let expect = std::fs::read_to_string(format!("{root}/tests/ffi/structs.expected")).unwrap();
-    for stress in [None, Some("37")] {
+    for stress in [None, Some("/37=gc")] {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tera"));
         c.arg(format!("{root}/tests/ffi/structs.scm")).arg(&lib);
         if let Some(n) = stress {
-            c.env("RVM_GC_STRESS", n);
+            c.env("RVM_SCHEDULE", n);
         }
         let out = c.output().unwrap();
         assert!(

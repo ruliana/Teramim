@@ -7,10 +7,10 @@
 mod common;
 
 fn run_all(src: &str, expect: &str) {
-    for stress in [None, Some("37")] {
+    for stress in [None, Some("/37=gc")] {
         let mut env = vec![];
         if let Some(n) = stress {
-            env.push(("RVM_GC_STRESS", n));
+            env.push(("RVM_SCHEDULE", n));
         }
         let r = common::rvm(src, &env);
         assert!(

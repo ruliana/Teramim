@@ -24,7 +24,7 @@ SECONDS = 300
 # For the programs in differences.txt: some never end.
 LISTED_SECONDS = 20
 
-env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", RVM_HEAP_CHECK="1")
+env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", RVM_SCHEDULE="check")
 
 
 def differences():

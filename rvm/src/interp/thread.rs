@@ -3,6 +3,7 @@
 //! The VM stack is a separate allocation owned by the thread (section 3,
 //! constraint 4): a fiber could later own its own stack.
 
+use super::schedule;
 use crate::heap;
 use crate::object::{FALSE, Fluids, Value};
 use crate::runtime::Ctx;
@@ -131,7 +132,7 @@ pub struct Thread {
     pub ctx: Ctx,
     /// Machine stack limit for native code.
     pub native_limit: usize,
-    /// Slow-path polls taken (GC stress mode).
+    /// Events of this thread (`schedule::event`).
     pub polls: u64,
     /// Native code: argument count of a pending tail call (status TAILCALL).
     pub nargs: usize,
@@ -159,7 +160,7 @@ pub struct Thread {
     pub native_nargs: usize,
     /// C callbacks running on this thread (`run::call_from_native`).
     pub callbacks: u32,
-    /// Random scheduler state (`RVM_SCHED_SEED`).
+    /// State of its random numbers (`schedule`, `jitter`).
     pub rng: u64,
     /// Tasks (section 10.5; `runtime::tasks`). Latent forks made by this
     /// thread, oldest first (future objects; roots).
@@ -185,8 +186,6 @@ pub struct Thread {
     /// The values of its thread-local fluids (`object::fluids`).
     pub locals: Fluids,
     pub steal_rng: u64,
-    /// Every poll takes the slow path (heartbeat interval 0).
-    pub sticky_poll: bool,
     /// VM hooks (apply, return, next, abort) fire while this is positive
     /// (`set-vm-trace-level!`); the debug engine runs the thread then.
     pub trace_level: i64,
@@ -216,6 +215,8 @@ pub struct Thread {
     pub block_asyncs: u32,
     /// When `trim_stacks` last gave pages back.
     trimmed: std::time::Instant,
+    /// Says that its turn has come (`schedule`).
+    pub turn: std::sync::Condvar,
 }
 
 /// A resumer's context while the fiber it resumed runs.
@@ -283,16 +284,15 @@ impl Drop for Thread {
 /// is what `f` left: coming back may wait for a collection.
 pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     let native = enter_native();
-    // A wait on the outside world: under the deterministic scheduler the
-    // others run meanwhile.
-    let det = native && super::det::on();
-    if det {
-        super::det::release();
+    // A wait on the outside world: in turns, the others run meanwhile.
+    let turns = native && schedule::turns();
+    if turns {
+        schedule::leave();
     }
     let r = f();
     let errno = unsafe { *crate::runtime::sys::errno_ptr() };
-    if det {
-        super::det::acquire();
+    if turns {
+        schedule::come_back();
     }
     if native {
         leave_native();
@@ -302,8 +302,8 @@ pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// `blocking` for the runtime's own waits (locks, condition variables,
-/// the task scheduler), which wait through `det::wait`: under the
-/// deterministic scheduler the thread keeps its place in the turns.
+/// the task scheduler), which wait through `schedule::wait`, and for what
+/// does not wait: in turns, the thread keeps its turn.
 pub fn blocking_sched<R>(f: impl FnOnce() -> R) -> R {
     let native = enter_native();
     let r = f();
@@ -311,6 +311,43 @@ pub fn blocking_sched<R>(f: impl FnOnce() -> R) -> R {
         leave_native();
     }
     r
+}
+
+/// `blocking` for a system call that waits, `millis` at most (-1: for
+/// ever), until one of `fds` is ready. In turns the thread waits for its
+/// next turn after that, and then `f` gets 0: it has not to wait any more.
+/// A signal ends the wait as it does the call: -1, with EINTR.
+pub fn blocking_fds<R: From<i8>>(fds: &[libc::pollfd], millis: i32, f: impl FnOnce(i32) -> R) -> R {
+    if !(schedule::turns() && enter_native()) {
+        return blocking(|| f(millis));
+    }
+    let r = if schedule::wait_fds(fds, u64::try_from(millis).ok().map(std::time::Duration::from_millis)) {
+        f(0)
+    } else {
+        unsafe { *crate::runtime::sys::errno_ptr() = libc::EINTR };
+        R::from(-1)
+    };
+    let errno = unsafe { *crate::runtime::sys::errno_ptr() };
+    leave_native();
+    unsafe { *crate::runtime::sys::errno_ptr() = errno };
+    r
+}
+
+/// `blocking_fds` for a call that waits for `events` on one descriptor.
+pub fn blocking_fd<R: From<i8>>(fd: i32, events: libc::c_short, f: impl FnOnce() -> R) -> R {
+    blocking_fds(&[libc::pollfd { fd, events, revents: 0 }], -1, |_| f())
+}
+
+/// `blocking` for opening the file `path`, which waits only if it is a
+/// named pipe: for its other end.
+pub fn blocking_open(path: &std::ffi::CStr, f: impl FnMut() -> i32) -> i32 {
+    use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    if schedule::turns() && !std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo()) {
+        blocking_sched(f)
+    } else {
+        blocking(f)
+    }
 }
 
 /// The two halves of `blocking`, for a foreign call that may call back
@@ -339,7 +376,7 @@ pub fn exclusive<R>(f: impl FnOnce() -> R) -> Option<R> {
     if !parked {
         return (heap::mutators() <= 1).then(|| heap::world_stopped(false, f));
     }
-    Some(blocking(|| heap::world_stopped(true, f)))
+    Some(blocking_sched(|| heap::world_stopped(true, f)))
 }
 
 /// Margin kept free above the deepest frame for raising stack overflow.
@@ -502,7 +539,6 @@ impl Thread {
             tasks: Vec::new(),
             armed: 0,
             steal_rng: 0x9E37_79B9_7F4A_7C15,
-            sticky_poll: false,
             // (Breakpoints stop every thread.)
             trace_level: crate::code::STOPS_SET.load(std::sync::atomic::Ordering::Relaxed) as i64,
             hooks: 0,
@@ -514,26 +550,12 @@ impl Thread {
             fiber_saves: Vec::new(),
             intr: crate::runtime::asyncs::Interrupt::new(),
             block_asyncs: 0,
-            trimmed: std::time::Instant::now(),
+            trimmed: schedule::now(),
+            turn: std::sync::Condvar::new(),
         });
         t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
-        if super::safepoint::stress().is_some() || super::safepoint::local_stress().is_some() {
-            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        if super::det::on() {
-            // Victims chosen by creation order, not by address.
-            static K: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let k = K.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            t.steal_rng = (super::det::seed().unwrap() ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
-            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(seed) = super::safepoint::sched_seed() {
-            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            t.rng = (seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
-            t.poll.store(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        schedule::begin(&mut t);
         Ok(t)
     }
 
@@ -554,7 +576,7 @@ impl Thread {
     /// is over leaves up to 1.8 GB of them.)
     pub fn trim_stacks(&mut self) {
         const KEEP: usize = 1 << 20;
-        if self.trimmed.elapsed().as_millis() < 1000 {
+        if (schedule::now() - self.trimmed).as_millis() < 1000 {
             return;
         }
         let slots = match self.func {
@@ -566,7 +588,7 @@ impl Thread {
         crate::runtime::sys::give_back(stack + (self.fp + slots) * 8 + KEEP, stack + self.cx.stack_words * 8);
         let here = 0u8;
         crate::runtime::sys::give_back(self.native_limit, &raw const here as usize - KEEP);
-        self.trimmed = std::time::Instant::now();
+        self.trimmed = schedule::now();
     }
 
     /// Make this the calling OS thread's VM thread: fluids resolve in its

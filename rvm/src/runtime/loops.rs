@@ -8,6 +8,7 @@
 
 use super::{Builder, PURE};
 use crate::code::{Func, bytecode::I};
+use crate::interp::schedule;
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
 use std::sync::OnceLock;
@@ -25,6 +26,9 @@ const LATE_US: u64 = 50;
 /// A counter that is much cheaper to read than the clock.
 #[inline(always)]
 fn ticks() -> u64 {
+    if schedule::turns() {
+        return schedule::elapsed().as_nanos() as u64;
+    }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: every x86-64 processor has it.
     let t = unsafe { core::arch::x86_64::_rdtsc() };
@@ -41,6 +45,9 @@ fn ticks() -> u64 {
 
 /// Ticks per 1,024 microseconds, measured since the runtime started.
 fn rate() -> u64 {
+    if schedule::turns() {
+        return 1024 * 1000;
+    }
     static RATE: AtomicU64 = AtomicU64::new(0);
     let known = RATE.load(Relaxed);
     if known != 0 {
@@ -66,13 +73,11 @@ fn on() -> bool {
     *ON.get_or_init(|| super::tasks::worker_count() > 0 && std::env::var_os("RVM_NO_AUTOPAR").is_none())
 }
 
-/// The scheduler's test modes, which do not go by the time: every loop
-/// over a closure is late at once.
+/// Schedules that are to promote as much as they can: every loop over a
+/// closure is late at once.
 fn eager() -> bool {
-    static E: OnceLock<bool> = OnceLock::new();
-    *E.get_or_init(|| {
-        super::tasks::interval_us() == 0 || crate::interp::det::on() || crate::interp::safepoint::sched_seed().is_some()
-    })
+    let s = schedule::get();
+    s.jitter.is_some() || s.beat == Some(1)
 }
 
 /// `Func::quick`: not looked at yet, no, yes.

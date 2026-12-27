@@ -1,6 +1,6 @@
 ;; An order that depends on the schedule: par-map elements and two
 ;; threads note themselves in a shared list. tests/stress/det-replay.sh
-;; checks that one RVM_DET_SEED always prints the same order.
+;; checks that one seed of the schedule always prints the same order.
 (use-modules (ice-9 threads))
 (define m (make-mutex))
 (define order '())

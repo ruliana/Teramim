@@ -4,6 +4,7 @@
 //! interface (posix.c, filesys.c, version.c, load.c variables).
 
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC};
+use crate::interp::schedule;
 use crate::object::{self as o, hashtab as ht, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::{Mutex, OnceLock};
@@ -774,20 +775,15 @@ pub fn register(b: &mut Builder) {
         }
     });
     prim!(b, "current-time", 0, 0, 0, |c, a| {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        Ok(Value::fix(t as i64))
+        Ok(Value::fix(schedule::since_1970().as_secs() as i64))
     });
     prim!(b, "get-internal-real-time", 0, 0, 0, |c, a| {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        Ok(Value::fix(t as i64))
+        Ok(Value::fix(schedule::since_1970().as_nanos() as i64))
     });
     prim!(b, "get-internal-run-time", 0, 0, 0, |c, a| {
+        if schedule::turns() {
+            return Ok(Value::fix(schedule::worked().as_nanos() as i64));
+        }
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: fills `ts`; the clock exists on every platform we run on.
         unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
