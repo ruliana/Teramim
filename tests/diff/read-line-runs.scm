@@ -54,10 +54,16 @@
                (lambda ()
                  (call-with-output-file file
                    (lambda (p)
-                     (set-port-conversion-strategy! p strategy)
-                     (display "a\xe9λ~z" p)
-                     (write "q\xe9€" p)
-                     (list (port-line p) (port-column p)))
+                     ;; Closed also when `display' throws: the collector writes
+                     ;; what a port left open still holds, into the next file.
+                     (dynamic-wind
+                       (const #t)
+                       (lambda ()
+                         (set-port-conversion-strategy! p strategy)
+                         (display "a\xe9λ~z" p)
+                         (write "q\xe9€" p)
+                         (list (port-line p) (port-column p)))
+                       (lambda () (close-port p))))
                    #:encoding enc)
                  (bytevector->u8-list (call-with-input-file file get-bytevector-all #:binary #t)))
                (lambda (key . args) key))))
