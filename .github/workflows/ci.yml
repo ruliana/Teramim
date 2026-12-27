@@ -106,6 +106,8 @@ jobs:
         uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
+      - name: Locales
+        run: tests/guile-suite/setup-locales.sh
       - name: What the saved runs must print is what stock Guile prints
         run: ./lab record --check
       - name: Every module exports what Guile's does
