@@ -9,12 +9,13 @@
 //! memory, never in the heap.
 
 use super::{ALLOCATES, BLOCKS, Builder, Error, FRESH, PURE, R, READS_STATE, VARIADIC, writes};
+use crate::interp::schedule;
 use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 static T_THREAD: OnceLock<u16> = OnceLock::new();
 static T_MUTEX: OnceLock<u16> = OnceLock::new();
@@ -115,9 +116,7 @@ fn thread_main(s: Start) {
     t.activate();
     ME.with(|m| m.set(me));
     t.set_native_limit();
-    if crate::interp::det::on() {
-        crate::interp::det::acquire();
-    }
+    schedule::start();
     crate::heap::leave_native();
     t.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
     let f = thunk.get();
@@ -141,9 +140,7 @@ fn thread_main(s: Start) {
     t.locals = Default::default();
     t.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     crate::heap::enter_native();
-    if crate::interp::det::on() {
-        crate::interp::det::release();
-    }
+    schedule::end();
     let tp = &mut *t as *mut Thread as *mut u8;
     crate::heap::unbind_mutator(tp);
     vt::deactivate();
@@ -181,9 +178,7 @@ pub fn spawn(thunk: Value) -> R<Value> {
     // The new thread starts in a global heap of its own, not below this
     // thread's heap: what it is handed is published to it (`root` does).
     let root = o::root(thunk);
-    if crate::interp::det::on() {
-        crate::interp::det::spawned(&t);
-    }
+    schedule::spawned(&t);
     let me = make_thread_object(t.intr);
     t.cx.fluids.publish();
     ALL.lock().unwrap().push(me.0);
@@ -281,9 +276,8 @@ fn deadline(v: Value, who: &str) -> R<Instant> {
     } else {
         super::numbers::to_f64(v, who)?
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let left = (secs - now).max(0.0);
-    Ok(Instant::now() + Duration::from_secs_f64(left.min(1e9)))
+    let left = (secs - schedule::since_1970().as_secs_f64()).max(0.0);
+    Ok(schedule::now() + Duration::from_secs_f64(left.min(1e9)))
 }
 
 fn timeout_arg(a: &[Value], i: usize, who: &str) -> R<Option<Instant>> {
@@ -328,7 +322,7 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
     let _s = interruptible.then(|| {
         super::asyncs::sleeping(Box::new(move || {
             let _g = inner.park.lock().unwrap();
-            inner.cv.notify_all();
+            schedule::notify(&inner.cv, true);
         }))
     });
     let got = vt::blocking_sched(|| {
@@ -344,13 +338,13 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
                 break None;
             }
             g = match until {
-                None => crate::interp::det::wait(&inner.cv, g, &inner.park, None),
+                None => schedule::wait(&inner.cv, g, &inner.park, None),
                 Some(d) => {
-                    let now = Instant::now();
+                    let now = schedule::now();
                     if now >= d {
                         break Some(false);
                     }
-                    crate::interp::det::wait(&inner.cv, g, &inner.park, Some(d - now))
+                    schedule::wait(&inner.cv, g, &inner.park, Some(d - now))
                 }
             };
         };
@@ -372,7 +366,7 @@ fn release(m: Value, inner: &MInner) {
     inner.owner.store(0, SeqCst);
     if inner.waiters.load(SeqCst) > 0 {
         let _g = inner.park.lock().unwrap();
-        inner.cv.notify_one();
+        schedule::notify(&inner.cv, false);
     }
 }
 
@@ -421,7 +415,7 @@ fn signal_cv(ci: &CInner, all: bool) {
         return;
     }
     let _g = ci.park.lock().unwrap();
-    if all { ci.cv.notify_all() } else { ci.cv.notify_one() }
+    schedule::notify(&ci.cv, all);
 }
 
 fn print_condvar(_v: Value, _w: bool, out: &mut String) {
@@ -460,7 +454,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     }
     let _s = super::asyncs::sleeping(Box::new(move || {
         let _g = c.park.lock().unwrap();
-        c.cv.notify_all();
+        schedule::notify(&c.cv, true);
     }));
     let woken = vt::blocking_sched(|| {
         let mut g = c.park.lock().unwrap();
@@ -472,13 +466,13 @@ fn wait_cv(a: &[Value]) -> R<Value> {
                 return None;
             }
             g = match until {
-                None => crate::interp::det::wait(&c.cv, g, &c.park, None),
+                None => schedule::wait(&c.cv, g, &c.park, None),
                 Some(d) => {
-                    let now = Instant::now();
+                    let now = schedule::now();
                     if now >= d {
                         return Some(false);
                     }
-                    crate::interp::det::wait(&c.cv, g, &c.park, Some(d - now))
+                    schedule::wait(&c.cv, g, &c.park, Some(d - now))
                 }
             };
         }
@@ -540,7 +534,7 @@ pub fn register(b: &mut Builder) {
         spawn(a[0])
     });
     prim!(b, "yield", 0, 0, 0, |c, a| {
-        std::thread::yield_now();
+        schedule::yield_now();
         Ok(TRUE)
     });
     prim!(b, "thread?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_THREAD)))));

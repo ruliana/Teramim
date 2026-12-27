@@ -12,10 +12,11 @@
 //! it when it sleeps in an interruptible wait.
 
 use super::{Builder, Error, R, BLOCKS, int_arg};
+use crate::interp::schedule;
 use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,10 @@ impl Interrupt {
     pub fn pending(&self) -> bool {
         self.signals.load(SeqCst) != 0 || self.flags.load(SeqCst) != 0
     }
+    /// Whether `noticed` would say so.
+    pub fn has_notice(&self) -> bool {
+        self.notice.load(SeqCst)
+    }
     /// Whether a poll should run asyncs: true once per notice.
     pub fn noticed(&self) -> bool {
         self.notice.swap(false, SeqCst)
@@ -87,6 +92,8 @@ impl Interrupt {
             // SAFETY: `detach` clears the pointer, under this lock,
             // before the thread's memory is released.
             unsafe { (*l.poll).store(1, SeqCst) };
+            // (The flag is the first word of the thread.)
+            schedule::rouse(l.poll as usize);
         }
         if let Some(w) = &l.wake {
             w();
@@ -96,10 +103,25 @@ impl Interrupt {
     pub fn cancel_task(&self) {
         self.mark(CANCEL);
     }
+    /// The schedule has an async here.
+    pub fn scheduled(&self) {
+        if let Some(thunk) = *AT_SCHEDULED.lock().unwrap() {
+            self.queue.lock().unwrap().push(thunk.again());
+            self.flags.fetch_or(QUEUED, SeqCst);
+        }
+        self.notify();
+    }
     fn mark(&self, flag: u32) {
         self.flags.fetch_or(flag, SeqCst);
         self.notify();
     }
+}
+
+/// What an async of the schedule runs; without it, nothing.
+static AT_SCHEDULED: Mutex<Option<&'static o::Root>> = Mutex::new(None);
+
+pub fn at_scheduled_interrupt(thunk: Value) {
+    *AT_SCHEDULED.lock().unwrap() = Some(o::root(thunk));
 }
 
 fn me() -> Option<&'static mut Thread> {
@@ -175,20 +197,16 @@ fn nap(until: Option<Instant>) -> Duration {
     let intr = t.intr;
     let _s = sleeping(Box::new(move || {
         let _g = intr.nap.lock().unwrap();
-        intr.nap_cv.notify_all();
+        schedule::notify(&intr.nap_cv, true);
     }));
-    vt::blocking(|| {
+    vt::blocking_sched(|| {
         let mut g = intr.nap.lock().unwrap();
         loop {
-            let now = Instant::now();
-            let left = until.map(|u| u.saturating_duration_since(now));
+            let left = until.map(|u| u.saturating_duration_since(schedule::now()));
             if left == Some(Duration::ZERO) || interrupted() {
                 return left.unwrap_or(Duration::ZERO);
             }
-            g = match left {
-                Some(d) => intr.nap_cv.wait_timeout(g, d).unwrap().0,
-                None => intr.nap_cv.wait(g).unwrap(),
-            };
+            g = schedule::wait(&intr.nap_cv, g, &intr.nap, left);
         }
     })
 }
@@ -198,7 +216,7 @@ fn nap(until: Option<Instant>) -> Duration {
 pub fn after_gc() {
     // The hook (kernel.scm) is a struct [vtable, arity, procedures].  An
     // empty one is no work: marking it would also make a collection at
-    // every poll (RVM_GC_STRESS=1) interrupt its own delivery for ever.
+    // every poll (`/1=gc` in the schedule) interrupt its own delivery for ever.
     let listening = crate::interp::globals::globals()
         .lookup("after-gc-hook")
         .is_some_and(|h| o::is_struct(h) && o::get(h, 2) != crate::object::NIL);
@@ -284,10 +302,48 @@ extern "C" fn take_signal(sig: libc::c_int) {
         if sig == libc::SIGALRM {
             ALARM_DUE.store(false, SeqCst);
         }
+        if RAISES.load(SeqCst) == libc::pthread_self() as usize {
+            return;
+        }
         let e = *super::sys::errno_ptr();
         let b = sig as u8;
         libc::write(PIPE_W.load(SeqCst), &b as *const u8 as *const _, 1);
         *super::sys::errno_ptr() = e;
+    }
+}
+
+/// The thread in `raise` in turns, or 0.
+static RAISES: AtomicUsize = AtomicUsize::new(0);
+
+/// raise(3). In turns the thread of the handler hears of the signal here,
+/// not when the delivery thread comes to it.
+pub fn raise(sig: i32) -> i32 {
+    // SAFETY: raise(3) runs the handler, if any, before it returns.
+    unsafe {
+        if !schedule::turns() {
+            return libc::raise(sig);
+        }
+        RAISES.store(libc::pthread_self() as usize, SeqCst);
+        let r = libc::raise(sig);
+        RAISES.store(0, SeqCst);
+        if r == 0 && sig > 0 && HANDLING[sig as usize].load(SeqCst) {
+            (*TARGETS[sig as usize].load(SeqCst)).notify();
+        }
+        r
+    }
+}
+
+/// A timer of the schedule is due.
+pub fn ring(bell: schedule::Bell) {
+    match bell {
+        schedule::Bell::Signal(sig) => {
+            raise(sig);
+        }
+        schedule::Bell::Tick(id) => {
+            if let Some(k) = TICKERS.lock().unwrap().iter().find(|k| k.id == id) {
+                k.ring();
+            }
+        }
     }
 }
 
@@ -403,6 +459,23 @@ fn sig_arg(v: Value, who: &str) -> R<usize> {
     Ok(s as usize)
 }
 
+/// In turns, what stands for timer `which` of the system.
+fn scheduled_timer(which: i32) -> Option<schedule::Bell> {
+    let sig = match which as i64 {
+        _ if !schedule::turns() => return None,
+        w if w == libc::ITIMER_REAL as i64 => libc::SIGALRM,
+        w if w == libc::ITIMER_VIRTUAL as i64 => libc::SIGVTALRM,
+        w if w == libc::ITIMER_PROF as i64 => libc::SIGPROF,
+        _ => return None,
+    };
+    Some(schedule::Bell::Signal(sig))
+}
+
+fn itimer((left, period): (Duration, Duration)) -> libc::itimerval {
+    let tv = |d: Duration| libc::timeval { tv_sec: d.as_secs() as _, tv_usec: d.subsec_micros() as _ };
+    libc::itimerval { it_interval: tv(period), it_value: tv(left) }
+}
+
 fn itimer_pair(v: &libc::itimerval) -> Value {
     let tv = |t: &libc::timeval| o::cons(Value::fix(t.tv_sec as i64), Value::fix(t.tv_usec as i64));
     let (a, b) = (tv(&v.it_interval), tv(&v.it_value));
@@ -419,6 +492,19 @@ struct Ticker {
     next: Instant,
     clock: super::sys::ThreadClock,
     last_cpu: u64,
+}
+
+impl Ticker {
+    /// Queue the thunk, unless it did not take the last tick yet.
+    fn ring(&self) {
+        let mut q = self.intr.queue.lock().unwrap();
+        let thunk = self.thunk.get();
+        if !q.iter().any(|r| r.get() == thunk) {
+            q.push(self.thunk.again());
+            drop(q);
+            self.intr.mark(QUEUED);
+        }
+    }
 }
 
 static TICKERS: Mutex<Vec<Ticker>> = Mutex::new(Vec::new());
@@ -449,13 +535,7 @@ fn ticker_thread() {
                 continue;
             }
             k.last_cpu = cpu;
-            let mut q = k.intr.queue.lock().unwrap();
-            let thunk = k.thunk.get();
-            if !q.iter().any(|r| r.get() == thunk) {
-                q.push(k.thunk.again());
-                drop(q);
-                k.intr.mark(QUEUED);
-            }
+            k.ring();
         }
     }
 }
@@ -534,7 +614,9 @@ pub fn register(b: &mut Builder) {
             clock,
             last_cpu: super::sys::cpu_ns(clock).unwrap_or(0),
         });
-        if id == 1 {
+        if schedule::turns() {
+            schedule::set_timer(schedule::Bell::Tick(id), Duration::from_nanos(period), Duration::from_nanos(period));
+        } else if id == 1 {
             // Without it nothing is preempted: fibers switch where they wait.
             let _ = helper_thread("ticker", ticker_thread);
         }
@@ -543,6 +625,9 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%tick-stop!", 1, 1, 0, |c, a| {
         let id = int_arg(a[0], "%tick-stop!", 1)? as u64;
+        if schedule::turns() {
+            schedule::set_timer(schedule::Bell::Tick(id), Duration::ZERO, Duration::ZERO);
+        }
         let mut g = TICKERS.lock().unwrap();
         if let Some(i) = g.iter().position(|k| k.id == id) {
             o::unroot(g.swap_remove(i).thunk);
@@ -611,8 +696,12 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(me().is_some_and(|t| t.intr.signals.fetch_and(!bit, SeqCst) & bit != 0)))
     });
     prim!(b, "getitimer", 1, 1, 0, |c, a| {
+        let which = super::c_int(a[0])?;
+        if let Some(bell) = scheduled_timer(which) {
+            return Ok(itimer_pair(&itimer(schedule::timer(bell))));
+        }
         let mut v: libc::itimerval = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getitimer(super::c_int(a[0])? as _, &mut v) } != 0 {
+        if unsafe { libc::getitimer(which as _, &mut v) } != 0 {
             return Err(super::system::sys_error("getitimer", std::io::Error::last_os_error(), vec![]));
         }
         Ok(itimer_pair(&v))
@@ -626,6 +715,10 @@ pub fn register(b: &mut Builder) {
         };
         let which = super::c_int(a[0])?;
         let new = libc::itimerval { it_interval: tv(a[1], a[2], 2)?, it_value: tv(a[3], a[4], 4)? };
+        if let Some(bell) = scheduled_timer(which) {
+            let d = |t: libc::timeval| Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64);
+            return Ok(itimer_pair(&itimer(schedule::set_timer(bell, d(new.it_value), d(new.it_interval)))));
+        }
         let mut old: libc::itimerval = unsafe { std::mem::zeroed() };
         let mut failed = false;
         let mut call = || {
@@ -647,6 +740,10 @@ pub fn register(b: &mut Builder) {
     super::define_value("ITIMER_PROF", Value::fix(libc::ITIMER_PROF as i64));
     prim!(b, "alarm", 1, 1, 0, |c, a| {
         let (n, mut left) = (super::c_uint(a[0])?, 0);
+        if let Some(bell) = scheduled_timer(libc::ITIMER_REAL as i32) {
+            let (left, _) = schedule::set_timer(bell, Duration::from_secs(n as u64), Duration::ZERO);
+            return Ok(Value::fix(left.as_secs_f64().ceil() as i64));
+        }
         set_alarm(n != 0, || {
             left = unsafe { libc::alarm(n) };
             left != 0
@@ -657,12 +754,12 @@ pub fn register(b: &mut Builder) {
     // Interruptible sleeps: the time left (kernel.scm runs the asyncs).
     prim!(b, "%sleep", 1, 1, BLOCKS, |c, a| {
         let n = super::c_uint(a[0])? as u64;
-        let left = nap(Some(Instant::now() + Duration::from_secs(n)));
+        let left = nap(Some(schedule::now() + Duration::from_secs(n)));
         Ok(Value::fix(left.as_secs_f64().round() as i64))
     });
     prim!(b, "%usleep", 1, 1, BLOCKS, |c, a| {
         let n = super::to_ulong(a[0])?;
-        let left = nap(Some(Instant::now() + Duration::from_micros(n)));
+        let left = nap(Some(schedule::now() + Duration::from_micros(n)));
         Ok(Value::fix(left.as_micros() as i64))
     });
     prim!(b, "%pause", 0, 0, BLOCKS, |c, a| {

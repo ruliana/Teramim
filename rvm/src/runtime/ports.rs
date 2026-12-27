@@ -31,7 +31,7 @@ pub mod enc;
 
 use super::bytevectors as bv;
 use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, FRESH, PURE, R, READS_STATE, VARIADIC, int_arg, writes};
-use crate::interp::thread::blocking;
+use crate::interp::thread::{blocking_fd, blocking_fds, blocking_open};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::{prim, printer};
 use std::sync::OnceLock;
@@ -655,7 +655,7 @@ fn last_errno() -> i32 {
 fn wait_fd(fd: i32, events: libc::c_short) {
     let mut pfd = libc::pollfd { fd, events, revents: 0 };
     // SAFETY: poll on one local pollfd.
-    blocking(|| unsafe { libc::poll(&mut pfd, 1, -1) });
+    blocking_fd(fd, events, || unsafe { libc::poll(&mut pfd, 1, -1) });
 }
 
 /// Read into `dst`: the count (0 at end of file), or None when a
@@ -669,7 +669,7 @@ fn stream_read(p: Value, dst: &mut [u8]) -> R<Option<usize>> {
             let (at, count) = (dst.as_mut_ptr() as usize, dst.len());
             loop {
                 // SAFETY: `at` points at `count` writable bytes.
-                let n = blocking(|| unsafe { libc::read(fd, at as *mut _, count) });
+                let n = blocking_fd(fd, libc::POLLIN, || unsafe { libc::read(fd, at as *mut _, count) });
                 if n >= 0 {
                     return Ok(Some(n as usize));
                 }
@@ -720,7 +720,7 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
             let (at, len) = (src.as_ptr() as usize, src.len());
             loop {
                 // SAFETY: `at` points at `len` bytes that outlive the call.
-                let n = blocking(|| unsafe { libc::write(fd, at as *const _, len) });
+                let n = blocking_fd(fd, libc::POLLOUT, || unsafe { libc::write(fd, at as *const _, len) });
                 if n >= 0 {
                     return Ok(Some(n as usize));
                 }
@@ -1817,7 +1817,8 @@ fn open_file(a: &[Value], collect: bool) -> R<Value> {
     }
     let cs = std::ffi::CString::new(path).map_err(|_| Error::wrong_type("open-file", 1, "string", a[0]))?;
     // SAFETY: the path is a NUL-terminated string.
-    let fd = blocking(|| unsafe { libc::open(cs.as_ptr(), of, 0o666 as libc::c_uint) });
+    let open = || unsafe { libc::open(cs.as_ptr(), of, 0o666 as libc::c_uint) };
+    let fd = blocking_open(&cs, open);
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         if let (true, Some(libc::EMFILE), Some(f)) =
@@ -2673,7 +2674,7 @@ pub fn register(b: &mut Builder) {
                 Err(super::asyncs::retry())
             } else {
                 // SAFETY: poll on two local pollfds.
-                let r = blocking(|| unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout) });
+                let r = blocking_fds(&pfds.clone(), timeout, |timeout| unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout) });
                 let e = std::io::Error::last_os_error();
                 if (r < 0 && e.raw_os_error() == Some(libc::EINTR) || pfds[1].revents != 0) && super::asyncs::interrupted() {
                     Err(super::asyncs::retry())

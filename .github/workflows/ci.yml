@@ -109,7 +109,7 @@ jobs:
       - name: Differential tests against stock Guile
         run: tests/run-diff.sh
       - name: Differential tests with every function compiled on first call
-        run: RVM_JIT_THRESHOLD=1 tests/run-diff.sh
+        run: RVM_SCHEDULE=jit=1 tests/run-diff.sh
       - name: Every module exports what Guile's does
         run: tests/exports/check.sh
       - name: The same random calls on Guile and tera
@@ -181,11 +181,11 @@ jobs:
       - name: Abandoned forks under 200 scheduler seeds
         run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
       - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
-        run: RVM_LOCAL_GC_STRESS=50 RVM_HEAP_CHECK=1 tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
-      - name: Deterministic scheduler replays (RVM_DET_SEED)
+        run: SCHEDULE="/50=own-gc check" tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
+      - name: A seed gives the same order of threads every time
         run: tests/stress/det-replay.sh
       - name: An async that comes during a poll waits for the end of a guard
-        run: test "$(RVM_LOCAL_GC_STRESS=100000000 $RVM tests/stress/async-at-poll.scm)" = "(enter-again 0 0)"
+        run: test "$(RVM_SCHEDULE=/100000000=own-gc $RVM tests/stress/async-at-poll.scm)" = "(enter-again 0 0)"
       - name: Reader fuzz against stock Guile (60 s)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
@@ -458,7 +458,7 @@ jobs:
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_SCHEDULE=jit=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -520,7 +520,7 @@ jobs:
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       - name: Differential tests with every function compiled on first call
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_JIT_THRESHOLD=1 tests/run-diff.sh
+        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_SCHEDULE=jit=1 tests/run-diff.sh
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite

@@ -6,7 +6,7 @@
 //! A fork (`%task-fork`) is latent: one object and one push on the
 //! thread's own list. If nothing else happens the forking task runs it
 //! itself at the join (`%task-claim!`). A heartbeat thread sets the poll
-//! flag of threads that have latent forks every `RVM_HEARTBEAT_US`
+//! flag of threads that have latent forks every `HEARTBEAT_US`
 //! microseconds (default 100); at its next poll such a thread promotes its
 //! oldest latent fork: the fork gets a snapshot of the dynamic state it was
 //! made in, the heap tree reserves a child heap for it
@@ -27,6 +27,7 @@
 
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC};
 use crate::heap;
+use crate::interp::schedule;
 use crate::interp::thread::{self as vt, DS_DYNSTATE, DS_FLUID, Entry, TaskSave, Thread};
 use crate::object::{self as o, FALSE, Fluids, NIL, TRUE, UNSPECIFIED, Value};
 use crate::passes::effects::{Effect, MAX_STEPS, effect_of};
@@ -103,21 +104,22 @@ static STEALS: AtomicU64 = AtomicU64::new(0);
 static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Worker threads besides the caller: `RVM_WORKERS`, or the cores this
-/// process may run on minus one (as Guile's futures).
+/// process may run on minus one (as Guile's futures). In turns, as on four
+/// cores everywhere.
 pub fn worker_count() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("RVM_WORKERS").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            if schedule::turns() {
+                return 3;
+            }
             std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).saturating_sub(1)
         })
     })
 }
 
-/// Heartbeat interval in microseconds; 0 promotes at every poll.
-pub fn interval_us() -> u64 {
-    static N: OnceLock<u64> = OnceLock::new();
-    *N.get_or_init(|| std::env::var("RVM_HEARTBEAT_US").ok().and_then(|s| s.parse().ok()).unwrap_or(100))
-}
+/// Microseconds between two heartbeats.
+const HEARTBEAT_US: u64 = 100;
 
 /// The locks that idle workers and the heartbeat thread take at any time,
 /// also while the world is stopped (`posix::fork_with`).
@@ -128,14 +130,13 @@ pub fn hold() -> (crate::jit::Held<u64>, crate::jit::Held<Vec<usize>>) {
 fn notify_event() {
     let mut g = EVENTS.lock().unwrap();
     *g += 1;
-    EVENT_CV.notify_all();
+    schedule::notify(&EVENT_CV, true);
 }
 
 fn heartbeat_thread() {
-    let us = interval_us().max(20);
     let mut quiet = 0u32;
     loop {
-        std::thread::sleep(Duration::from_micros(us));
+        std::thread::sleep(Duration::from_micros(HEARTBEAT_US));
         let mut any = false;
         for &tp in FORKERS.lock().unwrap().iter() {
             let t = unsafe { &*(tp as *const Thread) };
@@ -176,8 +177,8 @@ fn start() {
                 break;
             }
         }
-        // (The deterministic scheduler beats by poll counts.)
-        if interval_us() > 0 && !crate::interp::det::on() {
+        // (Or a beat comes every so many polls.)
+        if schedule::get().beat.is_none() {
             let _ = super::asyncs::helper_thread("heartbeat", heartbeat_thread);
         }
     });
@@ -189,11 +190,6 @@ fn queue_of(t: &mut Thread) -> &'static Queue {
         QUEUES.write().unwrap().push(q);
         FORKERS.lock().unwrap().push(t as *mut Thread as usize);
         t.queue = q as *const Queue as usize;
-        if interval_us() == 0 {
-            // Promote at every poll (property P11).
-            t.sticky_poll = true;
-            t.poll.store(1, Relaxed);
-        }
     }
     unsafe { &*(t.queue as *const Queue) }
 }
@@ -386,7 +382,7 @@ fn promote(t: &mut Thread, f: Value) -> bool {
 /// the running task. (Forks of tasks suspended under a stolen fork wait
 /// until their task runs again: their dynamic state is not current.)
 pub fn at_poll(t: &mut Thread) {
-    if t.beat.swap(0, Relaxed) == 0 && !t.sticky_poll {
+    if t.beat.swap(0, Relaxed) == 0 {
         return;
     }
     while t.latent_head < t.latent.len() {
@@ -494,12 +490,9 @@ fn wait_event(counter: &AtomicUsize, ms: u64, recheck: impl Fn() -> bool) {
             let start = *g;
             let mut left = Duration::from_millis(ms);
             while *g == start && !left.is_zero() {
-                let t0 = std::time::Instant::now();
-                g = crate::interp::det::wait(&EVENT_CV, g, &EVENTS, Some(left));
-                if crate::interp::det::on() {
-                    break;
-                }
-                left = left.saturating_sub(t0.elapsed());
+                let t0 = schedule::now();
+                g = schedule::wait(&EVENT_CV, g, &EVENTS, Some(left));
+                left = left.saturating_sub(schedule::now() - t0);
             }
         }
         counter.fetch_sub(1, SeqCst);

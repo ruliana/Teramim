@@ -42,9 +42,43 @@ CI still keeps an archive of (30 days), or else compiled:
 | a macro of `(oop goops)` | it and what imports it | 70 s |
 | the compiler | all 357, and again what changed | 165 s |
 
-The result is byte for byte
-the image that a complete bootstrap gives, but for the directory in the names
-of four source files. CI still bootstraps from Guile for every change, three stages
-(`tools/bootstrap.sh`): that the compiler reproduces itself is checked there.
+The result is byte for byte the image that a complete bootstrap gives, but
+for the directory in the names of four source files. CI still bootstraps
+from Guile for every change, three stages (`tools/bootstrap.sh`): that the
+compiler reproduces itself is checked there.
+
+## Schedules
+
+Most bugs of a VM with threads and a collector need two things at the same
+moment. A schedule says what happens at which moment, so that the same
+schedule gives the same run:
+
+    RVM_SCHEDULE="seed=7 1111=own-gc check" tera program.scm
+
+A moment is an event: the program enters a function or a turn of a loop.
+Events are counted from the start of the program. A schedule is a list of
+terms, separated by spaces:
+
+| Term | Meaning |
+| --- | --- |
+| `turns` | one thread runs at a time, until it waits or for 8,192 events |
+| `seed=N` | the same, and chance (of seed N) decides when a turn ends, about once in 128 events, and who is next |
+| `1111=ACTION` | in turns, ACTION at event 1111 |
+| `/50=ACTION` | ACTION at every 50th event; if not in turns, of each thread |
+| `check` | each collection fills what it frees with 0xDE and stops the process at a reference to it |
+| `beat=N` | a thread offers a fork to others every N events |
+| `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
+| `jitter=N` | not in turns: threads run together, and yield and sleep at random |
+
+An ACTION is `gc` (every heap), `own-gc` (the heap of the running task),
+`switch` (the turn ends), `interrupt` (an async: the thunk given to
+`%at-scheduled-interrupt!`, or none) or `tier` (the running function is
+compiled). Those of one event happen in the order written. A stale reference
+in the stack shows best with `1111=own-gc 1111=gc check`.
+
+In turns, time is counted in events too: a sleep takes no time when nothing
+else runs, and the clock starts at the same moment in every run. The random
+numbers of the system come from the seed. What stays different from run to
+run is what the world does: other processes, the network, files.
 
 `tests/lab/run.py` tests the lab.

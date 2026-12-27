@@ -7,7 +7,7 @@
 
 use super::system::{str_arg, sys_error};
 use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, READS_STATE, VARIADIC, int_arg};
-use crate::interp::thread::blocking;
+use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
@@ -44,11 +44,33 @@ pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
     crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(|f| Error::Redirect(f, FALSE))
 }
 
-/// A blocking system call, started again after a signal interrupts it
+/// `blocking` for `f`, waitpid(2) on `pid` with `options`. In turns the end
+/// of one process is waited for as a descriptor.
+fn waiting_for(pid: libc::pid_t, options: i32, f: impl FnMut() -> libc::c_int) -> libc::c_int {
+    if options & libc::WNOHANG != 0 {
+        return blocking_sched(f);
+    }
+    if crate::interp::schedule::turns() && pid > 0 {
+        let fd = super::sys::pidfd_open(pid);
+        if fd >= 0 {
+            let mut f = f;
+            let r = blocking_fd(fd, libc::POLLIN, &mut f);
+            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            unsafe {
+                libc::close(fd);
+                *super::sys::errno_ptr() = e;
+            }
+            return r;
+        }
+    }
+    blocking(f)
+}
+
+/// `f`, which makes a blocking system call, started again after a signal interrupts it
 /// once the signal's handler has run (libguile's SCM_SYSCALL).
 fn restarting(mut f: impl FnMut() -> libc::c_int) -> R<libc::c_int> {
     loop {
-        let r = blocking(&mut f);
+        let r = f();
         if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
             return Ok(r);
         }
@@ -235,7 +257,7 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Val
     let Ok(pid) = spawned else { return Ok(wait_status(127 << 8)) };
     let mut st = 0;
     loop {
-        let w = blocking(|| unsafe { libc::waitpid(pid, &mut st, 0) });
+        let w = waiting_for(pid, 0, || unsafe { libc::waitpid(pid, &mut st, 0) });
         if w >= 0 {
             break;
         }
@@ -443,11 +465,14 @@ pub fn register(b: &mut Builder) {
         Ok(o::vector(&[from_c(g.gr_name), from_c(g.gr_passwd), fix(g.gr_gid as i64), o::list(&mem)]))
     });
     prim!(b, "kill", 2, 2, 0, |c, a| {
-        check(unsafe { libc::kill(super::c_int(a[0])?, super::c_int(a[1])?) }, "kill", a)?;
+        let (pid, sig) = (super::c_int(a[0])?, super::c_int(a[1])?);
+        // SAFETY: plain system calls.
+        let own = crate::interp::schedule::turns() && pid == unsafe { libc::getpid() };
+        check(if own { super::asyncs::raise(sig) } else { unsafe { libc::kill(pid, sig) } }, "kill", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "raise", 1, 1, 0, |c, a| {
-        check(unsafe { libc::raise(super::c_int(a[0])?) }, "raise", a)?;
+        check(super::asyncs::raise(super::c_int(a[0])?), "raise", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "nice", 1, 1, 0, |c, a| {
@@ -489,7 +514,7 @@ pub fn register(b: &mut Builder) {
         let pid = super::c_int(a[0])?;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
-        let r = check(restarting(|| unsafe { libc::waitpid(pid, &mut st, opts) })?, "waitpid", a)?;
+        let r = check(restarting(|| waiting_for(pid, opts, || unsafe { libc::waitpid(pid, &mut st, opts) }))?, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
@@ -626,10 +651,15 @@ pub fn register(b: &mut Builder) {
 
     // Time.
     prim!(b, "gettimeofday", 0, 0, 0, |c, a| {
-        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let d = crate::interp::schedule::since_1970();
         Ok(o::cons(fix(d.as_secs() as i64), fix(d.subsec_micros() as i64)))
     });
     prim!(b, "times", 0, 0, 0, |c, a| {
+        if crate::interp::schedule::turns() {
+            let ns = |d: std::time::Duration| fix(d.as_nanos() as i64);
+            let (all, own) = (crate::interp::schedule::elapsed(), crate::interp::schedule::worked());
+            return Ok(o::vector(&[ns(all), ns(own), fix(0), fix(0), fix(0)]));
+        }
         let mut t: libc::tms = unsafe { std::mem::zeroed() };
         let r = unsafe { libc::times(&mut t) };
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64;
@@ -761,7 +791,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "utime", 1, 6, 0, |c, a| {
         let file = target(a[0], "utime", 1)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let now = crate::interp::schedule::since_1970().as_secs() as i64;
         let at = opt_int(a, 1, "utime", now)?;
         let mt = opt_int(a, 2, "utime", now)?;
         let atn = opt_int(a, 3, "utime", 0)?;
@@ -831,7 +861,7 @@ pub fn register(b: &mut Builder) {
         let p = cstr(a[0], "open-fdes", 1)?;
         let flags = super::c_int(a[1])?;
         let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
-        Ok(fix(check(restarting(|| unsafe { libc::open(p.as_ptr(), flags, mode) })?, "open-fdes", a)? as i64))
+        Ok(fix(check(restarting(|| blocking_open(&p, || unsafe { libc::open(p.as_ptr(), flags, mode) }))?, "open-fdes", a)? as i64))
     });
     // The *at family (filesys.c): the first argument is a port or
     // descriptor open on a directory.
@@ -840,7 +870,7 @@ pub fn register(b: &mut Builder) {
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
         let mode = opt_int(a, 3, who, 0o666)? as libc::c_uint;
         let flags = super::c_int(a[2])?;
-        Ok(fix(check(restarting(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) })?, who, a)? as i64))
+        Ok(fix(check(restarting(|| blocking(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) }))?, who, a)? as i64))
     });
     prim!(b, "statat", 2, 3, 0, |c, a| {
         let who = "statat";
@@ -943,7 +973,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "flock", 2, 2, BLOCKS, |c, a| {
         let fd = fd_of(a[0], "flock", 1)?;
         let op = super::c_int(a[1])?;
-        check(restarting(|| unsafe { libc::flock(fd, op) })?, "flock", a)?;
+        check(restarting(|| blocking(|| unsafe { libc::flock(fd, op) }))?, "flock", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| {
@@ -958,7 +988,7 @@ pub fn register(b: &mut Builder) {
         let mut total = 0usize;
         while total < count {
             let n = buf.len().min(count - total);
-            let r = blocking(|| unsafe {
+            let r = blocking_fd(inp, libc::POLLIN, || unsafe {
                 if off < 0 { libc::read(inp, buf.as_mut_ptr() as *mut _, n) } else { libc::pread(inp, buf.as_mut_ptr() as *mut _, n, off) }
             });
             if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
@@ -972,7 +1002,7 @@ pub fn register(b: &mut Builder) {
             }
             let mut sent = 0usize;
             while sent < r as usize {
-                let w = blocking(|| unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) });
+                let w = blocking_fd(out, libc::POLLOUT, || unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) });
                 if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
@@ -1282,7 +1312,7 @@ pub fn register(b: &mut Builder) {
         });
         prim!(b, "unshare", 1, 1, BLOCKS, |c, a| {
             let flags = super::c_int(a[0])?;
-            let r = blocking(|| unsafe { libc::unshare(flags) });
+            let r = blocking_sched(|| unsafe { libc::unshare(flags) });
             check(r, "unshare", a)?;
             Ok(UNSPECIFIED)
         });
@@ -1338,6 +1368,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
                 events.child();
                 forkers.child();
                 prefetch.child();
+                crate::interp::schedule::child();
             }
             pid
         })

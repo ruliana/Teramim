@@ -42,6 +42,7 @@
 
 use super::Mutator as VmMutator;
 use super::handshake::Handshake;
+use crate::interp::schedule;
 use crate::object::{self, Scan, Value, PAIR_TAG};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -1047,28 +1048,23 @@ pub fn unbind_mutator(tls: *mut u8) {
     });
 }
 
-/// Under the seeded scheduler (`RVM_SCHED_SEED`): a point between two
+/// With `jitter` in the schedule (`interp::schedule`): a point between two
 /// steps that other threads can see apart. Sleeps at random, so a test
 /// run with many seeds lets another thread in.
 fn race_point() {
-    static SEED: OnceLock<Option<u64>> = OnceLock::new();
     thread_local! {
         static RNG: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
-    let Some(seed) = *SEED.get_or_init(|| std::env::var("RVM_SCHED_SEED").ok().and_then(|s| s.parse().ok())) else {
-        return;
-    };
+    let Some(seed) = schedule::get().jitter else { return };
     let r = RNG.with(|c| {
-        // xorshift64*; the thread's first draw mixes in its address.
+        // (The thread's first draw mixes in its address.)
         let mut x = c.get();
         if x == 0 {
             x = seed ^ (c as *const _ as u64) | 1;
         }
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
+        let r = schedule::draw(&mut x);
         c.set(x);
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32
+        r
     });
     if r % 2 == 0 {
         std::thread::sleep(std::time::Duration::from_micros(r % 400));
@@ -1775,6 +1771,9 @@ fn sweep(h: &HeapRec) -> usize {
         match m.kind.load(Relaxed) {
             K_SMALL => {
                 let n: usize = live_bits(b).iter().map(|w| w.load(Relaxed).count_ones() as usize).sum();
+                if check_enabled() {
+                    fill_freed(b);
+                }
                 if n == 0 {
                     free.push((b, 1, K_SMALL));
                     continue;
@@ -2193,11 +2192,20 @@ pub fn stats() -> String {
 }
 
 fn check_enabled() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    *C.get_or_init(|| std::env::var_os("RVM_HEAP_CHECK").is_some())
+    schedule::get().check
 }
 
-/// Debugging aid (`RVM_HEAP_CHECK`): after the marking of a collection,
+/// Fill what a collection freed in block `b`, so that a reference to it is
+/// seen at the next marking, not only once the memory has another use.
+fn fill_freed(b: usize) {
+    let live = live_bits(b);
+    for i in (0..GRANULES).filter(|i| live[i / 64].load(Relaxed) >> (i % 64) & 1 == 0) {
+        // SAFETY: a granule of the block that no object has.
+        unsafe { std::ptr::write_bytes((b + i * GRANULE) as *mut u8, 0xDE, GRANULE) };
+    }
+}
+
+/// With `check` in the schedule: after the marking of a collection,
 /// walk everything reachable from `roots` and the global roots through
 /// every heap, and report objects of heap `me` (null: of any heap) that
 /// were not marked, with the object that refers to them (a store that
@@ -2245,22 +2253,6 @@ fn check_marks(mut roots: Vec<u64>, me: *mut HeapRec) {
                 },
                 from != 0 && in_region(from) && is_pinned(from)
             );
-            if from != 0 && std::env::var_os("RVM_HEAP_CHECK_SHOW").is_some() {
-                let mut t = crate::printer::to_string(Value(from as u64), true);
-                t.truncate(600);
-                eprintln!("[check]   referrer: {}", t);
-                let mut t = crate::printer::to_string(Value(a as u64), true);
-                t.truncate(300);
-                eprintln!("[check]   object: {}", t);
-                let d = |x: usize| unsafe { (*find(owner(x))).depth.load(Relaxed) };
-                eprintln!(
-                    "[check]   depths: object {} referrer {}, par {}, task heaps {}",
-                    d(a),
-                    if in_region(from) { d(from) } else { 0 },
-                    PAR.load(Relaxed),
-                    TASK_HEAPS.load(Relaxed)
-                );
-            }
             bad += 1;
             continue;
         }

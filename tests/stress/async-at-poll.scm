@@ -1,7 +1,7 @@
 ;; An async that comes while the thread looks whether it is in a guard of
 ;; `dynamic-wind' must wait for the end of the guard, like any other
 ;; (tests/diff/async-in-guards.scm; interp/safepoint.rs, `poll_slow').
-;; To see it: RVM_LOCAL_GC_STRESS=100000000, which sends every poll down the
+;; To see it: RVM_SCHEDULE=/100000000=own-gc, which sends every poll down the
 ;; slow path and collects nothing.  Prints (enter-again 0 0).
 (use-modules (ice-9 threads))
 (set-current-error-port (%make-void-port "w")) ; threads report each throw

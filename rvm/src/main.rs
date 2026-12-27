@@ -76,6 +76,7 @@ pub fn init_runtime() {
     runtime::sockets::register(&mut b);
     runtime::epoll::register(&mut b);
     runtime::asyncs::register(&mut b);
+    interp::schedule::register(&mut b);
     runtime::regex::register(&mut b);
     runtime::readline::register(&mut b);
     runtime::tls::register(&mut b);
@@ -284,17 +285,16 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, env: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
+    interp::schedule::init();
     interp::load::start_prefetch(Some(&file));
     // Leaked: other threads (workers, the collector) may look at this
     // thread's stack until the process exits.
     let mut t: &'static mut interp::thread::Thread = Box::leak(interp::thread::Thread::new());
     t.activate();
+    interp::schedule::start_first();
     init_runtime();
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] runtime ready at {:?}", START.get().map(|s| s.elapsed()));
-    }
-    if std::env::var_os("RVM_GC_STRESS_BOOT").is_some() {
-        interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     interp::globals::globals().define_primitives();
     runtime::system::set_program_arguments(&argv);
@@ -340,7 +340,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     if std::env::var_os("RVM_TIME").is_some() {
         eprintln!("[time] boot done at {:?}", START.get().map(|s| s.elapsed()));
     }
-    interp::safepoint::STRESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    interp::schedule::program_runs(true);
     let units = match text.join().unwrap() {
         Ok(u) => u,
         // A read or syntax error in the program: reported as an uncaught

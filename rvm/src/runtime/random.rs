@@ -7,6 +7,7 @@
 
 use super::numbers::{self, Num};
 use super::{Builder, Error, R, ALLOCATES};
+use crate::interp::schedule;
 use crate::object::{self as o, Value};
 use crate::prim;
 use dashu_base::{BitTest, UnsignedAbs};
@@ -205,6 +206,10 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "random-state-from-platform", 0, 0, 0, |c, a| {
         let mut buf = [0u8; 16];
+        if let Some(seed) = schedule::random_seed() {
+            buf[..8].copy_from_slice(&seed.to_le_bytes());
+            return Ok(seeded(&buf));
+        }
         let ok = std::fs::File::open("/dev/urandom")
             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf))
             .is_ok();

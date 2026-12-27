@@ -521,7 +521,7 @@ fn run_exporter(self_hosted: bool, chain: &str, canon: &Path, env: &str) -> Resu
     let mut cmd = if self_hosted {
         let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         // The compiler runs with default settings: debugging and test
-        // knobs meant for the program (RVM_GC_STRESS, RVM_JIT_THRESHOLD,
+        // knobs meant for the program (RVM_SCHEDULE,
         // ...) would make every export crawl and change nothing it
         // produces. Keep only what decides where code lives and how the
         // program is compiled.
@@ -1863,11 +1863,11 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::UNSPECIFIED)
     });
-    // (%rvm-end-stress): GC stress collections stop. The report of an
-    // uncaught error (kernel.scm, `%rvm-print-error`) is runtime code run
-    // after the program, which stress mode tests: like boot, unstressed.
+    // (%rvm-end-stress): the schedule ends here. The report of an uncaught
+    // error (kernel.scm, `%rvm-print-error`) is runtime code run after the
+    // program, whose events the schedule is about: like boot, it has none.
     prim!(b, "%rvm-end-stress", 0, 0, 0, |_c, _a| {
-        super::safepoint::STRESS_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        super::schedule::program_runs(false);
         Ok(o::UNSPECIFIED)
     });
     // (%rvm-module-file? path): the file's first form is define-module,

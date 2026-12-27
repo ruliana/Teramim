@@ -46,7 +46,7 @@ pub type Entry = unsafe extern "C" fn(*mut Thread, usize, usize, u32) -> u32;
 struct Config {
     enabled: bool,
     threshold: u32,
-    /// Runs of plain code before tier 2 (`hot`; RVM_HOT): times `threshold`,
+    /// Runs of plain code before tier 2 (`hot`): times `threshold`,
     /// for each 1000 instructions of the function.
     hot: u32,
     /// Tier 2 (`spec`); `RVM_SPEC=0` turns it off.
@@ -63,13 +63,10 @@ fn config() -> &'static Config {
     static C: OnceLock<Config> = OnceLock::new();
     C.get_or_init(|| {
         let enabled = std::env::var("RVM_JIT").map(|v| v != "0").unwrap_or(true);
-        let threshold = std::env::var("RVM_JIT_THRESHOLD")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1000u32)
-            .max(1);
+        let schedule = crate::interp::schedule::get();
+        let threshold = schedule.jit.unwrap_or(1000).max(1);
         let spec = std::env::var("RVM_SPEC").map(|v| v != "0").unwrap_or(true);
-        let hot = std::env::var("RVM_HOT").ok().and_then(|s| s.parse().ok()).unwrap_or(300u32);
+        let hot = schedule.hot.unwrap_or(300);
         Config { enabled, threshold, hot, spec }
     })
 }
@@ -191,6 +188,15 @@ pub unsafe fn reset<T>(p: *const T, v: T) {
 pub fn hot(f: &Func) -> u32 {
     let c = config();
     (c.threshold as u64 * c.hot as u64 * f.code.len() as u64 / 1000).clamp(1, u32::MAX as u64 / 2) as u32
+}
+
+/// The next poll in `f` finds that it ran enough for the next tier.
+pub fn warm_up(f: &Func) {
+    if f.native.load(Relaxed).is_null() {
+        f.counter.store(threshold() - 1, Relaxed);
+    } else {
+        f.warm.store(hot(f), Relaxed);
+    }
 }
 
 /// The plain code of function `id` ran `hot` times: compile it for tier 2,

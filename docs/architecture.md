@@ -310,8 +310,8 @@ parallel mode, so a store costs one path in both. A collection of such a
 heap takes 0.1 ms, which pays for headroom of 2 MiB instead of 8. `(gc)`
 and every collection of a larger heap trace the early objects too, so a
 dead one keeps at most 4 MiB alive. Objects whose type keeps values
-outside the heap (a fiber's stack) are always listed. `RVM_HEAP_CHECK=1`
-walks everything reachable after each collection and reports what was not
+outside the heap (a fiber's stack) are always listed. `RVM_SCHEDULE=check`
+fills what a collection frees, walks everything reachable after each collection and reports what was not
 marked. A generational collector for all sizes of heap was built and
 measured before this one: it saved no memory (docs/memory-plan.md).
 
@@ -426,8 +426,8 @@ what stays uncovered.
   Guile's `test-suite/tests/*.test` (needs most of the runtime), then the
   r7rs-benchmarks (Gabriel/Larceny set), which also gives speed numbers
   against Guile.
-- **GC stress mode** (from M2.3): `RVM_GC_STRESS=N` collects at every Nth
-  slow-path safepoint poll (allocation never collects, see section 4); the
+- **GC stress mode** (from M2.3): `RVM_SCHEDULE=/N=gc` (docs/lab.md)
+  collects at every Nth poll (allocation never collects, see section 4); the
   whole differential set and properties P4, P5 and P10 run under it.
 - **Per-pass dumps:** every compiler stage can print its output (section
   8.3), so a wrong result can be bisected to a pass.
@@ -794,13 +794,13 @@ mean over sets A and B (measurements in PR 109 and its results doc).
 - **Input is the bytecode**, with the slot assignment and stack maps the
   backend computed. One analysis, two executors.
 - **Tiering:** a counter at `Enter` and `Loop`, threshold 1000
-  (`RVM_JIT_THRESHOLD`; `RVM_JIT=0` turns it off). The thread that finds a
+  (`jit=N` in `RVM_SCHEDULE`; `RVM_JIT=0` turns it off). The thread that finds a
   function hot compiles it (microseconds) and publishes its entry; OSR at
   loop heads. Functions the JIT refuses stay interpreted (only `Decode`
   stubs, which `code::full` replaces first).
 - **Two steps up.** A function that calls something is compiled plain
   first, with polls that count (`Func::warm`). After 300 times the
-  threshold more (`RVM_HOT`) for each 1000 instructions it has, tier 2
+  threshold more (`hot=N`) for each 1000 instructions it has, tier 2
   compiles it, and a frame of the plain
   code leaves for the new code at its next loop head
   (`helpers::poll_counted`). Inlining costs three times the compile time
@@ -1031,7 +1031,7 @@ speculative-compilation plan, 2026-12-21)
   Code already running finishes as it is.
 - **Known gap:** a rebuild that finds nothing to inline leaves baseline
   code for good.
-- **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_HOT=1` makes it follow
+- **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_SCHEDULE=hot=1` makes it follow
   the plain code soon; `RVM_JIT_DEBUG=1` names the
   functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
   says why a call was not inlined and reports each deoptimization.
@@ -1703,11 +1703,10 @@ Deviations from section 10, all deliberate:
   scheduler was our own Scheme, without preemption or suspending I/O.)
 - **Workers** are the default: cores minus one, plus the main thread.
   `RVM_WORKERS=0` gives the sequential runtime.
-- **Known cost:** `RVM_HEARTBEAT_US=0` (promote at every poll, a test
+- **Known cost:** `RVM_SCHEDULE=beat=1` (promote at every poll, a test
   setting) is about 75x slower than the default on the futures tree.
 
-Knobs added in M5: `RVM_WORKERS`, `RVM_HEARTBEAT_US` (100),
-`RVM_LOCAL_GC_STRESS=N`, `RVM_HEAP_CHECK=1`, `RVM_PIN_ALL=1`,
+Knobs added in M5: `RVM_WORKERS`, `RVM_PIN_ALL=1`,
 `RVM_NO_AUTOPAR=1`, `RVM_FIBER_STACK_WORDS`, `RVM_PROP_TIMEOUT`,
 `RVM_TRACE_ERRORS=2`. `RVM_GC_STATS=1` also prints fork, steal and wait
 counts. (The MMTk build, `--no-default-features`, was removed on
@@ -1828,8 +1827,7 @@ principle). Measured on the 4-vCPU cloud VM.
   - Case-dispatch order no longer depends on symbol hashes
     (`language/cps/switch.scm`).
   - Export children run with every `RVM_*` variable stripped except the
-    cache and optimization-level ones. `RVM_GC_STRESS` used
-    to leak into them.
+    cache and optimization-level ones: a schedule is the program's.
 - **Bootstrap image** (`rvm --image build|install|restage|update`,
   `tools/bootstrap.sh`).
   - Stage 0 is stock Guile. Stages 1 to 3 are rvm. Stage 2 and stage 3
@@ -2339,7 +2337,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 **M11 status (multithreading, done 2026-12-15, PRs 67-73, 77, 78).**
 - A task never folds its base heap into another task's heap (PR 67: the
   abandoned-fork corruption found under GC stress); `race_point()` under
-  `RVM_SCHED_SEED` and tests/stress/par-seeds.sh in CI.
+  `jitter=N` (`RVM_SCHEDULE`) and tests/stress/par-seeds.sh in CI.
 - What a fiber swaps is one `Context` struct (PR 68).
 - **Parallel marking:** a global collection marks alone for its first
   65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
@@ -2410,19 +2408,29 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   wrote back that heap's bump pointer while the maker could be
   allocating there (`finish_task` now stops at the base heap). mimalloc
   gave only false reports (TSan does not see its synchronization).
-- **Deterministic scheduler** (`RVM_DET_SEED=N`, rvm/src/interp/det.rs):
-  threads take turns holding one baton; a seeded generator decides at
-  polls when the holder hands it on and to whom. Promotion beats every
-  64 polls instead of the heartbeat thread, the JIT compiles on the
-  calling thread, steal victims follow creation order, and the
-  runtime's own waits (locks, condition variables, the task scheduler)
-  pass the baton instead of sleeping. Waits on the outside world (I/O,
-  `sleep`, timeouts, signals, the fiber ticker) give the baton up and are
-  not replayed. A thread waiting at a poll answers collections.
-  tests/stress/det-replay.sh (CI): 8 seeds x 4 runs of a
-  schedule-dependent program, each seed always prints the same, 8
-  distinct schedules. threads.test, future.test and the threaded diff
-  tests pass under it.
+- **Runs in turns** (`RVM_SCHEDULE=seed=N`, rvm/src/interp/schedule.rs;
+  how to use it: docs/lab.md): one thread at a time runs Scheme, and a
+  seeded generator decides at which polls it hands its turn on and to whom.
+  - Polls are counted over all threads, and time is that count: 100 ns
+    each. A thread that waits for a lock, a fork, a time or a descriptor is
+    parked. When all are, the clock goes on to the first time or timer
+    (`alarm`, `setitimer`); only if something can come from the world,
+    one of them waits for that in real time.
+  - Forks are promoted every 64 polls instead of by the heartbeat thread,
+    the JIT compiles on the calling thread, steal victims follow the order
+    of creation, ticks of fibers count polls, and signals that the program
+    sends itself reach their handler at once.
+  - A thread that waits for its turn is in native state, so any thread can
+    collect.
+  - Not repeated: what other processes and the network do meanwhile, and
+    the order of threads that wait in the few calls without a descriptor
+    (`flock`, `waitpid` for any child).
+  - A poll looks at the schedule only on its slow path: without the variable
+    it costs nothing (23 benchmarks, 0.996 of the time before).
+  - tests/stress/det-replay.sh (CI): 8 seeds x 4 runs of a
+    schedule-dependent program, each seed always prints the same, 8
+    distinct schedules. All programs of tests/diff repeat, and print what
+    they print without a schedule.
 - **Local collections take the garbage of tasks:** in parallel mode a
   task heap's local budget starts at 1 MiB (was 8 MiB, the same as the
   global floor, so the global budget always ran out first: 149 global

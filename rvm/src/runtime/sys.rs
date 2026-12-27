@@ -105,6 +105,19 @@ pub type ThreadClock = libc::clockid_t;
 #[cfg(target_os = "macos")]
 pub type ThreadClock = libc::mach_port_t;
 
+/// A descriptor that is ready to read once child `pid` has ended; -1 where
+/// the system has none (Darwin).
+pub fn pidfd_open(pid: libc::pid_t) -> c_int {
+    #[cfg(target_os = "linux")]
+    // SAFETY: takes numbers; the descriptor is the caller's.
+    return unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as c_int };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        -1
+    }
+}
+
 /// The calling thread's own clock.
 pub fn thread_clock() -> ThreadClock {
     #[cfg(target_os = "linux")]

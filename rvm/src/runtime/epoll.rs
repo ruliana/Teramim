@@ -37,6 +37,11 @@ struct Event {
     fd: i32,
 }
 
+/// The set of events is itself a descriptor that is ready when one is.
+fn readable(fd: i32) -> libc::pollfd {
+    libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
+}
+
 #[cfg(target_os = "linux")]
 mod backend {
     use super::*;
@@ -58,7 +63,7 @@ mod backend {
     pub fn wait(ep: i32, out: &mut [Event], millis: i32) -> Result<usize> {
         let mut buf = vec![libc::epoll_event { events: 0, u64: 0 }; out.len()];
         // SAFETY: epoll_wait writes at most `buf.len()` events.
-        let n = crate::interp::thread::blocking(|| unsafe { libc::epoll_wait(ep, buf.as_mut_ptr(), buf.len() as i32, millis) });
+        let n = crate::interp::thread::blocking_fds(&[readable(ep)], millis, |millis| unsafe { libc::epoll_wait(ep, buf.as_mut_ptr(), buf.len() as i32, millis) });
         if n < 0 {
             return Err(Error::last_os_error());
         }
@@ -131,10 +136,12 @@ mod backend {
 
     pub fn wait(kq: i32, out: &mut [Event], millis: i32) -> Result<usize> {
         let mut buf: Vec<libc::kevent> = vec![unsafe { std::mem::zeroed() }; out.len()];
-        let ts = libc::timespec { tv_sec: (millis / 1000) as _, tv_nsec: (millis % 1000) as i64 * 1_000_000 };
-        let tsp = if millis < 0 { std::ptr::null() } else { &ts as *const _ };
-        // SAFETY: the kernel writes at most `buf.len()` events.
-        let n = crate::interp::thread::blocking(|| unsafe { libc::kevent(kq, std::ptr::null(), 0, buf.as_mut_ptr(), buf.len() as i32, tsp) });
+        let n = crate::interp::thread::blocking_fds(&[readable(kq)], millis, |millis| {
+            let ts = libc::timespec { tv_sec: (millis / 1000) as _, tv_nsec: (millis % 1000) as i64 * 1_000_000 };
+            let tsp = if millis < 0 { std::ptr::null() } else { &ts as *const _ };
+            // SAFETY: the kernel writes at most `buf.len()` events.
+            unsafe { libc::kevent(kq, std::ptr::null(), 0, buf.as_mut_ptr(), buf.len() as i32, tsp) }
+        });
         if n < 0 {
             return Err(Error::last_os_error());
         }
