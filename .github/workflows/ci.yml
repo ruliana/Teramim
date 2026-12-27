@@ -1,6 +1,6 @@
 name: CI
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     # What this run builds and tests, release.yml publishes.
     branches: [main]
