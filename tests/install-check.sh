@@ -1,7 +1,6 @@
 #!/bin/sh
 # An installed Teramim on a machine with no Guile and no Rust
-# (docs/final-push.md, M12): run a script, the REPL, a moved tree, the
-# differential tests against Guile's recorded outputs.
+# (docs/final-push.md, M12): run a script, the REPL, a moved tree.
 # Usage: tests/install-check.sh PREFIX     (PREFIX holds bin/tera)
 cd "$(dirname "$0")/.." || exit 2
 # Physical paths: tera reports where its executable really is (macOS's /tmp is a link).
@@ -91,5 +90,4 @@ check "list of what a start reads" "$(grep -ac "$moved/share/tera/runtime/cvars.
 rm -f "$moved"/cache/*.cps "$moved"/cache/*.rvc
 check "cache of another tree" "$(RVM_CACHE=$moved/cache "$tera" -c '(display "starts")' 2>/dev/null)" starts
 rm -rf "$moved"
-[ $fail -eq 0 ] || exit 1
-RVM=$tera DIFF_RECORDED=1 tests/run-diff.sh
+[ $fail -eq 0 ]

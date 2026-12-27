@@ -1,7 +1,7 @@
 """The lab's command line (docs/lab.md)."""
-import argparse, signal, sys
+import argparse, glob, os, signal, sys, zlib
 
-import builds, diff, hunt, runs
+import builds, diff, hunt, prove, record, runs, saved
 
 
 def build_command(a):
@@ -34,6 +34,26 @@ def hunt_command(a):
     if a.program.endswith(".test"):
         contexts = ["plain"]
     return hunt.show((a.program, *a.arguments), build_with_schedules(a.build), contexts, a.time, a.at)
+
+
+def prove_command(a):
+    wanted = saved.load(a.programs)
+    if a.part:
+        k, n = map(int, a.part.split("/"))
+        wanted = [s for s in wanted if zlib.crc32(str(s).encode()) % n == k % n]
+    wanted = [s for s in wanted if a.context in (None, s.context) and a.at in (None, s.schedule)]
+    change = None
+    if a.build == "." and not a.all and not a.programs:
+        change = prove.Change(builds.source(a.against or builds.git("merge-base", "HEAD", "origin/main").strip()).commit)
+    status = prove.show(builds.build(a.build), wanted, None if a.all or a.programs else a.time, change, a.again, a.times)
+    if change and change.programs and not status:
+        prove.check_new_programs(builds.build(change.against), change, wanted, a.time)
+    return status
+
+
+def record_command(a):
+    programs = [os.path.relpath(p, builds.ROOT) for p in a.programs or glob.glob(f"{builds.ROOT}/tests/diff/*.scm")]
+    return record.show(sorted(p for p in programs if not os.path.exists(f"{builds.ROOT}/{p}.expected")), a.check)
 
 
 def main():
@@ -74,6 +94,22 @@ def main():
     p.add_argument("--build", default=".", **build)
     p.add_argument("--at", default=runs.Run.schedule, **schedule)
     p.add_argument("--time", type=float, default=60, help="seconds")
+
+    p = verb("prove", prove_command, "do the saved runs (tests/runs), first those that the change concerns")
+    p.add_argument("programs", nargs="*", help="only the runs of these, all of them")
+    p.add_argument("--build", default=".", **build)
+    p.add_argument("--against", help="a build without the change (default: where the branch left main)")
+    p.add_argument("--time", type=float, default=60, help="seconds")
+    p.add_argument("--all", action="store_true", help="every run, without a limit of time")
+    p.add_argument("--in", dest="context", choices=runs.CONTEXTS, help="only the runs there")
+    p.add_argument("--at", metavar="SCHEDULE", help="only the runs at this schedule ('' is none)")
+    p.add_argument("--part", metavar="K/N", help="one of N parts, for N machines")
+    p.add_argument("--again", action="store_true", help="also what is known to pass with this build")
+    p.add_argument("--times", action="store_true", help="a line for each run (tests/slowest.py)")
+
+    p = verb("record", record_command, "record what stock Guile prints for programs of tests/diff")
+    p.add_argument("programs", nargs="*")
+    p.add_argument("--check", action="store_true", help="only compare the recordings with Guile")
 
     a = parser.parse_args()
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head`

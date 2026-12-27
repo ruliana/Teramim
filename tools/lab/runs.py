@@ -8,7 +8,8 @@ from builds import ROOT, LabError
 sys.path.insert(0, f"{ROOT}/tests")
 from crash import crash_in  # noqa: E402
 
-CONTEXTS = ["plain", "thread", "future", "par", "async"]
+# (`load` is the program in in-context.scm, and nothing else.)
+CONTEXTS = ["plain", "load", "thread", "future", "par", "async"]
 SUITE = f"{ROOT}/tests/guile-suite"
 SUITE_SOURCE = os.environ.get("GUILE_SRC", f"{SUITE}/src/guile-3.0.12")
 
@@ -74,7 +75,7 @@ def do(run, trace="", limit=120, tmp=None):
     return result
 
 
-def do_once(run, trace, limit, tmp):
+def do_once(run, trace="", limit=120, tmp=None):
     """Do RUN, for LIMIT seconds at most, in a directory for temporary files
     of its own (TMP, if its name must be known); TRACE is what RVM_TRACE says
     after the file."""
@@ -83,8 +84,8 @@ def do_once(run, trace, limit, tmp):
     else:
         tmp = tempfile.mkdtemp(prefix="lab-")
     try:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RVM_")}
-        env |= dict(LANG="C.UTF-8", LC_ALL="C.UTF-8", TMPDIR=tmp, RVM_CACHE=run.build.cache, RVM_SCHEDULE=run.schedule)
+        env = os.environ | dict(LANG="C.UTF-8", LC_ALL="C.UTF-8", TMPDIR=tmp, RVM_CACHE=run.build.cache, RVM_SCHEDULE=run.schedule)
+        env.pop("RVM_TRACE", None)
         env |= dict(run.env)
         if trace:
             env["RVM_TRACE"] = f"{tmp}/trace {trace}"

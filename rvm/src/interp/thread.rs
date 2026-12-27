@@ -333,9 +333,12 @@ pub fn blocking_fds<R: From<i8>>(fds: &[libc::pollfd], millis: i32, f: impl FnOn
     r
 }
 
-/// `blocking_fds` for a call that waits for `events` on one descriptor.
+/// `blocking_fds` for a call that reads or writes one descriptor: it waits
+/// for `events` there, unless the descriptor is non-blocking.
 pub fn blocking_fd<R: From<i8>>(fd: i32, events: libc::c_short, f: impl FnOnce() -> R) -> R {
-    blocking_fds(&[libc::pollfd { fd, events, revents: 0 }], -1, |_| f())
+    // SAFETY: fcntl(2) without an argument.
+    let waits = !schedule::turns() || unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK == 0;
+    blocking_fds(&[libc::pollfd { fd, events, revents: 0 }], if waits { -1 } else { 0 }, |_| f())
 }
 
 /// `blocking` for opening the file `path`, which waits only if it is a

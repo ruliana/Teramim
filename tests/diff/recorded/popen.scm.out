@@ -6,5 +6,4 @@
 "shout"
 #t
 3
-0
-from-spawn
+("from-spawn\n" 4)

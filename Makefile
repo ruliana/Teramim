@@ -34,5 +34,5 @@ dist: build $(IMAGE)
 	tar -C build -czf "build/$(DIST).tar.gz" "$(DIST)"
 	@echo "build/$(DIST).tar.gz"
 
-check: build
-	tests/run-diff.sh
+check:
+	./lab prove

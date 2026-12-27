@@ -7,7 +7,7 @@ import os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
-import builds  # noqa: E402
+import builds, prove, runs, saved  # noqa: E402
 
 TERA = os.path.abspath(os.environ["TERA"]) if "TERA" in os.environ else builds.build(".").tera
 INSTALLED = os.path.dirname(os.path.dirname(TERA))
@@ -112,6 +112,37 @@ def test_hunt_finds_the_event(tmp):
     assert "output    collected" in lab("run", file, "--build", INSTALLED, "--at", schedule)[1]
     status, text = lab("hunt", program(tmp, "(write 1)"), "--build", INSTALLED, "--in", "plain", "--time", "3")
     assert status == 0 and text.startswith("NO FAILURE"), text
+
+
+def test_seeds_repeat(tmp):
+    """Each seed prints one thing, and not all the same."""
+    build = builds.build(INSTALLED)
+    printed = []
+    for seed in range(1, 9):
+        outputs = {runs.do(runs.Run(build, ("tests/stress/det-order.scm",), schedule=f"seed={seed}")).out for _ in range(3)}
+        assert len(outputs) == 1, f"seed {seed}: {outputs}"
+        printed += outputs
+    assert len(set(printed)) > 1, printed
+
+
+def test_prove_says_what_differs(tmp):
+    file = program(tmp, "(use-modules (ice-9 threads))\n(write (par-map 1+ '(1 2)))\n")
+    checker = prove.Checker(builds.build(INSTALLED))
+    for expected, says in ("(2 3)", None), ("(2 4)", "then    (2 3)"):
+        with open(f"{file}.expected", "w") as f:
+            f.write(expected)
+        for schedule in "", "seed=1 check", "jitter=1":
+            failure = checker.failure(saved.Saved(file, "plain", schedule, True))
+            assert (failure is None) if says is None else any(says in line for line in failure), failure
+    # Loaded, a program that fails by itself says nothing about a context.
+    failure = checker.failure(saved.Saved(program(tmp, "(car 1)"), "par", "check", True))
+    assert "loaded in no context" in failure[0], failure
+
+
+def test_prove_knows_what_changed(tmp):
+    text = "(define a 1)\n(define (f x)\n  x)\n(define-syntax-rule (m) 1)\n"
+    table = prove.forms(text)
+    assert [prove.form_at(table, line) for line in range(1, 5)] == ["a", "f", "f", None]
 
 
 def main():

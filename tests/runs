@@ -1,0 +1,85 @@
+# The runs that `./lab prove` does (docs/lab.md, Saved runs), a line
+#
+#   PROGRAMS [in CONTEXT...] [at SCHEDULE]
+#
+# for each kind. N..M in a schedule is one run for each number. A program
+# prints what its recording says: PROGRAM.expected, or for tests/diff what
+# Guile printed. In a context it prints what it prints when it is loaded.
+# A failure that `./lab hunt` found is a line here once it is fixed.
+
+tests/diff/*.scm
+tests/diff/*.scm  at jit=1
+tests/diff/*.scm  in thread future par async  at check
+tests/diff/*.scm  at seed=1 check
+
+# Threads that share objects and ports.
+tests/diff/publish.scm       at jitter=1..40
+tests/diff/ports-shared.scm  at jitter=1..40
+tests/stress/join-tick.scm   at jitter=1..40
+# A fork promoted, and a heap collected, at every event.
+tests/stress/abandoned-forks.scm  at jitter=1..200 beat=1 /1=own-gc
+# Stores into a heap that joins the global one.
+tests/stress/store-at-merge.scm  at jitter=1..40 beat=1 /50=own-gc check
+# An async that comes during a poll waits for the end of a guard.
+tests/stress/async-at-poll.scm  at /100000000=own-gc
+
+# Last, the slow ones: four copies, one thread at a time.
+tests/diff/*.scm  in par  at seed=1 check
+
+# `differs PROGRAM in CONTEXT... [at SCHEDULE]`: the output is not compared
+# there, for the reason given. The program runs all the same, and must not
+# crash.
+
+# Four copies, one thread at a time, and a check of the heap for each of many
+# collections: they take longer than a run may (5 minutes).
+differs tests/diff/futures-ports.scm in par at seed=1 check
+differs tests/diff/gc-loop.scm in par at seed=1 check
+
+# Four copies share what a process has one of: signals and their handlers,
+differs tests/diff/asyncs-order.scm in par  # signals
+differs tests/diff/asyncs-signals.scm in par async  # signals; prints processor time that the handler uses
+differs tests/diff/auto-parallel-alarm.scm in par  # one alarm for all
+differs tests/diff/futures-escape.scm in par  # one alarm for all
+differs tests/diff/loops.scm in par  # one alarm for all
+differs tests/diff/restart-frames.scm in par  # signals
+differs tests/diff/signal-in-finalizer.scm in par  # signals
+differs tests/diff/signal-old-handler.scm in par future thread  # the main thread, which waits, runs the handler
+differs tests/diff/par-cancel.scm in par  # looks at the workers, which all copies share
+differs tests/diff/par-cancel-catch.scm in par  # the same
+differs tests/diff/worker-asyncs.scm in par future  # the thread that it interrupts may be running this program
+differs tests/diff/nil-options.scm in par  # the options of the reader and the debugger
+differs tests/diff/forgotten-files.scm in par  # uses up the descriptors of all copies
+differs tests/diff/shared-changes.scm in par  # one environment for all
+differs tests/diff/ports-gc.scm in par  # another copy opens the number of a descriptor that was closed
+differs tests/diff/repl-server-http.scm in par  # stops the servers of all copies
+# a module, a binding of (guile), the random state, a counter of names.
+differs tests/diff/imports-late.scm in par
+differs tests/diff/quoted-names.scm in par  # each copy defines <point> again in the module of all
+differs tests/diff/late-imports.scm in par
+differs tests/diff/random.scm in par
+differs tests/diff/redefine.scm in par
+differs tests/diff/root-names.scm in par
+differs tests/diff/xref.scm in par
+
+# In the child, a mutex that another copy's thread held stays locked (POSIX;
+# Guile leaves such a fork unspecified). fork-threads.scm forks from threads.
+differs tests/diff/fork-line-buffer.scm in par
+
+# glibc's newlocale gives another errno when threads call it at once (Guile
+# prints the same).
+differs tests/diff/i18n-locales.scm in par
+
+# `exit' ends only the thread that calls it.
+differs tests/diff/custom-port-wait.scm in thread
+
+# `load' evaluates it. Read before its definition, a variable is an error
+# at the top level too (G47), and `>' asks only its own methods (G56).
+differs tests/diff/define-order.scm in thread future par async
+differs tests/diff/order-generics.scm in thread future par async
+# %pure? proves less, and says so with an address.
+differs tests/diff/purity-output.scm in thread future par async
+differs tests/diff/purity-reads.scm in thread future par async
+
+# An interrupt that comes while one async runs takes the next from the queue,
+# which then ends first (compiled code does the same in Guile).
+differs tests/diff/asyncs-order.scm in async

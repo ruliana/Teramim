@@ -1,7 +1,7 @@
 ;; Forks end, and their heaps join a global one, while other forks store new
 ;; objects into what these have published. Each such object must live. Two
 ;; threads make one fork at a time, so a fork's heap is right below a global
-;; heap (tests/stress/par-seeds.sh).
+;; heap.
 (use-modules (ice-9 futures) (ice-9 threads))
 (define shared (make-vector 8 #f))
 (define stop? #f)

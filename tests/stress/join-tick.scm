@@ -1,6 +1,6 @@
 ;; threads.test "don't hang when joined thread terminates in SCM_TICK",
 ;; with the sleeps scaled down (seconds -> milliseconds) so it can run
-;; thousands of times (tests/stress/threads-hang.sh). The joined thread
+;; thousands of times. The joined thread
 ;; ends while the main thread is inside a chain of asyncs and a sleep,
 ;; right before join-thread.
 (use-modules (ice-9 threads))

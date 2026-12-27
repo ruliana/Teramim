@@ -655,7 +655,7 @@ fn last_errno() -> i32 {
 fn wait_fd(fd: i32, events: libc::c_short) {
     let mut pfd = libc::pollfd { fd, events, revents: 0 };
     // SAFETY: poll on one local pollfd.
-    blocking_fd(fd, events, || unsafe { libc::poll(&mut pfd, 1, -1) });
+    blocking_fds(&[pfd], -1, |millis| unsafe { libc::poll(&mut pfd, 1, millis) });
 }
 
 /// Read into `dst`: the count (0 at end of file), or None when a

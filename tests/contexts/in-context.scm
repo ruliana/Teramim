@@ -1,7 +1,7 @@
 ;; tera in-context.scm CONTEXT FILE: runs FILE's program with its output
 ;; in a string, in a context, and prints the string and a form feed.
 ;;
-;; plain   as a script would
+;; load    the program loads here, and nothing else
 ;; thread  in another thread
 ;; future  in a future that a worker takes: the main thread waits before it
 ;;         touches the future, or it would run the future itself
@@ -35,7 +35,7 @@
 
 (define outputs
   (match context
-    ("plain" (list (run)))
+    ("load" (list (run)))
     ("thread" (list (join-thread (call-with-new-thread run))))
     ("future"
      (let ((f (make-future run)))
