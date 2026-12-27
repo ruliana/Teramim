@@ -82,6 +82,12 @@ def test_run_shows_events_and_who_wrote(tmp):
     assert f"v[2] = 4 at event {event}" in text and f"0 -> 4  fill, {file}:2" in text, text
 
 
+def test_programs_run_in_contexts(tmp):
+    for context in "thread", "future", "par", "async":
+        status, text = lab("run", "tests/diff/fib.scm", "--build", INSTALLED, "--in", context)
+        assert status == 0 and "output    " in text, text
+
+
 def test_diff_names_the_first_event(tmp):
     file = program(tmp, WRITER)
     here = [file, "--build", INSTALLED]

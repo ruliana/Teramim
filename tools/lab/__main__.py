@@ -1,5 +1,5 @@
 """The lab's command line (docs/lab.md)."""
-import argparse, sys
+import argparse, signal, sys
 
 import builds, diff, hunt, runs
 
@@ -76,6 +76,7 @@ def main():
     p.add_argument("--time", type=float, default=60, help="seconds")
 
     a = parser.parse_args()
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head`
     try:
         sys.exit(a.command(a))
     except builds.LabError as e:
