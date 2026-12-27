@@ -26,6 +26,6 @@
 promise
 <procedure>
 <stack>
-#f((#f . #f) (#f . #f) #f)
-#f((#f . #f) (#f . #f))
+((#f . #f) (#f . #f) #f)
+((#f . #f) (#f . #f))
 #t

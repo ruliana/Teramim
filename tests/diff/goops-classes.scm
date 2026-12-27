@@ -34,7 +34,8 @@
 (show (describe (delay 1)))
 (show (class-name (class-of (call/cc (lambda (k) k)))))
 (show (class-name (class-of (make-stack #t))))
-;; Guardians: an object guarded twice comes back twice.
+;; Guardians: an object guarded twice comes back twice.  (Asked only after
+;; (gc): before it, the answer depends on when the collector runs.)
 (define (t1)
   (let ((g (make-guardian)))
     (gc)
@@ -42,7 +43,6 @@
       (g p)
       (g p)
       (set! p #f))
-    (write (g))
     (gc)
     (let* ((a (g)) (b (g)) (c (g))) (write (list a b c)))))
 (t1) (newline)
@@ -53,7 +53,6 @@
       (g p)
       (h p)
       (set! p #f))
-    (write (g))
     (gc)
     (let* ((a (g)) (b (h))) (write (list a b)))))
 (t2) (newline)
