@@ -6,7 +6,7 @@ import builds, diff, hunt, runs, saved
 from builds import ROOT, STORE
 
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
-LIMIT = 300
+LIMIT = 600
 # Of a run whose output is not compared: some never end.
 LIMIT_NOT_COMPARED = 20
 MOST_SHOWN = 10

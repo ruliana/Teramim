@@ -16,13 +16,8 @@ jobs:
       - run: cargo build --release --manifest-path rvm/Cargo.toml
       - run: |
           mkdir /tmp/tera; tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
-          for l in $(otool -L /tmp/tera/bin/tera | awk '/@/{print $1}'); do echo bundled $l; done
-          sed -n 1,80p tools/install.sh
           cp /tmp/tera/share/tera/tera.rvi /tmp/i.rvi; rm -rf /tmp/tera; tools/install.sh /tmp/tera /tmp/i.rvi
           T=/tmp/tera/bin/tera; export RVM_CACHE=/tmp/cache; $T -c 1; $T tests/diff/stack-overflow-again.scm
-          for s in "" "seed=1" "seed=1 check" check; do echo "== $s"; time RVM_SCHEDULE="$s" $T tests/diff/stack-overflow-again.scm >/dev/null; done
-          RVM_SCHEDULE="seed=1 check" $T tests/diff/stack-overflow-again.scm & P=$!; sleep 3; sample $P 3 -mayDie | sed -n '/Sort by top/,$p' | head -40; wait
-      - run: ./lab prove --build /tmp/tera tests/diff/{blocking-calls,https,popen,primitive-generics,pipe-threads}.scm --times
-        if: always()
-      - run: ./lab prove --build /tmp/tera tests/diff/stack-overflow-again.scm --times --at 'seed=1 check'
+          RVM_SCHEDULE="seed=1 check" $T tests/diff/https.scm > /dev/null & P=$!; sleep 25; sample $P 3 -mayDie > /tmp/s.txt; sed -n '/Sort by top/,$p' /tmp/s.txt | head -40; wait
+      - run: ./lab prove --build /tmp/tera tests/diff/{blocking-calls,https}.scm --times --at 'seed=1 check'
         if: always()

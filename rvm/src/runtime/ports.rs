@@ -717,9 +717,8 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
     match kind(p) {
         K_FILE => {
             let fd = fd_of(p);
-            // In turns no write may wait: a descriptor that is ready takes
-            // this much at once (POSIX, for a pipe).
-            let most = if crate::interp::schedule::turns() { libc::PIPE_BUF } else { usize::MAX };
+            // In turns no write may wait.
+            let most = if crate::interp::schedule::turns() { super::sys::WRITTEN_AT_ONCE } else { usize::MAX };
             let (at, len) = (src.as_ptr() as usize, src.len().min(most));
             loop {
                 // SAFETY: `at` points at `len` bytes that outlive the call.

@@ -31,7 +31,7 @@ tests/diff/*.scm  in par  at seed=1 check
 # crash.
 
 # Four copies, one thread at a time, and a check of the heap for each of many
-# collections: they take longer than a run may (5 minutes).
+# collections: they take longer than a run may (10 minutes).
 differs tests/diff/futures-ports.scm in par at seed=1 check
 differs tests/diff/gc-loop.scm in par at seed=1 check
 

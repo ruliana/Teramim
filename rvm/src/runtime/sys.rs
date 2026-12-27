@@ -57,6 +57,11 @@ pub unsafe fn spawn_closes_rest(actions: &mut libc::posix_spawn_file_actions_t, 
     }
 }
 
+/// What a descriptor that poll(2) calls writable takes without a wait: a
+/// pipe PIPE_BUF bytes on Linux, a socket its low-water mark on Darwin
+/// (pipes are not polled there, see `polls`).
+pub const WRITTEN_AT_ONCE: usize = if cfg!(target_os = "linux") { libc::PIPE_BUF } else { 2048 };
+
 /// Whether poll(2) says that a read of `fd` would not wait. On Darwin it
 /// says nothing when the last writer of a named pipe is gone.
 pub fn polls(fd: c_int) -> bool {
