@@ -1,6 +1,8 @@
 # Working on Teramim (agents)
 
-Read docs/principles.md and docs/architecture.md first.
+Read docs/principles.md and docs/architecture.md first. For speed or memory
+also docs/speed-and-memory.md: the way there, what a change may cost, and what
+was tried and dropped.
 
 ## Builds
 

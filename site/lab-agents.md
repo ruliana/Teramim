@@ -219,6 +219,7 @@ RACE  3 faster, 1 by size                                     64 s
 - Less than 0.3 ms or 1 MB counts as no difference. For less than that, count: `./lab prove --work hello`.
 - 15 seconds for each program on 4 cores. More than 6 programs do not fit in a shell limit of two minutes: run it in the background.
 - Say which processor it was. Intel and AMD have given opposite answers.
+- Faster but larger, or smaller but slower? [docs/speed-and-memory.md](https://github.com/ruliana/teramim/blob/main/docs/speed-and-memory.md) has the rule, the whole way from a slow program to a pull request, and what was tried and dropped. What you drop goes into that list, with its numbers.
 
 ## blame: which change did it?
 

@@ -210,6 +210,10 @@ a program answers something else.
 - **They are an alarm, not a verdict.** Instructions do not say how long
   they take: a program with 1% more of them has been 33% slower, and one with
   29% more 3% slower. A race decides.
+- **A change that does no work in a program can move it by 1.5%** (`conform`,
+  `peval`). The JIT compiles a procedure like `for-each` at a certain call,
+  and puts in line what it calls right then. A few calls more or less before
+  the program, and that is another procedure.
 - Valgrind counts the instructions, so this needs Linux on x86-64, and
   `apt-get install valgrind`.
 - The programs do less than in the release benchmarks: `bench/sizes` has how
