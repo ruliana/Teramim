@@ -108,10 +108,11 @@ def source(name):
 
 
 def fetch(refspec, wanted):
-    """Fetch, unless WANTED is here."""
+    """Fetch, unless WANTED is here. (With a --depth git would also cut
+    the history of HEAD to that depth.)"""
     if subprocess.run(["git", "rev-parse", "-q", "--verify", wanted + "^{commit}"], cwd=ROOT,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        git("fetch", "-q", "--depth=1", "origin", refspec)
+        git("fetch", "-q", "origin", refspec)
 
 
 class Build:

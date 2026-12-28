@@ -166,6 +166,29 @@ def test_prove_knows_what_changed(tmp):
     assert [prove.form_at(table, line) for line in range(1, 5)] == ["a", "f", "f", None]
 
 
+def test_fetch_keeps_the_history(tmp):
+    """A release that a clone lacks is fetched, and HEAD keeps its commits."""
+    env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", PYTHONPATH=f"{tmp}/clone/tools/lab")
+
+    def run(tree, *command):
+        p = subprocess.run(command, cwd=f"{tmp}/{tree}", env=env, capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        return p.stdout.strip()
+
+    shutil.copytree(f"{ROOT}/tools/lab", f"{tmp}/origin/tools/lab")
+    run("origin", "git", "init", "-q")
+    for version in "0.0.1", "0.0.2", "0.0.3":
+        program(f"{tmp}/origin", version)
+        run("origin", "git", "add", ".")
+        run("origin", "git", "-c", "user.name=lab", "-c", "user.email=lab@localhost", "commit", "-qm", version)
+        run("origin", "git", "tag", f"v{version}")
+    run(".", "git", "clone", "-q", "--no-tags", f"file://{tmp}/origin", "clone")
+    commit = run("clone", sys.executable, "-c", "import builds; print(builds.source('0.0.2').commit)")
+    assert commit == run("origin", "git", "rev-parse", "v0.0.2"), commit
+    left = run("clone", "git", "rev-list", "--count", "HEAD")
+    assert left == "3", f"{left} of 3 commits left"
+
+
 def main():
     tests = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
     failed = 0
