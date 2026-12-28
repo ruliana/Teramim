@@ -153,23 +153,11 @@
 (define (%rvm-toplevel-box module name bound?)
   (%rvm-lookup module name bound?))
 
-(define %module-root-set? #f)
 (define (%rvm-resolve-module name public?)
   (if (not (%module-system-booted?))
       #f
       (let* ((resolve (variable-ref (hashq-ref (%get-pre-modules-obarray) 'resolve-module)))
              (mod (resolve name #:ensure #f)))
-        ;; `%pure?' looks modules up without running Scheme. (The first
-        ;; `resolve-module' of boot-9 knows (guile) alone.)
-        (if (not (or %module-root-set? (equal? name '(guile))))
-            (begin
-              (set! %module-root-set? #t)
-              (%set-module-root! (resolve '() #f #:ensure #f))
-              ;; It gives a module without a name one, once: for
-              ;; `%pure?' that is no effect, or no code that prints an
-              ;; object (it may hold a module) would be pure.
-              (%stand-in! (variable-ref (hashq-ref (%get-pre-modules-obarray) 'module-name)) (lambda (m) '()))
-              (%stand-in-handlers!)))
         (if (not mod)
             (scm-error 'misc-error #f "Module named ~s does not exist"
                        (list name) #f))
@@ -3423,6 +3411,26 @@
         (resolve-interface import-set #:version '())
         (general import-set))))
 
+;; boot-9 looks a module up with the lock of the module system, which whoever
+;; loads a module holds until it is loaded.  Code looks one up when it uses a
+;; name for the first time, and must not wait there: the load may be waiting
+;; for this thread (a module that starts threads), and in a guard of
+;; `dynamic-wind' a wait lets asyncs in.  A module that is loaded needs no
+;; lock: tables can be read while another thread writes them.
+(define (%resolve-module/loaded general)
+  (define root (general '() #f))
+  (define (loading? name)
+    (or-map (lambda (file)
+              (and (eq? (string->symbol (cdr file)) (car (last-pair name)))
+                   (equal? (%file-module (string-append (car file) (cdr file))) name)))
+            autoloads-in-progress))
+  (define* (resolve-module name #:optional (autoload #t) (version #f) #:key (ensure #t))
+    (let ((module (and (not version) (nested-ref-module root name))))
+      (if (and module (module-public-interface module) (not (loading? name)))
+          module
+          (general name autoload version #:ensure ensure))))
+  resolve-module)
+
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
@@ -3430,5 +3438,14 @@
   (variable-set! (module-variable the-root-module 'dynamic-wind) %dynamic-wind)
   (let ((resolve (module-variable the-root-module 'resolve-r6rs-interface)))
     (variable-set! resolve (%resolve-r6rs-interface/plain (variable-ref resolve))))
+  ;; `%pure?' looks modules up without running Scheme.
+  (%set-module-root! (resolve-module '() #f))
+  ;; It gives a module without a name one, once: for `%pure?' that is no
+  ;; effect, or no code that prints an object (it may hold a module) would be
+  ;; pure.
+  (%stand-in! module-name (lambda (m) '()))
+  (%stand-in-handlers!)
+  (variable-set! (module-variable the-root-module 'resolve-module)
+                 (%resolve-module/loaded resolve-module))
   (if %autopar?
       (variable-set! (module-variable the-root-module 'map) (%map/auto map))))
