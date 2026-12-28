@@ -1,0 +1,7 @@
+# Every build comes from this compiler, CI's and those made elsewhere: so two
+# of them differ in their sources and in nothing else. A new Rust comes in a
+# pull request of its own (1.101.0 made threads slow on AArch64 Linux, see
+# enable_lse in rvm/src/main.rs).
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"

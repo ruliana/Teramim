@@ -1,5 +1,5 @@
 """The benchmark programs (bench/harness.py) at three sizes (bench/sizes)."""
-import contextlib, dataclasses, fractions, functools, hashlib, os, re, shutil, subprocess, sys, tempfile
+import contextlib, dataclasses, fractions, functools, glob, hashlib, os, re, shutil, subprocess, sys, tempfile
 
 import builds
 from builds import ROOT, STORE, LabError
@@ -21,15 +21,69 @@ class Program:
     size: int
     dir: str  # its name is a hash of all that a run reads
 
-    def run(self, build, desk, *before, **env):
-        """(what it answers, KiB at the peak) with BUILD, at a desk. Two builds
-        that do the same answer the same; None is an error. BEFORE is what
-        runs tera."""
-        command = [*before, build.tera, f"{self.dir}/{self.name}.scm"]
-        _, peak, status, out = harness.run_once(command, f"{self.dir}/input", desk, RVM_CACHE=build.cache, **env)
-        if self.name in harness.SET_A:  # (These print how long they took.)
-            out = b"right" if harness.r7rs_right(out) else None
-        return (None if status or out is None else hashlib.sha256(out).hexdigest()), peak
+
+class Core:
+    """A core that runs programs, one at a time (start.py): the one with this
+    NUMBER, or whichever the system takes. It has a desk for each size: a
+    directory where the programs find what they read, and write."""
+
+    def __init__(self, number=None):
+        command = [sys.executable, "-I", "-S", f"{ROOT}/tools/lab/start.py", *([] if number is None else [str(number)])]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        os.makedirs(PLACE, exist_ok=True)
+        self.place = tempfile.TemporaryDirectory(prefix=".desks-", dir=PLACE)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.wait()
+        self.place.cleanup()
+
+    def desk(self, size):
+        desk = f"{self.place.name}/{size}"
+        if not os.path.exists(desk):
+            os.makedirs(f"{desk}/outputs")
+            os.symlink(f"{harness.R7RS}/inputs", f"{desk}/inputs")
+            for name in os.listdir(data(size)):
+                os.symlink(f"{data(size)}/{name}", f"{desk}/{name}")
+        return desk
+
+    def start(self, program, build, *before, **env):
+        """Start PROGRAM with BUILD, on one thread. BEFORE is what runs tera."""
+        self.program, desk = program, self.desk(program.size)
+        env = dict(os.environ, LANG="C.UTF-8", BENCH_TMP=desk, RVM_CACHE=build.cache, RVM_WORKERS="0", RVM_GC_THREADS="1", **env)
+        command = [*before, build.tera, f"{program.dir}/{program.name}.scm"]
+        print((command, env, desk, [f"{program.dir}/input", f"{self.place.name}/output"]), file=self.process.stdin, flush=True)
+
+    def end(self):
+        """(what it answered, processor seconds, MB at the peak) of the
+        program that was started. Two builds that do the same answer the
+        same; None is an error."""
+        status, seconds, peak = self.process.stdout.readline().split()
+        with open(f"{self.place.name}/output", "rb") as f:
+            answer = f.read()
+        if self.program.name in harness.SET_A:  # (These print how long they took.)
+            answer = b"right" if harness.r7rs_right(answer) else None
+        return (None if status != "0" or answer is None else hashlib.sha256(answer).hexdigest()), float(seconds), int(peak) / 1024
+
+    def run(self, *arguments, **env):
+        self.start(*arguments, **env)
+        return self.end()
+
+
+def settle(build):
+    """Have Linux read the files of BUILD anew; when nothing runs. How much of
+    a mapped file a program gets at once, and how fast, depends on how the
+    file came into memory (2.5 MB of 14 for `hello`): now that is about the
+    same for every build."""
+    for file in build.tera, f"{build.dir}/share/tera/tera.rvi", *glob.glob(f"{build.cache}/*"):
+        if hasattr(os, "posix_fadvise") and os.path.isfile(file):  # (macOS has no such call.)
+            with open(file) as f:
+                os.fsync(f.fileno())  # (Only what is on the disk can go.)
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    builds.output(build.tera, "-c", "1", env=dict(os.environ, RVM_CACHE=build.cache))
 
 
 def names():
@@ -117,15 +171,3 @@ def whole(content, fill):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     return into
-
-
-@contextlib.contextmanager
-def desk(size):
-    """A directory to run programs of SIZE in: the files that they read are
-    there, and what they write goes with it."""
-    source = data(size)
-    with tempfile.TemporaryDirectory(prefix=".desk-", dir=PLACE) as tmp:
-        shutil.copytree(source, tmp, copy_function=os.link, dirs_exist_ok=True)
-        os.symlink(f"{harness.R7RS}/inputs", f"{tmp}/inputs")
-        os.mkdir(f"{tmp}/outputs")
-        yield tmp

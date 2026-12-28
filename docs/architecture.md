@@ -1905,9 +1905,9 @@ principle). Measured on the 4-vCPU cloud VM.
 Deviations:
 - **The benchmark ratchet is not a GitHub CI job.** One full run takes
   about 4.5 hours, and the baselines belong to the 4-vCPU VM's machine
-  class. GitHub's runners are another class. Milestone threads run
-  `bench/harness.py compare bench/baselines/cloud-vm-4.json NEW.json`
-  on the VM before merging speed-relevant work.
+  class. GitHub's runners are another class. Milestone threads compared
+  two full runs on the VM before merging speed-relevant work. (Now
+  `./lab race` compares two builds, docs/lab.md.)
 - **Excluded lines: 203, not under 150** (see above).
 - **Optimization passes for M7's own code:**
   - Pass 1 was the suite harness's shared cache (210 s to seconds per

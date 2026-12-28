@@ -1414,6 +1414,8 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
     let total = entry_st.code.len() + if pre { 8 + pool_len } else { 0 } + 64 + body_len + 8 + pool_len + 64 + loops.len();
     let mut guard = arena()?;
     let ar = guard.as_mut().unwrap();
+    // (A gap of up to 4 KiB: where code lies in the processor's tables.)
+    ar.alloc(64 * crate::interp::schedule::luck(64))?;
     let entry = ar.alloc(total)?;
     let pool_pre = pre.then(|| (entry + entry_st.code.len() + 7) & !7);
     // Bodies start on a cache line: a function's speed then does not

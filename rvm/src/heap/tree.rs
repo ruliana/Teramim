@@ -734,6 +734,11 @@ static EXTERNAL_SINCE: AtomicUsize = AtomicUsize::new(0);
 static EXTERNAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_EXTERNAL);
 const MIN_EXTERNAL: usize = 8 << 20;
 
+/// The first collection comes later than it would, by up to the least budget.
+pub fn try_luck() {
+    GLOBAL_BUDGET.fetch_add(schedule::luck(MIN_HEAP), Relaxed);
+}
+
 /// `bytes` outside the GC heap now owned by a heap object (`grow`), or
 /// given back by its finalizer. A collection is asked for when external
 /// allocation since the last one passes the external budget: the
@@ -1076,7 +1081,7 @@ fn race_point() {
         r
     });
     if r % 2 == 0 {
-        std::thread::sleep(std::time::Duration::from_micros(r % 400));
+        schedule::pause(std::time::Duration::from_micros(r % 400));
     }
 }
 
@@ -1522,7 +1527,7 @@ fn markers() -> usize {
         std::env::var("RVM_GC_THREADS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+            .unwrap_or_else(crate::runtime::tasks::processors)
             .max(1)
     })
 }

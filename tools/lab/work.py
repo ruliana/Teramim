@@ -1,10 +1,10 @@
 """`lab prove --work`: how many instructions each benchmark program takes with
 two builds, and how much memory. On one thread both are numbers that repeat,
 on any machine and however busy it is; seconds are not."""
-import concurrent.futures, contextlib, json, os, platform, re, shutil, statistics, subprocess, time
+import concurrent.futures, hashlib, json, os, platform, re, shutil, statistics, tempfile, time
 
 import builds, programs
-from builds import LabError
+from builds import ROOT, LabError
 
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
 MOST_SHOWN = 12
@@ -12,17 +12,17 @@ MOST_SHOWN = 12
 VALGRIND = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--smc-check=all-non-file", "--cachegrind-out-file=/dev/null"]
 
 
-def instructions(program, build, desk):
-    log = f"{desk}/count-{program.name}"
-    answer, _ = program.run(build, desk, *VALGRIND, f"--log-file={log}", RVM_WORKERS="0")
+def instructions(core, program, build):
+    log = f"{core.place.name}/count"
+    answer, _, _ = core.run(program, build, *VALGRIND, f"--log-file={log}")
     with open(log) as f:
         count = re.search(r"I\s+refs:\s+([\d,]+)", f.read())
     return answer, int(count[1].replace(",", "")) / 1e6 if count else 0
 
 
-def memory(program, build, desk):
-    answers, peaks = zip(*(program.run(build, desk, RVM_WORKERS="0") for _ in range(3)))
-    return answers[0] if len(set(answers)) == 1 else None, statistics.median(peaks) / 1024
+def memory(core, program, build):
+    answers, _, peaks = zip(*(core.run(program, build) for _ in range(3)))
+    return answers[0] if len(set(answers)) == 1 else None, statistics.median(peaks)
 
 
 # What is measured, at which size of the programs (memory needs one at which
@@ -32,53 +32,80 @@ MEASURES = [(instructions, 1, "million", 0), (memory, 4, "MB", 3)]
 SHARE = 0.01
 
 
-def measure(how, program, build, desk):
-    """HOW(PROGRAM, BUILD, DESK), only once for a build that cannot change."""
-    file = f"{build.dir}/work/{how.__name__}-{program.name}-{os.path.basename(program.dir)}"
-    if build.fixed and os.path.exists(file):
+# The code that measures: what another one found does not count.
+METHOD = hashlib.sha256("".join(programs.text(f"{ROOT}/tools/lab/{f}.py") for f in ("work", "programs", "start")).encode()).hexdigest()[:6]
+
+
+def stored(how, program, build):
+    """The file for what HOW finds: neither a program nor a build changes."""
+    return f"{build.dir}/work/{how.__name__}-{program.name}-{os.path.basename(program.dir)}-{METHOD}"
+
+
+def measure(how, program, build):
+    """HOW(a core, PROGRAM, BUILD), only once."""
+    file = stored(how, program, build)
+    if os.path.exists(file):
         with open(file) as f:
             return json.load(f)
-    program.run(build, desk)  # (The first run may compile.)
-    found = how(program, build, desk)
-    if build.fixed and found[0]:
+    with programs.Core() as core:
+        found = how(core, program, build)
+    if found[0]:
         os.makedirs(os.path.dirname(file), exist_ok=True)
-        with open(f"{file}.new", "w") as f:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(file), delete=False) as f:
             json.dump(found, f)
-        os.rename(f"{file}.new", file)
+        os.rename(f.name, file)
     return found
 
 
-def measure_all(old, new, names):
-    """For each measure, {name: ((answer, amount) with OLD, the same with NEW)}."""
-    with contextlib.ExitStack() as stack, concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-        found = []
-        for how, size, _, _ in MEASURES:
-            wanted, desks = programs.load(names, size), [stack.enter_context(programs.desk(size)) for _ in range(2)]
-            found.append({p.name: [pool.submit(measure, how, p, b, d) for b, d in zip((old, new), desks)] for p in wanted})
-        return [{name: [job.result() for job in jobs] for name, jobs in f.items()} for f in found]
+def compile_program(program, build):
+    with programs.Core() as core:
+        core.run(program, build)
+
+
+class Moved:
+    """What a measure says of two builds: ROWS has ((answer, amount) with OLD,
+    the same with NEW) for each program that OLD runs, FAR the names of those
+    that moved, the most first."""
+
+    def __init__(self, found, noise):
+        # (A program that fails with OLD says nothing about NEW.)
+        self.rows = {name: pair for name, pair in found.items() if pair[0][0]}
+        self.failing = [name for name in found if name not in self.rows]
+        self.wrong = [name for name, (x, y) in self.rows.items() if x[0] != y[0]]
+        self.ratios = {name: y[1] / x[1] for name, (x, y) in self.rows.items() if x[0] == y[0]}
+        self.far = [name for name, r in self.ratios.items()
+                    if abs(r - 1) >= SHARE and abs(self.rows[name][1][1] - self.rows[name][0][1]) >= noise]
+        self.far.sort(key=self.ratios.get, reverse=True)
+
+
+def compare(old, new, names):
+    """A `Moved` for each measure."""
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64") or not shutil.which("valgrind"):
+        raise LabError("instructions are counted with valgrind, on Linux on x86-64 (apt-get install valgrind)")
+    wanted = [(how, p, build) for how, size, _, _ in MEASURES for p in programs.load(names, size) for build in (old, new)]
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+        list(pool.map(lambda job: os.path.exists(stored(*job)) or compile_program(*job[1:]), wanted))
+        programs.settle(old)
+        programs.settle(new)
+        found = dict(zip(wanted, pool.map(lambda job: measure(*job), wanted)))
+    return [Moved({p.name: [found[how, p, build] for build in (old, new)] for this, p, _ in wanted if this is how}, noise)
+            for how, _, _, noise in MEASURES]
 
 
 def show(old, new, names):
     """What the programs NAMES take with the build NEW, against OLD."""
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64") or not shutil.which("valgrind"):
-        raise LabError("instructions are counted with valgrind, on Linux on x86-64 (apt-get install valgrind time)")
-    start, wrong, words, lines = time.time(), {}, set(), []
-    for (how, _, unit, noise), found in zip(MEASURES, measure_all(old, new, names)):
-        # (A program that fails with OLD says nothing about NEW.)
-        rows = {name: pair for name, pair in found.items() if pair[0][0]}
-        wrong |= {name: None for name, (x, y) in rows.items() if x[0] != y[0]}
-        ratios = {name: y[1] / x[1] for name, (x, y) in rows.items() if x[0] == y[0]}
-        moved = [n for n in ratios if abs(ratios[n] - 1) >= SHARE and abs(rows[n][1][1] - rows[n][0][1]) >= noise]
-        moved.sort(key=ratios.get, reverse=True)
-        up = sum(ratios[n] > 1 for n in moved)
-        words.add("MOVED" if moved else "SAME" if ratios else "NOT KNOWN")
-        mean = f", mean {change(statistics.geometric_mean(ratios.values()))}" if ratios else ""
-        lines.append(f"  {how.__name__:12} up in {up}, down in {len(moved) - up} of {len(ratios)} programs{mean}")
-        for name in moved if len(moved) <= MOST_SHOWN else [*moved[:MOST_SHOWN // 2], None, *moved[-MOST_SHOWN // 2:]]:
-            lines.append(f"    {name:18} {rows[name][0][1]:7.0f} {rows[name][1][1]:7.0f} {unit:7} {change(ratios[name]):>7}" if name else "    ...")
-        if len(rows) < len(found):
-            failing = [name for name in found if name not in rows]
-            lines.append(f"    not known for {len(failing)} programs that fail with {old.label}: {' '.join(failing[:5])}")
+    start, words, lines = time.time(), set(), []
+    compared = compare(old, new, names)
+    for (how, _, unit, _), m in zip(MEASURES, compared):
+        words.add("MOVED" if m.far else "SAME" if m.ratios else "NOT KNOWN")
+        up = sum(m.ratios[name] > 1 for name in m.far)
+        mean = f", mean {change(statistics.geometric_mean(m.ratios.values()))}" if m.ratios else ""
+        lines.append(f"  {how.__name__:12} up in {up}, down in {len(m.far) - up} of {len(m.ratios)} programs{mean}")
+        for name in m.far if len(m.far) <= MOST_SHOWN else [*m.far[:MOST_SHOWN // 2], None, *m.far[-MOST_SHOWN // 2:]]:
+            lines.append(f"    {name:18} {m.rows[name][0][1]:7.0f} {m.rows[name][1][1]:7.0f} {unit:7} {change(m.ratios[name]):>7}" if name else "    ...")
+        if m.failing:
+            lines.append(f"    not known for {len(m.failing)} programs that fail with {old.label}: {' '.join(m.failing[:5])}")
+    wrong = dict.fromkeys(name for m in compared for name in m.wrong)
     verdict = "WRONG" if wrong else next(w for w in ("MOVED", "NOT KNOWN", "SAME") if w in words)
     print(f"{verdict}  {'answers of ' + ' '.join(wrong) if wrong else 'what the benchmark programs take':50}  {time.time() - start:.0f} s")
     print("\n".join(lines))

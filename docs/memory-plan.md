@@ -383,8 +383,8 @@ on the VM, so I would ratchet deterministic counts instead:
 - Anon bytes after boot of `hello` (allocator stats), for B1 and L1.
 - `tests/soak/soak.scm` already checks that RSS stays flat.
 
-`bench/harness.py compare --rss-tolerance` exists for full runs, but the
-runs take about 2 hours, so it cannot be a CI gate.
+Since 1.1.8 CI shows the peak memory of every benchmark program for every
+pull request (docs/lab.md, Work and memory).
 
 ## 4. Order
 

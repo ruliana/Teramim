@@ -14,7 +14,8 @@ Run it from the root of a checkout of [ruliana/teramim](https://github.com/rulia
 | "it worked in version X" | `./lab diff PROGRAM --build X --build .` |
 | "it got slower" | the same: it counts the work of each procedure |
 | a change that you think is done | `./lab prove` |
-| a change that could cost time or memory | `./lab prove --work` |
+| a change that could cost time or memory | `./lab prove --work`, then `./lab race` |
+| "is this really faster, or is it noise?" | `./lab race PROGRAM... --against BUILD` |
 | a script in `tests/` that wants a binary | `export TERA=$(./lab build)/bin/tera RVM=$TERA` |
 
 Do not run a failing program in a loop until it fails again. In a program with a real bug, 2,000 ordinary runs all passed, and hunt had the crash in 1 second.
@@ -120,6 +121,7 @@ A schedule is a list of terms with spaces between them. Without `--at`, every co
 | `beat=N` | offer a fork to other threads every N events |
 | `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
 | `jitter=N` | threads together, with random pauses; this one does not repeat exactly |
+| `luck=N` | compiled code lies elsewhere and the first collection comes later, for speed and memory |
 
 ACTION is `gc` (every heap), `own-gc` (the running task's heap), `switch` (the turn ends), `interrupt` or `tier` (compile the running function).
 
@@ -187,9 +189,34 @@ MOVED  what the benchmark programs take                    317 s
 ```
 
 - Both numbers repeat, on a busy machine too, so do not run it twice to be sure.
-- It counts on Linux on x86-64, with valgrind: `apt-get install valgrind time`. On another machine read the comment that CI leaves on the pull request when something moved by 1% or more.
-- It is an alarm, not a verdict. A program with 1% more instructions has been 33% slower, and one with 29% more 3% slower. Explain what went up, or remove it.
+- It counts on Linux on x86-64, with valgrind: `apt-get install valgrind`. On another machine read the comment that CI leaves on the pull request when something moved by 1% or more.
+- It is an alarm, not a verdict. A program with 1% more instructions has been 33% slower, and one with 29% more 3% slower. Race what went up, and explain it or remove it.
 - `NOT KNOWN` means that the older build cannot be counted (1.1.7 and older).
+
+## race: is it really faster?
+
+```sh
+./lab race                              # the programs that `prove --work` says have moved
+./lab race takl web --against 1.1.8     # these, against a release
+./lab race paraffins --samples 80       # when the answer was "not known yet"
+```
+
+```console
+RACE  3 faster, 1 by size                                     64 s
+                       time                             at size 1, 4, 16      memory
+  lattice              0.88  0.86 to 0.91 faster           0.98  0.94  0.75     0.62  0.62 to 0.62 less
+  paraffins            1.01  0.99 to 1.02 by size          0.91  0.98  1.15     1.00  0.99 to 1.00 same
+  all                  0.91  0.90 to 0.92 faster           0.89  0.92  0.92     0.83  0.83 to 0.84 less
+  (against itself)     1.00  1.00 to 1.01 same             1.01  1.01  1.00     1.00  1.00 to 1.00 same
+```
+
+- Numbers are new / old: 0.88 takes 12% less time. The second and third number are where the true one is; all lines together are right with 95%.
+- Do not write a timing script of your own. Here the seconds of equal runs differ by 10 to 50%, and a loop over build A and then build B measures the neighbours of the machine. The race lets both take turns on one core, checks every answer, and gives each sample other luck.
+- `by size` means faster at one size and slower at another. Say so in the pull request, with the three numbers.
+- `UNFAIR` means that a build was not as fast as itself. The machine is too busy: do it again.
+- Less than 0.3 ms or 1 MB counts as no difference. For less than that, count: `./lab prove --work hello`.
+- 15 seconds for each program on 4 cores. More than 6 programs do not fit in a shell limit of two minutes: run it in the background.
+- Say which processor it was. Intel and AMD have given opposite answers.
 
 ## Cost
 

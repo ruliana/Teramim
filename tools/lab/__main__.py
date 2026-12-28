@@ -1,7 +1,7 @@
 """The lab's command line (docs/lab.md)."""
 import argparse, glob, os, signal, sys, zlib
 
-import builds, diff, hunt, prove, record, runs, saved, work
+import builds, diff, hunt, programs, prove, race, record, runs, saved, work
 
 
 def build_command(a):
@@ -60,6 +60,11 @@ def prove_command(a):
     return status
 
 
+def race_command(a):
+    names = programs.names() if a.all else a.programs
+    return race.show(builds.build(a.against or base()), builds.build(a.build), names, a.samples)
+
+
 def record_command(a):
     programs = [os.path.relpath(p, builds.ROOT) for p in a.programs or glob.glob(f"{builds.ROOT}/tests/diff/*.scm")]
     return record.show(sorted(p for p in programs if not os.path.exists(f"{builds.ROOT}/{p}.expected")), a.check)
@@ -116,6 +121,13 @@ def main():
     p.add_argument("--part", metavar="K/N", help="one of N parts, for N machines")
     p.add_argument("--again", action="store_true", help="also what is known to pass with this build")
     p.add_argument("--times", action="store_true", help="a line for each run (tests/slowest.py)")
+
+    p = verb("race", race_command, "which of two builds is faster, and which needs less memory")
+    p.add_argument("programs", nargs="*", help="benchmark programs (default: those that `prove --work` says have moved)")
+    p.add_argument("--all", action="store_true", help="every one")
+    p.add_argument("--build", default=".", **build)
+    p.add_argument("--against", help="the other build (default: where the branch left main)")
+    p.add_argument("--samples", type=int, default=race.SAMPLES, help=f"races of each program (default: {race.SAMPLES})")
 
     p = verb("record", record_command, "record what stock Guile prints for programs of tests/diff")
     p.add_argument("programs", nargs="*")

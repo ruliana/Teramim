@@ -28,7 +28,7 @@
      (set-total-amount! t (+ (amount o) (total-amount t)))))
  (filter (lambda (o) (> (order-price o) 1000)) orders))
 (define big (sort orders (lambda (a b) (let ((x (amount a)) (y (amount b))) (or (> x y) (and (= x y) (< (order-id a) (order-id b))))))))
-(call-with-output-file (data "out.csv")
+(call-with-output-file (string-append (getenv "BENCH_TMP") "/out.csv")
   (lambda (p)
     (for-each (lambda (o) (display (string-join (list (number->string (order-id o)) (order-customer o) (order-sku o) (number->string (amount o))) ",") p) (newline p)) big)))
 (for-each (lambda (t) (display (string-append (total-region t) " " (total-month t) " " (number->string (total-count t)) " " (number->string (total-amount t)) "\n")))
