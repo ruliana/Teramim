@@ -4,11 +4,9 @@
 (use-modules (ice-9 threads))
 (add-to-load-path "tests/diff/aux")
 
-(define-values (answer answers)
-  (let ((m (resolve-interface '(starts-threads))))
-    (values (module-ref m 'answer) (module-ref m 'answers))))
-(display (list answer answers))
-(newline)
+(let ((m (resolve-interface '(starts-threads))))
+  (display (map (lambda (name) (module-ref m name)) '(answer answers sums)))
+  (newline))
 
 ;; THUNK runs while this thread loads, as far as others can tell.
 (define (loading thunk) ((@@ (guile) call-with-module-autoload-lock) thunk))

@@ -103,7 +103,7 @@ pub fn register(b: &mut Builder) {
         resumed_start: b.add("%resumed-start", 1, 1, 0, |_, a| Ok(o::get(a[0], 3))),
         cont_push: b.add("%cont-push!", 2, 2, c, never),
         push_barrier: b.add("%push-barrier!", 0, 0, c, never),
-        // The boundary under a stolen fork (futures.scm `%run-stolen').
+        // The boundary under a stolen fork (kernel.scm `%run-stolen').
         push_task: b.add("%push-task!", 0, 0, c, never),
         push_dynamic_state: b.add("%push-dynamic-state", 1, 1, c, never),
         // (%frame-continuation k h tag top): see `continuation_of_frame`;

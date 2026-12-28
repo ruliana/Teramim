@@ -1,5 +1,5 @@
 //! When a loop over a procedure is worth running in parallel
-//! (docs/architecture.md 10.6, `runtime/modules/rvm/parallel.scm`).
+//! (docs/architecture.md 10.6; the loops are in `runtime/kernel.scm`).
 //!
 //! `%list-clock` is asked at the start of every `map`, so it answers from
 //! what is at hand: the length of the loop and whether the procedure can
