@@ -37,3 +37,8 @@
                                    (vector-set! state 0 #t)
                                    (let wait () (if (not (vector-ref state 1)) (begin (yield) (wait)))))))))))
 (newline)
+;; Anything may stand in boot-9's list of what is loading.
+(define-module* '(numbered 1))
+(autoload-in-progress! "numbered/" 1)
+(display (map (lambda (name) (module-name (resolve-module name))) '((numbered 1) (ice-9 threads))))
+(newline)
