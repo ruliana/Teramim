@@ -88,8 +88,7 @@ fn srcprops_alist(p: Value) -> Value {
 
 // ---------------------------------------------------------------- tables
 
-/// Process-wide property tables keyed by object identity (strong for now;
-/// see the weak-table note in object/hashtab.rs).
+/// Process-wide property tables, keyed weakly by object identity.
 struct Tables {
     symprops: &'static o::Root,
     symfuncs: &'static o::Root,
