@@ -684,6 +684,27 @@ Status values:
   that uses a module which is not loaded yet still waits
   (`tests/diff/module-threads.scm`).
 
+## G68. Signals make `poll` wait for ever (seen in the source, not run)
+
+- **Guile version:** 3.0.12 (`poll` of `(ice-9 poll)`).
+- **Repro:** `(poll set 300)` with nothing ready, while a timer sends a signal
+  with a handler every 100 ms.
+- **Expected:** 0 after 300 ms.
+- **Cause:** `scm_primitive_poll` makes poll(2) again after a signal
+  (`SCM_SYSCALL`) with the whole time.
+- **rvm:** goes on with the time that is left (`tests/diff/waits.scm`).
+
+## G69. A constant index of `logbit?` becomes a mask of that many bits (seen in the source, not run)
+
+- **Guile version:** 3.0.12 (`language/cps/type-fold.scm`, `logbit?`).
+- **Repro:** a file with `(define (f x) (logbit? 1152921504606846975 x))`,
+  compiled in a loop or anywhere the compiler sees the primitive.
+- **Expected:** `(f 5)` is `#f`. `logbit?` as a procedure gives that.
+- **Cause:** the reducer computes `(ash 1 INDEX)` while it compiles, for each
+  index that is a fixnum.
+- **rvm:** makes a mask only when it fits in a fixnum
+  (`tests/diff/one-answer.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

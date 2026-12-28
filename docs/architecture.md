@@ -2029,10 +2029,20 @@ Deviations:
   the interpreter calls the kernel's async runner above the interrupted
   frame, then executes the poll again; native code needs no new exit.
   The C signal handler only writes the signal number to a pipe; one
-  Rust thread reads it and marks the target thread. Blocking
-  primitives (`sleep`, `select`, mutex and condition waits, reads on
-  file descriptors) stop waiting when an async arrives, run it through
-  a redirect, and are called again. Delivery at a poll is
+  Rust thread reads it and marks the target thread. An async,
+  from a signal or another thread, ends every wait, and what waited goes
+  on where it was. There are two ways to wait: on a condition variable of
+  the runtime (`sleep`, locks), which the marking thread notifies, and in
+  a system call, always made through `asyncs::wait`, which it ends with a
+  signal of its own (EINTR). That signal can come just before the call
+  starts, so a helper thread repeats it until the call is over. `wait`
+  has no other result for an async than `Interrupted`, so a primitive
+  cannot forget it. It then runs the async through a redirect and is
+  called again; what it did before the wait is kept: a reader puts back
+  what it took from the port, output that is not written stays in the
+  port's buffer and the kernel writes it (as for ports made in Scheme),
+  and `sendfile`, `system*` and `wait-condition-variable` go on in a
+  second primitive that gets their state (`asyncs::resume`). Delivery at a poll is
   edge-triggered, so the runner's own polls do not start a second one.
   `spec/Asyncs.tla` models this. It found that asyncs still queued
   when one left non-locally were not announced again (they ran at the

@@ -21,7 +21,9 @@
 //! buffer and calls the primitive again, so a primitive consumes nothing
 //! before it has all the input it needs. Output to a Scheme port stays in
 //! its write buffer and the kernel writes it out after the primitive
-//! returns (`Ctx::drain`).
+//! returns (`Ctx::drain`). A native port goes the same way when an async
+//! ends a wait: what the primitive took is put back, what it could not
+//! write stays in the buffer, and the kernel goes on after the async.
 //!
 //! As in Guile 3.0.9, most port procedures belong to the `(ice-9 ports)`
 //! module (`load-extension ... "scm_init_ice_9_ports"`); a few that
@@ -30,7 +32,7 @@
 pub mod enc;
 
 use super::bytevectors as bv;
-use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, FRESH, PURE, R, READS_STATE, VARIADIC, int_arg, writes};
+use super::{asyncs, ALLOCATES, BLOCKS, Builder, Ctx, Error, FRESH, PURE, R, READS_STATE, VARIADIC, int_arg, writes};
 use crate::interp::thread::{blocking_fd, blocking_fds, blocking_open};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::{prim, printer};
@@ -652,10 +654,11 @@ fn last_errno() -> i32 {
 //
 // The native port types: what libguile's scm_t_port_type holds.
 
-fn wait_fd(fd: i32, events: libc::c_short) {
+fn wait_fd(fd: i32, events: libc::c_short) -> R<()> {
     let mut pfd = libc::pollfd { fd, events, revents: 0 };
     // SAFETY: poll on one local pollfd.
-    blocking_fds(&[pfd], -1, |millis| unsafe { libc::poll(&mut pfd, 1, millis) });
+    asyncs::wait(|| blocking_fds(&[pfd], -1, |millis| unsafe { libc::poll(&mut pfd, 1, millis) }))?;
+    Ok(())
 }
 
 /// Read into `dst`: the count (0 at end of file), or None when a
@@ -667,23 +670,12 @@ fn stream_read(p: Value, dst: &mut [u8]) -> R<Option<usize>> {
             // The collector never moves an object, so the read can go
             // straight into a bytevector.
             let (at, count) = (dst.as_mut_ptr() as usize, dst.len());
-            loop {
-                // SAFETY: `at` points at `count` writable bytes.
-                let n = blocking_fd(fd, libc::POLLIN, || unsafe { libc::read(fd, at as *mut _, count) });
-                if n >= 0 {
-                    return Ok(Some(n as usize));
-                }
-                match last_errno() {
-                    // A signal: its handler runs before the read starts
-                    // again (nothing was consumed).
-                    libc::EINTR => {
-                        if let Some(e) = super::asyncs::eintr() {
-                            return Err(e);
-                        }
-                    }
-                    libc::EAGAIN => return Ok(None),
-                    _ => return Err(sys_err("fport_read", p)),
-                }
+            // SAFETY: `at` points at `count` writable bytes.
+            let n = asyncs::wait(|| blocking_fd(fd, libc::POLLIN, || unsafe { libc::read(fd, at as *mut _, count) }))?;
+            match n {
+                0.. => Ok(Some(n as usize)),
+                _ if last_errno() == libc::EAGAIN => Ok(None),
+                _ => Err(sys_err("fport_read", p)),
             }
         }
         K_STRING | K_BVIN => {
@@ -711,23 +703,26 @@ fn stream_reserve(p: Value, need: usize) -> Value {
     ns
 }
 
+/// write(2), which may wait: for descriptor `fd` to take some of `src`.
+pub fn write_fd(fd: i32, src: &[u8]) -> Result<isize, asyncs::Interrupted> {
+    // In turns no write may wait.
+    let most = if crate::interp::schedule::turns() { super::sys::WRITTEN_AT_ONCE } else { usize::MAX };
+    // SAFETY: the bytes outlive the call.
+    asyncs::wait(|| blocking_fd(fd, libc::POLLOUT, || unsafe { libc::write(fd, src.as_ptr() as *const _, src.len().min(most)) }))
+}
+
 /// Write bytes: the count taken, or None when a non-blocking descriptor
 /// takes none now.
 fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
     match kind(p) {
         K_FILE => {
             let fd = fd_of(p);
-            // In turns no write may wait.
-            let most = if crate::interp::schedule::turns() { super::sys::WRITTEN_AT_ONCE } else { usize::MAX };
-            let (at, len) = (src.as_ptr() as usize, src.len().min(most));
             loop {
-                // SAFETY: `at` points at `len` bytes that outlive the call.
-                let n = blocking_fd(fd, libc::POLLOUT, || unsafe { libc::write(fd, at as *const _, len) });
+                let n = write_fd(fd, src)?;
                 if n >= 0 {
                     return Ok(Some(n as usize));
                 }
                 match last_errno() {
-                    libc::EINTR => {}
                     // macOS reports EPROTOTYPE for a write that races the peer's
                     // close; the retry gets EPIPE, as libuv does (G40).
                     libc::EPROTOTYPE if cfg!(target_os = "macos") => {}
@@ -748,15 +743,21 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
     }
 }
 
-/// Write all of `src` to the stream (libguile's scm_i_write_bytes).
-fn stream_write_all(p: Value, mut src: &[u8]) -> R<()> {
+/// Write `src` to the stream (libguile's scm_i_write_bytes): what is left
+/// of it when there is an async to run first.
+fn stream_write_all(p: Value, mut src: &[u8]) -> R<&[u8]> {
     while !src.is_empty() {
-        match stream_write(p, src)? {
-            Some(n) => src = &src[n..],
-            None => wait_fd(fd_of(p), libc::POLLOUT),
+        let step = match stream_write(p, src) {
+            Ok(None) => wait_fd(fd_of(p), libc::POLLOUT).map(|()| 0),
+            r => r.map(|n| n.unwrap_or(0)),
+        };
+        match step {
+            Ok(n) => src = &src[n..],
+            Err(Error::Redirect(..)) => break,
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(src)
 }
 
 fn stream_seek(p: Value, off: i64, whence: i64) -> R<i64> {
@@ -795,10 +796,10 @@ fn kernel_proc(name: &str) -> Option<Value> {
     crate::interp::globals::globals().lookup(name)
 }
 
-/// `(%rvm-port-drain port result)`: writes a Scheme port's buffered
-/// output with its write procedure, then returns `result`.
-pub fn drain_proc() -> Option<Value> {
-    kernel_proc("%rvm-port-drain")
+/// What to call when a primitive ends with `result` and left output for the
+/// kernel in port `p` (`Ctx::drain`): it writes that and returns `result`.
+pub fn drain(p: Value, result: Value) -> Option<(Value, [Value; 3])> {
+    kernel_proc("%rvm-port-drain").map(|f| (f, [p, take_pending(p, false), result]))
 }
 
 /// Call the kernel procedure `name` with the primitive and its arguments
@@ -806,8 +807,12 @@ pub fn drain_proc() -> Option<Value> {
 /// the port, how many unread bytes the primitive needs in its read
 /// buffer, and whether it accumulates (the buffer grows geometrically).
 fn redirect(p: Value, need: usize, name: &str) -> Error {
+    call_kernel(name, request(p, need, false))
+}
+
+fn call_kernel(name: &str, about: Value) -> Error {
     match kernel_proc(name) {
-        Some(f) => Error::Redirect(f, request(p, need, false)),
+        Some(f) => Error::Redirect(f, about),
         None => Error::unsupported("Scheme ports before the kernel is loaded"),
     }
 }
@@ -900,6 +905,11 @@ fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
         flush(c, p)?;
     }
     loop {
+        if let Some(t) = &mut c.taken {
+            let s = span(rbuf(p));
+            t.bytes.extend_from_slice(&s.bytes[t.from.min(s.cur)..s.cur]);
+            t.from = 0;
+        }
         let s = prepare_fill(p, min, false);
         if s.len() >= min || beof(s.b) {
             return Ok(s);
@@ -911,7 +921,7 @@ fn fill_raw(c: &mut Ctx, p: Value, min: usize) -> R<Span> {
                 set_fx(s.b, B_END, s.end + n);
                 set_beof(s.b, n == 0);
             }
-            None => wait_fd(fd_of(p), libc::POLLIN),
+            None => wait_fd(fd_of(p), libc::POLLIN)?,
         }
     }
 }
@@ -1168,26 +1178,34 @@ fn take_ascii_run(p: Value, line: &mut Vec<u8>) {
     s.take(n);
 }
 
-/// Run a reader that takes several characters. If a Scheme port must be
-/// filled in the middle, what the reader took is put back, so that the
-/// primitive, called again after the fill, sees it again.
+/// What `restartable` has to put back: `bytes`, and what the reader took
+/// since the last fill, from `from` on in the buffer.
+pub struct Taken {
+    bytes: Vec<u8>,
+    from: usize,
+}
+
+/// Run a reader that takes several characters. If the kernel must do
+/// something in the middle (fill a Scheme port, run an async), what the
+/// reader took is put back, so that the primitive, called again, sees it
+/// again.
 fn restartable<T>(c: &mut Ctx, p: Value, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
-    if kind(p) != K_SCHEME {
-        return f(c);
-    }
     bom_read(c, p)?;
     let before = span(rbuf(p));
+    c.taken = Some(Taken { bytes: Vec::new(), from: before.cur });
     let pos = o::get(p, POSITION);
     let (line, col) = (o::get(pos, 0), o::get(pos, 1));
     let r = f(c);
-    if let Err(Error::Redirect(..)) = &r {
-        // Nothing filled the buffer since `f` started: the bytes are
-        // still there, before `cur`.
-        before.take(0);
+    let taken = c.taken.take();
+    if let (Err(Error::Redirect(..)), Some(t)) = (&r, taken) {
+        // What was taken since the last fill is still there, before `cur`.
+        let s = span(rbuf(p));
+        set_fx(s.b, B_CUR, t.from.min(s.cur));
+        put_back(p, &t.bytes);
         o::set(pos, 0, line);
         o::set(pos, 1, col);
     }
-    r.map_err(|e| accumulating(e, p, before.len() + 1))
+    r.map_err(|e| if kind(p) == K_SCHEME { accumulating(e, p, before.len() + 1) } else { e })
 }
 
 /// libguile's scm_unget_bytes.
@@ -1195,6 +1213,12 @@ fn unget(c: &mut Ctx, p: Value, bytes: &[u8]) -> R<()> {
     if flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
     }
+    put_back(p, bytes);
+    Ok(())
+}
+
+/// `bytes` are the next ones to read from the port.
+fn put_back(p: Value, bytes: &[u8]) {
     let s = span(rbuf(p));
     let held = s.len();
     let mut size = s.bytes.len();
@@ -1214,7 +1238,6 @@ fn unget(c: &mut Ctx, p: Value, bytes: &[u8]) -> R<()> {
     let at = s.cur.saturating_sub(bytes.len());
     s.bytes[at..s.cur].copy_from_slice(&bytes[..s.cur - at]);
     set_fx(s.b, B_CUR, at);
-    Ok(())
 }
 
 /// libguile's scm_ungetc.
@@ -1240,15 +1263,23 @@ fn unget_char(c: &mut Ctx, p: Value, ch: char) -> R<()> {
 const LARGE_READ: usize = 1 << 20;
 
 /// Take up to `n` bytes (libguile's scm_c_read_bytes): fewer only at end
-/// of file, which is then consumed.
+/// of file, which is then consumed. If it fails they are still in the port.
 fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
+    let mut out = Vec::with_capacity(n.min(1 << 16));
+    let r = read_bytes_to(c, p, n, &mut out);
+    if r.is_err() {
+        put_back(p, &out);
+    }
+    r.map(|()| out)
+}
+
+fn read_bytes_to(c: &mut Ctx, p: Value, n: usize, out: &mut Vec<u8>) -> R<()> {
     let take = |s: &Span, n: usize, out: &mut Vec<u8>| {
         let k = s.len().min(n);
         out.extend_from_slice(&s.held()[..k]);
         s.take(k);
         k
     };
-    let mut out = Vec::with_capacity(n.min(1 << 16));
     let s = span(rbuf(p));
     if s.len() < n {
         // A binary read: a byte-order mark is data.
@@ -1258,13 +1289,13 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
         if kind(p) == K_SCHEME {
             // Nothing is taken before all of it is there.
             let s = fill_raw(c, p, n).map_err(|e| accumulating(e, p, n))?;
-            if take(&s, n, &mut out) < n {
+            if take(&s, n, out) < n {
                 set_beof(s.b, false);
             }
-            return Ok(out);
+            return Ok(());
         }
     }
-    take(&s, n, &mut out);
+    take(&s, n, out);
     if out.len() < n && flags(p) & F_RANDOM != 0 {
         flush(c, p)?;
     }
@@ -1272,7 +1303,7 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
         let left = n - out.len();
         if left < fx(p, READ_BUFFERING) {
             let s = fill_raw(c, p, 1)?;
-            if take(&s, left, &mut out) == 0 {
+            if take(&s, left, out) == 0 {
                 set_beof(s.b, false);
                 break;
             }
@@ -1280,19 +1311,16 @@ fn read_bytes(c: &mut Ctx, p: Value, n: usize) -> R<Vec<u8>> {
             // A read at least as large as the buffer skips it.
             let old = out.len();
             out.resize(old + left.min(LARGE_READ), 0);
-            let got = loop {
-                match stream_read(p, &mut out[old..])? {
-                    Some(k) => break k,
-                    None => wait_fd(fd_of(p), libc::POLLIN),
-                }
-            };
-            out.truncate(old + got);
-            if got == 0 {
-                break;
+            let got = stream_read(p, &mut out[old..]);
+            out.truncate(old + got.as_ref().map_or(0, |k| k.unwrap_or(0)));
+            match got? {
+                Some(0) => break,
+                Some(_) => {}
+                None => wait_fd(fd_of(p), libc::POLLIN)?,
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Bytes of the port's encoding as text (libguile's
@@ -1348,21 +1376,93 @@ fn decode_bytes(p: Value, bytes: &[u8]) -> R<String> {
 
 // ---------------------------------------------------------------- output
 
-/// libguile's scm_flush: the write buffer goes to the stream. A Scheme
-/// port's goes through the kernel, and the primitive runs again.
-fn flush(c: &mut Ctx, p: Value) -> R<()> {
+/// Write what the buffer holds to the stream, as far as a primitive can:
+/// true if nothing is left. The rest is for the kernel, which can call a
+/// Scheme port's procedure, and can run the async that ended a wait.
+fn write_out(c: &mut Ctx, p: Value) -> R<bool> {
     let s = span(wbuf(p));
     if s.len() == 0 {
-        return Ok(());
+        return Ok(true);
     }
-    if kind(p) == K_SCHEME {
-        return Err(redirect(p, 0, "%rvm-port-flush-retry"));
+    if kind(p) == K_SCHEME || c.drain == p {
+        return Ok(false);
     }
     clear_bom_write(p);
     // The cursors move first: a write that fails is not tried again by
     // close-port or force-output (ports.c).
     breset(s.b);
-    with_buffer(c, s.b, || stream_write_all(p, s.held()))
+    let rest = with_buffer(c, s.b, || stream_write_all(p, s.held()))?;
+    if rest.is_empty() {
+        return Ok(true);
+    }
+    // Before what another thread wrote meanwhile.
+    let rest = [rest, span(wbuf(p)).held()].concat();
+    let b = wbuf(p);
+    breset(b);
+    append(&mut span(b), &rest);
+    Ok(false)
+}
+
+/// Add `src` to the write buffer `s`, which grows if it has to.
+#[inline(always)]
+fn append(s: &mut Span, src: &[u8]) {
+    if !s.put(src) {
+        grow(s, src.len());
+        s.put(src);
+    }
+}
+
+#[cold]
+fn grow(s: &mut Span, by: usize) {
+    let nb = bv::make((s.end + by).max(2 * s.bytes.len()), 0);
+    bv::bytes(nb)[..s.end].copy_from_slice(&s.bytes[..s.end]);
+    o::set(s.b, B_BV, nb);
+    s.bytes = bv::bytes(nb);
+}
+
+/// Buffered output taken from the buffer, for the kernel to write:
+/// (bytevector (start . count) ...), one pair for each call of the write
+/// procedure; up to the last flush mark, or `all` of it. #f if there is none.
+/// (Taken before the kernel is called: an async that throws there loses it,
+/// as in Guile, and it is not written again at exit.)
+fn take_pending(p: Value, all: bool) -> Value {
+    let Span { b, cur, end, .. } = span(wbuf(p));
+    let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
+    let stop = if all { end } else { marks.first().map_or(cur, |m| (m.fix_val() as usize).clamp(cur, end)) };
+    if stop == cur {
+        return FALSE;
+    }
+    clear_bom_write(p);
+    let data = bbv(b);
+    let mut at = stop;
+    let mut segments = NIL;
+    for m in marks.iter().map(|m| (m.fix_val() as usize).max(cur)).filter(|&m| m < stop).chain([cur]) {
+        segments = o::cons(o::cons(Value::fix(m as i64), Value::fix(at.saturating_sub(m) as i64)), segments);
+        at = m;
+    }
+    // The bytes after the mark go to a new buffer; it is of the port's size,
+    // which a primitive may have made this one exceed.
+    let kept = &bv::bytes(data)[stop..end];
+    let nb = bv::make(fx(p, WRITE_BUFFERING).max(kept.len()), 0);
+    o::set(b, B_BV, nb);
+    breset(b);
+    append(&mut span(b), kept);
+    o::cons(data, segments)
+}
+
+/// libguile's scm_flush: the write buffer goes to the stream. When the
+/// kernel has to do it, the primitive runs again after that.
+fn flush(c: &mut Ctx, p: Value) -> R<()> {
+    if write_out(c, p)? { Ok(()) } else { Err(call_kernel("%rvm-port-flush-retry", o::cons(p, take_pending(p, true)))) }
+}
+
+/// `flush` in the middle of a primitive that must not run again: what the
+/// kernel has to write, it writes after the primitive.
+fn flush_soon(c: &mut Ctx, p: Value) -> R<()> {
+    if !write_out(c, p)? {
+        mark_flush(c, p, &span(wbuf(p)));
+    }
+    Ok(())
 }
 
 /// Flush every open port, whatever happens to one of them; the first error.
@@ -1407,39 +1507,32 @@ fn put_bytes(c: &mut Ctx, p: Value, src: &[u8]) -> R<()> {
     if flags(p) & F_RANDOM != 0 {
         end_input(p)?;
     }
+    let size = fx(p, WRITE_BUFFERING);
     let mut s = unwritten(p);
-    if kind(p) == K_SCHEME {
-        // The kernel calls the write procedure after the primitive
-        // returns; until then the buffer grows, and marks where Guile
-        // would have flushed (the branches below, for the other ports).
-        let size = fx(p, WRITE_BUFFERING);
-        let large = src.len() >= size;
-        if large || s.end - segment_start(&s) + src.len() > size {
-            mark_flush(c, p, &s);
-        }
-        if s.bytes.len() - s.end < src.len() {
-            let nb = bv::make((s.end + src.len()).max(2 * s.bytes.len()), 0);
-            bv::bytes(nb)[..s.end].copy_from_slice(&s.bytes[..s.end]);
-            o::set(s.b, B_BV, nb);
-            s.bytes = bv::bytes(nb);
-        }
-        s.put(src);
-        if large || s.end - segment_start(&s) == size {
-            mark_flush(c, p, &s);
-        }
+    let used = s.end - segment_start(&s);
+    if used + src.len() < size {
+        append(&mut s, src);
         return Ok(());
     }
-    // Larger than the buffer: one write of its own.
-    while src.len() < s.bytes.len() {
-        if s.put(src) {
-            return if s.end == s.bytes.len() { flush(c, p) } else { Ok(()) };
-        }
-        flush(c, p)?;
+    let large = src.len() >= size;
+    if large || used + src.len() > size {
+        flush_soon(c, p)?;
         s = unwritten(p);
     }
-    flush(c, p)?;
-    clear_bom_write(p);
-    stream_write_all(p, src)
+    let mut src = src;
+    if large && s.len() == 0 && kind(p) != K_SCHEME {
+        // A write of its own, not through the buffer.
+        clear_bom_write(p);
+        src = stream_write_all(p, src)?;
+        if src.is_empty() {
+            return Ok(());
+        }
+    }
+    append(&mut s, src);
+    if large || s.end - segment_start(&s) == size {
+        flush_soon(c, p)?;
+    }
+    Ok(())
 }
 
 fn encoding_error(p: Value, subr: &str, ch: char) -> Error {
@@ -1578,11 +1671,7 @@ pub fn put_str(c: &mut Ctx, p: Value, s: &str) -> R<()> {
         track_text(p, s.as_bytes());
     }
     if f & F_LINEBUF != 0 && s.contains('\n') {
-        if kind(p) == K_SCHEME {
-            mark_flush(c, p, &span(wbuf(p)));
-        } else {
-            flush(c, p)?;
-        }
+        flush_soon(c, p)?;
     }
     Ok(())
 }
@@ -1820,7 +1909,7 @@ fn open_file(a: &[Value], collect: bool) -> R<Value> {
     let cs = std::ffi::CString::new(path).map_err(|_| Error::wrong_type("open-file", 1, "string", a[0]))?;
     // SAFETY: the path is a NUL-terminated string.
     let open = || unsafe { libc::open(cs.as_ptr(), of, 0o666 as libc::c_uint) };
-    let fd = blocking_open(&cs, open);
+    let fd = asyncs::wait(|| blocking_open(&cs, open))?;
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         if let (true, Some(libc::EMFILE), Some(f)) =
@@ -2054,7 +2143,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
     prim!(b, "%rvm-flush-stdout", 0, 0, BLOCKS, |c, a| {
-        let _ = c.flush_all();
+        c.flush_for_child()?;
         Ok(UNSPECIFIED)
     });
 
@@ -2152,38 +2241,8 @@ pub fn register(b: &mut Builder) {
         set_beof(s.b, n == 0);
         Ok(UNSPECIFIED)
     });
-    // (%rvm-port-pending port all?) => (bytevector (start . count) ...):
-    // buffered output taken from the buffer, one pair per call of the
-    // write procedure; up to the last flush mark, or all of it with
-    // `all?`. #f when there is none.
-    prim!(b, "%rvm-port-pending", 2, 2, 0, |_c, a| {
-        let p = port_arg(a[0], "%rvm-port-pending", 1)?;
-        let Span { b, cur, end, .. } = span(wbuf(p));
-        let marks = o::list_to_vec(o::get(b, B_MARKS)).unwrap_or_default();
-        let stop = if a[1].is_true() { end } else { marks.first().map_or(cur, |m| (m.fix_val() as usize).clamp(cur, end)) };
-        if stop == cur {
-            return Ok(FALSE);
-        }
-        clear_bom_write(p);
-        let data = bbv(b);
-        let mut at = stop;
-        let mut segments = NIL;
-        for m in marks.iter().map(|m| (m.fix_val() as usize).max(cur)).filter(|&m| m < stop).chain([cur]) {
-            segments = o::cons(o::cons(Value::fix(m as i64), Value::fix(at.saturating_sub(m) as i64)), segments);
-            at = m;
-        }
-        if stop == end {
-            breset(b);
-            // A primitive may have grown the buffer past the port's size.
-            if bv::len(data) > fx(p, WRITE_BUFFERING) {
-                o::set(b, B_BV, bv::make(fx(p, WRITE_BUFFERING), 0));
-            }
-        } else {
-            set_fx(b, B_CUR, stop);
-            o::set(b, B_MARKS, NIL);
-        }
-        Ok(o::cons(data, segments))
-    });
+    // (%rvm-port-pending port): `take_pending` of all of it.
+    prim!(b, "%rvm-port-pending", 1, 1, 0, |_c, a| Ok(take_pending(port_arg(a[0], "%rvm-port-pending", 1)?, true)));
     // (%rvm-port-buffered port) => (unread . unwritten) byte counts.
     prim!(b, "%rvm-port-buffered", 1, 1, ALLOCATES, |_c, a| {
         let p = port_arg(a[0], "%rvm-port-buffered", 1)?;
@@ -2378,7 +2437,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&text))
     });
     prim!(b, "flush-all-ports", 0, 0, BLOCKS, |c, a| {
-        c.flush_all()?;
+        flush_all(c)?;
         if !scheme_ports_pending().is_empty() {
             return Err(redirect(FALSE, 0, "%rvm-flush-scheme-ports"));
         }
@@ -2644,10 +2703,7 @@ pub fn register(b: &mut Builder) {
         if ev.contains('w') {
             events |= libc::POLLOUT;
         }
-        let timeout = match opt(a, 2) {
-            Some(v) => super::c_int(v)?,
-            None => -1,
-        };
+        let limit = asyncs::Limit::arg(opt(a, 2).unwrap_or(Value::fix(-1)))?;
         let fd = match (opt(a, 3), kind(p)) {
             (Some(fd), _) => fd,
             (None, K_FILE) => o::get(p, STREAM),
@@ -2658,41 +2714,15 @@ pub fn register(b: &mut Builder) {
             // Nothing to wait for: the port is ready.
             return Ok(Value::fix(events as i64));
         }
-        // An async for this thread ends the wait (a byte on `wake`); the
-        // kernel runs it and polls again, as Guile 3.0.12 does.
-        let mut wake = [0; 2];
-        // SAFETY: two descriptors into a local array.
-        if unsafe { super::sys::pipe2(wake.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        // An async for this thread ends the wait; the kernel runs it and
+        // polls again, as Guile 3.0.12 does, for the time that is left.
+        let mut pfd = libc::pollfd { fd: super::c_int(fd)?, events, revents: 0 };
+        // SAFETY: poll on one local pollfd.
+        let r = asyncs::wait(|| blocking_fds(&[pfd], limit.millis(), |millis| unsafe { libc::poll(&mut pfd, 1, millis) }));
+        if r.map_err(|_| asyncs::resume("port-poll", &[p, a[1], limit.value(), fd]))? < 0 {
             return Err(sys_err("port-poll", p));
         }
-        let mut pfds = [libc::pollfd { fd: super::c_int(fd)?, events, revents: 0 }, libc::pollfd { fd: wake[0], events: libc::POLLIN, revents: 0 }];
-        let r = {
-            let w = wake[1];
-            let _s = super::asyncs::sleeping(Box::new(move || {
-                // SAFETY: one byte to a pipe this call owns until `_s` ends.
-                unsafe { libc::write(w, [0u8].as_ptr() as *const libc::c_void, 1) };
-            }));
-            if super::asyncs::interrupted() {
-                Err(super::asyncs::retry())
-            } else {
-                // SAFETY: poll on two local pollfds.
-                let r = blocking_fds(&pfds.clone(), timeout, |timeout| unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout) });
-                let e = std::io::Error::last_os_error();
-                if (r < 0 && e.raw_os_error() == Some(libc::EINTR) || pfds[1].revents != 0) && super::asyncs::interrupted() {
-                    Err(super::asyncs::retry())
-                } else if r < 0 {
-                    Err(super::system::sys_error("port-poll", e, vec![p]))
-                } else {
-                    Ok(())
-                }
-            }
-        };
-        // SAFETY: the pipe's own descriptors; the waker is gone.
-        unsafe {
-            libc::close(wake[0]);
-            libc::close(wake[1]);
-        }
-        r.map(|()| Value::fix(pfds[0].revents as i64))
+        Ok(Value::fix(pfd.revents as i64))
     });
     prim!(b, "port-line-buffered?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-line-buffered?", 1)?) & F_LINEBUF != 0)));
     prim!(b, "port-random-access?", 1, 1, PURE, |_c, a| Ok(Value::bool(flags(open_port_arg(a[0], "port-random-access?", 1)?) & F_RANDOM != 0)));

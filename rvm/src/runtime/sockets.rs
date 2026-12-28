@@ -6,6 +6,7 @@
 //! port flowinfo scope-id)` or `#(AF_UNIX path)`, addresses and ports in
 //! host byte order.
 
+use super::asyncs::{self, Interrupted, wait};
 use super::bytevectors as bv;
 use super::system::{str_arg, sys_error};
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC, int_arg, ports};
@@ -44,52 +45,96 @@ fn bytes_arg<'a>(v: Value, who: &str) -> R<&'a mut [u8]> {
     if bv::is_bv(v) { Ok(bv::bytes(v)) } else { Err(Error::wrong_type(who, 1, "bytevector", v)) }
 }
 
-/// A call that may wait, for a blocking primitive: retried when a signal
-/// interrupted it, after its handler has run
-/// (SCM_SYSCALL): with an async pending, the kernel runs it and calls
-/// the primitive again.
-fn syscall<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> R<T> {
-    loop {
-        let r = f();
-        if r != T::from(-1) || errno() != libc::EINTR {
-            return Ok(r);
-        }
-        if let Some(e) = super::asyncs::eintr() {
-            return Err(e);
-        }
-    }
+/// A call that sends or receives, with `flags`.
+fn transfer(fd: i32, events: libc::c_short, flags: i32, mut f: impl FnMut() -> isize) -> Result<isize, Interrupted> {
+    wait(|| if flags & libc::MSG_DONTWAIT != 0 { blocking_sched(&mut f) } else { blocking_fd(fd, events, &mut f) })
 }
 
-/// `syscall` for one that sends or receives, with `flags`.
-fn transfer(fd: i32, events: libc::c_short, flags: i32, mut f: impl FnMut() -> isize) -> R<isize> {
-    syscall(|| if flags & libc::MSG_DONTWAIT != 0 { blocking_sched(&mut f) } else { blocking_fd(fd, events, &mut f) })
+/// `f` with descriptor `fd`, which has `flags`, not waiting. (macOS has no
+/// flag of send(2) for that: it ignores MSG_DONTWAIT.)
+fn without_waiting<T>(fd: i32, flags: i32, f: impl FnOnce() -> T) -> T {
+    // SAFETY: fcntl(2) with an integer.
+    let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    set(flags | libc::O_NONBLOCK);
+    let r = f();
+    let e = errno();
+    set(flags);
+    // SAFETY: the calling thread's errno.
+    unsafe { *super::sys::errno_ptr() = e };
+    r
+}
+
+/// `transfer` for `f`, which sends the part of `len` bytes that starts at an
+/// offset. In turns it may not wait, as a send does for room for all of them:
+/// it sends what there is room for, until all are sent or an async comes, which
+/// is when a send that waits returns too.
+fn send(fd: i32, flags: i32, len: usize, f: impl Fn(usize) -> isize) -> Result<isize, Interrupted> {
+    // SAFETY: fcntl(2) without an argument.
+    let state = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let waits = flags & libc::MSG_DONTWAIT == 0 && state & libc::O_NONBLOCK == 0;
+    if !(crate::interp::schedule::turns() && waits) {
+        return transfer(fd, libc::POLLOUT, flags, || f(0));
+    }
+    let mut sent = 0;
+    loop {
+        match transfer(fd, libc::POLLOUT, flags, || without_waiting(fd, state, || f(sent))) {
+            Ok(-1) if errno() == libc::EAGAIN => blocking_sched(crate::interp::schedule::turn),
+            Err(_) | Ok(-1) if sent > 0 => return Ok(sent as isize),
+            Ok(n) if n >= 0 && sent + (n as usize) < len => sent += n as usize,
+            Ok(n) if n >= 0 => return Ok(sent as isize + n),
+            r => return r,
+        }
+    }
 }
 
 /// connect(2). In turns it does not wait itself: the socket is writable
-/// once the connection is made, or was refused.
-fn connect(fd: i32, addr: &Sockaddr) -> i32 {
+/// once the connection is made, or was refused. After an async (AGAIN) too:
+/// the connection goes on being made, and macOS says so (EALREADY, or
+/// EISCONN whether it is made or not).
+fn connect(who: &str, a: &[Value], mut again: bool) -> R<Value> {
+    let fd = sock_fd(a[0], who)?;
+    let (addr, _) = address_args(a[1], &a[2..], 2, who)?;
+    // SAFETY: fcntl(2) without an argument.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     // SAFETY: connect(2) reads the address.
     let call = || unsafe { libc::connect(fd, addr.ptr(), addr.len) };
-    // SAFETY: fcntl(2) with an integer.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if !crate::interp::schedule::turns() || flags & libc::O_NONBLOCK != 0 {
-        return blocking(call);
+    let made = |r: i32, again: bool| {
+        if r < 0 && (errno() == libc::EALREADY || again && errno() == libc::EISCONN) { connected(fd) } else { Ok(r) }
+    };
+    let r = if flags & libc::O_NONBLOCK != 0 {
+        Ok(call())
+    } else if crate::interp::schedule::turns() {
+        without_waiting(fd, flags, || match call() {
+            -1 if errno() == libc::EINPROGRESS => connected(fd),
+            r => made(r, again),
+        })
+    } else {
+        wait(|| {
+            let r = blocking(call);
+            again |= r < 0 && errno() == libc::EINTR;
+            r
+        })
+        .and_then(|r| made(r, again))
+    };
+    match r {
+        Err(Interrupted) => Err(asyncs::resume("%rvm-connect-rest", a)),
+        // A non-blocking socket that has not connected yet.
+        Ok(-1) if matches!(errno(), libc::EINPROGRESS | libc::EAGAIN) => Ok(FALSE),
+        Ok(-1) => Err(errno_err(who)),
+        Ok(_) => Ok(TRUE),
     }
-    let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
-    set(flags | libc::O_NONBLOCK);
-    let mut r = call();
-    if r < 0 && errno() == libc::EINPROGRESS {
-        blocking_fds(&[libc::pollfd { fd, events: libc::POLLOUT, revents: 0 }], -1, |_| 0);
-        let (mut e, mut len) = (0i32, 4);
-        // SAFETY: SO_ERROR is an int.
-        unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut e).cast(), &mut len) };
-        r = if e == 0 { 0 } else { -1 };
-        unsafe { *super::sys::errno_ptr() = e };
-    }
-    let e = errno();
-    set(flags);
+}
+
+/// The result of the connection that socket `fd` is making.
+fn connected(fd: i32) -> Result<i32, Interrupted> {
+    let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // SAFETY: poll(2) on one local pollfd.
+    wait(|| blocking_fds(&[pfd], -1, |millis| unsafe { libc::poll(&mut pfd, 1, millis) }))?;
+    let (mut e, mut len) = (0i32, 4);
+    // SAFETY: SO_ERROR is an int.
+    unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut e).cast(), &mut len) };
     unsafe { *super::sys::errno_ptr() = e };
-    r
+    Ok(if e == 0 { 0 } else { -1 })
 }
 
 // ---------------------------------------------------------------- addresses
@@ -429,19 +474,8 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "connect", 2, VARIADIC, BLOCKS, |_c, a| {
-        let fd = sock_fd(a[0], "connect")?;
-        let (addr, _) = address_args(a[1], &a[2..], 2, "connect")?;
-        // SAFETY: connect(2) reads the address.
-        if connect(fd, &addr) < 0 {
-            // A non-blocking socket that has not connected yet.
-            if matches!(errno(), libc::EINPROGRESS | libc::EAGAIN) {
-                return Ok(FALSE);
-            }
-            return Err(errno_err("connect"));
-        }
-        Ok(TRUE)
-    });
+    prim!(b, "connect", 2, VARIADIC, BLOCKS, |_c, a| connect("connect", a, false));
+    prim!(b, "%rvm-connect-rest", 2, VARIADIC, BLOCKS, |_c, a| connect("connect", a, true));
     prim!(b, "bind", 2, VARIADIC, 0, |_c, a| {
         let fd = sock_fd(a[0], "bind")?;
         let (addr, _) = address_args(a[1], &a[2..], 2, "bind")?;
@@ -464,7 +498,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 1, "accept")? as i32;
         let mut addr = Storage::new();
         // SAFETY: accept4(2) fills the address storage.
-        let new = syscall(|| blocking_fd(fd, libc::POLLIN, || unsafe { super::sys::accept4(fd, addr.ptr(), &mut addr.len, flags) }))?;
+        let new = wait(|| blocking_fd(fd, libc::POLLIN, || unsafe { super::sys::accept4(fd, addr.ptr(), &mut addr.len, flags) }))?;
         if new < 0 {
             // A non-blocking socket with no connection waiting.
             if matches!(errno(), libc::EAGAIN) {
@@ -508,7 +542,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 2, "send")? as i32;
         let buf = bytes_arg(a[1], "send")?;
         // SAFETY: send(2) reads the buffer.
-        let n = transfer(fd, libc::POLLOUT, flags, || unsafe { libc::send(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags) })?;
+        let n = send(fd, flags, buf.len(), |at| unsafe { libc::send(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags) })?;
         if n < 0 {
             return Err(errno_err("send"));
         }
@@ -549,7 +583,7 @@ pub fn register(b: &mut Builder) {
         };
         let buf = bytes_arg(a[1], who)?;
         // SAFETY: sendto(2) reads the buffer and the address.
-        let n = transfer(fd, libc::POLLOUT, flags, || unsafe { libc::sendto(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags, addr.ptr(), addr.len) })?;
+        let n = send(fd, flags, buf.len(), |at| unsafe { libc::sendto(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags, addr.ptr(), addr.len) })?;
         if n < 0 {
             return Err(errno_err(who));
         }
@@ -845,10 +879,15 @@ pub fn register(b: &mut Builder) {
                 ((secs * 1000.0) + usecs / 1000.0).ceil().max(0.0) as i32
             }
         };
-        // SAFETY: poll(2) on the local array. A signal ends it with EINTR,
-        // which the caller sees, as in Guile.
+        // An async ends it with nothing ready, as in Guile: the caller looks
+        // at the time again.
         let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
-        if blocking_fds(&fds.clone(), timeout, |timeout| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) }) < 0 {
+        // SAFETY: poll(2) on the local array.
+        let r = wait(|| blocking_fds(&fds.clone(), timeout, |timeout| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) })).unwrap_or_else(|Interrupted| {
+            fds.iter_mut().for_each(|f| f.revents = 0);
+            0
+        });
+        if r < 0 {
             return Err(errno_err(who));
         }
         let mut out = Vec::new();
@@ -875,7 +914,7 @@ pub fn register(b: &mut Builder) {
         const SIZE: usize = std::mem::size_of::<libc::pollfd>();
         let fds = bytes_arg(a[0], who)?;
         let n = int_arg(a[1], who, 2)? as usize;
-        let mut timeout = super::c_int(a[3])?;
+        let limit = asyncs::Limit::arg(a[3])?;
         if fds.len() < n * SIZE {
             return Err(Error::out_of_range(who, 2, a[1]));
         }
@@ -900,14 +939,12 @@ pub fn register(b: &mut Builder) {
         };
         let events = |fds: &[u8], i: usize| i16::from_ne_bytes([fds[i * SIZE + 4], fds[i * SIZE + 5]]);
         let any = (0..n).any(|i| buffered(i) & events(fds, i) != 0);
-        if any {
-            timeout = 0;
-        }
         // SAFETY: poll(2) on `n` pollfd structures inside the bytevector.
         let waited: Vec<libc::pollfd> =
             (0..n).map(|i| unsafe { (fds.as_ptr().add(i * SIZE) as *const libc::pollfd).read_unaligned() }).collect();
         // SAFETY: as above.
-        let mut rv = syscall(|| blocking_fds(&waited, timeout, |timeout| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, timeout) }))?;
+        let r = wait(|| blocking_fds(&waited, if any { 0 } else { limit.millis() }, |millis| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, millis) }));
+        let mut rv = r.map_err(|_| asyncs::resume(who, &[a[0], a[1], a[2], limit.value()]))?;
         if rv < 0 {
             return Err(errno_err(who));
         }

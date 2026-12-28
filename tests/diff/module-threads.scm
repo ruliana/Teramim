@@ -37,8 +37,12 @@
                                    (vector-set! state 0 #t)
                                    (let wait () (if (not (vector-ref state 1)) (begin (yield) (wait)))))))))))
 (newline)
-;; Anything may stand in boot-9's list of what is loading.
+;; Whatever a program says that it loads, a name is still found, and a module
+;; with a number in its name.
+(autoload-in-progress! #(1) #\a)
 (define-module* '(numbered 1))
-(autoload-in-progress! "numbered/" 1)
-(display (map (lambda (name) (module-name (resolve-module name))) '((numbered 1) (ice-9 threads))))
+(display (join-thread (call-with-new-thread
+                       (lambda ()
+                         (primitive-eval '(with-mutex (make-mutex)
+                                            (module-name (resolve-module '(numbered 1)))))))))
 (newline)
