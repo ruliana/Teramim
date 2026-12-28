@@ -282,17 +282,15 @@ that finish; `alloc-stats` build, `RVM_GC_STATS=1`):
   mperm (27.7 and 17.3 s vs 12.5 s) and earley (10.4 and 7.0 s vs 6.5 s):
   the long-lived data survives, and the write barrier costs.
 
-Heap sizing: after a global collection the program may take twice what is
-alive before the next (`RVM_HEAP_FACTOR` - 1), but beyond 128 MiB only as
-much as is alive. With as much as is alive
-(the rule until 2026-12-25), Hoot's compiler, which keeps 20 to 80 MiB
-alive, took 12 to 17% more processor time and 5% less memory. In heaps of
-hundreds of MiB twice cost 13 to 44% more memory (M9), hence the bound. At least
-2 MiB of headroom (it was 8 MiB while every collection traced the
-modules; see "Early objects" below). When
-the last pause took more than 20% of the mutator time since the previous
-one, the headroom grows in proportion up to `RVM_HEAP_BOOST` (default
-2x), a cheap form of MemBalancer's rule. Pages in use include fragmented
+Heap sizing: after a global collection the program may take three times
+what is alive before the next (`RVM_HEAP_FACTOR` - 1), but only twice in a
+heap with more than 128 MiB alive, and always 2 MiB (it was 8 MiB while
+every collection traced the modules; see "Early objects" below). How long a
+collection took does not count, so equal runs collect at the same moments
+and need the same memory, and a change in either is the work of the change
+that is measured. (Until 1.1.7 the program got less, twice and once what is
+alive, and up to double that after a long pause; docs/memory-plan.md has
+both rules compared.) Pages in use include fragmented
 Immix blocks, which non-moving Immix cannot compact: graphs keeps about
 600 MB resident where Guile needs 58 MB, and mperm and earley run in about
 2.3 GB (Guile: 0.7 and 1.1 GB).

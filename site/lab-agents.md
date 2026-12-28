@@ -14,6 +14,7 @@ Run it from the root of a checkout of [ruliana/teramim](https://github.com/rulia
 | "it worked in version X" | `./lab diff PROGRAM --build X --build .` |
 | "it got slower" | the same: it counts the work of each procedure |
 | a change that you think is done | `./lab prove` |
+| a change that could cost time or memory | `./lab prove --work` |
 | a script in `tests/` that wants a binary | `export TERA=$(./lab build)/bin/tera RVM=$TERA` |
 
 Do not run a failing program in a loop until it fails again. In a program with a real bug, 2,000 ordinary runs all passed, and hunt had the crash in 1 second.
@@ -168,6 +169,28 @@ FAILS  2 of 466 runs                                          74 s
 - `tests/diff/i18n-locales.scm` fails on a machine without a French locale. That is not your change.
 - A failure prints its `replay` command. Go back to step 2 above.
 
+## prove --work: what does it cost?
+
+```sh
+./lab prove --work                    # 87 benchmark programs, the working tree against main
+./lab prove --work takl web           # only these two
+./lab prove --work --against 1.1.8    # any other build
+```
+
+```console
+MOVED  what the benchmark programs take                    317 s
+  instructions up in 3, down in 6 of 87 programs, mean -0.1%
+    paraffins              339     371 million   +9.5%
+    array1                 531     486 million   -8.5%
+  memory       up in 2, down in 3 of 87 programs, mean -1.2%
+    slatex                  26      30 MB       +14.2%
+```
+
+- Both numbers repeat, on a busy machine too, so do not run it twice to be sure.
+- It counts on Linux on x86-64, with valgrind: `apt-get install valgrind time`. On another machine read the comment that CI leaves on the pull request when something moved by 1% or more.
+- It is an alarm, not a verdict. A program with 1% more instructions has been 33% slower, and one with 29% more 3% slower. Explain what went up, or remove it.
+- `NOT KNOWN` means that the older build cannot be counted (1.1.7 and older).
+
 ## Cost
 
 Measured on 4 vCPUs. Builds are stored in `~/.cache/tera-lab` by a hash of their sources, so a second request answers at once.
@@ -181,4 +204,4 @@ Measured on 4 vCPUs. Builds are stored in `~/.cache/tera-lab` by a hash of their
 | a change in Rust | 60 s |
 | a change in the compiler (`export/`, the compiler passes) | 130 to 165 s |
 
-Give `hunt` and `prove` a time limit of two minutes in your shell. Both stop by themselves after about one, and then finish the runs they have started.
+Give `hunt` and `prove` a time limit of two minutes in your shell. Both stop by themselves after about one, and then finish the runs they have started. `prove --work` takes two to three minutes for each build that it has not counted yet, and seconds for one that it has.

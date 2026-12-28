@@ -50,14 +50,16 @@ use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
 
-// 64 GiB, which fits the 39-bit address space of some AArch64 kernels. On
-// macOS it is 1 TiB: a hint at 64 GiB is not honoured (the first 4 GiB and
-// the regions after the binary are taken; it answers with another
-// address), and its address space is 47 bits.
+// 16 GiB, which fits the 39-bit address space of some AArch64 kernels, and
+// the part of the address space that valgrind leaves to a program (`./lab
+// prove --work` counts instructions with it). On macOS it is 1 TiB: a hint
+// at 64 GiB is not honoured (the first 4 GiB and the regions after the
+// binary are taken; it answers with another address), and its address space
+// is 47 bits.
 #[cfg(target_os = "macos")]
 const BASE: usize = 0x100_0000_0000;
 #[cfg(not(target_os = "macos"))]
-const BASE: usize = 0x10_0000_0000;
+const BASE: usize = 0x4_0000_0000;
 const SIZE: usize = 1 << 38;
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;
@@ -720,9 +722,9 @@ const MIN_HEAP: usize = 2 << 20;
 /// A heap with less alive than this is small: its collections do not
 /// trace the early objects.
 const SMALL_HEAP: usize = CHUNK;
-/// Above this the headroom of a heap is no more than what is alive: a heap
-/// of hundreds of MiB only doubles.
-const MOST_ROOM: usize = 128 << 20;
+/// A heap with more alive than this is large: it grows in a smaller
+/// proportion (`headroom`).
+const LARGE_HEAP: usize = 128 << 20;
 
 /// Bytes outside the GC heap that heap objects own (malloc'd buffers
 /// and compiled regexes, freed by finalizers), allocated since the last
@@ -1843,13 +1845,8 @@ static LOCAL_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_GC_END: AtomicU64 = AtomicU64::new(0);
 static LAST_PAUSE_NS: AtomicU64 = AtomicU64::new(0);
 
-/// (In turns the clock stands still in a collection, so the size of the
-/// heap does not follow how long one took.)
 fn now_ns() -> u64 {
-    if schedule::turns() {
-        return schedule::elapsed().as_nanos() as u64;
-    }
-    crate::START.get().map_or(0, |t| t.elapsed().as_nanos() as u64)
+    schedule::elapsed().as_nanos() as u64
 }
 
 fn env_f64(name: &str, default: f64, min: f64) -> f64 {
@@ -1858,17 +1855,15 @@ fn env_f64(name: &str, default: f64, min: f64) -> f64 {
 
 fn heap_factor() -> f64 {
     static F: OnceLock<f64> = OnceLock::new();
-    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 3.0, 1.1))
+    *F.get_or_init(|| env_f64("RVM_HEAP_FACTOR", 4.0, 1.1))
 }
 
-/// Bytes a program may take before the next collection, for so many alive.
+/// Bytes a program may take before the next collection, for so many alive:
+/// three times as many, but twice in a large heap. How long a collection
+/// took does not count: equal runs collect at the same moments and need the
+/// same memory.
 fn headroom(live: usize) -> usize {
-    ((live as f64 * (heap_factor() - 1.0)) as usize).min(live.max(MOST_ROOM))
-}
-
-fn max_boost() -> f64 {
-    static F: OnceLock<f64> = OnceLock::new();
-    *F.get_or_init(|| env_f64("RVM_HEAP_BOOST", 2.0, 1.0))
+    ((live as f64 * (heap_factor() - 1.0)) as usize).min(live.max(LARGE_HEAP) * 2)
 }
 
 pub fn request_collection() {
@@ -2085,22 +2080,18 @@ fn global_collect() {
         }
         !merged
     });
-    // Next limit (M4.9 trigger): live x (factor - 1), more
-    // when the pause was long against the mutator time before it.
     let end = now_ns();
-    let mutator = start.saturating_sub(LAST_GC_END.swap(end, Relaxed)).max(1);
-    let boost = ((end - start) as f64 / mutator as f64 / 0.2).clamp(1.0, max_boost());
-    let budget = (headroom(live).max(MIN_HEAP) as f64 * boost) as usize;
-    // It ends where the memory does, and a program whose live data alone
-    // gets there is told (`out-of-memory`) before the system ends it: in
-    // the thread that asked for this collection (`safepoint`).
+    LAST_GC_END.store(end, Relaxed);
+    // The next limit ends where the memory does, and a program whose live
+    // data alone gets there is told (`out-of-memory`) before the system ends
+    // it: in the thread that asked for this collection (`safepoint`).
     let kept = USED_BLOCKS.load(Relaxed) * BLOCK + EXTERNAL.load(Relaxed);
     KEPT.store(kept, Relaxed);
     let last = memory_limit() / 16;
     let left = memory_limit().saturating_sub(kept);
     // (Half for the heap, half for the memory outside it.)
     let most = left.max(last) / 2;
-    let budget = budget.min(most);
+    let budget = headroom(live).max(MIN_HEAP).min(most);
     AT_LIMIT.store(left < last, Relaxed);
     GLOBAL_BUDGET.store(budget, Relaxed);
     let mut pool = POOL.lock().unwrap();
