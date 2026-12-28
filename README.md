@@ -51,6 +51,9 @@ or runs on a Mac, upgrade.
   collected. One of the test programs took 1.4 GB, and now takes 58 MB.
 - **Fix, macOS: starting a child process could fail** when another thread
   closed a file at that moment.
+- **Fix: variables without a name in the debugger.** `tera --batch`, frames
+  at the REPL and error reports did not know a variable bound to the
+  result of a call, as in `(let ((each (price item))) ...)`.
 - **Fix: slow TLS** on a socket without a buffer: it read one byte per
   system call.
 - **Fix: `tera -c` with a misspelled module** took 45 seconds or more
