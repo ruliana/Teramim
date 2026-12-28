@@ -11,7 +11,7 @@ Run it from the root of a checkout of [ruliana/teramim](https://github.com/rulia
 | a failure that comes and goes, a crash, a hang | `./lab hunt PROGRAM` |
 | a program that fails every time | `./lab run PROGRAM --show N..M`, then `--who` |
 | a wrong value at a known event | `./lab run PROGRAM --who 'EVENT:v[2]'` |
-| "it worked in version X" | `./lab diff PROGRAM --build X --build .` |
+| "it worked in version X", "it was faster in version X" | `./lab blame answer PROGRAM --from X`, `./lab blame time PROGRAM --from X`; then `./lab diff PROGRAM --build X --build .` |
 | "it got slower" | the same: it counts the work of each procedure |
 | a change that you think is done | `./lab prove` |
 | a change that could cost time or memory | `./lab prove --work`, then `./lab race` |
@@ -217,6 +217,29 @@ RACE  3 faster, 1 by size                                     64 s
 - Less than 0.3 ms or 1 MB counts as no difference. For less than that, count: `./lab prove --work hello`.
 - 15 seconds for each program on 4 cores. More than 6 programs do not fit in a shell limit of two minutes: run it in the background.
 - Say which processor it was. Intel and AMD have given opposite answers.
+
+## blame: which change did it?
+
+```sh
+./lab blame time takl --from 1.1.5          # or memory, or instructions; also of a file
+./lab blame answer p.scm --from 1.1.6       # which commit broke it, or repaired it
+./lab blame answer p.scm --from 1.1.7 --in future --at 'seed=1 check 1111=gc'   # a schedule that hunt found
+```
+
+```console
+MOVED  answer of tests/diff/async-in-guards.scm, from 1.1.5 to .  62 s
+  before  ENDS with status 0, line 1 is (with-mutex 215 211), not the same each time
+  after   ENDS with status 0, line 1 is (with-mutex 0 0)
+  c68d167 Cancelling a thread never leaves a mutex locked (#183)
+      before  ENDS with status 0, line 1 is (with-mutex 222 220), not the same each time
+      after   ENDS with status 0, line 1 is (with-mutex 0 0)
+  measured     8 of 56 builds
+```
+
+- Do not run `git bisect` and do not check out old commits. CI keeps a build of nearly every commit of main for 30 days, and `blame` needs about 8 of 56.
+- It lists every change. `the rest` is what no single commit explains.
+- `SAME` means that the first and the last build are equal. A change that was taken back in between does not show.
+- A minute for `time` and `memory` of a short program, seconds for an answer.
 
 ## Cost
 

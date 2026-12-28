@@ -1,5 +1,5 @@
 """The benchmark programs (bench/harness.py) at three sizes (bench/sizes)."""
-import contextlib, dataclasses, fractions, functools, glob, hashlib, os, re, shutil, subprocess, sys, tempfile
+import contextlib, dataclasses, fractions, functools, hashlib, os, re, shutil, subprocess, sys, tempfile
 
 import builds
 from builds import ROOT, STORE, LabError
@@ -17,9 +17,13 @@ DATUM = re.compile(r"(?:\s|;.*\n)*(?:\([^()]*\)|[^\s();]+)")
 
 @dataclasses.dataclass(frozen=True)
 class Program:
-    name: str
+    name: str  # of a benchmark program, or the path of a file
     size: int
     dir: str  # its name is a hash of all that a run reads
+
+    @property
+    def file(self):
+        return f"{self.dir}/{os.path.basename(self.name).removesuffix('.scm')}.scm"
 
 
 class Core:
@@ -54,7 +58,7 @@ class Core:
         """Start PROGRAM with BUILD, on one thread. BEFORE is what runs tera."""
         self.program, desk = program, self.desk(program.size)
         env = dict(os.environ, LANG="C.UTF-8", BENCH_TMP=desk, RVM_CACHE=build.cache, RVM_WORKERS="0", RVM_GC_THREADS="1", **env)
-        command = [*before, build.tera, f"{program.dir}/{program.name}.scm"]
+        command = [*before, build.tera, program.file]
         print((command, env, desk, [f"{program.dir}/input", f"{self.place.name}/output"]), file=self.process.stdin, flush=True)
 
     def end(self):
@@ -78,7 +82,7 @@ def settle(build):
     a mapped file a program gets at once, and how fast, depends on how the
     file came into memory (2.5 MB of 14 for `hello`): now that is about the
     same for every build."""
-    for file in build.tera, f"{build.dir}/share/tera/tera.rvi", *glob.glob(f"{build.cache}/*"):
+    for file in build.tera, f"{build.dir}/share/tera/tera.rvi", *(entry.path for entry in os.scandir(build.cache)):
         if hasattr(os, "posix_fadvise") and os.path.isfile(file):  # (macOS has no such call.)
             with open(file) as f:
                 os.fsync(f.fileno())  # (Only what is on the disk can go.)
@@ -91,10 +95,11 @@ def names():
 
 
 def load(wanted, size):
-    """The programs WANTED, or all, at SIZE."""
-    unknown = set(wanted) - set(names())
+    """The programs WANTED, or all of the benchmark, at SIZE. (A file, which
+    must need no other one, is the same at each size.)"""
+    unknown = [name for name in wanted if name not in names() and not (name.endswith(".scm") and os.path.isfile(name))]
     if unknown:
-        raise LabError(f"no benchmark program is called {', '.join(sorted(unknown))}")
+        raise LabError(f"no benchmark program and no .scm file is called {', '.join(unknown)}")
     if not os.path.isdir(harness.R7RS):
         builds.output(f"{ROOT}/bench/fetch-r7rs.sh")
     return [Program(name, size, write(name, size)) for name in wanted or names()]
@@ -113,7 +118,9 @@ def part(name, size):
 
 def write(name, size):
     """The directory with the program NAME and its input."""
-    if name in harness.SET_A:
+    if name.endswith(".scm"):
+        program, input = text(name), ""
+    elif name in harness.SET_A:
         program, rest, how = harness.r7rs_text(name), text(f"{harness.R7RS}/inputs/{name}.input"), sizes()[name]
         start = how.split("|")[SIZES.index(size)].strip() if "|" in how else str(int(how) * size)
         for _ in DATUM.findall(start):
@@ -124,8 +131,8 @@ def write(name, size):
         program, input = smaller(text(f"{ROOT}/bench/{folder}/{name}.scm"), part(name, size)), ""
 
     def fill(tmp):
-        for file, content in (f"{name}.scm", program), ("input", input):
-            with open(f"{tmp}/{file}", "w") as f:
+        for file, content in (Program(name, size, tmp).file, program), (f"{tmp}/input", input):
+            with open(file, "w") as f:
                 f.write(content)
 
     return whole([program, input, os.path.basename(data(size))], fill)

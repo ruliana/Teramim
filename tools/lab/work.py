@@ -38,7 +38,7 @@ METHOD = hashlib.sha256("".join(programs.text(f"{ROOT}/tools/lab/{f}.py") for f 
 
 def stored(how, program, build):
     """The file for what HOW finds: neither a program nor a build changes."""
-    return f"{build.dir}/work/{how.__name__}-{program.name}-{os.path.basename(program.dir)}-{METHOD}"
+    return f"{build.dir}/work/{how.__name__}-{os.path.basename(program.name)}-{os.path.basename(program.dir)}-{METHOD}"
 
 
 def measure(how, program, build):
@@ -78,16 +78,22 @@ class Moved:
         self.far.sort(key=self.ratios.get, reverse=True)
 
 
+def take(jobs):
+    """{job: what it found} for each of JOBS: (how, program, build)."""
+    if any(how is instructions for how, *_ in jobs) and (
+            (platform.system(), platform.machine()) != ("Linux", "x86_64") or not shutil.which("valgrind")):
+        raise LabError("instructions are counted with valgrind, on Linux on x86-64 (apt-get install valgrind)")
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+        list(pool.map(lambda job: os.path.exists(stored(*job)) or compile_program(*job[1:]), jobs))
+        for build in dict.fromkeys(build for *_, build in jobs):
+            programs.settle(build)
+        return dict(zip(jobs, pool.map(lambda job: measure(*job), jobs)))
+
+
 def compare(old, new, names):
     """A `Moved` for each measure."""
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64") or not shutil.which("valgrind"):
-        raise LabError("instructions are counted with valgrind, on Linux on x86-64 (apt-get install valgrind)")
     wanted = [(how, p, build) for how, size, _, _ in MEASURES for p in programs.load(names, size) for build in (old, new)]
-    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-        list(pool.map(lambda job: os.path.exists(stored(*job)) or compile_program(*job[1:]), wanted))
-        programs.settle(old)
-        programs.settle(new)
-        found = dict(zip(wanted, pool.map(lambda job: measure(*job), wanted)))
+    found = take(wanted)
     return [Moved({p.name: [found[how, p, build] for build in (old, new)] for this, p, _ in wanted if this is how}, noise)
             for how, _, _, noise in MEASURES]
 

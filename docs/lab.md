@@ -220,8 +220,6 @@ a program answers something else.
 CI does it for every pull request (job `work`), against main, and comments
 on those that move something.
 
-`tests/lab/run.py` tests the lab.
-
 ## Races
 
 **`./lab race`** says whether a build is faster than another one, or whether
@@ -269,3 +267,49 @@ with 95%.
   `bench/par/run.sh`.
 - The processor matters. A change of the layout of compiled code has made a
   program 33% slower on Intel and 9% faster on AMD.
+
+## Which change did it
+
+**`./lab blame NUMBER PROGRAM`** names the commits that moved a number of a
+program. NUMBER is `time`, `memory`, `instructions` or `answer`: how the
+program ends and what it prints. So it also names the change behind a bug.
+
+    $ ./lab blame time array1 --from 1.1.5
+    MOVED  time of array1, from 1.1.5 to .                         137 s
+      0.87  0.85 to 0.90 faster
+      1e9a120 The heap may grow to three times what is alive, up to 128 MiB more (#189)
+          0.96  0.93 to 0.98 faster
+      5743f59 lab: exact work and memory of every pull request, and a heap that does not look at the clock (#224)
+          0.93  0.91 to 0.95 faster
+      the rest     0.98, in steps too small to tell
+      measured     11 of 56 builds
+
+    $ ./lab blame answer tests/diff/loop-case.scm --from 1.1.5
+    MOVED  answer of tests/diff/loop-case.scm, from 1.1.5 to .     2 s
+      before  CRASHES  panicked at src/jit/loops/mod.rs:731:39: index out of bounds: the len is 8 but the index is 4294967295
+      after   ENDS with status 0, line 1 is ((positive 12) (bytes 345678) (invalid #\x))
+      c27beee Fix what the suites of Nyacc, Goblins and Hoot found (#178)
+      ...
+      measured     8 of 56 builds
+
+`--from` is the last release unless told otherwise, `--to` the working tree.
+PROGRAM is a file, or for the first three numbers also the name of a benchmark
+program. (`./lab race` and `./lab prove --work` take a file as well.)
+
+- **It lists every change, not only the first.** Between two builds that
+  differ it measures the one in the middle, then goes on in each half whose
+  ends still differ. Of 56 builds it needs about 8 for one change.
+- It does not look between two builds that are equal. A change that a later one
+  took back stays unseen: move `--to` in front of the later one.
+- Time and memory come from races against the first build (12 samples;
+  `--samples`), so a move that is only luck is not blamed on a commit. The
+  memory of `gcbench` looked as if 16 pull requests had moved it, when each
+  build was measured once.
+- A program that does not answer the same each time counts as one that varies.
+  That finds the change after which it no longer does. For a failure that comes and goes,
+  find a schedule with `./lab hunt` first and pass it: `--at SCHEDULE`. (Builds
+  before 1.1.7 know no schedules.)
+- CI keeps the builds of main for 30 days, for Linux and macOS. Commits without one
+  are passed over; if the change is among them, all of them are listed.
+
+`tests/lab/run.py` tests the lab.
