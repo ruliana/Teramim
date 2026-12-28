@@ -2703,10 +2703,7 @@ pub fn register(b: &mut Builder) {
         if ev.contains('w') {
             events |= libc::POLLOUT;
         }
-        let timeout = match opt(a, 2) {
-            Some(v) => super::c_int(v)?,
-            None => -1,
-        };
+        let limit = asyncs::Limit::arg(opt(a, 2).unwrap_or(Value::fix(-1)))?;
         let fd = match (opt(a, 3), kind(p)) {
             (Some(fd), _) => fd,
             (None, K_FILE) => o::get(p, STREAM),
@@ -2718,10 +2715,11 @@ pub fn register(b: &mut Builder) {
             return Ok(Value::fix(events as i64));
         }
         // An async for this thread ends the wait; the kernel runs it and
-        // polls again, as Guile 3.0.12 does.
+        // polls again, as Guile 3.0.12 does, for the time that is left.
         let mut pfd = libc::pollfd { fd: super::c_int(fd)?, events, revents: 0 };
         // SAFETY: poll on one local pollfd.
-        if asyncs::wait(|| blocking_fds(&[pfd], timeout, |timeout| unsafe { libc::poll(&mut pfd, 1, timeout) }))? < 0 {
+        let r = asyncs::wait(|| blocking_fds(&[pfd], limit.millis(), |millis| unsafe { libc::poll(&mut pfd, 1, millis) }));
+        if r.map_err(|_| asyncs::resume("port-poll", &[p, a[1], limit.value(), fd]))? < 0 {
             return Err(sys_err("port-poll", p));
         }
         Ok(Value::fix(pfd.revents as i64))

@@ -198,12 +198,10 @@ pub fn retry_with(name: &str, state: Value) -> Error {
 }
 
 /// `retry` for a primitive that did a part of its work: the kernel calls
-/// `rest`, its other half, with `state` and the primitive's arguments `args`.
-pub fn resume(rest: &str, state: Value, args: &[Value]) -> Error {
-    match crate::interp::globals::globals().lookup(rest) {
-        Some(f) => retry_with("%rvm-resume", o::cons(f, o::cons(state, o::list(args)))),
-        None => retry(),
-    }
+/// primitive `rest` with `args`, which does what is left.
+pub fn resume(rest: &str, args: &[Value]) -> Error {
+    let reg = super::registry();
+    retry_with("%rvm-resume", o::cons(reg.objects[reg.by_name[rest] as usize], o::list(args)))
 }
 
 /// An async ended a wait. As an error of a primitive it is `retry`; one
@@ -257,6 +255,32 @@ pub fn wait<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> Result<T, Inte
             unsafe { *super::sys::errno_ptr() = errno.unwrap_or(0) };
             return Ok(r);
         }
+    }
+}
+
+/// Until when to wait: for ever if None. As an argument of a primitive it is
+/// a number of milliseconds (negative: for ever), or the pair that `Limit::value`
+/// makes, for a primitive that goes on after an async. (What is left in
+/// milliseconds would not do: rounded at each async, it might never get less.)
+#[derive(Clone, Copy)]
+pub struct Limit(Option<Instant>);
+
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(schedule::now);
+
+impl Limit {
+    pub fn arg(v: Value) -> R<Limit> {
+        let epoch = *EPOCH;
+        if o::is_pair(v) {
+            return Ok(Limit(Some(epoch + Duration::from_nanos(o::get(v, 0).fix_val() as u64))));
+        }
+        Ok(Limit(u64::try_from(super::c_int(v)?).ok().map(|ms| schedule::now() + Duration::from_millis(ms))))
+    }
+    pub fn value(self) -> Value {
+        self.0.map_or(Value::fix(-1), |at| o::cons(Value::fix(at.saturating_duration_since(*EPOCH).as_nanos() as i64), NIL))
+    }
+    /// What poll(2) takes, rounded up.
+    pub fn millis(self) -> i32 {
+        self.0.map_or(-1, |at| at.saturating_duration_since(schedule::now()).as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32)
     }
 }
 

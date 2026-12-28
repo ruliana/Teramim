@@ -665,6 +665,16 @@ Status values:
 - **rvm:** other asyncs wait for the end of the clean-up, and for that of a
   finalizer of a file descriptor (`tests/diff/signal-in-finalizer.scm`).
 
+## G67. Signals make `poll` wait for ever (seen in the source, not run)
+
+- **Guile version:** 3.0.12 (`poll` of `(ice-9 poll)`).
+- **Repro:** `(poll set 300)` with nothing ready, while a timer sends a signal
+  with a handler every 100 ms.
+- **Expected:** 0 after 300 ms.
+- **Cause:** `scm_primitive_poll` makes poll(2) again after a signal
+  (`SCM_SYSCALL`) with the whole time.
+- **rvm:** goes on with the time that is left (`tests/diff/waits.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

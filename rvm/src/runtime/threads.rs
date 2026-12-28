@@ -496,7 +496,7 @@ fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
     lock(&a[1..2], None, false)?;
     match woken {
         Some(w) => Ok(Value::bool(w)),
-        None => Err(super::asyncs::resume("%rvm-wait-since", Value::fix(start as i64), a)),
+        None => Err(super::asyncs::resume("%rvm-wait-since", &[&[Value::fix(start as i64)], a].concat())),
     }
 }
 

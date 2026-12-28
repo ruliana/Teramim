@@ -6,7 +6,7 @@
 //! port flowinfo scope-id)` or `#(AF_UNIX path)`, addresses and ports in
 //! host byte order.
 
-use super::asyncs::{Interrupted, wait};
+use super::asyncs::{self, Interrupted, wait};
 use super::bytevectors as bv;
 use super::system::{str_arg, sys_error};
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC, int_arg, ports};
@@ -877,7 +877,7 @@ pub fn register(b: &mut Builder) {
         const SIZE: usize = std::mem::size_of::<libc::pollfd>();
         let fds = bytes_arg(a[0], who)?;
         let n = int_arg(a[1], who, 2)? as usize;
-        let mut timeout = super::c_int(a[3])?;
+        let limit = asyncs::Limit::arg(a[3])?;
         if fds.len() < n * SIZE {
             return Err(Error::out_of_range(who, 2, a[1]));
         }
@@ -902,14 +902,12 @@ pub fn register(b: &mut Builder) {
         };
         let events = |fds: &[u8], i: usize| i16::from_ne_bytes([fds[i * SIZE + 4], fds[i * SIZE + 5]]);
         let any = (0..n).any(|i| buffered(i) & events(fds, i) != 0);
-        if any {
-            timeout = 0;
-        }
         // SAFETY: poll(2) on `n` pollfd structures inside the bytevector.
         let waited: Vec<libc::pollfd> =
             (0..n).map(|i| unsafe { (fds.as_ptr().add(i * SIZE) as *const libc::pollfd).read_unaligned() }).collect();
         // SAFETY: as above.
-        let mut rv = wait(|| blocking_fds(&waited, timeout, |timeout| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, timeout) }))?;
+        let r = wait(|| blocking_fds(&waited, if any { 0 } else { limit.millis() }, |millis| unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, n as libc::nfds_t, millis) }));
+        let mut rv = r.map_err(|_| asyncs::resume(who, &[a[0], a[1], a[2], limit.value()]))?;
         if rv < 0 {
             return Err(errno_err(who));
         }

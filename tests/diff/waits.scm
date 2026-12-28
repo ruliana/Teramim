@@ -2,7 +2,7 @@
 ;; goes on where it was, with nothing lost and nothing done twice. Guile
 ;; ends only the waits on a port's descriptor for another thread's async,
 ;; and drops the child of a `system*' (waits.scm.expected is from tera).
-(use-modules (ice-9 threads) (ice-9 rdelim) (ice-9 textual-ports) (ice-9 atomic)
+(use-modules (ice-9 threads) ((ice-9 poll) #:hide (POLLIN)) (ice-9 rdelim) (ice-9 textual-ports) (ice-9 atomic)
              ((ice-9 binary-ports) #:select (get-bytevector-n))
              (rnrs bytevectors))
 
@@ -109,5 +109,10 @@
 (disturbed 'get-string-n (read-back (lambda (p) (get-string-n p (string-length text)))))
 (disturbed 'get-string-all (read-back get-string-all))
 (disturbed 'get-bytevector-n (read-back (lambda (p) (utf8->string (get-bytevector-n p (string-length text))))))
+(disturbed 'poll
+           (lambda (ran)
+             (let ((set (make-empty-poll-set)))
+               (poll-set-add! set (car in) POLLIN)
+               (poll set 20))))
 (disturbed 'system*
            (lambda (ran) (status:exit-val (system* "sh" "-c" "sleep 0.05; exit 3"))))

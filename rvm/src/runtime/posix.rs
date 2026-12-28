@@ -54,7 +54,7 @@ fn send_file(a: &[Value], mut rest: Vec<u8>, mut total: usize) -> R<Value> {
     let (out, inp) = (fd_of(a[0], who, 1)?, fd_of(a[1], who, 2)?);
     let count = int_arg(a[2], who, 3)? as usize;
     let start = opt_int(a, 3, who, -1)? as libc::off_t;
-    let later = |rest: &[u8], total: usize| asyncs::resume("%rvm-send-rest", o::cons(super::bytevectors::from_bytes(rest, 0), fix(total as i64)), a);
+    let later = |rest: &[u8], total: usize| asyncs::resume("%rvm-send-rest", &[&[o::cons(super::bytevectors::from_bytes(rest, 0), fix(total as i64))], a].concat());
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         while !rest.is_empty() {
@@ -286,7 +286,7 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Val
 fn wait_for_child(child: Value, who: &str, args: &[Value]) -> R<Value> {
     let (pid, mut st) = (child.fix_val() as libc::pid_t, 0);
     let r = asyncs::wait(|| waiting_for(pid, 0, || unsafe { libc::waitpid(pid, &mut st, 0) }));
-    check(r.map_err(|_| asyncs::resume("%rvm-wait-for-child", child, args))?, who, args)?;
+    check(r.map_err(|_| asyncs::resume("%rvm-wait-for-child", &[&[child], args].concat()))?, who, args)?;
     Ok(wait_status(st))
 }
 
