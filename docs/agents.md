@@ -45,6 +45,8 @@ tera --batch --catch wrong-type-arg shop.scm            # also an error that the
   named at the end.
 
 All of it: [Debugging without a prompt](manual.md#debugging-without-a-prompt).
+Recipes, and what each message means:
+[The debugger, for agents](https://ruliana.github.io/Teramim/debugger-agents.md).
 
 ## A program that stays
 

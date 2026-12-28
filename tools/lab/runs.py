@@ -139,7 +139,8 @@ def arguments(run, env, tmp):
 
 def readable(line):
     """A line of the trace, without the directory of the library."""
-    return re.sub(r"[^\s\"]*/share/tera/(?:runtime|guile/[\d.]+|export)/", "", line)
+    # (The kernel of a build that CI made has the name of CI's directory.)
+    return re.sub(r"[^\s\"]*/(?:share/tera/(?:runtime|guile/[\d.]+|export)|rvm/\.\./runtime)/", "", line)
 
 
 def needs_schedules(build):

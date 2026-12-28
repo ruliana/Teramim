@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} · Teramim</title>
+<meta name="description" content="{{description}}">
+<meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15140f" media="(prefers-color-scheme: dark)">
+<meta property="og:title" content="{{title}} · Teramim">
+<meta property="og:description" content="{{description}}">
+<meta property="og:image" content="https://ruliana.github.io/Teramim/logo.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+{{head}}
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="./" aria-label="Teramim home"><img class="logo" src="logo.svg" alt="" width="30" height="30"> Teramim</a>
+  <nav>
+    <a href="lab.html">Lab</a>
+    <a href="lab-agents.html">Lab for agents</a>
+    <a href="debugger.html">Debugger</a>
+    <a href="debugger-agents.html">Debugger for agents</a>
+    <a class="gh" href="https://github.com/ruliana/teramim">GitHub</a>
+  </nav>
+</header>
+
+<main>
+{{main}}
+</main>
+
+<footer class="foot">
+  <p>Teramim runs <a href="https://www.gnu.org/software/guile/">Guile</a> programs on a VM written in Rust · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a> · © 2026 the Teramim authors ·
+    <a href="./">Home</a> ·
+    <a href="lab.html">Lab</a> ·
+    <a href="debugger.html">Debugger</a> ·
+    <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Manual</a></p>
+</footer>
+
+</body>
+</html>

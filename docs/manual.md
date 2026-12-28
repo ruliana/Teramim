@@ -337,8 +337,9 @@ $ tera --batch --break shop.scm:12 -L . -c '(use-modules (shop)) (price 3)'
   while there are breakpoints, so the lines come in order.
 - Only the program's own files can have breakpoints, not Guile's library,
   nor a file that defines several modules.
-- The program runs interpreted: about four times slower on code that does
-  little but call functions.
+- The program runs interpreted: 5 times slower by geometric mean over
+  `bench/apps`, up to 40 times for a bare loop. Each stop costs about
+  0.1 ms, also when its `if:` is false.
 
 ## In an editor
 

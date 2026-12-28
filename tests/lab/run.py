@@ -3,7 +3,7 @@
 
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
-import os, shutil, subprocess, sys, tempfile, time
+import os, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
@@ -49,6 +49,27 @@ def test_update_reaches_what_changed(tmp):
     assert says(first, "(list (%lab-test) ((@ (lab user) f)))") == "(1 (1 x x))"
     second = tree("second", first, {"lib/lab/macro.scm": lambda _: macro.format(2)})
     assert says(second, "(list (%lab-test) ((@ (lab user) f)))") == "(1 (2 x x))"
+
+
+def test_build_is_that_of_the_commit(tmp):
+    """In an empty store, a tree whose sources are those of a commit that CI
+    has built is that build, although it has no archive of its own."""
+    files, commit = {"rvm/a": "1"}, builds.git("rev-parse", "HEAD").strip()
+    fakes = dict(STORE=tmp, main_archives=lambda: {commit: 1},
+                 source=lambda name: builds.Source(name, files, None if name == "." else commit),
+                 download=lambda wanted, work: bool(wanted.commit and shutil.copytree(INSTALLED, work, dirs_exist_ok=True)))
+    real = {name: getattr(builds, name) for name in fakes}
+    vars(builds).update(fakes)
+    try:
+        # (In a thread: what went wrong was that it waited for itself.)
+        waiter = threading.Thread(target=builds.build, args=["."], daemon=True)
+        waiter.start()
+        waiter.join(60)
+        assert not waiter.is_alive(), "no build after 60 s"
+        wanted = builds.source(".").id
+        assert os.path.exists(f"{tmp}/builds/{wanted}/sources.json"), os.listdir(tmp)
+    finally:
+        vars(builds).update(real)
 
 
 def lab(*arguments):
