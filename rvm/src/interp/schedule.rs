@@ -21,7 +21,7 @@ use crate::heap;
 use crate::object as o;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -189,7 +189,14 @@ pub fn event(t: &mut Thread) {
         return;
     }
     t.polls += 1;
-    let n = if s.turns { EVENTS.fetch_add(1, Relaxed) + 1 } else { t.polls };
+    let n = if s.turns {
+        // (No other thread counts now.)
+        let n = EVENTS.load(Relaxed) + 1;
+        EVENTS.store(n, Relaxed);
+        n
+    } else {
+        t.polls
+    };
     if s.traced {
         super::trace::event(t, n);
     }
@@ -204,7 +211,7 @@ pub fn event(t: &mut Thread) {
         if r % 16 == 0 {
             std::thread::yield_now();
         } else if r % 251 == 0 {
-            std::thread::sleep(Duration::from_micros(r % 200));
+            pause(Duration::from_micros(r % 200));
         }
     }
     let first = s.at.partition_point(|a| a.0 < n);
@@ -216,9 +223,19 @@ pub fn event(t: &mut Thread) {
     }
     if s.turns {
         let by_chance = if s.seed.is_some() { draw_turn() % SWITCH == 0 } else { n % SLICE == 0 };
-        if YIELDS.swap(false, Relaxed) || by_chance {
+        if YIELDS.load(Relaxed) || by_chance {
+            YIELDS.store(false, Relaxed);
             turn_at_poll();
         }
+    }
+}
+
+/// Let the others run for `d`. (Not a sleep: on macOS one of 0.1 ms takes
+/// 1.3 ms.)
+pub fn pause(d: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < d {
+        std::thread::yield_now();
     }
 }
 
@@ -254,6 +271,25 @@ struct Parked {
 /// A thread, by its address.
 type Id = usize;
 
+/// Where a thread waits until it is told to look at `Turns`.
+#[derive(Default)]
+pub struct Turn {
+    told: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Turn {
+    fn tell(&self) {
+        *self.told.lock().unwrap() = true;
+        self.cv.notify_one();
+    }
+
+    fn wait(&self) {
+        let mut told = self.cv.wait_while(self.told.lock().unwrap(), |told| !*told).unwrap();
+        *told = false;
+    }
+}
+
 struct Turns {
     /// The thread whose turn it is, or 0.
     holder: Id,
@@ -267,10 +303,12 @@ struct Turns {
     watch: Id,
     /// The pipe that ends its wait.
     pipe: [i32; 2],
+    /// Whom `unlock` tells to look here.
+    tell: Option<Arc<Turn>>,
 }
 
 const NOBODY: Turns =
-    Turns { holder: 0, ready: VecDeque::new(), parked: Vec::new(), outside: 0, watch: 0, pipe: [-1; 2] };
+    Turns { holder: 0, ready: VecDeque::new(), parked: Vec::new(), outside: 0, watch: 0, pipe: [-1; 2], tell: None };
 static ST: Mutex<Turns> = Mutex::new(NOBODY);
 /// The generator of the turns; only the holder draws.
 static RNG: AtomicU64 = AtomicU64::new(0);
@@ -346,14 +384,14 @@ fn poll(fds: &mut [libc::pollfd], millis: i32) -> bool {
 }
 
 impl Turns {
-    /// Wake a thread that waits in `wait_turn`. (It cannot end before it
-    /// had a turn, so it is there.)
-    fn wake(&self, id: Id) {
+    /// Wake a thread that waits in `wait_turn`, in `unlock`. (It cannot end
+    /// before it had a turn, so it is there.)
+    fn wake(&mut self, id: Id) {
         if self.watch != 0 {
             // SAFETY: one byte to a pipe that is not closed.
             unsafe { libc::write(self.pipe[1], [0u8].as_ptr().cast(), 1) };
         }
-        unsafe { &*(id as *const Thread) }.turn.notify_one();
+        self.tell = Some(unsafe { &*(id as *const Thread) }.turn.clone());
     }
 
     /// Those of the parked threads that `go` picks can run.
@@ -411,16 +449,34 @@ impl Turns {
     }
 }
 
+/// Whoever may have called `pass` ends with this. The thread that it picked
+/// is told only now: else it would wake up to wait for the lock.
+fn unlock(mut st: MutexGuard<'static, Turns>) {
+    let tell = st.tell.take();
+    drop(st);
+    if let Some(turn) = tell {
+        turn.tell();
+    }
+}
+
 /// Wait until it is the turn of `me`, which is ready or parked.
 fn wait_turn(mut st: MutexGuard<'static, Turns>, me: Id) {
-    let cv = &unsafe { &*(me as *const Thread) }.turn;
+    let turn = &unsafe { &*(me as *const Thread) }.turn;
     if st.holder == 0 {
         st.pass();
     }
     while st.holder != me {
         let watches = st.holder == 0 && st.watch == 0 && st.parked.iter().any(|p| p.thread == me);
-        st = if watches { watch(st, me) } else { cv.wait(st).unwrap() };
+        st = if watches {
+            watch(st, me)
+        } else {
+            unlock(st);
+            turn.wait();
+            ST.lock().unwrap()
+        };
     }
+    // (It is awake: nobody has to tell it.)
+    st.tell = None;
 }
 
 /// Nobody can run: wait for the world, if anything can come from it, and
@@ -441,7 +497,7 @@ fn watch(mut st: MutexGuard<'static, Turns>, me: Id) -> MutexGuard<'static, Turn
         Some(u) => u.saturating_sub(clock()).div_ceil(1_000_000).min(i32::MAX as u64) as i32,
         None => -1,
     };
-    drop(st);
+    unlock(st);
     let timed_out = !poll(&mut fds, millis) && last_errno() != libc::EINTR;
     // SAFETY: reads what `wake` wrote into a local array.
     while unsafe { libc::read(bell, [0u8; 64].as_mut_ptr().cast(), 64) } == 64 {}
@@ -487,7 +543,9 @@ pub fn start_first() {
 /// The calling thread runs no more Scheme.
 pub fn end() {
     if turns() {
-        ST.lock().unwrap().pass();
+        let mut st = ST.lock().unwrap();
+        st.pass();
+        unlock(st);
     }
 }
 
@@ -496,6 +554,7 @@ pub fn leave() {
     let mut st = ST.lock().unwrap();
     st.outside += 1;
     st.pass();
+    unlock(st);
 }
 
 /// It is back.
@@ -541,6 +600,7 @@ pub fn child() {
     unsafe {
         crate::jit::reset(&ST, Mutex::new(Turns { holder: me(), ..NOBODY }));
         crate::jit::reset(&TIMERS, Mutex::new(Vec::new()));
+        (*vt::current()).turn = Default::default();
     }
     super::trace::child();
 }
@@ -575,6 +635,7 @@ pub fn rouse(id: Id) {
         if st.holder == 0 {
             st.pass();
         }
+        unlock(st);
     }
 }
 
@@ -608,6 +669,7 @@ pub fn notify(cv: &Condvar, all: bool) {
         if st.holder == 0 {
             st.pass();
         }
+        unlock(st);
     } else if all {
         cv.notify_all()
     } else {
@@ -653,6 +715,8 @@ struct Timer {
 }
 
 static TIMERS: Mutex<Vec<Timer>> = Mutex::new(Vec::new());
+/// Whether there was ever one: every event looks.
+static TIMED: AtomicBool = AtomicBool::new(false);
 
 /// In turns, `bell` rings after `first` and then every `period`; never, if
 /// `first` is zero. The timer it had: the time left and the period.
@@ -668,6 +732,7 @@ pub fn set_timer(bell: Bell, first: Duration, period: Duration) -> (Duration, Du
     let mut timers = TIMERS.lock().unwrap();
     timers.retain(|k| k.bell != bell);
     if !first.is_zero() {
+        TIMED.store(true, Relaxed);
         timers.push(Timer { bell, by, due: by.read(t) + first.as_nanos() as u64, period: period.as_nanos() as u64 });
     }
     old
@@ -688,6 +753,9 @@ fn first_ring() -> Option<u64> {
 
 /// The timers that are due ring, in thread `t`, which holds no lock.
 fn ring(t: &Thread) {
+    if !TIMED.load(Relaxed) {
+        return;
+    }
     let mut bells = vec![];
     TIMERS.lock().unwrap().retain_mut(|k| {
         let late = k.by.read(t).checked_sub(k.due);

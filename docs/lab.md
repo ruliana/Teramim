@@ -82,6 +82,10 @@ else runs, and the clock starts at the same moment in every run. The random
 numbers of the system come from the seed. What stays different from run to
 run is what the world does: other processes, the network, files.
 
+On Linux the lab gives a run in turns one processor: the next thread then
+starts there two to three times sooner than on another one. By hand:
+`taskset -c 0 tera ...`.
+
 The commands below run every program with `seed=1 check`, unless `--at` says
 otherwise.
 
