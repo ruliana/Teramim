@@ -226,7 +226,7 @@ fn time_on(clock: libc::clockid_t) -> u64 {
     }
 }
 
-/// Another thread's processor time, by its clock.
+/// What tells another thread's processor time.
 #[cfg(target_os = "linux")]
 type Clock = libc::clockid_t;
 #[cfg(target_os = "linux")]
@@ -236,8 +236,12 @@ fn clock_of(t: libc::pthread_t) -> Clock {
     unsafe { libc::pthread_getcpuclockid(t, &mut c) };
     c
 }
+/// Another thread's processor time, and whether it runs now, if the time does
+/// not say so.
 #[cfg(target_os = "linux")]
-use time_on as time_of;
+fn look_at(c: Clock) -> (u64, bool) {
+    (time_on(c), false)
+}
 #[cfg(target_os = "macos")]
 type Clock = libc::mach_port_t;
 #[cfg(target_os = "macos")]
@@ -245,15 +249,16 @@ fn clock_of(t: libc::pthread_t) -> Clock {
     // SAFETY: a plain query.
     unsafe { libc::pthread_mach_thread_np(t) }
 }
+/// (macOS adds to the time of a thread only when it stops for a moment.)
 #[cfg(target_os = "macos")]
-fn time_of(c: Clock) -> u64 {
+fn look_at(c: Clock) -> (u64, bool) {
     // SAFETY: a plain query into locals.
     unsafe {
         let mut info: libc::thread_basic_info = std::mem::zeroed();
         let mut words = (size_of::<libc::thread_basic_info>() / 4) as libc::mach_msg_type_number_t;
         libc::thread_info(c, libc::THREAD_BASIC_INFO as u32, &raw mut info as libc::thread_info_t, &mut words);
         let us = |t: libc::time_value_t| t.seconds as u64 * 1_000_000 + t.microseconds as u64;
-        (us(info.user_time) + us(info.system_time)) * 1000
+        ((us(info.user_time) + us(info.system_time)) * 1000, info.run_state == libc::TH_STATE_RUNNING)
     }
 }
 
@@ -270,8 +275,8 @@ fn sampler() {
             return;
         }
         for t in threads.iter_mut() {
-            let time = time_of(t.clock);
-            if time > t.seen + 20_000 {
+            let (time, runs) = look_at(t.clock);
+            if runs || time > t.seen + 20_000 {
                 t.seen = time;
                 // SAFETY: the thread is there (THREADS).
                 unsafe { libc::pthread_kill(t.id, SIGNAL) };

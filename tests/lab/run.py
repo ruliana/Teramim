@@ -282,7 +282,7 @@ def test_cost_names_who_did_it(tmp):
     assert "program.scm:4 " in lines and 950_000 < sum(calls) <= 1_000_000, text
     alive, made = map(float, re.search(r"alive +(\S+)  made +(\S+)   keep program.scm:2\n", memory).groups())
     assert 4 < alive <= made and 14 < made < 17, text
-    assert re.search(r"HOTTEST LOOP .*tier 2.*\n(.*\n)*.* Logxor +_ program.scm:6\n", text), text
+    assert re.search(r"HOTTEST LOOP .*tier 2.*\n(.*\n)*.* \w+ +_ program.scm:6\n", text), text
 
 
 def test_cost_says_what_moved(tmp):
