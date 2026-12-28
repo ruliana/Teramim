@@ -679,8 +679,10 @@ Status values:
   module calls `resolve-module`, which takes it.
 - **Also:** in the second guard of `with-mutex` this wait lets an async in. If
   the async throws, the mutex stays locked.
-- **rvm:** a module that is loaded is found without the lock; one that another
-  thread is loading is still waited for (`tests/diff/module-threads.scm`).
+- **rvm:** a module that is loaded is found without the lock, and `map` and the
+  other loops that finish on several cores need no module for that. A thread
+  that uses a module which is not loaded yet still waits
+  (`tests/diff/module-threads.scm`).
 
 ## G68. Signals make `poll` wait for ever (seen in the source, not run)
 

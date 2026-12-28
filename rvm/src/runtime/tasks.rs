@@ -1,7 +1,8 @@
 //! Tasks: latent forks, heartbeat promotion and work stealing
-//! (docs/architecture.md 10.5; spec/Heartbeat.tla). The Scheme half is
-//! `runtime/modules/ice-9/futures.scm`, which replaces Guile's module, so
-//! `future`, `touch`, `par-map`, `parallel` and friends all run on this.
+//! (docs/architecture.md 10.5; spec/Heartbeat.tla). The Scheme half is in
+//! `runtime/kernel.scm` (`%fork`, `%run-stolen`). `(ice-9 futures)` on top of
+//! it replaces Guile's module, so `future`, `touch`, `par-map`, `parallel` and
+//! friends all run on this.
 //!
 //! A fork (`%task-fork`) is latent: one object and one push on the
 //! thread's own list. If nothing else happens the forking task runs it
@@ -801,7 +802,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-cancelled?", 0, 0, 0, |c, a| {
         Ok(Value::bool(cancelled(me())))
     });
-    // Inside the catch that runs a stolen fork's thunk (futures.scm
+    // Inside the catch that runs a stolen fork's thunk (kernel.scm
     // `%run-stolen'): from here on, a cancel may end the run. Or, with no
     // fork, inside the one for a worker's own asyncs (`%worker-loop').
     prim!(b, "%task-arm!", 0, 0, 0, |c, a| {

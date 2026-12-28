@@ -473,29 +473,6 @@
                          (begin (yield) (lp)))))
                (apply values vals))))))))
 
-;; Automatic parallelism (docs/architecture.md 10.6): the procedures that
-;; go over a sequence are wrapped, once the module that defines them is
-;; loaded, so that pure procedures run as latent forks ((rvm parallel)).
-;; WRAPS: each name in the module with that of its wrapper.
-(define (%auto-parallel name wraps)
-  (%on-load name
-    (lambda (m)
-      (if %autopar?
-          (let ((par (resolve-interface '(rvm parallel))))
-            (for-each
-             (lambda (w)
-               (let ((v (module-local-variable m (car w))))
-                 (if (and v (variable-bound? v))
-                     (variable-set! v ((module-ref par (cdr w)) (variable-ref v))))))
-             wraps))))))
-(let ((vectors '((vector-map . vector-map/auto)
-                 (vector-for-each . vector-for-each/auto))))
-  (%auto-parallel "rnrs/base" vectors)
-  (%auto-parallel "scheme/base" vectors))
-(%auto-parallel "srfi/srfi-43"
-                '((vector-map . srfi-43-vector-map/auto)
-                  (vector-map! . srfi-43-vector-map!/auto)
-                  (vector-for-each . srfi-43-vector-for-each/auto)))
 (%on-load "srfi/srfi-1"
   (lambda (m)
     (if %autopar?
@@ -1139,7 +1116,7 @@
          (start (and n (%loop-clock proc n)))
          (index (lambda (i) (%array-index bounds i))))
     (if (exact-integer? start)
-        ((module-ref (resolve-interface '(rvm parallel)) 'loop/auto)
+        (%loop/auto
          proc start n
          (lambda (i)
            (let ((idx (index i)))
@@ -1835,8 +1812,8 @@
 ;; libguile/exceptions.c, scm_report_out_of_memory.
 (define (%rvm-out-of-memory)
   (throw 'out-of-memory #f "Out of memory" #f #f))
-;; Out of a cancelled fork: to the prompt of `%run-stolen' in (ice-9
-;; futures). Not a throw, which the fork's own code could catch.
+;; Out of a cancelled fork: to the prompt of `%run-stolen'. Not a throw,
+;; which the fork's own code could catch.
 (define %task-prompt (list 'task))
 (define (%task-escape) (%rvm-abort-to-prompt %task-prompt))
 (define (%rvm-run-async next)
@@ -3201,9 +3178,107 @@
   (read port))
 
 ;;; ------------------------------------------------------------------
+;;; Forks (docs/architecture.md 10.5, rvm/src/runtime/tasks.rs): what the
+;;; futures of (ice-9 futures) are, and the chunks of the loops below.
+;;;
+;;; A fork is latent: making one costs an object and a push. Whoever needs
+;;; it runs it on the spot, unless a worker stole it after a heartbeat
+;;; promoted it.
+
+(define %workers-started? #f)
+(define (%fork thunk)
+  (unless %workers-started?
+    (%task-start!)
+    (set! %workers-started? #t))
+  (%task-fork thunk))
+
+;; What THUNK does, as a thunk: that returns the values or rethrows (as
+;; Guile).
+(define (%outcome thunk)
+  (catch #t
+    (lambda ()
+      (call-with-values thunk
+        (lambda results
+          (lambda () (apply values results)))))
+    (lambda args
+      (lambda () (apply throw args)))))
+
+(define (%run-stolen g)
+  ;; As on a thread of its own: no prompt outside is in reach
+  ;; (`%push-task!'), and an async may throw only inside %outcome's catch
+  ;; (`%task-arm!'). A cancel ends the run at the prompt; only a run that
+  ;; is cancelled too can ask for the result.
+  (%push-task!)
+  (let* ((thunk (%task-thunk g))
+         (r (call-with-prompt %task-prompt
+              (lambda () (%outcome (lambda () (%task-arm!) (thunk))))
+              (lambda (k) %task-escape))))
+    (%dynstack-pop!)
+    (%task-finish! g r)))
+
+(define (%worker-loop)
+  ;; The asyncs of a worker that runs no fork, such as `out-of-memory'
+  ;; after a collection of its own: what they throw is dropped, as there is
+  ;; nobody to get it.  From the first time on they wait outside this catch
+  ;; and the one in `%run-stolen'.
+  (define (run-asyncs unblock)
+    (catch #t
+      (lambda () (%task-arm!) (unblock) (%rvm-run-asyncs))
+      (lambda _ #f)))
+  ;; A thread starts with asyncs blocked; a worker takes them, so that
+  ;; cancelling the fork it runs interrupts it (`%task-cancel!').
+  (run-asyncs (lambda () (%rvm-block-asyncs! -1)))
+  (let loop ()
+    (let ((g (%task-steal)))
+      (if g (%run-stolen g) (%task-idle)))
+    (run-asyncs noop)
+    (loop)))
+(%task-set-worker! %worker-loop)
+
+;; What the thunk of FORK returns; only its maker joins it, once. (`touch'
+;; keeps the result in the future for others, which publishes all of it.)
+(define (%join fork)
+  (let ((c (%task-claim! fork)))
+    (cond ((eq? c #t)
+           ((%task-result fork)))
+          (c
+           (let ((r (if (procedure? c)
+                        (c)
+                        (with-dynamic-state c (%task-thunk fork)))))
+             (%task-done! fork #f)
+             r))
+          (else
+           ;; Stolen and running. Not `touch''s help with another fork
+           ;; meanwhile: that can be a later chunk of this loop, or of one
+           ;; that waits for this thread, and such a chunk may never end.
+           (%task-wait fork)
+           (%join fork)))))
+
+;;; ------------------------------------------------------------------
 ;;; Loops that finish in parallel when they are long and their procedure
-;;; is pure (docs/architecture.md 10.6).  The loops read the time as they
-;;; go; what runs in parallel, (rvm parallel), loads when first used.
+;;; is pure (docs/architecture.md 10.6).
+;;;
+;;; A loop starts in order, on its own thread, and reads the time now and
+;;; then (`%loop-clock', `%loop-late'). Once it is late and what is left
+;;; is long, `%parallel-chunks' runs the rest, if the procedure is pure:
+;;; the elements are divided into chunks, and the chunks run as a tree of
+;;; forks.
+;;;
+;;; Same answers as the loop in order:
+;;; - a chunk that raises stops the chunks after it (they never start, or
+;;;   the worker running one is interrupted by an async, and nobody waits
+;;;   for it). The results before it count, and the loop goes on in order
+;;;   from there: the procedure is pure, so all that shows is the error,
+;;;   raised where and how the loop in order raises it;
+;;; - forks see the dynamic state of the loop (the scheduler's rule);
+;;; - each chunk builds its result in its own heap, and the loop's thread
+;;;   puts them together after the joins, so no task stores into an
+;;;   object that another one owns.
+;;;
+;;; `vector-map!' and `array-map!' store a chunk's results after the calls
+;;; of all chunks (the procedure's order of application is unspecified for
+;;; both, as for `vector-map'; a pure procedure that reads the target
+;;; itself sees it unchanged).
 
 (define %autopar? (not (getenv "RVM_NO_AUTOPAR")))
 
@@ -3213,19 +3288,104 @@
   (let ((left (quotient (* us n) done)))
     (and (>= left 300) (%loop-long! f) (> n 1) left)))
 
-;; `parallel-chunks' and `in-chunks', which (rvm parallel) puts here when
-;; it is there.  It loads when the first loop needs it; until then loops go
-;; on in order, the ones that loading it runs too.  (A table has a lock, a
-;; variable has not: loops on several cores may come here at once.)
-(define %engine (make-hash-table))
-(define (%engine-ref name in-order)
-  (or (hashq-ref %engine name)
-      (begin
-        (if (not (hashq-ref %engine 'loading))
+;; The results of chunks LO..HI-1, in order, up to the first one that
+;; raises; the last pair is then the arguments of its throw, after a mark.
+;; Nothing here or in a run stores into an object older than what it
+;; stores: a heartbeat gives the task a new heap, and an object that one
+;; of an older heap refers to is published, with all it refers to.
+(define %raised (list 'raised))
+(define (%run-chunks run lo hi)
+  (if (= (- hi lo) 1)
+      (catch #t
+        (lambda () (list (run lo)))
+        (lambda args (cons %raised args)))
+      (let* ((mid (ash (+ lo hi) -1))
+             (right (%fork (lambda () (%run-chunks run mid hi))))
+             (left (catch #t
+                     (lambda ()
+                       (%task-beat!)
+                       (%run-chunks run lo mid))
+                     (lambda args
+                       (%task-cancel! right)
+                       (apply throw args)))))
+        (if (memq %raised left)
             (begin
-              (hashq-set! %engine 'loading #t)
-              (resolve-interface '(rvm parallel))))
-        (hashq-ref %engine name in-order))))
+              (%task-cancel! right)
+              left)
+            (append left (%join right))))))
+
+;; How many chunks for N elements that take LEFT microseconds, 40 or more
+;; for each, and at most 8 for a thread, slack for uneven elements. Then
+;; where chunk K starts.
+(define (%chunk-count left n)
+  (max 2 (min n (quotient left 40) (* 8 (+ 1 (%task-workers))))))
+(define (%chunk-start n count)
+  (lambda (k) (quotient (* k n) count)))
+
+;; What is left of a loop, N elements that take LEFT microseconds, in
+;; parallel: cut into COUNT chunks, chunk K from element (AT K) on. The
+;; list of ((MAKE-RUN AT COUNT) K), in order, up to the first chunk that
+;; raises. A run has no effects.
+(define (%parallel-chunks left n make-run)
+  (let* ((count (%chunk-count left n))
+         (run (make-run (%chunk-start n count) count))
+         (done (%run-chunks run 0 count))
+         (raised (memq %raised done)))
+    (if (not raised)
+        done
+        (let ((done (list-head done (- (length done) (length raised)))))
+          ;; A chunk that finishes now has nothing wrong with it: what
+          ;; stopped it came from outside (an async: a signal handler).
+          (when (catch #t (lambda () (run (length done)) #t) (lambda args #f))
+            (apply throw (cdr raised)))
+          done))))
+
+;; (RUN K) in a list; what it raised instead, in a vector.
+(define (%attempt run k)
+  (catch #t
+    (lambda () (list (run k)))
+    (lambda args (list->vector args))))
+
+;; As `%parallel-chunks', for a loop that takes the results one by one, each
+;; as soon as it is there: a later chunk that takes for ever does not keep an
+;; earlier one from raising an error, or from ending the loop. What
+;; (PROC NEXT) returns: see `in-chunks' of (teramim parallel).
+(define (%in-chunks left n make-run proc)
+  (let* ((count (%chunk-count left n))
+         (run (make-run (%chunk-start n count) count))
+         (at 0)
+         ;; The forks not joined yet: the last one made is the next chunk.
+         (forks (let fork ((k (- count 1)) (forks '()))
+                  (if (= k 0)
+                      forks
+                      (fork (- k 1) (cons (%fork (lambda () (%attempt run k)))
+                                          forks))))))
+    (define (stop!)
+      (when forks (for-each %task-cancel! forks))
+      (set! forks #f))
+    (define (next k)
+      (cond ((or (not forks) (not (= k at)) (= k count)) #f)
+            (else
+             (%task-beat!)
+             (let ((result (if (= k 0)
+                               (%attempt run 0)
+                               (let ((fork (car forks)))
+                                 (set! forks (cdr forks))
+                                 (%join fork)))))
+               (cond ((pair? result)
+                      (set! at (+ k 1))
+                      result)
+                     (else
+                      (stop!)
+                      ;; (As in `%parallel-chunks': an async stopped it.)
+                      (when (pair? (%attempt run k))
+                        (apply throw (vector->list result)))
+                      #f))))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda () (proc next))
+      stop!)))
+
 ;; Whether F is pure, in a fraction of the LEFT microseconds that a loop
 ;; still takes: a step of the proof takes two or three.
 (define (%pure-for? f left data)
@@ -3233,11 +3393,8 @@
 ;; (DATA: what F's arguments are elements of, a list or vector each.)
 (define (%pure-chunks f data left n make-run)
   (if (%pure-for? f left data)
-      ((%engine-ref 'parallel-chunks (lambda (left n make-run) '())) left n make-run)
+      (%parallel-chunks left n make-run)
       '()))
-(define (%in-chunks left n make-run proc)
-  ((%engine-ref 'in-chunks (lambda (left n make-run proc) (proc (lambda (k) #f))))
-   left n make-run proc))
 
 ;; The same for a loop that has to do something with each result in order,
 ;; which `map' has not: 'in-order if it is not worth it, #f if it is too
@@ -3396,6 +3553,119 @@
           (else
            (loop (+ done 1) look (f (car l) acc) (cdr l))))))
 
+;;; Loops over an index
+
+;; (PUT i (ELT i)) for i below N, in order, where ELT calls F and does
+;; nothing else; a long loop over a pure F calls ELT in parallel. START is
+;; what `%loop-clock' answered, DATA what `%pure?' may know of F's arguments.
+(define (%loop/auto f start n elt put . data)
+  (define (in-order i)
+    (when (< i n)
+      (put i (elt i))
+      (in-order (+ i 1))))
+  (define (chunks from left)
+    (%pure-chunks
+     f data left (- n from)
+     (lambda (at count)
+       (lambda (k)
+         ;; The results, last first. (Not stored into a vector made
+         ;; before them: see `%run-chunks'.)
+         (let ((end (+ from (at (+ k 1)))))
+           (let loop ((i (+ from (at k))) (out '()))
+             (if (< i end)
+                 (loop (+ i 1) (cons (elt i) out))
+                 (cons end out))))))))
+  (define (store chunks i)
+    (if (null? chunks)
+        (in-order i)
+        (let ((end (caar chunks)))
+          (let loop ((j (- end 1)) (out (cdar chunks)))
+            (when (pair? out)
+              (put j (car out))
+              (loop (- j 1) (cdr out))))
+          (store (cdr chunks) end))))
+  (let loop ((i 0) (look 1))
+    (when (< i n)
+      (let* ((us (and (= i look) (%loop-late start)))
+             (left (and us (%long-rest f us i (- n i)))))
+        (if left
+            (store (chunks i left) i)
+            (begin
+              (put i (elt i))
+              (loop (+ i 1) (if (= i look) (* 4 look) look))))))))
+
+;;; Vectors
+
+;; Index I's element of one loop over the vectors VS: (F x ...), or
+;; (F i x ...) with INDEX?.
+(define (%vector-element f vs index?)
+  (cond ((and (null? (cdr vs)) (not index?))
+         (let ((v (car vs))) (lambda (i) (f (vector-ref v i)))))
+        ((null? (cdr vs))
+         (let ((v (car vs))) (lambda (i) (f i (vector-ref v i)))))
+        (else
+         (lambda (i)
+           (let ((xs (map (lambda (v) (vector-ref v i)) vs)))
+             (if index? (apply f i xs) (apply f xs)))))))
+
+;; A wrapper of the sequential loop SEQ over vectors, in order. SAME?:
+;; the vectors must have one length (R6RS), and SEQ reports it; otherwise
+;; the shortest decides. INDEX?: F gets the index first (SRFI 43). DONE:
+;; what to do with the results: 'vector (return them), 'store (into the
+;; first vector), 'none (for-each).
+(define (%vector-loop/auto seq same? index? done)
+  (define (run f start vs)
+    (let* ((n (apply min (map vector-length vs)))
+           (out (case done
+                  ((vector) (make-vector n))
+                  ((store) (car vs))
+                  (else #f))))
+      (apply %loop/auto f start n (%vector-element f vs index?)
+             (if out
+                 (lambda (i x) (vector-set! out i x))
+                 (lambda (i x) #f))
+             (if index? (cons #f vs) vs))
+      (if (eq? done 'vector) out *unspecified*)))
+  (define loop
+    (case-lambda
+      ((f v)
+       (let ((start (and (vector? v) (%loop-clock f (vector-length v)))))
+         (if (exact-integer? start)
+             (run f start (list v))
+             (seq f v))))
+      ((f . vs)
+       (let ((start (and (pair? vs)
+                         (and-map vector? vs)
+                         (or (not same?)
+                             (apply = (map vector-length vs)))
+                         (%loop-clock f (vector-length (car vs))))))
+         (if (exact-integer? start)
+             (run f start vs)
+             (apply seq f vs))))))
+  ;; A loop over a pure procedure is pure in its turn, except the one that
+  ;; stores: the vectors and tasks a run makes are its own.
+  (if (eq? done 'store)
+      loop
+      (%stand-in! loop (lambda (f . vs) (apply f 0 vs) (make-vector 0)))))
+
+;; The modules that define such loops: once file NAME is loaded, each name
+;; in LOOPS is wrapped, with the rest of its entry for `%vector-loop/auto'.
+(define (%auto-parallel name . loops)
+  (if %autopar?
+      (%on-load name
+        (lambda (m)
+          (for-each
+           (lambda (l)
+             (let ((v (module-local-variable m (car l))))
+               (if (and v (variable-bound? v))
+                   (variable-set! v (apply %vector-loop/auto (variable-ref v) (cdr l))))))
+           loops)))))
+;; (Vectors of unequal lengths go to the sequential loop, which raises
+;; (R6RS) or does what Guile does.)
+(%auto-parallel "rnrs/base" '(vector-map #t #f vector) '(vector-for-each #t #f none))
+(%auto-parallel "scheme/base" '(vector-map #t #f vector) '(vector-for-each #t #f none))
+(%auto-parallel "srfi/srfi-43" '(vector-map #f #t vector) '(vector-map! #f #t store) '(vector-for-each #f #t none))
+
 ;; `import' looks its interfaces up each time it runs, by matching the
 ;; import set as syntax.  Most are the plain name of a module.
 (define (%resolve-r6rs-interface/plain general)
@@ -3419,9 +3689,11 @@
 ;; lock: tables can be read while another thread writes them.
 (define (%resolve-module/loaded general)
   (define root (general '() #f))
-  ;; (Compared, not taken apart: `autoload-in-progress!' takes anything.)
+  ;; (Compared, not taken apart: `autoload-in-progress!' takes anything. A
+  ;; module with a number in its name has no file.)
   (define (loading? name)
     (and (pair? autoloads-in-progress)
+         (and-map symbol? name)
          (let lp ((name (map symbol->string name)) (directory ""))
            (if (pair? (cdr name))
                (lp (cdr name) (string-append directory (car name) "/"))

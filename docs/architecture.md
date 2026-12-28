@@ -1276,8 +1276,7 @@ when pairs lost their header).
   `tests/diff/pure-primitives.scm` checks against what they do.
 - **Use:** `map` over one list or two (boot-9's and SRFI 1's), the
   `vector-map` and `vector-for-each` of R6RS, R7RS and SRFI 43,
-  `vector-map!` and `array-map!` (`runtime/modules/rvm/parallel.scm`, and
-  the loops in kernel.scm).
+  `vector-map!` and `array-map!` (the loops in kernel.scm).
 - **A loop divides itself once it proves long.** It starts in order, on
   its own thread, and looks at the processor's tick counter after 1, 4,
   16... elements. When 50 µs have passed and, at that pace, what is left
