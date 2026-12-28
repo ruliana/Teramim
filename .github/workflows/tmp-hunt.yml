@@ -1,0 +1,66 @@
+# Temporary: does the service that reads the code of new programs do so for an installed one?
+name: tmp-hunt
+on:
+  push:
+    branches: [claude/project-thread-69hgs2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  where:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Places
+        run: |
+          gh release download v1.1.7 -D /tmp/dist -p "tera-*-$(uname -m)-unknown-linux-gnu.tar.gz"
+          (sudo apt-get update -qq || true) >/dev/null; sudo apt-get install -y -qq guile-3.0 >/dev/null
+          places="/tmp/tera /opt/tera /usr/local/tera /usr/lib/tera $HOME/tera $HOME/.local/tera"
+          commands=()
+          for p in $places; do sudo mkdir -p $p; sudo tar -C $p --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz; sudo chown -R $USER $p; commands+=("$p/bin/tera -c (sleep 5)"); done
+          export RVM_CACHE=/tmp/cache; /tmp/tera/bin/tera -c 1
+          python3 .github/tmp/where.py "${commands[@]}" "guile -c (sleep 5)" "python3 -c __import__('time').sleep(5)"
+          sleep 20; echo "== again"
+          python3 .github/tmp/where.py "${commands[@]}"
+  ticks:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-image
+          path: /tmp/image
+          run-id: 52399550738
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tera-macos
+          path: /tmp/dist
+          run-id: 52399550738
+          github-token: ${{ github.token }}
+      - name: Sleeps
+        run: |
+          sysctl -a 2>/dev/null | grep -i "coalesc\|hw.ncpu\|kern.osproductversion" || true
+          cc -O1 -o /tmp/ticks .github/tmp/ticks.c && /tmp/ticks
+          echo "== after taskpolicy"; taskpolicy -l 0 -t 0 /tmp/ticks | head -8
+      - name: Build
+        run: |
+          brew install libunistring coreutils
+          mkdir /tmp/old /tmp/new && tar -C /tmp/old --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+          cargo build --release --manifest-path rvm/Cargo.toml
+          make dist IMAGE=/tmp/image/stage2.rvi
+          tar -C /tmp/new --strip-components=1 -xzf build/tera-*.tar.gz
+      - name: Samples in a second
+        run: python3 .github/tmp/rate.py /tmp/old/bin/tera /tmp/new/bin/tera
+      - name: The two tests
+        run: |
+          bench/fetch-r7rs.sh || true
+          for t in new old; do echo "== $t"; TERA=/tmp/$t/bin/tera python3 tests/lab/run.py cost_names_who_did_it cost_says_what_moved || true; done
