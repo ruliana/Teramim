@@ -72,45 +72,47 @@ def lanes():
 
 
 class Race:
-    """SAMPLES races of NEW against OLD with each of the programs NAMES, and
-    as many of the two against themselves."""
+    """SAMPLES races of each of PAIRS, (program, old build, new build), and as
+    many in all of the builds of CONTROL, pairs too, against themselves."""
 
-    def __init__(self, old, new, names, samples):
+    def __init__(self, pairs, samples, control=()):
+        names = list(dict.fromkeys(name for name, *_ in pairs))
+        both = list(dict.fromkeys(build for _, *two in pairs for build in two))
         self.programs = {(p.name, size): p for size in SIZES for p in programs.load(names, size)}
-        self.lucky = has_luck(old) and has_luck(new)
+        self.lucky = {build for build in both if has_luck(build)}
         self.wrong = {}
-        # {program: samples}, each (time, memory) for every size.
-        self.samples = {name: [] for name in names}
-        self.itself = []
-        say(f"racing {', '.join(names[:5])}{f' and {len(names) - 5} more' * (len(names) > 5)}")
+        # {pair: {luck: (time, memory) at every size}}
+        self.samples = {pair: {} for pair in pairs}
+        self.itself = {}
         # (The first run may compile, and is no sample.)
-        self.race([(name, (old, new), 0, []) for name in names])
-        programs.settle(old)
-        programs.settle(new)
-        # (Both builds run equally often: the files of the one that runs more
-        # would be more in the caches of the processor.)
-        self.race([job for luck in range(1, samples + 1) for job in
-                   [*((n, (old, new), luck, self.samples[n]) for n in names),
-                    (names[luck % len(names)], (old, old) if luck // 2 % 2 else (new, new), luck, self.itself)]])
+        self.race([(pair, 0, {}) for pair in pairs])
+        for build in both:
+            programs.settle(build)
+        jobs = []
+        for luck in range(1, samples + 1):
+            jobs += [(pair, luck, self.samples[pair]) for pair in pairs]
+            if control:
+                jobs.append((control[luck % len(control)], luck, self.itself))
+        self.race(jobs)
 
     def sample(self, cores, name, pair, luck):
         """Race the PAIR of builds, at each size."""
-        env = dict(RVM_SCHEDULE=f"luck={luck}") if self.lucky else {}
         # (Now this one starts first, now that one.)
         turn = 1 if luck % 2 else -1
         logs = []
         for size in SIZES:
             for core, build in zip(cores, pair[::turn]):
+                env = dict(RVM_SCHEDULE=f"luck={luck}") if build in self.lucky else {}
                 core.start(self.programs[name, size], build, **env)
             (expected, *old), (answer, *new) = [core.end() for core in cores][::turn]
             if not expected or answer != expected:
-                self.wrong[name] = f"at size {size}" if expected else f"with {pair[0].label}"
-                return
+                self.wrong[(name, *pair)] = f"at size {size}" if expected else f"with {pair[0].label}"
+                return None
             logs.append([math.log(y / x) if abs(y - x) >= least else 0 for x, y, least in zip(old, new, LEAST)])
-        yield logs
+        return logs
 
     def race(self, jobs):
-        """Do JOBS in all lanes: (program, two builds, luck, list for the sample)."""
+        """Do JOBS in all lanes: (pair, luck, the samples it belongs to)."""
         lock, jobs, errors = threading.Lock(), iter(jobs), []
 
         def drive(lane):
@@ -118,11 +120,13 @@ class Race:
                 with Core(lane) as a, Core(lane) as b:
                     while not errors:
                         with lock:
-                            name, pair, luck, samples = next(jobs, (None,) * 4)
-                        if not name:
+                            pair, luck, samples = next(jobs, (None,) * 3)
+                        if not pair:
                             break
-                        if name not in self.wrong:
-                            samples += self.sample((a, b), name, pair, luck)
+                        if pair not in self.wrong:
+                            name, *two = pair
+                            if sample := self.sample((a, b), name, two, luck):
+                                samples[luck] = sample
             except Exception as e:
                 errors.append(e)
 
@@ -142,9 +146,12 @@ def show(old, new, names, samples):
         if not names:
             print("SAME  no program takes 1% more or less instructions or memory; name programs, or --all, to race them all the same")
             return 0
-    race = Race(old, new, names, samples)
+    say(f"racing {', '.join(names[:5])}{f' and {len(names) - 5} more' * (len(names) > 5)}")
+    # (Both builds race as often against themselves: the files of one that ran
+    # more would be more in the caches of the processor.)
+    race = Race([(name, old, new) for name in names], samples, [(name, build, build) for name in names for build in (old, new)])
     if race.wrong:
-        print("WRONG  " + ", ".join(f"{name} ({where})" for name, where in race.wrong.items()))
+        print("WRONG  " + ", ".join(f"{name} ({where})" for (name, *_), where in race.wrong.items()))
         print(f"  from         {old}\n  to           {new}")
         return 1
     # (For each program, for all and for the last line: time, memory, time by size.)
@@ -159,18 +166,19 @@ def show(old, new, names, samples):
         table.append(f"  {name:18}   {time} {answer:14} {''.join(f'{math.exp(c.middle):6.2f}' for c in by_size)}     {memory} {memory.answer('less', 'more')}")
         return time, answer
 
-    answers = {name: tell(name, race.samples[name])[1] for name in names}
-    tell("all", [[[statistics.fmean(x) for x in zip(*size)] for size in zip(*races)] for races in zip(*race.samples.values())])
-    itself, _ = tell("(against itself)", race.itself)
+    races = {name: [race.samples[name, old, new][luck] for luck in range(1, samples + 1)] for name in names}
+    answers = {name: tell(name, races[name])[1] for name in names}
+    tell("all", [[[statistics.fmean(x) for x in zip(*size)] for size in zip(*same_luck)] for same_luck in zip(*races.values())])
+    itself, _ = tell("(against itself)", list(race.itself.values()))
     if itself.least <= 0 <= itself.most:
         found = list(answers.values())
         verdict = "RACE  " + ", ".join(f"{found.count(a)} {a}" for a in ("faster", "slower", "by size", "same", "not known yet") if a in found)
     else:
-        verdict = f"UNFAIR  a build is not as fast as itself: this race says nothing"
+        verdict = "UNFAIR  a build is not as fast as itself: this race says nothing"
     print(f"{verdict:60}  {time.time() - start:.0f} s")
     print("\n".join(table))
-    luck = "each with other luck" if race.lucky else "without luck=N: one of the two does not know it"
-    print(f"  {samples} samples, {luck}. It is {1 - DOUBT:.0%} sure that every line is right")
+    older = [build.label for build in (old, new) if build not in race.lucky]
+    print(f"  {samples} samples, each with other luck{f' (not {older[0]}, which is from before that)' if older else ''}. It is {1 - DOUBT:.0%} sure that every line is right")
     unknown = [name for name, answer in answers.items() if answer == "not known yet"]
     if unknown:
         print(f"  next         ./lab race --samples {4 * samples} {' '.join(unknown)}")

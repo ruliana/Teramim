@@ -17,7 +17,9 @@ A failure that comes and goes, a crash, or a wrong value: start with
 `./lab hunt PROGRAM`. It finds a schedule that fails every time, and the
 first wrong value. `./lab run` shows any event of a run and who wrote a value,
 `./lab diff` the first event where two builds or two schedules differ
-(docs/lab.md).
+(docs/lab.md). What an older version did right, or faster:
+`./lab blame answer PROGRAM --from 1.1.5` (or `time`, `memory`) names the
+commit.
 
 ## Test loop
 

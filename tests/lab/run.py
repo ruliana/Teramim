@@ -3,11 +3,11 @@
 
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
-import os, random, shutil, subprocess, sys, tempfile, threading, time
+import contextlib, io, os, random, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
-import builds, programs, prove, race, runs, saved, work  # noqa: E402
+import blame, builds, programs, prove, race, runs, saved, work  # noqa: E402
 
 TERA = os.path.abspath(os.environ["TERA"]) if "TERA" in os.environ else builds.build(".").tera
 INSTALLED = os.path.dirname(os.path.dirname(TERA))
@@ -215,6 +215,46 @@ def test_race_finds_the_slower_one(tmp):
     wrong = fake(tmp, "wrong", "echo wrong")
     status, text = lab("race", "hello", "--samples", "1", "--build", wrong, "--against", INSTALLED)
     assert status == 1 and text.startswith("WRONG  hello (at size 1)"), text
+
+
+def test_blame_finds_every_change(tmp):
+    """In 40 numbers that move three times, where some have no build and one
+    fails."""
+    numbers = [1] * 6 + [2] * 14 + [5] + [4] * 19
+    usable, taken = set(range(40)) - {5, 6, 7}, []
+
+    def take(places):
+        taken.extend(places)
+        usable.discard(20)
+
+    moves = blame.search(39, usable.__contains__, take, lambda a, b: numbers[a] != numbers[b])
+    assert moves == [(4, 8), (19, 21)], moves
+    assert len(taken) < 20, taken
+    # Two steps that are too small to tell, but not together.
+    assert blame.search(9, lambda i: True, lambda places: None, lambda a, b: b - a > 5) == [(0, 9)]
+
+
+def test_blame_names_the_commit(tmp):
+    """Of nine builds the last four answer wrong, and the others not the same
+    each time."""
+    good = fake(tmp, "good", f"{TERA} \"$@\"; date +%N")
+    bad = fake(tmp, "bad", "[ $1 = -c ] || { echo wrong; exit 3; }")
+    points = [blame.Point(f"{i}{good if i < 5 else bad}", f"commit {i}") for i in range(9)]
+    fakes = [(blame, "line", lambda old, new: points), (blame.Point, "has_build", lambda point: True),
+             (blame.builds, "build", lambda name, real=builds.build: real(name[1:]))]
+    real = [getattr(where, name) for where, name, _ in fakes]
+    said = io.StringIO()
+    try:
+        for where, name, new in fakes:
+            setattr(where, name, new)
+        with contextlib.redirect_stdout(said):
+            blame.show(blame.Answer((program(tmp, "(display 1)"),), "plain", ""), "answer", "old", "new")
+    finally:
+        for (where, name, _), old in zip(fakes, real):
+            setattr(where, name, old)
+    text = said.getvalue()
+    assert text.startswith("MOVED") and "commit 5" in text and text.count("commit") == 1, text
+    assert "not the same each time" in text and "ENDS with status 3" in text, text
 
 
 def test_fetch_keeps_the_history(tmp):

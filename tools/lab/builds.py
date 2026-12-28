@@ -12,7 +12,7 @@ cargo, the library from the build in the store that is most like it, of which
 only the files that the change reaches are compiled again (`tera --image
 update`, rvm/src/interp/image.rs).
 """
-import contextlib, fcntl, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile
+import contextlib, fcntl, functools, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STORE = os.environ.get("LAB_HOME") or os.path.expanduser("~/.cache/tera-lab")
@@ -174,6 +174,7 @@ def build(name):
         # of a commit with the same sources. Then nothing is missing now.
         base = nearest(wanted)
         make_missing(lambda wanted, work: compile_build(base, wanted, work))
+    os.makedirs(found.cache, exist_ok=True)
     os.utime(found.dir)
     return found
 
@@ -219,6 +220,11 @@ def machine():
     return ARCHIVES.get((platform.system(), platform.machine()), (None, None))
 
 
+def last_release():
+    return json.loads(gh(f"repos/{REPOSITORY}/releases/latest"))["tag_name"].lstrip("v")
+
+
+@functools.cache
 def main_archives():
     """{commit: artifact} of the archives that CI keeps for main."""
     if not machine()[0]:

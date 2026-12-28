@@ -1,7 +1,7 @@
 """The lab's command line (docs/lab.md)."""
 import argparse, glob, os, signal, sys, zlib
 
-import builds, diff, hunt, programs, prove, race, record, runs, saved, work
+import blame, builds, diff, hunt, programs, prove, race, record, runs, saved, work
 
 
 def build_command(a):
@@ -63,6 +63,17 @@ def prove_command(a):
 def race_command(a):
     names = programs.names() if a.all else a.programs
     return race.show(builds.build(a.against or base()), builds.build(a.build), names, a.samples)
+
+
+def blame_command(a):
+    program = a.program
+    if a.number == "answer":
+        number = blame.Answer((program, *a.arguments), a.context, a.at)
+    elif a.number == "instructions":
+        number = blame.Counted(program)
+    else:
+        number = blame.Raced(program, a.samples, a.number)
+    return blame.show(number, f"{a.number} of {program}", a.old or builds.last_release(), a.new)
 
 
 def record_command(a):
@@ -128,6 +139,14 @@ def main():
     p.add_argument("--build", default=".", **build)
     p.add_argument("--against", help="the other build (default: where the branch left main)")
     p.add_argument("--samples", type=int, default=race.SAMPLES, help=f"races of each program (default: {race.SAMPLES})")
+
+    p = verb("blame", blame_command, "which commits moved a number of a program")
+    p.add_argument("number", choices=["time", "memory", "instructions", "answer"])
+    program(p)
+    p.add_argument("--from", dest="old", help="a build before the change (default: the last release)")
+    p.add_argument("--to", dest="new", default=".", help="one after it (default: the working tree)")
+    p.add_argument("--at", default="", metavar="SCHEDULE", help="the schedule for an answer (default: none)")
+    p.add_argument("--samples", type=int, default=blame.SAMPLES, help=f"races of each build, for time and memory (default: {blame.SAMPLES})")
 
     p = verb("record", record_command, "record what stock Guile prints for programs of tests/diff")
     p.add_argument("programs", nargs="*")
