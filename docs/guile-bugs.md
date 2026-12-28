@@ -665,7 +665,24 @@ Status values:
 - **rvm:** other asyncs wait for the end of the clean-up, and for that of a
   finalizer of a file descriptor (`tests/diff/signal-in-finalizer.scm`).
 
-## G67. Signals make `poll` wait for ever (seen in the source, not run)
+## G67. A module that starts threads while it loads hangs (confirmed)
+
+- **Guile version:** 3.0.9 (run); 3.0.12 takes the same lock (read in
+  boot-9.scm, not run).
+- **Repro:** a module with `(define m (make-mutex))` and
+  `(define xs (par-map (lambda (x) (with-mutex m (* x x))) '(1 2 3)))` at its
+  top level; `use-modules` it.
+- **Result:** no end. **Expected:** xs is (1 4 9).
+- **Cause:** whoever loads a module holds the lock of the module system until
+  the module is loaded. The threads need the lock too: `with-mutex` is
+  `(@@ (ice-9 threads) lock-mutex)`, and the first use of a name of another
+  module calls `resolve-module`, which takes it.
+- **Also:** in the second guard of `with-mutex` this wait lets an async in. If
+  the async throws, the mutex stays locked.
+- **rvm:** a module that is loaded is found without the lock; one that another
+  thread is loading is still waited for (`tests/diff/module-threads.scm`).
+
+## G68. Signals make `poll` wait for ever (seen in the source, not run)
 
 - **Guile version:** 3.0.12 (`poll` of `(ice-9 poll)`).
 - **Repro:** `(poll set 300)` with nothing ready, while a timer sends a signal
