@@ -287,12 +287,23 @@ fn timeout_arg(a: &[Value], i: usize, who: &str) -> R<Option<Instant>> {
     }
 }
 
+/// The calling thread locked (1) or freed (-1) a mutex: see
+/// `%fiber-holds-mutex?`. An unowned one belongs to no thread.
+fn count_mutex(kind: i64, by: i32) {
+    if kind != 2 {
+        // SAFETY: the calling OS thread's own VM thread.
+        let t = unsafe { &mut *vt::current() };
+        t.mutexes = t.mutexes.saturating_add_signed(by);
+    }
+}
+
 /// Take the lock if free (or recursively); `None` when it must wait.
 #[inline]
 fn try_take(inner: &MInner, kind: i64, me: u64) -> Option<R<()>> {
     match inner.owner.compare_exchange(0, me, SeqCst, Relaxed) {
         Ok(_) => {
             inner.level.store(1, Relaxed);
+            count_mutex(kind, 1);
             Some(Ok(()))
         }
         Err(o) if o == me && kind == 1 => {
@@ -362,6 +373,7 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
 /// Free `inner` entirely and wake a sleeper if there is one.
 fn release(m: Value, inner: &MInner) {
     inner.level.store(0, Relaxed);
+    count_mutex(o::get(m, M_KIND).fix_val(), -1);
     o::set(m, M_OWNER, FALSE);
     inner.owner.store(0, SeqCst);
     if inner.waiters.load(SeqCst) > 0 {
