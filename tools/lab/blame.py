@@ -38,7 +38,7 @@ def line(old, new):
     if git("merge-base", first.commit, head).strip() != first.commit:
         raise LabError(f"{old} is not on the way to {new}")
     log = git("log", "--first-parent", "--reverse", "--format=%H\t%s", f"{first.commit}..{head}", "--", *builds.SOURCES)
-    points = [Point(old), *(Point(*entry.split("\t", 1)) for entry in log.splitlines())]
+    points = [Point(first.label), *(Point(*entry.split("\t", 1)) for entry in log.splitlines())]
     if not last.commit and last.id != builds.source(head).id:
         points.append(Point(new, "the working tree"))
     return points
@@ -191,7 +191,7 @@ def show(number, what, old, new):
     moves = search(last, lambda i: i not in failed and points[i].has_build(), take, differ)
     whole = list(number.tell(made[0], made[last]))
     verdict = "MOVED" if moves else "NOT KNOWN" if "not known" in whole[0] else "SAME"
-    print(f"{verdict}  {f'{what}, from {old} to {new}':54}  {time.time() - start:.0f} s")
+    print(f"{verdict}  {f'{what}, from {points[0].name} to {new}':54}  {time.time() - start:.0f} s")
     for text in whole:
         print(f"  {text}")
     for a, b in moves:

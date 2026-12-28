@@ -47,6 +47,9 @@ first test file with a regression).
 - **`./lab cost PROGRAM`** (docs/lab.md, What a run costs; 10 s) before a change
   for speed or memory: which lines take them, and why. With two builds, what
   moved between them.
+- **`./lab gaps`** (docs/lab.md, What to improve next; 20 to 45 s) for what to
+  make faster: the calls that take longer than on stock Guile. `./lab gaps
+  NAME` before and after a change to a procedure.
 - `tests/values/run.py` (6 s): the same random calls on Guile and tera,
   after a change to a primitive or a library procedure.
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,

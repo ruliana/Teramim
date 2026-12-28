@@ -390,10 +390,8 @@ pub fn register(b: &mut Builder) {
     prim!(b, "getgid", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getgid() } as i64)));
     prim!(b, "getegid", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getegid() } as i64)));
     prim!(b, "getpgrp", 0, 0, 0, |c, a| Ok(fix(unsafe { libc::getpgrp() } as i64)));
-    prim!(b, "getsid", 1, 1, 0, |c, a| {
-        let r = unsafe { libc::getsid(super::c_int(a[0])?) };
-        Ok(fix(check(r, "getsid", a)? as i64))
-    });
+    // (-1 for a process that is not there, as Guile.)
+    prim!(b, "getsid", 1, 1, 0, |c, a| Ok(fix(unsafe { libc::getsid(super::c_int(a[0])?) } as i64)));
     prim!(b, "setsid", 0, 0, 0, |c, a| Ok(fix(check(unsafe { libc::setsid() }, "setsid", a)? as i64)));
     prim!(b, "setpgid", 2, 2, 0, |c, a| {
         check(unsafe { libc::setpgid(super::c_int(a[0])?, super::c_int(a[1])?) }, "setpgid", a)?;

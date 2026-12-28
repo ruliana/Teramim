@@ -152,11 +152,13 @@ pub fn register(b: &mut Builder) {
         }
         Ok(o::string_from_chars(&out))
     });
-    prim!(b, "string-upcase", 1, 1, ALLOCATES, |_c, a| {
-        Ok(o::string_from_chars(&up(&chars(a[0], "string-upcase", 1)?)))
+    prim!(b, "string-upcase", 1, 3, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "string-upcase", 1)?;
+        Ok(o::string_map(s, range_arg(a, 1, o::string_len(s))?, <[u8]>::make_ascii_uppercase, unicode::upcase))
     });
-    prim!(b, "string-downcase", 1, 1, ALLOCATES, |_c, a| {
-        Ok(o::string_map(str_arg(a[0], "string-downcase", 1)?, <[u8]>::make_ascii_lowercase, unicode::downcase))
+    prim!(b, "string-downcase", 1, 3, ALLOCATES, |_c, a| {
+        let s = str_arg(a[0], "string-downcase", 1)?;
+        Ok(o::string_map(s, range_arg(a, 1, o::string_len(s))?, <[u8]>::make_ascii_lowercase, unicode::downcase))
     });
     prim!(b, "string-null?", 1, 1, PURE, |_c, a| Ok(Value::bool(
         o::string_len(str_arg(a[0], "string-null?", 1)?) == 0

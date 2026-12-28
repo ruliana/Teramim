@@ -1195,16 +1195,20 @@ impl<F: FnMut(bool) -> Option<char>> DoubleEndedIterator for StringIter<F> {
         (self.next)(true)
     }
 }
-/// A new string of `f` of each character; `ascii` is `f` on ASCII bytes.
-pub fn string_map(v: Value, ascii: fn(&mut [u8]), f: fn(char) -> char) -> Value {
+/// A new string, with `f` of each character from `start` to `end`; `ascii` is
+/// `f` on ASCII bytes.
+pub fn string_map(v: Value, (start, end): (usize, usize), ascii: fn(&mut [u8]), f: fn(char) -> char) -> Value {
     let w = view(v);
     if !w.wide && w.blen == w.clen {
         let mut b = w.bytes()[w.base..w.base + w.len].to_vec();
-        ascii(&mut b);
+        ascii(&mut b[start..end]);
         return string(&String::from_utf8_lossy(&b));
     }
-    let mut out = String::with_capacity(w.len);
-    w.for_each(|c| out.push(f(c)));
+    let (mut out, mut i) = (String::with_capacity(w.len), 0);
+    w.for_each(|c| {
+        out.push(if (start..end).contains(&i) { f(c) } else { c });
+        i += 1;
+    });
     string(&out)
 }
 /// `f` on the text of a string. The text is a copy, so `f` may allocate

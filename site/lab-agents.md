@@ -17,6 +17,7 @@ Run it from the root of a checkout of [ruliana/teramim](https://github.com/rulia
 | a change that could cost time or memory | `./lab prove --work`, then `./lab race` |
 | "is this really faster, or is it noise?" | `./lab race PROGRAM... --against BUILD` |
 | "why is it slow, why does it need so much memory?" | `./lab cost PROGRAM` |
+| "what should be faster next?" | `./lab gaps` |
 | a script in `tests/` that wants a binary | `export TERA=$(./lab build)/bin/tera RVM=$TERA` |
 
 Do not run a failing program in a loop until it fails again. In a program with a real bug, 2,000 ordinary runs all passed, and hunt had the crash in 1 second.
@@ -122,7 +123,7 @@ A schedule is a list of terms with spaces between them. Without `--at`, every co
 | `beat=N` | offer a fork to other threads every N events |
 | `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
 | `jitter=N` | threads together, with random pauses; this one does not repeat exactly |
-| `luck=N` | compiled code lies elsewhere and the first collection comes later, for speed and memory |
+| `luck=N` | compiled code lies elsewhere and the first collection comes sooner or later, for speed and memory |
 
 ACTION is `gc` (every heap), `own-gc` (the running task's heap), `switch` (the turn ends), `interrupt` or `tier` (compile the running function).
 
@@ -263,6 +264,30 @@ Look here before you change anything for speed or memory. It is one page: the ti
 - An instruction that waits for memory shows on the next one.
 - It is no race: a run that is looked at takes up to 12% longer.
 - It needs `nm`, `objdump` and `cc` (`apt-get install binutils gcc`). Builds from before 1.1.8 cannot say what they cost.
+
+## gaps: what should be faster next?
+
+```sh
+./lab gaps                    # the calls that take twice as long as on stock Guile, or more
+./lab gaps string-join map    # every call of these procedures
+```
+
+```console
+GAPS  345 of 1445 calls take at least twice as long as on Guile 3.0.12   20 s
+                                                      with 10 things                 with 1,000 things
+  files  call                                            Guile     tera             Guile     tera
+     34  (string-join lstr sa)                          697 ns   766 ns   1.1x   245.9 us   1.9 ms   7.7x
+     40  (member v lstr)  (srfi srfi-1)                 646 ns  1221 ns   1.9x    40.3 us 121.3 us   3.0x
+      1  (list->integer ls)  (srfi srfi-60)              33 ns    44 ns   1.3x    6062 ns 404.4 us  66.7x
+     39  (/ one i)                                       26 ns   161 ns   5.7x     123 ns   165 ns   1.3x
+     ...
+```
+
+- Guile, tera, and how many times as long, with 10 and with 1,000 things in the arguments. The first line is where programs lose most: the time lost, times the number of files that call the procedure.
+- What got slower or larger since the last release comes before any gap: the issue "Slower or larger than the last release" of the repository, which a race of all programs writes every night.
+- A gap is a place to look. What a program wins is at most the share that `./lab cost` gives that call. Under 1% leave it.
+- Run it for a procedure before and after you change it.
+- It needs `guile` on the `PATH`. 20 seconds for all calls, 45 the first time with a build, 3 for a procedure.
 
 ## What the lab itself takes
 

@@ -263,6 +263,8 @@ fn look_at(c: Clock) -> (u64, bool) {
 }
 
 fn sampler() {
+    #[cfg(target_os = "macos")]
+    keep_time();
     let mut x = 1u32;
     loop {
         // (Not evenly: never in step with a program that goes by the clock.)
@@ -282,6 +284,25 @@ fn sampler() {
                 unsafe { libc::pthread_kill(t.id, SIGNAL) };
             }
         }
+    }
+}
+
+/// macOS lets a thread sleep for much longer than it asks for (5 ms for 1),
+/// but not one that says how often it has work, and how much.
+#[cfg(target_os = "macos")]
+fn keep_time() {
+    // SAFETY: the calling thread's own port, and plain data on local storage.
+    unsafe {
+        let mut unit: libc::mach_timebase_info = std::mem::zeroed();
+        libc::mach_timebase_info(&mut unit);
+        let us = |n: u32| (n as u64 * 1000 * unit.denom as u64 / unit.numer as u64) as u32;
+        let mut policy = libc::thread_time_constraint_policy { period: us(1000), computation: us(100), constraint: us(500), preemptible: 1 };
+        libc::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_TIME_CONSTRAINT_POLICY as _,
+            &raw mut policy as _,
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        );
     }
 }
 

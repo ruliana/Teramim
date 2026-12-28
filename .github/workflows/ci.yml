@@ -146,6 +146,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+      - name: Install Guile (for `./lab gaps`)
+        uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
       - name: Valgrind, and what a commit without an archive is built with
@@ -494,7 +496,7 @@ jobs:
       - name: The saved runs
         run: ./lab prove --build /tmp/tera --all --times
       - name: The lab, where it depends on the machine
-        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved
+        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved gaps_lists_what_is_slower
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -555,7 +557,7 @@ jobs:
       - name: The saved runs
         run: ./lab prove --build /tmp/tera --all --times
       - name: The lab, where it depends on the machine
-        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved
+        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved gaps_lists_what_is_slower
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite

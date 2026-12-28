@@ -20,8 +20,9 @@ REPOSITORY = "ruliana/teramim"
 # What a build is made from. LIBRARY is what the image depends on.
 LIBRARY = ["runtime", "export"]
 SOURCES = ["rvm", "rust-toolchain.toml", *LIBRARY]
-# What tools/install.sh installs.
-INSTALLED = ["bin/tera", "bin/tera-guild", "bin/tera-repl", "share/tera", "share/doc/tera", "share/guile/site/3.0", "lib/tera"]
+# What tools/install.sh installs, and of it the directory for modules of others.
+SITE = "share/guile/site/3.0"
+INSTALLED = ["bin/tera", "bin/tera-guild", "bin/tera-repl", "share/tera", "share/doc/tera", SITE, "lib/tera"]
 # Builds kept in the store; the ones not used for longest go.
 KEEP = 40
 # CI's archive and the release's, by machine.
@@ -112,10 +113,13 @@ def installed_source(dir):
 
 
 def source(name):
-    """The sources that NAME means: `.`, a directory with an installed tree, a
-    release (1.1.3), `pr/212`, or whatever git takes for a commit."""
+    """The sources that NAME means: `.`, a directory with an installed tree,
+    `release` (the last one), 1.1.3, `pr/212`, or whatever git takes for a
+    commit."""
     if name == ".":
         return tree_source()
+    if name == "release":
+        name = json.loads(gh(f"repos/{REPOSITORY}/releases/latest"))["tag_name"]
     if os.path.isfile(f"{name}/bin/tera"):
         return installed_source(os.path.abspath(name))
     if re.fullmatch(r"v?\d+\.\d+\.\d+", name):
@@ -129,7 +133,7 @@ def source(name):
         commit = git("rev-parse", "--verify", "-q", f"{name}^{{commit}}").strip()
     except LabError:
         if not re.fullmatch(r"[0-9a-f]{40}", name):
-            raise LabError(f"no build is called {name}: use `.`, a release (1.1.3), pr/N or a commit") from None
+            raise LabError(f"no build is called {name}: use `.`, `release`, 1.1.3, pr/N or a commit") from None
         fetch(name, name)
         commit = name
     return commit_source(commit[:7], commit)
@@ -220,10 +224,6 @@ def machine():
     return ARCHIVES.get((platform.system(), platform.machine()), (None, None))
 
 
-def last_release():
-    return json.loads(gh(f"repos/{REPOSITORY}/releases/latest"))["tag_name"].lstrip("v")
-
-
 @functools.cache
 def main_archives():
     """{commit: artifact} of the archives that CI keeps for main."""
@@ -285,6 +285,9 @@ def compile_build(base, wanted, work):
         for part in LIBRARY:
             shutil.rmtree(f"{work}/share/tera/{part}")
             shutil.copytree(f"{tree}/{part}", f"{work}/share/tera/{part}")
+        # (BASE may be a tree that somebody has installed modules into.)
+        shutil.rmtree(f"{work}/{SITE}", ignore_errors=True)
+        os.makedirs(f"{work}/{SITE}")
     if wanted.library() != library_of(base):
         say(f"compiling what differs from {base.id} in the library")
         update_library(base.dir, work)

@@ -6,7 +6,7 @@ one page: the time by cause, by line of the program and by function of tera,
 the memory by who made it, what the JIT left out, and the machine code of the
 hottest loop. With two builds the page starts with what moved.
 """
-import bisect, collections, functools, itertools, os, platform, re, shutil, statistics, tempfile, time
+import bisect, collections, difflib, functools, itertools, os, platform, re, shutil, statistics, tempfile, time
 
 import builds, programs, race
 from builds import LabError
@@ -378,11 +378,40 @@ TABLES = [("time", "s", "sum"), ("lines", "s", "sum"), ("functions", "s", "sum")
           ("memory", "MB", "peak"), ("alive", "MB", "peak"), ("made", "MB", None), ("calls", "", None)]
 
 
+@functools.cache
+def numbers(file, old, new):
+    """{the number of a line in OLD's FILE of the library: that in NEW's}; of
+    another file, nothing."""
+    texts = []
+    for build in old, new:
+        found = [path for place in ("share/tera", "share/tera/guile/3.0", builds.SITE) if os.path.isfile(path := f"{build.dir}/{place}/{file}")]
+        texts.append(programs.text(found[0]).splitlines() if found else [])
+    return {str(i + 1): str(j + 1) for _, a, b, c, d in difflib.SequenceMatcher(None, *texts).get_opcodes() for i, j in zip(range(a, b), range(c, d))}
+
+
 def moved(cost, old, new):
     """The lines for what NEW does more or less than OLD, that is no luck."""
+    @functools.cache
+    def now(what):
+        """WHAT of OLD, by the number that its line has in NEW."""
+        if isinstance(what, str) or not what[-1]:
+            return what
+        if isinstance(what[0], tuple):  # (A call.)
+            return now(what[0]), *what[1:]
+        name, (file, _, line) = what[0], what[1].rpartition(":")
+        there = numbers(file, old, new)
+        return name, f"{file}:{there.get(line, f'{line} (gone)') if there else line}"
+
+    def as_new(table):
+        found = collections.Counter()
+        for what, amount in table.items():
+            found[now(what)] += amount
+        return found
+
     lines = []
     for table, unit, all_of_it in TABLES:
         a, b = ([getattr(r, table) for r in cost.reports[build]] for build in (old, new))
+        a = list(map(as_new, a))
         whole = average(cost.reports[old], all_of_it) if all_of_it else max(1, statistics.fmean(t.total() for t in a))
         found = []
         for what in {what for t in (*a, *b) for what in t}:
@@ -418,8 +447,7 @@ def show(program, pair):
         was = cost.reports[old]
         print(f"{'MOVED' if lines else 'SAME'}  {program}: {seconds(average(was, 'sum'))} -> {seconds(average(reports, 'sum'))}, "
               f"{mb(average(was, 'peak'))} -> {mb(average(reports, 'peak'))} MB   {time.time() - start:.0f} s")
-        print("\n".join(lines))
-        print(f"  from         {old}\n  to           {new}")
+        print("\n".join([*lines, f"  from         {old}", f"  to           {new}"]))
     else:
         print(f"COST  {program}: {seconds(average(reports, 'sum'))} of processor time, {mb(average(reports, 'peak'))} MB at the peak   {time.time() - start:.0f} s")
     print("\n".join(page(cost, new) + listing(reports, new)))

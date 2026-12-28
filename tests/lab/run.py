@@ -4,6 +4,7 @@
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
 import collections, contextlib, io, os, random, re, shutil, subprocess, sys, tempfile, threading, time, types
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
@@ -58,9 +59,7 @@ def test_build_is_that_of_the_commit(tmp):
     fakes = dict(STORE=tmp, main_archives=lambda: {commit: 1},
                  source=lambda name: builds.Source(name, files, None if name == "." else commit),
                  download=lambda wanted, work: bool(wanted.commit and shutil.copytree(INSTALLED, work, dirs_exist_ok=True)))
-    real = {name: getattr(builds, name) for name in fakes}
-    vars(builds).update(fakes)
-    try:
+    with mock.patch.multiple(builds, **fakes):
         # (In a thread: what went wrong was that it waited for itself.)
         waiter = threading.Thread(target=builds.build, args=["."], daemon=True)
         waiter.start()
@@ -68,8 +67,22 @@ def test_build_is_that_of_the_commit(tmp):
         assert not waiter.is_alive(), "no build after 60 s"
         wanted = builds.source(".").id
         assert os.path.exists(f"{tmp}/builds/{wanted}/sources.json"), os.listdir(tmp)
-    finally:
-        vars(builds).update(real)
+
+
+def test_build_has_no_modules_of_others(tmp):
+    """The library of a new build comes from the build that is most like it,
+    here from an installed tree, but not the module that somebody has put
+    there."""
+    builds.copy(builds.installed_source(INSTALLED), f"{tmp}/mine")
+    program(f"{tmp}/mine/{builds.SITE}", "")
+    shutil.copytree(f"{INSTALLED}/bin", f"{tmp}/target/release")
+
+    def output(*command, real=builds.output, **options):
+        return command[0] == "cargo" or real(*command, **options)
+
+    with mock.patch.multiple(builds, STORE=f"{tmp}/store", output=output), mock.patch.dict(os.environ, CARGO_TARGET_DIR=f"{tmp}/target"):
+        mine, new = (os.listdir(f"{builds.build(name).dir}/{builds.SITE}") for name in (f"{tmp}/mine", "."))
+    assert (mine, new) == (["program.scm"], []), (mine, new)
 
 
 def lab(*arguments):
@@ -243,18 +256,10 @@ def test_blame_names_the_commit(tmp):
     good = fake(tmp, "good", f"{TERA} \"$@\"; date +%N")
     bad = fake(tmp, "bad", "[ $1 = -c ] || { echo wrong; exit 3; }")
     points = [blame.Point(f"{i}{good if i < 5 else bad}", f"commit {i}") for i in range(9)]
-    fakes = [(blame, "line", lambda old, new: points), (blame.Point, "has_build", lambda point: True),
-             (blame.builds, "build", lambda name, real=builds.build: real(name[1:]))]
-    real = [getattr(where, name) for where, name, _ in fakes]
     said = io.StringIO()
-    try:
-        for where, name, new in fakes:
-            setattr(where, name, new)
-        with contextlib.redirect_stdout(said):
-            blame.show(blame.Answer((program(tmp, "(display 1)"),), "plain", ""), "answer", "old", "new")
-    finally:
-        for (where, name, _), old in zip(fakes, real):
-            setattr(where, name, old)
+    with (mock.patch.object(blame, "line", lambda old, new: points), mock.patch.object(blame.Point, "has_build", lambda point: True),
+          mock.patch.object(builds, "build", lambda name, real=builds.build: real(name[1:])), contextlib.redirect_stdout(said)):
+        blame.show(blame.Answer((program(tmp, "(display 1)"),), "plain", ""), "answer", "old", "new")
     text = said.getvalue()
     assert text.startswith("MOVED") and "commit 5" in text and text.count("commit") == 1, text
     assert "not the same each time" in text and "ENDS with status 3" in text, text
@@ -286,24 +291,25 @@ def test_cost_names_who_did_it(tmp):
 
 
 def test_cost_says_what_moved(tmp):
-    """Two builds that differ in one line of the library."""
-    def tree(name, turns):
+    """Two builds that differ in one line of the library, which another one
+    has moved."""
+    def tree(name, turns, before=""):
         shutil.copytree(INSTALLED, f"{tmp}/{name}", symlinks=True)
         site = f"{tmp}/{name}/share/guile/site/3.0/lab"
         os.makedirs(site)
         with open(f"{site}/work.scm", "w") as f:
-            f.write(f"(define-module (lab work) #:export (f))\n(define (f x)\n  (let loop ((i 0))\n    (if (= i {turns}) x (loop (+ i 1)))))\n")
+            f.write(f"{before}(define-module (lab work) #:export (f))\n(define (f x)\n  (let loop ((i 0))\n    (if (= i {turns}) x (loop (+ i 1)))))\n")
         return f"{tmp}/{name}"
 
     file = program(tmp, "(use-modules (lab work))\n(define (g n s)\n  (if (= n 0) s (g (- n 1) (f s))))\n(write (g 100000 1))\n")
-    status, text = lab("cost", file, "--build", tree("old", 1000), "--build", tree("new", 2000))
+    status, text = lab("cost", file, "--build", tree("old", 1000), "--build", tree("new", 2000, ";; Slow.\n"))
     assert status == 0 and text.startswith("MOVED"), text
     moved = text.split("  from ")[0]
-    assert re.search(r"lines .* lab/work.scm:4\n", moved) and not re.search("memory|alive|made", moved), text
+    assert re.findall(r"lines .* (\S+)\n", moved) == ["lab/work.scm:5"] and not re.search("memory|alive|made", moved), text
 
 
 def test_cost_leaves_out_what_linux_does(tmp):
-    """Of a build's files Linux has now more in memory, now less: up to 3 MB
+    """Of a build's files Linux has now more in memory, now less: up to 4 MB
     are no change of the program."""
     def reports(mb):
         tables = {table: collections.Counter() for table, *_ in cost.TABLES}
@@ -313,7 +319,20 @@ def test_cost_leaves_out_what_linux_does(tmp):
     def moved(mb):
         return cost.moved(types.SimpleNamespace(reports={"old": reports(4), "new": reports(4 + mb)}), "old", "new")
 
-    assert not moved(2.7) and len(moved(4)) == 1, (moved(2.7), moved(4))
+    assert not moved(3.6) and len(moved(5)) == 1, (moved(3.6), moved(5))
+
+
+def test_gaps_lists_what_is_slower(tmp):
+    """Guile finds arguments for three procedures; tera has one of them slow,
+    and one that fails."""
+    slow = fake(tmp, "slow", f"""[ $1 = -c ] && exec {TERA} "$@"
+{{ echo '(define (string-reverse s) (usleep 50) s)'
+echo '(define (list-copy l) (car 1))'; cat "$1"; }} >"$1.slow"
+exec {TERA} "$1.slow\"""")
+    status, text = lab("gaps", "string-reverse", "string-length", "list-copy", "--build", slow)
+    rows = [line.split() for line in text.splitlines()[3:]]
+    assert status == 0 and rows[0][1] == "(string-reverse" and float(rows[0][-1].strip("x")) > 5, text
+    assert any(row[1:3] == ["(string-length", "s)"] for row in rows) and re.search(r"FAIL.*\(list-copy ls\)", text), text
 
 
 def test_fetch_keeps_the_history(tmp):
