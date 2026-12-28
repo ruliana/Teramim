@@ -25,17 +25,22 @@
 (mkdir nothing-trusted)
 
 ;;; The server: one thread for each connection.
-;; Returns when eight threads are here, or after 30 s.
-(define wait-for-eight
-  (let ((mutex (make-mutex)) (all-here (make-condition-variable)) (here 0))
-    (lambda ()
-      (with-mutex mutex
-        (set! here (1+ here))
-        (when (= here 8) (broadcast-condition-variable all-here))
-        (let ((end (+ (current-time) 30)))
-          (let loop ()
-            (when (and (< here 8) (wait-condition-variable all-here mutex end))
-              (loop))))))))
+;; What some answers wait for: numbers that go up, and 30 s at most.
+(define here 0)
+(define collections 0)
+(define mutex (make-mutex))
+(define changed (make-condition-variable))
+(define-syntax-rule (count! number)
+  (with-mutex mutex
+    (set! number (1+ number))
+    (broadcast-condition-variable changed)))
+(define-syntax-rule (wait-for condition)
+  (with-mutex mutex
+    (let ((end (+ (current-time) 30)))
+      (let loop ()
+        (unless condition
+          (when (wait-condition-variable changed mutex end)
+            (loop)))))))
 
 (define (listen-with connection)
   (let ((listener (socket PF_INET SOCK_STREAM 0)))
@@ -66,8 +71,14 @@
          (request (read-request port))
          (body (read-request-body request))
          (answer (match (split-and-decode-uri-path (uri-path (request-uri request)))
-                   (("slow") (usleep 400000) (string->utf8 "slow"))
-                   (("together") (wait-for-eight) (string->utf8 "slow"))
+                   (("slow")
+                    (let ((before collections))
+                      (wait-for (> collections (+ before 5))))
+                    (string->utf8 "slow"))
+                   (("together")
+                    (count! here)
+                    (wait-for (>= here 8))
+                    (string->utf8 "slow"))
                    (("echo") body)
                    (_ (string->utf8 "hello")))))
     (write-response (build-response
@@ -163,12 +174,12 @@
   (close-port port))
 
 ;; A thread that waits on a connection holds up nobody: another one
-;; allocates and collects meanwhile.
+;; allocates and collects meanwhile, and the answer waits for that.
 (let* ((waiting (call-with-new-thread (lambda () (get good "slow"))))
        (rounds (let loop ((n 0))
                  (if (thread-exited? waiting)
                      n
-                     (begin (make-list 1000 n) (gc) (loop (1+ n)))))))
+                     (begin (make-list 1000 n) (gc) (count! collections) (loop (1+ n)))))))
   (show "a waiting thread: " (join-thread waiting) ", collections meanwhile: " (> rounds 5)))
 
 (show "8 threads: "

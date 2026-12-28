@@ -82,9 +82,20 @@ def commit_source(label, commit, release=None):
 
 
 def hashed(names, dir=ROOT):
-    """{name: git hash} of the files NAMES in DIR."""
-    paths = "\n".join(f"{dir}/{n}" for n in names)
-    return dict(zip(names, git("hash-object", "--stdin-paths", input=paths.encode()).split()))
+    """{name: git's hash} of the files NAMES in DIR. (Made here: a machine
+    that only runs a build needs no git.)"""
+    def blob(path):
+        with open(path, "rb") as f:
+            content = f.read()
+        return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+    return {n: blob(f"{dir}/{n}") for n in names}
+
+
+def files_in(places, dir=ROOT):
+    """The files that PLACES, files and directories in DIR, name or hold."""
+    held = [os.path.relpath(f"{d}/{f}", dir) for p in places for d, _, files in os.walk(f"{dir}/{p}") for f in files]
+    return [p for p in places if os.path.isfile(f"{dir}/{p}")] + held
 
 
 def tree_source():
@@ -96,9 +107,8 @@ def tree_source():
 def installed_source(dir):
     """The tree that is installed in DIR. The files of the library have the
     names that they have in the sources, for `nearest`."""
-    names = [p for p in INSTALLED if os.path.isfile(f"{dir}/{p}")]
-    names += [os.path.relpath(f"{d}/{f}", dir) for p in INSTALLED for d, _, files in os.walk(f"{dir}/{p}") for f in files]
-    return Source(dir, {n.removeprefix("share/tera/"): h for n, h in hashed(names, dir).items()}, dir=dir)
+    files = hashed(files_in(INSTALLED, dir), dir)
+    return Source(dir, {n.removeprefix("share/tera/"): h for n, h in files.items()}, dir=dir)
 
 
 def source(name):

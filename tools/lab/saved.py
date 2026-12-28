@@ -2,7 +2,7 @@
 import dataclasses, glob, hashlib, os, platform, re, sys
 
 import runs
-from builds import ROOT, STORE, LabError, git, hashed
+from builds import ROOT, STORE, LabError, files_in, hashed
 
 FILE = f"{ROOT}/tests/runs"
 RUNNER = "tests/contexts/in-context.scm"
@@ -83,10 +83,7 @@ def recording(program):
 
 def inputs():
     """{file: hash} of what a run reads besides its build."""
-    listing = git("ls-files", "-s", "tests/diff", "tests/stress", RUNNER).splitlines()
-    files = {line.split("\t")[1]: line.split()[1] for line in listing}
-    changed = git("ls-files", "-m", "-o", "--exclude-standard", "tests/diff", "tests/stress", RUNNER).split("\n")
-    return files | hashed([f for f in changed if f and os.path.isfile(f"{ROOT}/{f}")])
+    return hashed(files_in(["tests/diff", "tests/stress", RUNNER]))
 
 
 class Passed:
