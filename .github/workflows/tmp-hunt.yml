@@ -1,0 +1,89 @@
+# Temporary: finds out why two tests fail on GitHub's machines only.
+name: tmp-hunt
+on:
+  push:
+    branches: [claude/project-thread-69hgs2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hunt:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, artifact: tera-x86_64-unknown-linux-gnu, what: cost }
+          - { os: ubuntu-24.04-arm, artifact: tera-ubuntu-24.04-arm, what: cost }
+          - { os: macos-15, artifact: tera-macos, what: cost }
+          - { os: macos-15, artifact: tera-macos, what: waits }
+          - { os: macos-15, artifact: tera-macos, what: text }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: /tmp/archive
+          run-id: 52379657870
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          uname -a; nproc 2>/dev/null || sysctl -n hw.ncpu; (lscpu || sysctl -n machdep.cpu.brand_string) 2>/dev/null | grep -m1 -i "model name\|apple" || true
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf /tmp/archive/*.tar.gz
+          if [ "$(uname)" = Darwin ]; then brew install libunistring coreutils >/dev/null 2>&1; echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          else sudo apt-get update -qq >/dev/null; sudo apt-get install -y -qq gdb >/dev/null; sudo mkdir -p /tmp/cores; sudo chmod 777 /tmp/cores; echo '/tmp/cores/core.%e.%p' | sudo tee /proc/sys/kernel/core_pattern; fi
+      - name: The program of cost_says_what_moved, again and again
+        if: matrix.what == 'cost'
+        run: |
+          python3 - <<'PY'
+          p = "tools/lab/start.py"
+          s = open(p).read()
+          old = "os.dup2(os.open(os.devnull, os.O_WRONLY), 2)"
+          assert old in s
+          open(p, "w").write(s.replace(old, "os.dup2(os.open(files[1] + '.err', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666), 2)"))
+          PY
+          ulimit -c unlimited || true
+          timeout 1300 python3 .github/tmp/hunt.py 500
+      - name: Core dumps
+        if: always() && matrix.what == 'cost'
+        run: |
+          for c in $(ls /tmp/cores/* 2>/dev/null | head -4); do
+            ls -la $c; gdb -batch -ex "info signal" -ex "thread apply all bt 25" -ex "p \$_siginfo" /tmp/tera/bin/tera $c 2>&1 | tail -150
+          done
+      - name: The tests of the lab
+        if: always() && matrix.what == 'cost'
+        run: |
+          git checkout tools/lab/start.py
+          TERA=/tmp/tera/bin/tera timeout 1200 tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved
+      - name: Text to a pipe, with asyncs
+        if: matrix.what == 'text'
+        run: |
+          export RVM_CACHE=/tmp/text-cache SECONDS_TO_RUN=100 RVM_SCHEDULE=check
+          /tmp/tera/bin/tera -c 1
+          for i in 1 2 3 4 5 6 7 8; do timeout 300 /tmp/tera/bin/tera tests/contexts/in-context.scm par .github/tmp/text.scm | tr '\f' '\n' | cut -c1-3000; done
+      - name: The whole program, in par
+        if: matrix.what == 'waits'
+        run: |
+          export RVM_CACHE=/tmp/waits-cache
+          /tmp/tera/bin/tera -c 1
+          export RVM_SCHEDULE=check
+          one() {
+            for i in $(seq 1 300); do
+              [ $(date +%s) -lt $END ] || break
+              mkdir -p /tmp/w$1; TMPDIR=/tmp/w$1 timeout 200 /tmp/tera/bin/tera tests/contexts/in-context.scm par .github/tmp/waits.scm </dev/null >/tmp/out$1 2>/tmp/err$1; status=$?
+              if ! python3 -I - /tmp/out$1 tests/diff/waits.scm.expected $status <<'PY'
+          import sys
+          out, wanted = (open(f).read() for f in sys.argv[1:3])
+          bad = [(k, i, a, b) for k, copy in enumerate(out.split("\f")[:-1]) for i, (a, b) in enumerate(zip(wanted.splitlines(), copy.lstrip("\n").splitlines())) if a != b]
+          copies = len(out.split("\f")) - 1
+          if bad or copies != 4 or sys.argv[3] != "0":
+              print("status", sys.argv[3], "copies", copies, "wrong lines", bad)
+              sys.exit(1)
+          PY
+              then echo "process $1 run $i"; tail -c 4000 /tmp/err$1; fi
+            done
+            echo "process $1: $i runs"
+          }
+          END=$(($(date +%s) + 1200)); export END
+          one 1 & one 2 & one 3 & wait
