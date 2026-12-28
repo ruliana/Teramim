@@ -58,19 +58,19 @@ pub unsafe fn spawn_closes_rest(actions: &mut libc::posix_spawn_file_actions_t, 
 }
 
 /// What a descriptor that poll(2) calls writable takes without a wait: a
-/// pipe PIPE_BUF bytes on Linux, a socket its low-water mark on Darwin
-/// (pipes are not polled there, see `polls`).
-pub const WRITTEN_AT_ONCE: usize = if cfg!(target_os = "linux") { libc::PIPE_BUF } else { 2048 };
+/// pipe says so when it has room for this, a socket when it has for more.
+pub const WRITTEN_AT_ONCE: usize = libc::PIPE_BUF;
 
 /// Whether poll(2) says that a read of `fd` would not wait. On Darwin it
-/// says nothing when the last writer of a named pipe is gone.
+/// says nothing when the last writer of a named pipe is gone. (A pipe
+/// without a name and a kqueue are S_IFIFO there too, with no links.)
 pub fn polls(fd: c_int) -> bool {
     if cfg!(target_os = "linux") {
         return true;
     }
     // SAFETY: fstat(2) into a local.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::fstat(fd, &mut st) != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO }
+    unsafe { libc::fstat(fd, &mut st) != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO || st.st_nlink == 0 }
 }
 
 /// `pipe2(2)`; Darwin has no such call, so the flags are set after the
