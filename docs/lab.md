@@ -173,4 +173,43 @@ one Mac.
 The commands read a trace that the VM writes (`RVM_TRACE`,
 `rvm/src/interp/trace.rs`).
 
+## Work and memory
+
+**`./lab prove --work`** says what a change does to the 87 benchmark programs
+(`bench/`): how many instructions each takes, and its memory at the peak.
+
+    $ ./lab prove --work
+    MOVED  what the benchmark programs take                    317 s
+      instructions up in 3, down in 6 of 87 programs, mean -0.1%
+        paraffins              339     371 million   +9.5%
+        ...
+        array1                 531     486 million   -8.5%
+      memory       up in 2, down in 3 of 87 programs, mean -1.2%
+        slatex                  26      30 MB       +14.2%
+        ...
+      from         269c4e9 = 71ca00618899
+      to           . = f9b62ad57b82
+
+It compares the working tree with the commit where the branch left main;
+`--build` and `--against` take any two builds, and names of programs count
+only these. Programs that moved by 1% or more are listed. It fails only when
+a program answers something else.
+
+- **These numbers repeat where seconds do not.** Equal builds differ by less
+  than 0.3% in instructions and by 3 MB, on a busy machine too. That needs
+  one thread (`RVM_WORKERS=0`), and a heap that grows by what is alive and
+  not by the time a collection takes.
+- **They are an alarm, not a verdict.** Instructions do not say how long
+  they take: a program with 1% more of them has been 33% slower, and one with
+  29% more 3% slower.
+- Valgrind counts the instructions, so this needs Linux on x86-64, and
+  `apt-get install valgrind time`.
+- The programs do less than in the release benchmarks: `bench/sizes` has how
+  much. A new benchmark program needs a line there.
+- What was counted once for a build and a program is kept with the build.
+  All programs take 2.5 minutes for a build on 4 cores of 2.1 GHz.
+
+CI does it for every pull request (job `work`), against main, and comments
+on those that move something.
+
 `tests/lab/run.py` tests the lab.

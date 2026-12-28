@@ -64,6 +64,20 @@ lattice matrix maze mazefun nqueens paraffins parsing peval primes quicksort
 scheme slatex chudnovsky nboyer sboyer gcbench mperm bv2string""".split()
 
 
+def r7rs_text(name):
+    """A program of set A with what the suite puts around it."""
+    text = ''
+    for part in ['src/Guile3-prelude.scm', 'src/%s.scm' % name, 'src/common.scm', 'src/common-postlude.scm']:
+        with open(os.path.join(R7RS, part)) as f:
+            text += f.read()
+    return text
+
+
+def r7rs_right(out):
+    """Whether a program of set A says that it got its result."""
+    return b'+!CSVLINE!+' in out and b'INCORRECT' not in out
+
+
 def set_b():
     names = sorted(f[:-4] for f in os.listdir(os.path.join(HERE, 'apps')) if f.endswith('.scm'))
     return names + ['repl']
@@ -99,14 +113,11 @@ class Program:
         if bset == 'A':
             src = os.path.join(WORK, name + '.scm')
             with open(src, 'w') as out:
-                for part in ['src/Guile3-prelude.scm', 'src/%s.scm' % name,
-                             'src/common.scm', 'src/common-postlude.scm']:
-                    with open(os.path.join(R7RS, part)) as f:
-                        out.write(f.read())
+                out.write(r7rs_text(name))
             self.src = src
             self.stdin = os.path.join(R7RS, 'inputs/%s.input' % name)
             self.cwd = R7RS
-            self.check = lambda out: b'CSVLINE' in out and b'+!CSVLINE!+' in out
+            self.check = r7rs_right
         elif name == 'repl':
             self.src = None
             self.stdin = os.path.join(HERE, 'apps/repl.input')
@@ -136,9 +147,9 @@ class Program:
         return self.prefix + [RVM, self.src]
 
 
-def run_once(cmd, stdin_path, cwd):
+def run_once(cmd, stdin_path, cwd, **env):
     """Wall seconds, peak RSS in KiB, exit status and stdout of one run."""
-    env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=WORK)
+    env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=cwd, **env)
     fin = open(stdin_path, 'rb') if stdin_path else subprocess.DEVNULL
     with tempfile.TemporaryFile() as out, tempfile.NamedTemporaryFile('r') as peak:
         cmd = ['/usr/bin/time', '-q', '-f', '%M', '-o', peak.name] + cmd

@@ -7,7 +7,7 @@ import os, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
-import builds, prove, runs, saved  # noqa: E402
+import builds, programs, prove, runs, saved, work  # noqa: E402
 
 TERA = os.path.abspath(os.environ["TERA"]) if "TERA" in os.environ else builds.build(".").tera
 INSTALLED = os.path.dirname(os.path.dirname(TERA))
@@ -164,6 +164,26 @@ def test_prove_knows_what_changed(tmp):
     text = "(define a 1)\n(define (f x)\n  x)\n(define-syntax-rule (m) 1)\n"
     table = prove.forms(text)
     assert [prove.form_at(table, line) for line in range(1, 5)] == ["a", "f", "f", None]
+
+
+def test_every_benchmark_has_sizes(tmp):
+    assert set(programs.sizes()) - {"data"} == set(programs.names())
+    small = programs.smaller("(f 20000 x1000 1000.5 '#(1000) 7) ; a-1000", programs.part("web", 1))
+    assert small == "(f 1000 x1000 1000.5 '#(50) 7) ; a-1000", small
+
+
+def test_work_repeats_and_answers_count(tmp):
+    """Two counts of one build are the same, and a build that answers wrong
+    is found."""
+    old, new = builds.build(INSTALLED), builds.build(INSTALLED)
+    for name, ((answer, x), (again, y)) in work.measure_all(old, new, ["fib", "hello"])[0].items():
+        assert answer and answer == again and abs(x / y - 1) < work.SHARE, (name, x, y)
+    os.makedirs(f"{tmp}/bin")
+    with open(f"{tmp}/bin/tera", "w") as f:
+        f.write(f"#!/bin/sh\n{TERA} \"$@\" | sed 's/CSVLINE/INCORRECT/; s/ello/allo/'\n")
+    os.chmod(f"{tmp}/bin/tera", 0o755)
+    status, text = lab("prove", "--work", "fib", "hello", "--build", tmp, "--against", INSTALLED)
+    assert status == 1 and text.startswith("WRONG  answers of fib hello"), text
 
 
 def test_fetch_keeps_the_history(tmp):

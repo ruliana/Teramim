@@ -1,7 +1,7 @@
 """The lab's command line (docs/lab.md)."""
 import argparse, glob, os, signal, sys, zlib
 
-import builds, diff, hunt, prove, record, runs, saved
+import builds, diff, hunt, prove, record, runs, saved, work
 
 
 def build_command(a):
@@ -36,7 +36,16 @@ def hunt_command(a):
     return hunt.show((a.program, *a.arguments), build_with_schedules(a.build), contexts, a.time, a.at)
 
 
+def base():
+    """The commit without the change: where the branch left main, and on main
+    the one before."""
+    head, left = builds.git("rev-parse", "HEAD").strip(), builds.git("merge-base", "HEAD", "origin/main").strip()
+    return builds.git("rev-parse", "HEAD^").strip() if left == head and not builds.git("status", "--porcelain") else left
+
+
 def prove_command(a):
+    if a.work:
+        return work.show(builds.build(a.against or base()), builds.build(a.build), a.programs)
     wanted = saved.load(a.programs)
     if a.part:
         k, n = map(int, a.part.split("/"))
@@ -44,7 +53,7 @@ def prove_command(a):
     wanted = [s for s in wanted if a.context in (None, s.context) and a.at in (None, s.schedule)]
     change = None
     if a.build == "." and not a.all and not a.programs:
-        change = prove.Change(builds.source(a.against or builds.git("merge-base", "HEAD", "origin/main").strip()).commit)
+        change = prove.Change(builds.source(a.against or base()).commit)
     status = prove.show(builds.build(a.build), wanted, None if a.all or a.programs else a.time, change, a.again, a.times)
     if change and change.programs and not status:
         prove.check_new_programs(builds.build(change.against), change, wanted, a.time)
@@ -101,6 +110,7 @@ def main():
     p.add_argument("--against", help="a build without the change (default: where the branch left main)")
     p.add_argument("--time", type=float, default=60, help="seconds")
     p.add_argument("--all", action="store_true", help="every run, without a limit of time")
+    p.add_argument("--work", action="store_true", help="instead, count what the benchmark programs (these, or all) take")
     p.add_argument("--in", dest="context", choices=runs.CONTEXTS, help="only the runs there")
     p.add_argument("--at", metavar="SCHEDULE", help="only the runs at this schedule ('' is none)")
     p.add_argument("--part", metavar="K/N", help="one of N parts, for N machines")

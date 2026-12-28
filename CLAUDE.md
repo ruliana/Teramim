@@ -35,6 +35,10 @@ first test file with a regression).
   futures and par-map, and under schedules. `./lab prove tests/diff/FILE.scm`
   does all runs of one. A new program needs a recording:
   `./lab record tests/diff/FILE.scm`.
+- **`./lab prove --work`** (docs/lab.md, Work and memory; 2 to 5 minutes) after
+  a change to the VM, the collector, the compiler or a library procedure: which
+  benchmark programs take 1% more instructions or memory. The pull request
+  says why, for each that goes up. CI counts too, and comments on what moved.
 - `tests/values/run.py` (6 s): the same random calls on Guile and tera,
   after a change to a primitive or a library procedure.
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,
@@ -59,7 +63,7 @@ first test file with a regression).
 
 Job `image` compiles the compiler and the library once; every other job
 starts from its archive or its image. A new check goes into the job of its
-kind (`programs`, `prove`, `libraries`, `fuzz`), with `TERA` or `RVM`
+kind (`programs`, `prove`, `work`, `libraries`, `fuzz`), with `TERA` or `RVM`
 naming the binary. A new job is also added to `needs` of job `test`, the
 check that main requires.
 

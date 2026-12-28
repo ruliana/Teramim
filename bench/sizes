@@ -1,0 +1,98 @@
+# How much the benchmark programs do in the lab (tools/lab/programs.py). At
+# size 1 most take some hundredths of a second, 400 million instructions;
+# sizes 4 and 16 do about so many times more.
+#   NAME N       set A: N times what the program does, the first number of its
+#                input
+#   NAME I | J | K   set A, where one time is longer than that: what the input
+#                begins with at each size, the last of it the answer
+#   NAME 1/N     sets B and C: the program with its round numbers divided by
+#                N, and never more than it does in the release benchmarks
+# What the programs of set C read, and two of set B:
+data 1/40
+browse 20
+deriv 80000
+destruc 40
+diviter 20000
+divrec 8000
+puzzle 9
+triangl 1
+tak 1 24 16 8 9 | 1 27 18 9 18 | 1 30 20 10 11
+takl 1 (21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (14 13 12 11 10 9 8 7 6 5 4 3 2 1) (7 6 5 4 3 2 1) 14 | 1 (24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (8 7 6 5 4 3 2 1) 9 | 1 (27 26 25 24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (9 8 7 6 5 4 3 2 1) 18
+ntakl 1 (21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (14 13 12 11 10 9 8 7 6 5 4 3 2 1) (7 6 5 4 3 2 1) 14 | 1 (24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (8 7 6 5 4 3 2 1) 9 | 1 (27 26 25 24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1) (9 8 7 6 5 4 3 2 1) 18
+cpstak 30 18 12 6 7 | 120 18 12 6 7 | 10 24 16 8 9
+ctak 30 12 8 4 5 | 120 12 8 4 5 | 5 18 12 6 7
+fib 1 31 1346269 | 1 34 5702887 | 1 37 24157817
+fibc 2 20 6765 | 1 23 28657 | 1 26 121393
+fibfp 1 30. 832040. | 1 33. 3524578. | 1 36. 14930352.
+sum 2400
+sumfp 10
+fft 5
+mbrot 60
+mbrotZ 1
+nucleic 1
+pi 20
+pnpoly 10000
+ray 1
+simplex 9000
+ack 1 3 8 2045 | 1 3 9 4093 | 1 3 11 16381
+array1 6
+string 11
+sum1 1
+cat 1
+tail 2
+wc 1
+read1 20
+compiler 15
+conform 4
+dynamic 3
+earley 1 11 16796 | 1 13 208012 | 1 14 742900
+graphs 20 5 596 | 3 6 10275 | 8 6 10275
+lattice 800 33 10 | 3200 33 10 | 1 44 120549
+matrix 27
+maze 120
+mazefun 65
+nqueens 1 11 2680 | 1 12 14200 | 1 13 73712
+paraffins 1 20 366319 | 1 22 2278658 | 1 23 5731580
+parsing 13
+peval 11
+primes 200
+quicksort 12
+scheme 500
+slatex 7
+chudnovsky 130
+nboyer 1 1 591777 | 1 2 1813975 | 1 3 5375678
+sboyer 1 1 591777 | 1 3 5375678 | 1 4 16445406
+gcbench 1 15 0 | 1 18 0 | 1 20 0
+mperm 1 9 2 1 0 | 3 9 2 1 0 | 10 9 2 1 0
+bv2string 2
+alists 1/37
+bignum-factorial 1/1
+bytevectors 1/2
+callcc-generators 1/18
+closures 1/4
+exceptions 1/50
+fixnum-loop 1/8
+flonum-kernel 1/30
+goops 1/10
+hash-tables 1/16
+hello 1/1
+io-read-chars 1/1
+io-read-lines 1/1
+io-write-lines 1/20
+json 1/16
+match 1/1
+pi-digits 1/4
+rationals 1/3
+records 1/3
+regex 1/50
+string-ports 1/20
+vectors 1/10
+files 1/1
+json-lines 1/1
+log-regex 1/1
+log-split 1/1
+orders 1/1
+rules 1/25
+small-script 1/1
+web 1/20
+words 1/1

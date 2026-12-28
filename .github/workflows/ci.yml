@@ -134,6 +134,48 @@ jobs:
         run: tests/guile-suite/setup-locales.sh
       - name: The saved runs
         run: ./lab prove --build /tmp/tera --all --times --part ${{ matrix.part }}
+  work:
+    # What the benchmark programs take, against the commit before
+    # (docs/lab.md, Work and memory). It fails when one answers wrong; what
+    # goes up is for the pull request to explain.
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
+      # Rust, because the commit before has no archive in its first minutes.
+      - name: Valgrind, GNU time, libunistring
+        run: |
+          (sudo apt-get update -qq || true) >/dev/null
+          sudo apt-get install -y -qq valgrind time libunistring-dev >/dev/null
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - name: Work and memory
+        run: |
+          . tests/times.sh
+          ./lab prove --work --build /tmp/tera --against HEAD^ >/tmp/work.txt || status=$?
+          cat /tmp/work.txt
+          lap "work and memory"
+          { echo '```'; cat /tmp/work.txt; echo '```'; } >/tmp/work.md
+          cat /tmp/work.md >>"$GITHUB_STEP_SUMMARY"
+          exit ${status:-0}
+      - name: Tell the pull request what moved
+        # One comment, which follows the last push. (A fork's token may not write it.)
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          grep -q '^SAME' /tmp/work.txt || new=--create-if-none
+          gh pr comment ${{ github.event.number }} --edit-last $new --body-file /tmp/work.md || [ -z "$new" ]
+      - name: The lab
+        run: tests/lab/run.py
   libraries:
     needs: image
     runs-on: ubuntu-24.04
@@ -165,8 +207,6 @@ jobs:
         run: tests/imports.sh
       - name: Code that libraries ship
         run: tests/shipped.sh
-      - name: The lab
-        run: tests/lab/run.py
       - name: Soak (120 s)
         run: $TERA tests/soak/soak.scm 120
       - name: Dead memory goes back to the system
@@ -210,7 +250,7 @@ jobs:
   test:
     # One required check for the jobs above. It must run and fail when one
     # of them does: GitHub counts a skipped check as passed.
-    needs: [image, bootstrap, unit, programs, prove, libraries, fuzz, specs, stencils]
+    needs: [image, bootstrap, unit, programs, prove, work, libraries, fuzz, specs, stencils]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

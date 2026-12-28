@@ -492,6 +492,8 @@ against the main of its day.
 | Compiled files run from the cache, their CPS not kept (first start) | 340 -> 255 MB | same |
 | Fluids forgotten; idle workers add no headroom | 0.90x | 0.98x |
 | `sort` in one extra vector (`bench/apps/vectors.scm`) | 142 -> 72 MB | 0.53x |
+| Headroom of three times what is alive, twice in large heaps; no more after a long pause (82 short programs) | 0.99x | 1.00x |
+| the same, 14 programs of 2 to 15 seconds | 0.94x | 0.98x |
 
 Built or tried, and left out:
 
@@ -500,8 +502,9 @@ Built or tried, and left out:
   the headroom 0.96x and 1.03x. What survives a young collection and dies
   later stays until a full one, which gives back what the shorter
   collections save.
-- **No extra headroom after long pauses** (`RVM_HEAP_BOOST=1`): memory
-  0.85x, time 1.12x (`earley` 1.45x).
+- **No extra headroom after long pauses**, with the rest of the rule as it
+  was: memory 0.85x, time 1.12x (`earley` 1.45x). It needed more headroom
+  for everything in exchange (the last two lines of the table).
 - **Freed malloc pages returned at once:** memory 0.98x, time up to 1.05x.
 
 - **Headroom by the square root of the live data**, for heaps with 1 to 10
