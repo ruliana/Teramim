@@ -94,8 +94,8 @@ throwaway build, not committed) splits our anon memory at exit:
 
 ### 1.3 GC heap
 
-From `RVM_GC_TRACE=1` (live = bytes traced; in use = blocks holding
-any live line):
+From a line for each collection (live = bytes traced; in use = blocks
+holding any live line):
 
 | Program | live at the largest GC | in use | in use / live |
 |---|---|---|---|
@@ -379,7 +379,7 @@ on the VM, so I would ratchet deterministic counts instead:
 - IR instructions per bytecode instruction, and IR in cold blocks, over
   a fixed program set (`RVM_JIT_TIMES`). Ratchet down after J1 and J2.
 - Live bytes and blocks in use at a fixed collection on a fixed program
-  (`RVM_GC_TRACE`), for H1, H2 and H4.
+  (`RVM_COST`), for H1, H2 and H4.
 - Anon bytes after boot of `hello` (allocator stats), for B1 and L1.
 - `tests/soak/soak.scm` already checks that RSS stays flat.
 

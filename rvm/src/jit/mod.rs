@@ -31,6 +31,7 @@ mod stencil;
 
 use crate::code::{self, Func};
 use crate::interp::thread::Thread;
+use crate::runtime::cost;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Relaxed, Release};
@@ -51,12 +52,6 @@ struct Config {
     hot: u32,
     /// Tier 2 (`spec`); `RVM_SPEC=0` turns it off.
     spec: bool,
-}
-
-/// RVM_JIT_DEBUG, a level (docs/architecture.md, section 9; 0: not set).
-fn debug() -> u32 {
-    static D: OnceLock<u32> = OnceLock::new();
-    *D.get_or_init(|| std::env::var("RVM_JIT_DEBUG").map_or(0, |v| v.parse().unwrap_or(1)))
 }
 
 fn config() -> &'static Config {
@@ -84,7 +79,8 @@ pub fn threshold() -> u32 {
     config().threshold
 }
 
-/// Run native code `f` on the frame at `fp`.
+/// Run native code `f` on the frame at `fp`. (`t.site` is the caller's to set
+/// again.)
 #[inline(always)]
 pub fn enter(f: *mut u8, t: &mut Thread, fp: usize, nargs: usize, entry_pc: u32) -> u32 {
     let f: Entry = unsafe { std::mem::transmute(f) };
@@ -107,27 +103,6 @@ pub fn prim_fast(id: u16, nargs: u16, a: u64, b: u64) -> Option<u64> {
     (r != 0).then_some(r)
 }
 
-static COMPILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static JIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Number of functions compiled so far.
-pub fn compiled() -> usize {
-    COMPILED.load(Relaxed)
-}
-
-/// What the JIT did (printed under RVM_GC_STATS).
-pub fn stats() -> String {
-    let bytes = stencil::code_bytes();
-    format!(
-        "{} functions, {} us compiling, {} bytes of code, {} refused",
-        compiled(),
-        JIT_NS.load(Relaxed) / 1000,
-        bytes,
-        REFUSED.load(Relaxed)
-    )
-}
-
 /// Whether primitive `id` has a short form for `nargs` arguments.
 pub fn has_fast(id: u16, nargs: u16) -> bool {
     (nargs == 1 || nargs == 2) && stencil::fast_table()[2 * id as usize + nargs as usize - 1] != 0
@@ -143,6 +118,7 @@ static COMPILING: Mutex<()> = Mutex::new(());
 /// at the safepoint poll at `poll`, whose live slots show the procedures
 /// tier 2 inlines (`spec`).
 pub fn tier_up(id: u32, frame: *const u64, poll: u32) {
+    let _doing = cost::during(cost::Doing::Compiling);
     let _one = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
     compile_now(id, frame, poll);
 }
@@ -203,6 +179,7 @@ pub fn warm_up(f: &Func) {
 /// from the frame at `frame` that stopped at the poll `poll`, unless
 /// that was done.
 pub fn tier_two(id: u32, frame: *const u64, poll: u32) {
+    let _doing = cost::during(cost::Doing::Compiling);
     let _one = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
     let f = code::full(id);
     if spec::may_inline(f) {
@@ -230,30 +207,21 @@ fn speculate(f: &'static Func, frame: *const u64, poll: u32) -> Option<stencil::
 /// Compile `f`, from `src` if that can be compiled.
 fn compile(f: &'static Func, src: Option<stencil::Src>) {
     let id = f.id;
-    let t0 = std::time::Instant::now();
     let r = match src.map(|src| stencil::compile(f, &src)) {
         Some(Ok(r)) => Ok(r),
         Some(Err(e)) => {
-            if debug() > 0 {
-                eprintln!("jit: tier 2 of function {} not compiled: {}", id, e);
-            }
+            cost::note(id, 0, || format!("no tier 2: {e}"));
             stencil::compile(f, &stencil::Src::own(f))
         }
         None => stencil::compile(f, &stencil::Src::own(f)),
     };
-    let dt = t0.elapsed().as_nanos() as u64;
-    JIT_NS.fetch_add(dt, Relaxed);
     match r {
         Ok((wrapper, body)) => {
             f.native_body.store(body as *mut u8, Release);
             f.native.store(wrapper as *mut u8, Release);
-            COMPILED.fetch_add(1, Relaxed);
         }
         Err(e) => {
-            REFUSED.fetch_add(1, Relaxed);
-            if debug() > 0 {
-                eprintln!("jit: function {} not compiled: {}", id, e);
-            }
+            cost::note(id, 0, || format!("not compiled: {e}"));
             // Never try again.
             f.counter.store(threshold().wrapping_add(1), Relaxed);
         }

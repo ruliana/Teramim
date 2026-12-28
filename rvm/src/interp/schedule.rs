@@ -616,6 +616,7 @@ pub fn child() {
         (*vt::current()).turn = Default::default();
     }
     super::trace::child();
+    crate::runtime::cost::child();
 }
 
 /// The calling thread, whose turn it is, waits for something and gives its

@@ -44,6 +44,7 @@ use super::Mutator as VmMutator;
 use super::handshake::Handshake;
 use crate::interp::schedule;
 use crate::object::{self, Scan, Value, PAIR_TAG};
+use crate::runtime::cost;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock};
@@ -61,6 +62,8 @@ const BASE: usize = 0x100_0000_0000;
 #[cfg(not(target_os = "macos"))]
 const BASE: usize = 0x4_0000_0000;
 const SIZE: usize = 1 << 38;
+/// Where the heap is, and how large it may get.
+pub const RANGE: (usize, usize) = (BASE, SIZE);
 const CHUNK: usize = 1 << 22;
 const BLOCK: usize = 1 << 15;
 const GRANULE: usize = 16;
@@ -819,6 +822,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
             }
             let b = fresh_block(h);
             a.ov = [b, b + BLOCK];
+            cost::made(b - BASE, b - BASE + BLOCK);
             account(m, h, BLOCK);
         }
         let p = a.ov[0];
@@ -831,6 +835,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
                 a.next = j;
                 let start = a.cur + i * GRANULE;
                 m.local = [start + bytes, a.cur + j * GRANULE];
+                cost::made(start - BASE, a.cur - BASE + j * GRANULE);
                 a.owed += (j - i) * GRANULE;
                 if a.owed >= OWED_MAX {
                     let owed = std::mem::take(&mut a.owed);
@@ -868,6 +873,7 @@ fn alloc_large(m: &mut VmMutator, h: &HeapRec, bytes: usize) -> *mut u64 {
     clear_block_marks(a);
     h.inner.lock().unwrap().blocks.push(a);
     account(m, h, charged);
+    cost::made(a - BASE, a - BASE + bytes);
     a as *mut u64
 }
 
@@ -1629,6 +1635,8 @@ impl Marker {
             // Signals stay with the threads that run Scheme code.
             crate::runtime::asyncs::with_signals_blocked(|| for _ in 1..n {
                 let marker = std::thread::Builder::new().spawn_scoped(s, move || {
+                    let _sampled = cost::thread();
+                    cost::now(cost::Doing::Collecting);
                     let sh = unsafe { &*(shp as *const Shared) };
                     let mut mk = Marker::new(std::ptr::null_mut(), list);
                     mk.shared = sh;
@@ -1793,6 +1801,10 @@ fn sweep(h: &HeapRec) -> usize {
                     continue;
                 }
                 live += n * GRANULE;
+                if cost::on() {
+                    let words = live_bits(b).iter().map(|w| w.load(Relaxed).count_ones() as usize * GRANULE);
+                    cost::alive(words.enumerate().map(|(i, n)| (b - BASE + i * 64 * GRANULE, n)));
+                }
                 m.next.store(0, Relaxed);
                 if n < GRANULES && !(closed && early(b)) {
                     g.avail.push(b);
@@ -1805,6 +1817,9 @@ fn sweep(h: &HeapRec) -> usize {
                     continue;
                 }
                 live += size_of(b);
+                if cost::on() {
+                    cost::alive(std::iter::once((b - BASE, size_of(b))));
+                }
             }
         }
         g.blocks.push(b);
@@ -1969,6 +1984,11 @@ pub fn mutators() -> usize {
     THREADS.lock().unwrap().len()
 }
 
+/// `f` of each; none of them ends meanwhile.
+pub fn each_mutator<T>(f: impl Fn(usize) -> T) -> Vec<T> {
+    THREADS.lock().unwrap().iter().map(|&tp| f(tp)).collect()
+}
+
 /// Run `f` while every other mutator is stopped at a poll or in native
 /// code, as during a collection (`primitive-fork`: the child keeps
 /// their stacks and heaps exactly as a collector may scan them, and
@@ -2001,6 +2021,7 @@ fn global_collect() {
     if !GLOBAL_REQ.load(SeqCst) {
         return;
     }
+    let _doing = cost::during(cost::Doing::Collecting);
     let start = now_ns();
     // This thread counts as parked for the handshake.
     hs().enter_native();
@@ -2013,6 +2034,7 @@ fn global_collect() {
         },
     );
     GLOBAL_REQ.store(false, SeqCst);
+    cost::before_collection();
     let par = PAR.load(SeqCst);
     let threads: Vec<usize> = THREADS.lock().unwrap().clone();
     let recs: Vec<usize> = HEAPS.lock().unwrap().clone();
@@ -2116,24 +2138,19 @@ fn global_collect() {
     LAST_PAUSE_NS.store(end - start, Relaxed);
     // `after-gc-hook` runs as an async of the collecting thread.
     crate::runtime::asyncs::after_gc();
-    if std::env::var_os("RVM_GC_TRACE").is_some() {
-        eprintln!(
-            "[gc] #{} {:.1} ms (mark {:.1} ms), {:.1} MiB live, {} MiB in use, next after {} MiB{}",
-            COLLECTIONS.load(Relaxed),
-            (end - start) as f64 / 1e6,
-            mark_ns as f64 / 1e6,
-            live as f64 / 1048576.0,
-            USED_BLOCKS.load(Relaxed) * BLOCK >> 20,
-            budget >> 20,
-            if par { " (parallel mode)" } else if full { "" } else { " (without early objects)" }
-        );
-    }
+    // Its start, its end and the part that marked, in ns; then bytes: alive,
+    // in the blocks that hold them, room before the next.
+    cost::after_collection(|| {
+        let kind = if par { "parallel" } else if full { "all" } else { "without early objects" };
+        format!("{start}\t{end}\t{mark_ns}\t{live}\t{}\t{budget}\t{kind}", USED_BLOCKS.load(Relaxed) * BLOCK)
+    });
     hs().resume();
     hs().leave_native();
 }
 
 /// A local collection of the calling task's leaf heap; nobody else stops.
 fn local_collect(tp: usize, m: &mut VmMutator) {
+    let _doing = cost::during(cost::Doing::Collecting);
     let start = now_ns();
     let h = save(m);
     *alloc_of(h) = NO_ALLOC;

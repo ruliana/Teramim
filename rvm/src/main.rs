@@ -20,6 +20,7 @@ mod passes;
 mod printer;
 mod runtime;
 
+use runtime::cost;
 use std::path::Path;
 use std::process::exit;
 
@@ -181,6 +182,7 @@ fn main() {
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     enable_lse();
     START.get_or_init(std::time::Instant::now);
+    let sampled = cost::init();
     // A panic on any thread (a GC worker included) leaves the VM
     // inconsistent: report it, then abort instead of hanging.
     let hook = std::panic::take_hook();
@@ -240,11 +242,15 @@ fn main() {
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::Builder::new().spawn({
         let (mode, file, env) = (mode, file.clone(), env.clone());
-        move || match mode {
-            "dump" => interp::load::exported(Path::new(&file), &env)
-                .and_then(|t| interp::load::parse_text(&t))
-                .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
-            _ => interp::load::program_units(Path::new(&file), &env),
+        move || {
+            let _sampled = cost::thread();
+            cost::now(cost::Doing::Loading);
+            match mode {
+                "dump" => interp::load::exported(Path::new(&file), &env)
+                    .and_then(|t| interp::load::parse_text(&t))
+                    .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
+                _ => interp::load::program_units(Path::new(&file), &env),
+            }
         }
     });
     let text = started(text);
@@ -253,14 +259,9 @@ fn main() {
         .name("vm".into())
         .stack_size(runtime::sys::stack_bytes())
         .spawn(move || vm_main(mode, text, file, env, argv));
-    let code = started(h).join().unwrap_or(70);
-    if std::env::var_os("RVM_GC_STATS").is_some() {
-        eprintln!("[gc] {}", heap::gc_stats());
-        eprintln!("[jit] {}", jit::stats());
-    }
-    #[cfg(feature = "alloc-stats")]
-    eprintln!("alloc-stats {}", heap::stats::report());
-    exit(code);
+    let h = started(h);
+    drop(sampled);
+    exit(h.join().unwrap_or(70));
 }
 
 /// One of the two threads every run needs.
@@ -285,6 +286,8 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, env: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
+    let _sampled = cost::thread();
+    cost::now(cost::Doing::Loading);
     interp::schedule::init();
     heap::tree::try_luck();
     // (In turns the program is read before anything runs: the numbers of
@@ -299,9 +302,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     t.activate();
     interp::schedule::start_first();
     init_runtime();
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] runtime ready at {:?}", START.get().map(|s| s.elapsed()));
-    }
+    cost::phase("runtime");
     interp::globals::globals().define_primitives();
     runtime::system::set_program_arguments(&argv);
     // Native code checks the machine stack against this.
@@ -343,9 +344,7 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] boot done at {:?}", START.get().map(|s| s.elapsed()));
-    }
+    cost::phase("Guile's boot");
     interp::schedule::program_runs(true);
     let units = match text.join().unwrap() {
         Ok(u) => u,
@@ -382,6 +381,8 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
         if mode == "dump" {
             continue;
         }
+        cost::phase("program ready");
+        cost::now(cost::Doing::Program);
         let r = match interp::globals::globals().lookup("%rvm-run-program") {
             Some(run) if std::env::var_os("RVM_NO_BOOT").is_none() => run_proc(&mut t, run, &[thunk], "program"),
             _ => run_thunk(&mut t, thunk, "program"),
@@ -390,12 +391,6 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
             return c;
         }
     }
-    let status = t.ctx.finish(0);
-    if std::env::var("RVM_GC_STATS").is_ok() {
-        eprintln!("gc: {} collections", heap::collections());
-        eprintln!("jit: {} functions compiled", jit::compiled());
-        eprintln!("[tasks] {}", runtime::tasks::stats());
-    }
-    status
+    t.ctx.finish(0)
 }
 

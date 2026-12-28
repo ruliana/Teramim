@@ -127,6 +127,8 @@ pub struct Code {
     asm: Asm,
     /// Loop head pc -> where its back edges enter.
     heads: BTreeMap<usize, Lab>,
+    /// Where the code of a pc starts, in the order of the code.
+    places: Vec<(usize, usize)>,
 }
 
 impl Code {
@@ -136,6 +138,10 @@ impl Code {
     /// The entry for back edges to `pc`, as an offset.
     pub fn head(&self, pc: usize) -> Option<usize> {
         self.heads.get(&pc).map(|l| self.asm.labels[l.0 as usize])
+    }
+    /// Where the code of each pc starts, as an offset.
+    pub fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.places.iter().copied()
     }
     /// The code for address `at`; `stencil` gives the address of a pc's.
     pub fn place(&self, at: usize, stencil: impl Fn(usize) -> usize) -> Result<Vec<u8>, String> {
@@ -963,6 +969,7 @@ impl<'a> Gen<'a> {
         for i in 0..n {
             let l = self.at[i];
             self.a().bind(l);
+            self.out.places.push((self.out.asm.code.len(), self.pcs[i]));
             let pc = self.pcs[i];
             let ins = self.src.code[pc];
             self.ins(i, &ins);

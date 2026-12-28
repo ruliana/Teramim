@@ -312,4 +312,69 @@ program. (`./lab race` and `./lab prove --work` take a file as well.)
 - CI keeps the builds of main for 30 days, for Linux and macOS. Commits without one
   are passed over; if the change is among them, all of them are listed.
 
+## What a run costs
+
+**`./lab cost PROGRAM`** says on one page where the time and the memory of a
+program go: a benchmark program or a file.
+
+    $ ./lab cost earley
+    COST  earley: 1.698 s of processor time, 356 MB at the peak   8 s
+      TIME                1.698 s
+        collector       38%  0.646 s  6 collections, the longest 0.357 s
+        runtime         32%  0.547 s
+        compiled code   28%  0.474 s
+        loading          1%  0.022 s  main after 4 ms, runtime after 8 ms, Guile's boot after 24 ms, program ready after 24 ms
+        JIT              0%  0.006 s  24 functions
+        with 92,813 page faults
+      BY LINE         own  tera's                                        calls into tera
+         30%         4%     26%   deriv-trees earley.scm:541           7,018,458 append (H_PRIM), 820,194 Cons (H_SLOW)
+          5%         3%      1%   deriv-trees earley.scm:537           613,392 Cons (H_SLOW)
+        ...
+      BY FUNCTION OF TERA
+         38%  heap::tree::Marker::drain                  collector
+         11%  runtime::lists::register::f                95% for append  deriv-trees earley.scm:541
+        ...
+      MEMORY at the peak   356 MB: heap 339, runtime (Rust) 7.7, tera itself 6.0, files 3.5, compiled code 0.5, stacks 0.1
+        alive    186  made    471   in all (alive at the peak, made in the whole run)
+        alive    119  made    273   deriv-trees earley.scm:541
+        ...
+      HOTTEST LOOP  26% of the time, in heap::tree::Marker::drain: 286 instructions. (A slow one shows on the next.)
+          0.0%         ... 5 instructions
+         11.8% 6360fc  mov eax,r15d
+        ...
+      9 runs, each with other luck; 14,442 samples of . = 2c75ef1744c1
+
+- **BY LINE** is what the compiled code of a line takes itself, and what tera
+  does for it. The calls are counted, every one.
+- **MEMORY** is the process by what it is for, then the heap by the line that
+  made it. The lines that make much cause collections, and what is alive makes
+  each of them long.
+- **NOT INLINED, NOT COMPILED** is what the JIT left out and why, in the
+  procedures with 1% of the time or more. (Nothing here, so it is not told.)
+- **HOTTEST LOOP** is machine code, of the program or of tera, with the share
+  of the time that each instruction takes.
+
+With two builds the page starts with what moved from the first to the second:
+each number that differs by 1% of the whole, and by more than luck does.
+
+    $ ./lab cost takl --build HEAD --build .
+    MOVED  takl: 0.490 s -> 0.392 s, 14.8 -> 14.8 MB   7 s
+        time            0.456 s ->      0.358 s     compiled code
+        lines           0.095 s ->      0.057 s     mas takl.scm:46
+        ...
+
+Then comes the page of the second one, and at its end the hottest loop of both.
+
+- It takes 5 to 15 seconds: at least 8 runs of each build, each with other
+  luck, and 10,000 samples.
+- **It is not a race.** A run that is looked at takes up to 12% longer. Whether a
+  build is faster says `./lab race`; this page says why.
+- The time is sampled, about 1,000 times in a second. An instruction that makes
+  the processor wait shows on the one after it. What a thread did after its last
+  sample is in the time of the run, without a place.
+- The program itself writes all this down (`RVM_COST=FILE`,
+  `rvm/src/runtime/cost.rs`), so a build from before 1.1.8 cannot.
+- It needs `nm`, `objdump` and `cc` (`apt-get install binutils gcc`). On a Mac
+  the memory of the process is one number, not split by what it is for.
+
 `tests/lab/run.py` tests the lab.

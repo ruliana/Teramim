@@ -3,7 +3,7 @@
 
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
-import contextlib, io, os, random, shutil, subprocess, sys, tempfile, threading, time
+import contextlib, io, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
@@ -255,6 +255,48 @@ def test_blame_names_the_commit(tmp):
     text = said.getvalue()
     assert text.startswith("MOVED") and "commit 5" in text and text.count("commit") == 1, text
     assert "not the same each time" in text and "ENDS with status 3" in text, text
+
+
+COSTS = """(define (keep n)
+  (if (= n 0) '() (cons (make-vector 100 n) (keep (- n 1)))))
+(define (look n table s)
+  (if (= n 0) s (look (- n 1) table (+ s (cdr (assv 40 table))))))
+(define (burn n s)
+  (if (= n 0) s (burn (- n 1) (logxor s n))))
+(define kept (keep 20000))
+(define table (map (lambda (i) (cons i i)) (iota 41)))
+(write (list (look 1000000 table 0) (burn 400000000 0) (length kept)))
+"""
+
+
+def test_cost_names_who_did_it(tmp):
+    """One line keeps the 16 MB that it makes, one calls tera, and one is a
+    loop."""
+    status, text = lab("cost", program(tmp, COSTS), "--build", INSTALLED)
+    assert status == 0 and text.startswith("COST"), text
+    lines, memory = text.split("BY LINE")[1].split("BY FUNCTION")[0], text.split("MEMORY")[1]
+    calls = [int(n.replace(",", "")) for n in re.findall(r"([\d,]+) assv ", lines)]
+    assert "program.scm:4 " in lines and 950_000 < sum(calls) <= 1_000_000, text
+    alive, made = map(float, re.search(r"alive +(\S+)  made +(\S+)   keep program.scm:2\n", memory).groups())
+    assert 10 < alive <= made < 17, text
+    assert re.search(r"HOTTEST LOOP .*tier 2.*\n(.*\n)*.* Logxor +_ program.scm:6\n", text), text
+
+
+def test_cost_says_what_moved(tmp):
+    """Two builds that differ in one line of the library."""
+    def tree(name, turns):
+        shutil.copytree(INSTALLED, f"{tmp}/{name}", symlinks=True)
+        site = f"{tmp}/{name}/share/guile/site/3.0/lab"
+        os.makedirs(site)
+        with open(f"{site}/work.scm", "w") as f:
+            f.write(f"(define-module (lab work) #:export (f))\n(define (f x)\n  (let loop ((i 0))\n    (if (= i {turns}) x (loop (+ i 1)))))\n")
+        return f"{tmp}/{name}"
+
+    file = program(tmp, "(use-modules (lab work))\n(define (g n s)\n  (if (= n 0) s (g (- n 1) (f s))))\n(write (g 100000 1))\n")
+    status, text = lab("cost", file, "--build", tree("old", 1000), "--build", tree("new", 2000))
+    assert status == 0 and text.startswith("MOVED"), text
+    moved = text.split("  from ")[0]
+    assert re.search(r"lines .* lab/work.scm:4\n", moved) and not re.search("memory|alive|made", moved), text
 
 
 def test_fetch_keeps_the_history(tmp):

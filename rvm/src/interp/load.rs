@@ -10,7 +10,7 @@
 
 use super::globals::globals;
 use crate::object::{self as o, FALSE, Value};
-use crate::runtime::{Builder, Error, R, READS_STATE};
+use crate::runtime::{Builder, Error, R, READS_STATE, cost};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1507,6 +1507,7 @@ pub fn start_prefetch(program: Option<&str>) {
                 q.remove(0)
             };
             let (prog, k) = k;
+            cost::now(cost::Doing::Loading);
             let _working = PREFETCHING.read().unwrap_or_else(|e| e.into_inner());
             let kernel = is_kernel_file(&k.0);
             let r = if prog {
@@ -1637,8 +1638,8 @@ fn compile_ready(ready: Ready, file: Option<(&Path, &str, bool)>) -> Result<Valu
             }
         }
     }
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] compile {:?}", t0.elapsed());
+    if let Some((file, ..)) = file {
+        cost::took(&format!("load {}", file.display()), t0.elapsed());
     }
     Ok(thunk)
 }
@@ -1691,11 +1692,10 @@ fn thunk_of_code(who: &str, code: &[u8]) -> Result<Value, Error> {
 
 /// Export (or fetch from the caches) and compile `file`.
 pub fn compile_file(file: &Path, env: &str) -> Result<Value, String> {
+    let _doing = cost::during(cost::Doing::Loading);
     let t0 = std::time::Instant::now();
     let ready = parsed(file, env, false)?;
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] {} ready after {:?}", file.display(), t0.elapsed());
-    }
+    cost::took(&format!("read {}", file.display()), t0.elapsed());
     compile_ready(ready, Some((file, env, false)))
 }
 

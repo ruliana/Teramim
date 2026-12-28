@@ -95,8 +95,6 @@ pub fn has_room(bytes: usize) -> bool {
 /// Allocate `words` 8-byte words (8-aligned, uninitialized).
 #[inline(always)]
 pub fn alloc_words(words: usize) -> *mut u64 {
-    #[cfg(feature = "alloc-stats")]
-    stats::count(words);
     let m = current();
     debug_assert!(!m.is_null(), "allocation outside a VM thread");
     let m = unsafe { &mut *m };
@@ -114,8 +112,6 @@ pub fn alloc_words(words: usize) -> *mut u64 {
 #[inline(never)]
 #[cold]
 pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
-    #[cfg(feature = "alloc-stats")]
-    stats::slow();
     backend::alloc_slow(m, bytes)
 }
 
@@ -316,34 +312,4 @@ pub fn set_hooks(h: VmHooks) {
 
 pub fn hooks() -> &'static VmHooks {
     HOOKS.get().expect("heap hooks not set")
-}
-
-#[cfg(feature = "alloc-stats")]
-pub mod stats {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static SLOW: AtomicU64 = AtomicU64::new(0);
-    pub fn slow() {
-        SLOW.fetch_add(1, Relaxed);
-    }
-    pub fn slow_count() -> u64 {
-        SLOW.load(Relaxed)
-    }
-    /// Allocations by size in words (index 9 = larger), and total words.
-    static BY_SIZE: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
-    static WORDS: AtomicU64 = AtomicU64::new(0);
-    #[inline(always)]
-    pub fn count(words: usize) {
-        BY_SIZE[words.min(9)].fetch_add(1, Relaxed);
-        WORDS.fetch_add(words as u64, Relaxed);
-    }
-    pub fn report() -> String {
-        let n: Vec<u64> = BY_SIZE.iter().map(|c| c.load(Relaxed)).collect();
-        format!(
-            "allocs {} words {} by-size(1..8,9+) {:?} slow {}",
-            n.iter().sum::<u64>(),
-            WORDS.load(Relaxed),
-            &n[1..],
-            slow_count()
-        )
-    }
 }

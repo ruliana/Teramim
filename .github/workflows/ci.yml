@@ -493,6 +493,8 @@ jobs:
       # AArch64 may show a thread's stores to the others in another order.
       - name: The saved runs
         run: ./lab prove --build /tmp/tera --all --times
+      - name: The lab, where it depends on the machine
+        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -552,8 +554,8 @@ jobs:
       # AArch64 may show a thread's stores to the others in another order.
       - name: The saved runs
         run: ./lab prove --build /tmp/tera --all --times
-      - name: Races
-        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure
+      - name: The lab, where it depends on the machine
+        run: TERA=/tmp/tera/bin/tera tests/lab/run.py race_finds_the_slower_one change_is_told_when_it_is_sure blame_names_the_commit cost_names_who_did_it cost_says_what_moved
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite
