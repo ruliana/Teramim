@@ -812,7 +812,7 @@ fn to_exact(v: Value, who: &str) -> R<Value> {
     }
 }
 
-fn to_inexact(v: Value, who: &str) -> R<Value> {
+pub fn to_inexact(v: Value, who: &str) -> R<Value> {
     Ok(match num(v, who, 1)? {
         Num::C(..) => v,
         n => flonum(n.f64()),
