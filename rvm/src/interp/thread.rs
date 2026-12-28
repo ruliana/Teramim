@@ -160,6 +160,8 @@ pub struct Thread {
     pub native_nargs: usize,
     /// C callbacks running on this thread (`run::call_from_native`).
     pub callbacks: u32,
+    /// Mutexes that this thread has locked, without the unowned ones.
+    pub mutexes: u32,
     /// State of its random numbers (`schedule`, `jitter`).
     pub rng: u64,
     /// Tasks (section 10.5; `runtime::tasks`). Latent forks made by this
@@ -229,6 +231,8 @@ pub struct FiberSave {
     /// `tasks.len()` at the resume: a fiber cannot suspend inside a
     /// stolen fork it started since.
     pub tasks_len: usize,
+    /// `mutexes` at the resume: what the fiber locked since is its own.
+    pub mutexes: u32,
 }
 
 /// What a thread keeps of the task it suspended to run a stolen fork: its
@@ -531,6 +535,7 @@ impl Thread {
             can_native: false,
             native_nargs: 0,
             callbacks: 0,
+            mutexes: 0,
             rng: 0,
             latent: Vec::new(),
             latent_base: 0,

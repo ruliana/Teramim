@@ -223,6 +223,12 @@ pub fn register(b: &mut Builder) {
     });
     // Whether `%fiber-suspend` would succeed here.
     b.add("%fiber-can-suspend?", 0, 0, 0, |_, _| Ok(Value::bool(cannot_suspend(me()).is_none())));
+    // A mutex belongs to a thread, and a fiber that is preempted may go on in
+    // another one, or give its thread to a fiber that wants the same mutex.
+    b.add("%fiber-holds-mutex?", 0, 0, 0, |_, _| {
+        let t = me();
+        Ok(Value::bool(t.fiber_saves.last().is_some_and(|s| t.mutexes > s.mutexes)))
+    });
     b.add("%current-fiber", 0, 0, 0, |_, _| {
         let t = me();
         Ok(if t.fiber == 0 { FALSE } else { Value(t.fiber) })
@@ -273,7 +279,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     // `fiber_saves`, where the collector finds it.
     let cx = std::mem::replace(&mut t.cx, std::mem::replace(&mut d.cx, Context::new(std::ptr::null_mut(), 0, 0, Default::default())));
     swap_locals(&mut t.cx.dynstack);
-    t.fiber_saves.push(FiberSave { cx, nfp, fiber: std::mem::replace(&mut t.fiber, f.0), tasks_len: t.tasks.len() });
+    t.fiber_saves.push(FiberSave { cx, nfp, fiber: std::mem::replace(&mut t.fiber, f.0), tasks_len: t.tasks.len(), mutexes: t.mutexes });
     // The fiber's own stack has no C frames, whatever resumes it.
     let callbacks = std::mem::take(&mut t.callbacks);
     let r = if !d.started {

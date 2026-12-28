@@ -219,3 +219,19 @@
                 v)))
           #:parallelism 1))
 (newline)
+
+;; A fiber is not preempted while it has a mutex: the next one on the same
+;; thread would find it locked by its own thread, and one that another thread
+;; steals could not unlock it.
+(let ((m (make-mutex)) (n 0))
+  (define (spin i) (unless (zero? i) (spin (- i 1))))
+  (run-fibers
+   (lambda ()
+     (do ((i 0 (+ i 1))) ((= i 12))
+       (spawn-fiber (lambda ()
+                      (do ((j 0 (+ j 1))) ((= j 20))
+                        (with-mutex m (let ((k n)) (spin 20000) (set! n (+ k 1))))))
+                    #:parallel? #t)))
+   #:hz 100000 #:parallelism 4 #:drain? #t)
+  (display n)
+  (newline))

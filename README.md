@@ -49,6 +49,9 @@ or runs on a Mac, upgrade.
 - **Fix: memory could keep growing in programs with threads.** While
   `par-map` or futures ran, the garbage of other threads was not
   collected. One of the test programs took 1.4 GB, and now takes 58 MB.
+- **Fix: `with-mutex` in fibers.** A fiber could be preempted while it had
+  a mutex, and then end with an error or hang when another thread took it
+  over.
 - **Fix, macOS: starting a child process could fail** when another thread
   closed a file at that moment.
 - **Fix: variables without a name in the debugger.** `tera --batch`, frames

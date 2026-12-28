@@ -35,7 +35,12 @@ if @var{pred} returns true."
         (dynamic-wind
           (lambda ()
             (set! id (%tick-start! (inexact->exact (round (/ 1e9 hz)))
-                                   (lambda () (when (pred) (interrupt))))))
+                                   (lambda ()
+                                     ;; Not while the fiber has a mutex:
+                                     ;; another thread, which may steal
+                                     ;; it, could not unlock it.
+                                     (when (and (pred) (not (%fiber-holds-mutex?)))
+                                       (interrupt))))))
           thunk
           (lambda ()
             (%tick-stop! id))))))
