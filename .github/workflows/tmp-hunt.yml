@@ -1,0 +1,44 @@
+# Temporary: why memory differs between two copies of one build on GitHub's machines.
+name: tmp-hunt
+on:
+  push:
+    branches: [claude/project-thread-69hgs2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hunt:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, artifact: tera-x86_64-unknown-linux-gnu, n: 1 }
+          - { os: ubuntu-24.04, artifact: tera-x86_64-unknown-linux-gnu, n: 2 }
+          - { os: ubuntu-24.04-arm, artifact: tera-ubuntu-24.04-arm, n: 1 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 5 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: /tmp/archive
+          run-id: 52391412699
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          uname -a; nproc; lscpu | grep -m1 -i "model name"; df -T /tmp; cat /sys/block/*/queue/read_ahead_kb | sort | uniq -c; cat /sys/kernel/mm/transparent_hugepage/enabled; free -m; cat /proc/buddyinfo
+          mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf /tmp/archive/*.tar.gz
+          mkdir /tmp/tera/cache; RVM_CACHE=/tmp/tera/cache /tmp/tera/bin/tera -c 1
+      - name: Copies of one build
+        run: timeout 400 python3 .github/tmp/settle.py /tmp/tera 8 5
+      - name: The test, again and again, as it was and now
+        run: |
+          export TERA=/tmp/tera/bin/tera
+          for round in 1 2; do
+            for how in 5be6b5e HEAD; do
+              git show $how:tools/lab/programs.py > tools/lab/programs.py
+              for i in 1 2 3 4; do echo "== $how"; timeout 300 tests/lab/run.py cost_says_what_moved 2>&1 | head -5; done
+            done
+          done
