@@ -50,19 +50,34 @@ fn transfer(fd: i32, events: libc::c_short, flags: i32, mut f: impl FnMut() -> i
     wait(|| if flags & libc::MSG_DONTWAIT != 0 { blocking_sched(&mut f) } else { blocking_fd(fd, events, &mut f) })
 }
 
+/// `f` with descriptor `fd`, which has `flags`, not waiting. (macOS has no
+/// flag of send(2) for that: it ignores MSG_DONTWAIT.)
+fn without_waiting<T>(fd: i32, flags: i32, f: impl FnOnce() -> T) -> T {
+    // SAFETY: fcntl(2) with an integer.
+    let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    set(flags | libc::O_NONBLOCK);
+    let r = f();
+    let e = errno();
+    set(flags);
+    // SAFETY: the calling thread's errno.
+    unsafe { *super::sys::errno_ptr() = e };
+    r
+}
+
 /// `transfer` for `f`, which sends the part of `len` bytes that starts at an
 /// offset. In turns it may not wait, as a send does for room for all of them:
 /// it sends what there is room for, until all are sent or an async comes, which
 /// is when a send that waits returns too.
-fn send(fd: i32, flags: i32, len: usize, f: impl Fn(usize, i32) -> isize) -> Result<isize, Interrupted> {
+fn send(fd: i32, flags: i32, len: usize, f: impl Fn(usize) -> isize) -> Result<isize, Interrupted> {
     // SAFETY: fcntl(2) without an argument.
-    let waits = flags & libc::MSG_DONTWAIT == 0 && unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK == 0;
+    let state = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let waits = flags & libc::MSG_DONTWAIT == 0 && state & libc::O_NONBLOCK == 0;
     if !(crate::interp::schedule::turns() && waits) {
-        return transfer(fd, libc::POLLOUT, flags, || f(0, flags));
+        return transfer(fd, libc::POLLOUT, flags, || f(0));
     }
     let mut sent = 0;
     loop {
-        match transfer(fd, libc::POLLOUT, flags, || f(sent, flags | libc::MSG_DONTWAIT)) {
+        match transfer(fd, libc::POLLOUT, flags, || without_waiting(fd, state, || f(sent))) {
             Ok(-1) if errno() == libc::EAGAIN => blocking_sched(crate::interp::schedule::turn),
             Err(_) | Ok(-1) if sent > 0 => return Ok(sent as isize),
             Ok(n) if n >= 0 && sent + (n as usize) < len => sent += n as usize,
@@ -89,16 +104,10 @@ fn connect(who: &str, a: &[Value], mut again: bool) -> R<Value> {
     let r = if flags & libc::O_NONBLOCK != 0 {
         Ok(call())
     } else if crate::interp::schedule::turns() {
-        let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
-        set(flags | libc::O_NONBLOCK);
-        let r = match call() {
+        without_waiting(fd, flags, || match call() {
             -1 if errno() == libc::EINPROGRESS => connected(fd),
             r => made(r, again),
-        };
-        let e = errno();
-        set(flags);
-        unsafe { *super::sys::errno_ptr() = e };
-        r
+        })
     } else {
         wait(|| {
             let r = blocking(call);
@@ -533,7 +542,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 2, "send")? as i32;
         let buf = bytes_arg(a[1], "send")?;
         // SAFETY: send(2) reads the buffer.
-        let n = send(fd, flags, buf.len(), |at, flags| unsafe { libc::send(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags) })?;
+        let n = send(fd, flags, buf.len(), |at| unsafe { libc::send(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags) })?;
         if n < 0 {
             return Err(errno_err("send"));
         }
@@ -574,7 +583,7 @@ pub fn register(b: &mut Builder) {
         };
         let buf = bytes_arg(a[1], who)?;
         // SAFETY: sendto(2) reads the buffer and the address.
-        let n = send(fd, flags, buf.len(), |at, flags| unsafe { libc::sendto(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags, addr.ptr(), addr.len) })?;
+        let n = send(fd, flags, buf.len(), |at| unsafe { libc::sendto(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags, addr.ptr(), addr.len) })?;
         if n < 0 {
             return Err(errno_err(who));
         }

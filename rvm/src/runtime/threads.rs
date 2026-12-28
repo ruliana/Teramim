@@ -494,7 +494,8 @@ fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
     // Reacquire; an async waits until the mutex is held again, and the
     // wait then starts over.
     lock(&a[1..2], None, false)?;
-    match woken {
+    // (A signal may have come before the mutex: it woke this thread too.)
+    match woken.or_else(|| (c.generation.load(SeqCst) != start).then_some(true)) {
         Some(w) => Ok(Value::bool(w)),
         None => Err(super::asyncs::resume("%rvm-wait-since", &[&[Value::fix(start as i64)], a].concat())),
     }

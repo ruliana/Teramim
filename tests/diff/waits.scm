@@ -6,7 +6,7 @@
              ((ice-9 binary-ports) #:select (get-bytevector-n))
              (rnrs bytevectors))
 
-(define (say . xs) (write xs) (newline))
+(define (say . xs) (write xs) (newline) (force-output)) ; (a hang shows where)
 (define (temporary) (string-append (or (getenv "TMPDIR") "/tmp") "/waits-" (symbol->string (gensym "f"))))
 (define zeros (make-bytevector 100000 0))
 (define (for-ever thunk) (let lp () (thunk) (lp)))
