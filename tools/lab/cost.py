@@ -389,7 +389,7 @@ def moved(cost, old, new):
             before, after = [t[what] for t in a], [t[what] for t in b]
             changes = [y - x for x, y in zip(before, after)]
             change, error = statistics.fmean(changes), statistics.stdev(changes) / len(changes) ** 0.5
-            least = programs.FILES if what in ("tera itself", "files") else 0
+            least = programs.FILES * 2**20 if what in ("tera itself", "files") else 0
             if abs(change) >= max(SHARE * whole, SURE * error, least):
                 found.append((change, what, statistics.fmean(before), statistics.fmean(after)))
         found.sort(key=lambda f: -abs(f[0]))
