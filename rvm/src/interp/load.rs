@@ -603,10 +603,11 @@ struct Stamp {
 }
 
 /// Our files that decide, with export/export.scm, what a file compiles to.
-pub const PASSES: [&str; 13] = [
+pub const PASSES: [&str; 14] = [
     "runtime/modules/rvm/lower.scm",
     "runtime/modules/rvm/lower-effects.scm",
     "runtime/modules/rvm/lower-types.scm",
+    "runtime/modules/language/cps/simplify.scm",
     "runtime/modules/language/cps/switch.scm",
     "runtime/modules/language/cps/type-fold.scm",
     "runtime/modules/language/cps/cse.scm",
