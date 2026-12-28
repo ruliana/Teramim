@@ -49,7 +49,8 @@
   (delete-file file)
   (let ((a (open-file file "w")) (b (open-file file "w")))
     (flock a LOCK_EX)
-    (stopped 'flock (lambda () (flock b LOCK_EX))))
+    (stopped 'flock (lambda () (flock b LOCK_EX)))
+    (for-each close-port (list a b))) ; (a port that nobody has is closed, and its lock goes)
   (delete-file file))
 
 ;;; The async returns: the wait goes on.

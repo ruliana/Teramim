@@ -39,5 +39,10 @@ check "memory after a stack overflow" stacks.scm env
 lap "full disk at exit"
 if [ $status -eq 1 ] && grep -q 'No space left' "$tmp/err"; then echo "ok   full disk at exit"
 else echo "FAIL full disk at exit: status $status"; cat "$tmp/err"; fail=1; fi
+# What a core dump takes: no range of 2 GB, though the heap reserves one.
+"$tera" -c '(use-modules (ice-9 textual-ports)) (display (call-with-input-file "/proc/self/smaps" get-string-all))' >"$tmp/out"
+lap "small core dumps"
+if awk '/^Size:/ { kb = $2 } /^VmFlags:/ { n++; if (kb >= 2^21 && !/ dd/) big = 1 } END { exit big || !n }' "$tmp/out"; then echo "ok   small core dumps"
+else echo "FAIL small core dumps"; grep "^[0-9a-f]*-\|^Size\|^VmFlags" "$tmp/out"; fail=1; fi
 rm -rf "$tmp"
 exit $fail

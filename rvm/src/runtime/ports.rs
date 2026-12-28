@@ -1478,8 +1478,8 @@ pub fn flush_all(c: &mut Ctx) -> R<()> {
     all
 }
 
-/// Flush the standard output port (before the process writes to the
-/// descriptor directly, or hands it to a child).
+/// Flush the standard output port, before the process writes to the
+/// descriptor directly.
 pub fn flush_stdout(c: &mut Ctx) {
     let p = current_output();
     if is_port(p) && flags(p) & (F_OUT | F_CLOSED) == F_OUT && kind(p) != K_SCHEME {
@@ -2142,10 +2142,6 @@ pub fn register(b: &mut Builder) {
         Ok(new_file_port(mode_flags(&mode, "fdopen")?, fd as i32, a[2]))
     });
     prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
-    prim!(b, "%rvm-flush-stdout", 0, 0, BLOCKS, |c, a| {
-        c.flush_for_child()?;
-        Ok(UNSPECIFIED)
-    });
 
     // The stream procedures `port-read` and `port-write` answer for a
     // native port: (port bytevector start count) => count, or #f when a
