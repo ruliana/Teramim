@@ -44,6 +44,9 @@ first test file with a regression).
 - **`./lab race PROGRAM...`** (docs/lab.md, Races; 15 s for each) for every
   number about speed: is the change faster or slower than main, and does it
   need less memory. No timing scripts of one's own.
+- **`./lab cost PROGRAM`** (docs/lab.md, What a run costs; 10 s) before a change
+  for speed or memory: which lines take them, and why. With two builds, what
+  moved between them.
 - `tests/values/run.py` (6 s): the same random calls on Guile and tera,
   after a change to a primitive or a library procedure.
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,

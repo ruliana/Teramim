@@ -222,17 +222,33 @@ pub fn child() {
 
 // ---------------------------------------------------------------- places
 
-fn name(f: &Func) -> &'static str {
+pub fn name(f: &Func) -> &'static str {
     o::symbol_name(f.name).unwrap_or("_")
 }
 
-fn place(f: &Func, pc: u32) -> String {
-    let d = Dbg::decode(code::full(f.id).dbg);
-    let i = d.srcs.partition_point(|s| s.0 <= pc);
-    match i.checked_sub(1).map(|i| &d.srcs[i]) {
-        Some(s) => format!("{}:{}", d.strs.get(s.1 as usize).map_or("?", |s| s.as_str()), s.2 + 1),
-        None => "?".into(),
+/// Its name, or where it is if it has none.
+pub fn called(f: &Func) -> String {
+    if o::is_symbol(f.name) { name(f).into() } else { format!("the procedure at {}", place(f, 0)) }
+}
+
+/// Where in the source the instructions of a function come from.
+pub struct Places(Dbg);
+
+impl Places {
+    pub fn of(f: &Func) -> Places {
+        Places(Dbg::decode(code::full(f.id).dbg))
     }
+    pub fn at(&self, pc: u32) -> String {
+        let i = self.0.srcs.partition_point(|s| s.0 <= pc);
+        match i.checked_sub(1).map(|i| &self.0.srcs[i]) {
+            Some(s) => format!("{}:{}", self.0.strs.get(s.1 as usize).map_or("?", |s| s.as_str()), s.2 + 1),
+            None => "?".into(),
+        }
+    }
+}
+
+fn place(f: &Func, pc: u32) -> String {
+    Places::of(f).at(pc)
 }
 
 /// The slots that hold variables at `pc`, the innermost last.

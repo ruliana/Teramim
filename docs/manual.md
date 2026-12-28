@@ -499,8 +499,7 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 | `RVM_OPT_LEVEL` | 3 | Guile compiler optimization level (2 is Guile's own default). |
 | `RVM_NO_AUTOPAR` | unset | Set: `map`, `fold`, `vector-map` and the like never run in parallel by themselves. |
 | `RVM_STACK_WORDS` | | Size of the VM stack, in words. |
-| `RVM_GC_TRACE` | unset | Set: one line per collection on stderr. |
-| `RVM_GC_STATS` | unset | Set: collector and JIT totals at exit. |
+| `RVM_COST` | unset | A file that gets, when the program ends, what it cost: processor time by place, memory by who made it, each collection. `./lab cost` ([lab.md](lab.md)) makes a page of it. |
 
 The other `RVM_` variables in the source are for tests and debugging of
 tera itself.

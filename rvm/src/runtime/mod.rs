@@ -39,6 +39,7 @@ pub mod symbols;
 pub mod loops;
 pub mod tasks;
 pub mod system;
+pub mod cost;
 pub mod threads;
 pub mod unicode;
 pub mod vectors;
@@ -87,6 +88,7 @@ impl Ctx {
             Ok(()) => code,
         };
         crate::interp::trace::finish();
+        cost::finish();
         code
     }
     /// Flush the standard output port.

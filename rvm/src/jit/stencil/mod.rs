@@ -28,10 +28,13 @@ use super::helpers as h;
 use crate::code::{self, Func, bytecode::*};
 use crate::interp::thread::Thread;
 use crate::object::{self as o, FALSE, NIL, UNDEFINED, Value};
+use crate::runtime::cost;
 use tables::{INDEX, NBASE, NPINS, St, Sym};
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::mem::offset_of;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 /// How a hole is filled (the generator's KINDS, in order).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -177,11 +180,6 @@ const ARENA_SIZE: usize = 128 << 20;
 /// A test-bit branch of AArch64 goes 32 KiB.
 const RUN: usize = if cfg!(target_arch = "aarch64") { 16 << 10 } else { usize::MAX };
 
-/// Bytes of machine code emitted so far.
-pub fn code_bytes() -> usize {
-    ARENA.lock().unwrap().as_ref().map_or(0, |a| a.used)
-}
-
 impl Arena {
     fn alloc(&mut self, n: usize) -> Result<usize, String> {
         let off = (self.used + 15) & !15;
@@ -211,6 +209,70 @@ impl Arena {
         Ok(v)
     }
 }
+
+/// A call out of piece `piece`, by its hole `sym`, that a run under `cost`
+/// counts: it goes by the code at `at`, on `to` where it went (none: to a
+/// shared piece).
+struct Counted {
+    piece: usize,
+    sym: Sym,
+    at: usize,
+    to: Option<i64>,
+    count: &'static AtomicU64,
+}
+
+/// Room for that code, which becomes the value of the hole: for each call of
+/// the runtime, and of procedures that are no compiled closures.
+fn count_calls(b: &mut Builder) -> Result<Vec<Counted>, String> {
+    let _doing = cost::during(cost::Doing::Measuring);
+    let mut calls: Vec<Counted> = Vec::new();
+    let mut guard = arena()?;
+    for piece in 0..b.pieces.len() {
+        let first = calls.len();
+        let p = &b.pieces[piece];
+        for Hole { sym, .. } in pick(b, p).0.holes() {
+            let to = p.vals.iter().find(|v| v.0 == sym && sym == Sym::KF).map(|v| v.1).or_else(|| helper(sym));
+            let out = to.is_some() || matches!(sym, Sym::UNKNOWN | Sym::UNKNOWN_TAIL);
+            if out && !calls[first..].iter().any(|c| c.sym == sym) {
+                calls.push(Counted { piece, sym, at: guard.as_mut().unwrap().alloc(COUNTING)?, to, count: cost::counter() });
+            }
+        }
+        // (The first value of a hole counts.)
+        b.pieces[piece].vals.splice(0..0, calls[first..].iter().map(|c| (c.sym, c.at as i64)));
+    }
+    Ok(calls)
+}
+
+/// That code: one more in `count`, which the thread keeps as its `site`, and on
+/// to `target`. The registers used are free at a call, and the thread is where
+/// the stencils' convention has its first argument: they call with it there.
+#[cfg(target_arch = "x86_64")]
+fn counting(count: &'static AtomicU64, target: i64) -> [u8; COUNTING] {
+    let mut code = Vec::with_capacity(COUNTING);
+    code.extend([0x49, 0xbb]); // mov r11, count
+    code.extend((count as *const AtomicU64 as u64).to_le_bytes());
+    code.extend([0x49, 0xff, 0x03, 0x4d, 0x89, 0x9c, 0x24]); // inc qword [r11]; mov [r12 + site], r11
+    code.extend((offset_of!(Thread, site) as u32).to_le_bytes());
+    code.extend([0x49, 0xbb]); // mov r11, target
+    code.extend(target.to_le_bytes());
+    code.extend([0x41, 0xff, 0xe3]); // jmp r11
+    code.resize(COUNTING, 0xcc);
+    code.try_into().unwrap()
+}
+#[cfg(target_arch = "aarch64")]
+fn counting(count: &'static AtomicU64, target: i64) -> [u8; COUNTING] {
+    let mut code = Vec::with_capacity(COUNTING);
+    let site = (offset_of!(Thread, site) / 8) as u32;
+    // ldr x16, count; ldr x17, [x16]; add x17, x17, #1; str x17, [x16];
+    // str x16, [x20, site]; ldr x16, target; br x16
+    for ins in [0x5800_0110, 0xf940_0211, 0x9100_0631, 0xf900_0211, 0xf900_0290 | site << 10, 0x5800_00b0, 0xd61f_0200, 0] {
+        code.extend(u32::to_le_bytes(ins));
+    }
+    code.extend((count as *const AtomicU64 as u64).to_le_bytes());
+    code.extend(target.to_le_bytes());
+    code.try_into().unwrap()
+}
+const COUNTING: usize = 48;
 
 fn arena() -> Result<std::sync::MutexGuard<'static, Option<Arena>>, String> {
     let mut g = ARENA.lock().unwrap();
@@ -256,6 +318,14 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::T_TAIL_FUNC => T_TAIL_FUNC,
         Sym::T_NATIVE_LIMIT => T_NATIVE_LIMIT,
         Sym::T_LIMIT_PTR => T_LIMIT_PTR,
+        Sym::H_FASTTAB => fast_table().as_ptr() as usize as i64,
+        _ => return helper(sym),
+    })
+}
+
+/// The parts of the runtime that compiled code calls.
+fn helper(sym: Sym) -> Option<i64> {
+    Some(match sym {
         Sym::H_SLOW => h::slow as usize as i64,
         Sym::H_POLL => h::poll as usize as i64,
         Sym::H_POLL_COUNTED => h::poll_counted as usize as i64,
@@ -279,7 +349,6 @@ fn common(sym: Sym) -> Option<i64> {
         Sym::H_STRING_REF => h::string_ref as usize as i64,
         Sym::H_STRING_SET => h::string_set as usize as i64,
         Sym::H_DISPATCH => h::goops_dispatch as usize as i64,
-        Sym::H_FASTTAB => fast_table().as_ptr() as usize as i64,
         _ => return None,
     })
 }
@@ -291,8 +360,9 @@ struct Builder<'a> {
     start: Vec<usize>,
     pc: usize,
     pins: Vec<S>,
-    /// The pieces that others of the function go to by name (`shared`).
-    shared: Vec<(Sym, usize)>,
+    /// The pieces that others go to by name, by that and by whose they are
+    /// (`sharers`).
+    shared: FxHashMap<(u8, usize), usize>,
 }
 
 impl Builder<'_> {
@@ -314,6 +384,17 @@ impl Builder<'_> {
     fn ins_ptr(&self) -> i64 {
         &self.src.code[self.pc] as *const I as i64
     }
+    /// Where the pieces of `pc` go by the name `sym`.
+    fn shared(&self, sym: Sym, pc: usize) -> Option<usize> {
+        self.shared.get(&(sym as u8, sharers(pc))).copied()
+    }
+}
+
+/// Which instructions share one copy of the rare paths with `pc`: all of the
+/// function. Under `cost` each has its own: an address there says which one it
+/// is.
+fn sharers(pc: usize) -> usize {
+    if cost::on() { pc } else { 0 }
 }
 
 fn fits(v: i64) -> bool {
@@ -738,6 +819,9 @@ pub struct Src {
     /// Per pc of `code`, the function's pc it stands for, with the
     /// `spec::BAIL`/`spec::INLINED` flags (empty: the function's own code).
     pub origin: Box<[u32]>,
+    /// Per pc of `code`, the function that it comes from and its pc there
+    /// (empty: the same).
+    pub from: Box<[(u32, u32)]>,
     /// Per pc of the function's own code, its pc in `code` (empty: the same).
     pub at: Box<[u32]>,
     /// The guard-miss counter of tier-2 code (`I::BailCount`).
@@ -748,11 +832,16 @@ pub struct Src {
 
 impl Src {
     pub fn own(f: &'static Func) -> Src {
-        Src { code: &f.code, origin: Box::new([]), at: Box::new([]), misses: std::ptr::null(), count: None }
+        Src { code: &f.code, origin: Box::new([]), from: Box::new([]), at: Box::new([]), misses: std::ptr::null(), count: None }
     }
     /// The function's pc that `pc` stands for, with its flags.
     pub fn origin(&self, pc: usize) -> u32 {
         self.origin.get(pc).copied().unwrap_or(pc as u32)
+    }
+    /// The function, of those inlined here, that `pc` comes from, and its pc
+    /// there.
+    fn place(&self, f: &Func, pc: usize) -> (u32, u32) {
+        self.from.get(pc).copied().unwrap_or((f.id, pc as u32))
     }
     fn base(&self, pc: usize) -> usize {
         (self.origin(pc) & !super::spec::FLAGS) as usize
@@ -771,7 +860,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
     let npin = pins();
     let code = src.code;
     let n = code.len();
-    let mut b = Builder { src, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(code, npin), shared: Vec::new() };
+    let mut b = Builder { src, pieces: Vec::with_capacity(2 * n + 4), start: vec![0; n + 1], pc: 0, pins: pin_slots(code, npin), shared: FxHashMap::default() };
     use Sym::*;
     // Body: stack check, then the loop-head entries.
     b.next(St::prologue, &[]);
@@ -1193,7 +1282,7 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         }
     }
     b.start[n] = b.pieces.len();
-    // Rare paths of many stencils, once: those that any piece goes to.
+    // Rare paths of many stencils: those that any piece goes to (`sharers`).
     let slots = [(K2, code::slots() as i64), (I3, OFF_NATIVE_BODY), (C, OFF_FRAME_LEN)];
     for (sym, st, vals) in [
         (SLOW_JOIN, St::slow_join, &[][..]),
@@ -1201,13 +1290,19 @@ pub fn compile(f: &'static Func, src: &Src) -> Result<(*const u8, *const u8), St
         (UNKNOWN, St::unknown, &slots),
         (UNKNOWN_TAIL, St::unknown_tail, &slots),
     ] {
-        if b.pieces.iter().any(|p| stencil(p.st as usize).holes().any(|h| h.sym == sym)) {
-            b.shared.push((sym, b.pieces.len()));
+        let goes = b.pieces.iter().filter(|p| stencil(p.st as usize).holes().any(|h| h.sym == sym));
+        // (Where all share one copy, the first says that it is needed.)
+        let mut whose: Vec<usize> = goes.map(|p| sharers(p.pc)).take(if cost::on() { usize::MAX } else { 1 }).collect();
+        whose.dedup();
+        for pc in whose {
+            b.pc = pc;
+            b.shared.insert((sym as u8, pc), b.pieces.len());
             b.put(st, vals, Lbl::None, Lbl::None);
         }
     }
     let loops = super::loops::compile(f, src, &b.pins);
-    emit(f, &b, &loops)
+    let calls = if cost::on() { count_calls(&mut b)? } else { Vec::new() };
+    emit(f, &b, &loops, &calls)
 }
 
 /// The body slots kept in registers (at most `npin`): the most read
@@ -1321,7 +1416,7 @@ fn pick(b: &Builder, p: &Piece) -> (Stencil, Sigma) {
     (stencil(NBASE + first as usize + k), sigma)
 }
 
-fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8, *const u8), String> {
+fn emit(f: &Func, b: &Builder, loops: &super::loops::Code, calls: &[Counted]) -> Result<(*const u8, *const u8), String> {
     let np = b.pieces.len();
     let label = |l: Lbl, i: usize| -> Option<usize> {
         match l {
@@ -1461,11 +1556,13 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
                     Sym::CONT => cont.map(|x| x as i64),
                     Sym::TARGET => target.map(|x| x as i64),
                     Sym::BODY => Some(body as i64),
-                    s => match b.shared.iter().find(|x| x.0 == s) {
-                        Some(&(_, k)) => Some(addr[k] as i64),
-                        None => fixed(p, &sigma, s),
-                    },
+                    s => fixed(p, &sigma, s).or_else(|| b.shared(s, p.pc).map(|k| addr[k] as i64)),
                 })?;
+            }
+            for c in calls {
+                let to = c.to.or_else(|| b.shared(c.sym, b.pieces[c.piece].pc).map(|k| addr[k] as i64));
+                let code = counting(c.count, to.ok_or_else(|| format!("no value for hole {:?}", c.sym))?);
+                std::ptr::copy_nonoverlapping(code.as_ptr(), c.at as *mut u8, code.len());
             }
             let code = loops.place(loops_at, |pc| resolve(b.start[pc]))?;
             std::ptr::copy_nonoverlapping(code.as_ptr(), loops_at as *mut u8, code.len());
@@ -1473,20 +1570,35 @@ fn emit(f: &Func, b: &Builder, loops: &super::loops::Code) -> Result<(*const u8,
         Ok(())
     })();
     crate::runtime::sys::code_writable(false);
-    crate::runtime::sys::flush_icache(entry as *const u8, total);
+    let start = calls.first().map_or(entry, |c| c.at);
+    crate::runtime::sys::flush_icache(start as *const u8, entry + total - start);
     drop(guard);
     r?;
-    if std::env::var_os("RVM_PERF_MAP").is_some() {
-        use std::io::Write;
-        let fname = crate::printer::to_string(f.name, false);
-        if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(format!("/tmp/perf-{}.map", std::process::id())) {
-            let _ = writeln!(fh, "{:x} {:x} stencil:{}#{}", body, body_len, fname, f.id);
-            let _ = writeln!(fh, "{:x} {:x} loops:{}#{}", loops_at, loops.len(), fname, f.id);
-        }
-    }
-    if let Ok(dir) = std::env::var("RVM_JIT_BIN") {
-        let bytes = unsafe { std::slice::from_raw_parts(body as *const u8, loops_at + loops.len() - body) };
-        let _ = std::fs::write(format!("{}/s{}-{:x}.bin", dir, f.id, body), bytes);
+    if cost::on() {
+        let _doing = cost::during(cost::Doing::Measuring);
+        let of = |i: usize| b.src.place(f, b.pieces[i].pc);
+        let hot = addr[..np].iter().enumerate().map(|(i, &a)| (a, i));
+        let map = hot.chain(cold.iter().enumerate().map(|(i, &c)| (body + c, i))).map(|(a, i)| (a, of(i).0, of(i).1));
+        let map = map.chain(loops.places().map(|(o, pc)| (loops_at + o, b.src.place(f, pc).0, b.src.place(f, pc).1)));
+        cost::code(cost::Code {
+            at: entry,
+            len: total,
+            func: f.id,
+            tier: if b.src.from.is_empty() { 1 } else { 2 },
+            loops: loops_at,
+            map: map.collect(),
+            calls: calls
+                .iter()
+                .map(|&Counted { piece, sym, count, .. }| {
+                    let prim = b.pieces[piece].vals.iter().find(|v| v.0 == Sym::PID).map(|v| v.1 as u16);
+                    let prim = prim.or(match b.src.code.get(b.pieces[piece].pc) {
+                        Some(&(I::PrimCall { id, .. } | I::PrimFast { id, .. })) => Some(id),
+                        _ => None,
+                    });
+                    cost::Call { count, at: addr[piece], helper: format!("{sym:?}"), prim }
+                })
+                .collect(),
+        });
     }
     Ok((entry as *const u8, body as *const u8))
 }

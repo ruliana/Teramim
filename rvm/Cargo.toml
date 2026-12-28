@@ -11,8 +11,6 @@ name = "tera"
 path = "src/main.rs"
 
 [features]
-# Count allocations by object type; report on stderr at exit.
-alloc-stats = []
 # ThreadSanitizer build (tests/tsan.sh): the system allocator, which
 # TSan intercepts, instead of mimalloc.
 tsan = []

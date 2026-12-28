@@ -46,9 +46,7 @@ fn compile_inner(
     let t0 = std::time::Instant::now();
     let (mut eff, assigned) = effects::analyze(&prog);
     crate::passes::run_passes(&mut prog, &crate::passes::default_passes(), opts);
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] passes {:?}", t0.elapsed());
-    }
+    crate::runtime::cost::took("passes", t0.elapsed());
     let nfuns = prog
         .conts
         .iter()
@@ -180,20 +178,24 @@ enum Step {
 /// one is due, and hands over there.
 pub fn run(t: &mut Thread, fp0: usize, nargs0: usize, start: Start) -> Result<Exit, Error> {
     let (mut nargs, mut start) = (nargs0, start);
-    loop {
+    let site = std::mem::replace(&mut t.site, crate::runtime::cost::INTERPRETER);
+    let result = loop {
         let step = if t.trace_level > 0 || !t.hook_runs.is_empty() {
-            engine::<true>(t, fp0, nargs, start)?
+            engine::<true>(t, fp0, nargs, start)
         } else {
-            engine::<false>(t, fp0, nargs, start)?
+            engine::<false>(t, fp0, nargs, start)
         };
         match step {
-            Step::Exit(e) => return Ok(e),
-            Step::Switch => {
+            Ok(Step::Switch) => {
                 start = Start::Goto;
                 nargs = t.sw_nargs;
             }
+            Ok(Step::Exit(e)) => break Ok(e),
+            Err(e) => break Err(e),
         }
-    }
+    };
+    t.site = site;
+    result
 }
 
 /// Place a call to the Scheme procedure `throw` in a new frame at
@@ -427,6 +429,7 @@ fn engine<const DEBUG: bool>(t: &mut Thread, fp0: usize, nargs0: usize, start: S
             macro_rules! native_done {
                 ($xfp:expr, $st:expr) => {{
                     let xfp: usize = $xfp;
+                    t.site = crate::runtime::cost::INTERPRETER;
                     match $st {
                         crate::jit::RETURN => {
                             fp = xfp;

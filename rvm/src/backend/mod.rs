@@ -73,26 +73,16 @@ pub fn compile_program(
         .collect();
     let mut const_funs: HashMap<Label, Value> = HashMap::default();
     let mut funcs = Vec::new();
-    let mut tl = std::time::Duration::ZERO;
     let t0 = std::time::Instant::now();
     for &l in &fun_labels {
-        let a = std::time::Instant::now();
         let info = liveness::analyze(prog, l);
-        tl += a.elapsed();
-        let b0 = std::time::Instant::now();
         let mut fc = FnC::new(prog, &info, &fid, &mut const_funs, env, opts);
         let f = fc
             .compile()
             .map_err(|e| format!("in function at label {}: {}", l, e))?;
-        static TIME_FN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *TIME_FN.get_or_init(|| std::env::var_os("RVM_TIME_FN").is_some()) && b0.elapsed().as_millis() >= 2 {
-            eprintln!("[time] fn {:?} labels {} slots {} code {}: {:?}", f.name, info.labels.len(), f.nslots, f.code.len(), b0.elapsed());
-        }
         funcs.push(f);
     }
-    if std::env::var_os("RVM_TIME").is_some() {
-        eprintln!("[time] liveness {:?} backend {:?}", tl, t0.elapsed() - tl);
-    }
+    crate::runtime::cost::took("bytecode", t0.elapsed());
     let entry = *fid.get(&0).ok_or("program has no entry function")?;
     Ok((funcs, fun_labels, entry))
 }

@@ -204,6 +204,7 @@ pub fn spawn_os<F: FnOnce() + Send + 'static>(b: std::thread::Builder, f: F) -> 
     }
     *STARTING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
     b.spawn(move || {
+        let _sampled = super::cost::thread();
         done();
         f()
     })

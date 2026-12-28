@@ -71,6 +71,31 @@ def lanes():
     return [None] * max(1, os.cpu_count() // 2)
 
 
+def in_lanes(jobs, do):
+    """DO(two desks at one core, job) for each of JOBS, in all lanes."""
+    lock, jobs, errors = threading.Lock(), iter(jobs), []
+
+    def drive(lane):
+        try:
+            with Core(lane) as a, Core(lane) as b:
+                while not errors:
+                    with lock:
+                        job = next(jobs, None)
+                    if job is None:
+                        break
+                    do((a, b), job)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=drive, args=[lane]) for lane in lanes()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+
+
 class Race:
     """SAMPLES races of each of PAIRS, (program, old build, new build), and as
     many in all of the builds of CONTROL, pairs too, against themselves."""
@@ -106,37 +131,22 @@ class Race:
                 core.start(self.programs[name, size], build, **env)
             (expected, *old), (answer, *new) = [core.end() for core in cores][::turn]
             if not expected or answer != expected:
-                self.wrong[(name, *pair)] = f"at size {size}" if expected else f"with {pair[0].label}"
+                failed = next((f", {build.label}: {a}" for build, a in zip(pair, (expected, answer)) if not a), "")
+                self.wrong[(name, *pair)] = f"at size {size}{failed}"
                 return None
             logs.append([math.log(y / x) if abs(y - x) >= least else 0 for x, y, least in zip(old, new, LEAST)])
         return logs
 
     def race(self, jobs):
-        """Do JOBS in all lanes: (pair, luck, the samples it belongs to)."""
-        lock, jobs, errors = threading.Lock(), iter(jobs), []
+        """Do JOBS: (pair, luck, the samples it belongs to)."""
+        def do(cores, job):
+            pair, luck, samples = job
+            if pair not in self.wrong:
+                name, *two = pair
+                if sample := self.sample(cores, name, two, luck):
+                    samples[luck] = sample
 
-        def drive(lane):
-            try:
-                with Core(lane) as a, Core(lane) as b:
-                    while not errors:
-                        with lock:
-                            pair, luck, samples = next(jobs, (None,) * 3)
-                        if not pair:
-                            break
-                        if pair not in self.wrong:
-                            name, *two = pair
-                            if sample := self.sample((a, b), name, two, luck):
-                                samples[luck] = sample
-            except Exception as e:
-                errors.append(e)
-
-        threads = [threading.Thread(target=drive, args=[lane]) for lane in lanes()]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if errors:
-            raise errors[0]
+        in_lanes(jobs, do)
 
 
 def show(old, new, names, samples):

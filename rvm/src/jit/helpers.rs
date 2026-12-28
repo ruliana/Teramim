@@ -161,7 +161,9 @@ fn raise_at_call(t: &mut Thread, nfp: usize, tail: bool) -> u32 {
 pub unsafe extern "C" fn dispatch(t: *mut Thread, nfp: usize, nargs: usize, known: u32, tail: u32) -> u32 {
     let t = th(t);
     let (mut nargs, mut known, mut tail) = (nargs, known, tail != 0);
+    let site = t.site;
     loop {
+        t.site = site;
         let next = if known != u32::MAX { Callee::Function(known) } else { call::callee(t, nfp, &mut nargs, tail) };
         let id = match next {
             Callee::Function(id) => id,

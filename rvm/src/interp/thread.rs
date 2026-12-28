@@ -215,6 +215,9 @@ pub struct Thread {
     pub intr: &'static crate::runtime::asyncs::Interrupt,
     /// Depth of `call-with-blocked-asyncs`: asyncs wait while nonzero.
     pub block_asyncs: u32,
+    /// Under `cost`: the call by which compiled code last left for tera, or
+    /// `cost::INTERPRETER` while that runs.
+    pub site: usize,
     /// When `trim_stacks` last gave pages back.
     trimmed: std::time::Instant,
     /// Says that its turn has come (`schedule`).
@@ -366,10 +369,12 @@ pub fn enter_native() -> bool {
     }
     unsafe { &*t }.in_native.store(1, std::sync::atomic::Ordering::Relaxed);
     heap::enter_native();
+    crate::runtime::cost::enter_system();
     true
 }
 
 pub fn leave_native() {
+    crate::runtime::cost::leave_system();
     heap::leave_native();
     unsafe { &*current() }.in_native.store(0, std::sync::atomic::Ordering::Relaxed);
 }
@@ -547,6 +552,7 @@ impl Thread {
             tasks: Vec::new(),
             armed: 0,
             steal_rng: 0x9E37_79B9_7F4A_7C15,
+            site: 0,
             // (Breakpoints stop every thread.)
             trace_level: crate::code::STOPS_SET.load(std::sync::atomic::Ordering::Relaxed) as i64,
             hooks: 0,

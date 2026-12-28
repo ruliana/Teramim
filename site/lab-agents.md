@@ -16,6 +16,7 @@ Run it from the root of a checkout of [ruliana/teramim](https://github.com/rulia
 | a change that you think is done | `./lab prove` |
 | a change that could cost time or memory | `./lab prove --work`, then `./lab race` |
 | "is this really faster, or is it noise?" | `./lab race PROGRAM... --against BUILD` |
+| "why is it slow, why does it need so much memory?" | `./lab cost PROGRAM` |
 | a script in `tests/` that wants a binary | `export TERA=$(./lab build)/bin/tera RVM=$TERA` |
 
 Do not run a failing program in a loop until it fails again. In a program with a real bug, 2,000 ordinary runs all passed, and hunt had the crash in 1 second.
@@ -241,7 +242,29 @@ MOVED  answer of tests/diff/async-in-guards.scm, from 1.1.5 to .  62 s
 - `SAME` means that the first and the last build are equal. A change that was taken back in between does not show.
 - A minute for `time` and `memory` of a short program, seconds for an answer.
 
-## Cost
+## cost: where do the time and the memory go?
+
+```sh
+./lab cost web                              # a benchmark program, the working tree
+./lab cost p.scm --build 1.1.8              # a file, another build
+./lab cost takl --build HEAD --build .      # what moved, then the page of the second
+```
+
+Look here before you change anything for speed or memory. It is one page: the time by cause, by line and by function of tera, the memory by the line that made it, what the JIT left out, and the machine code of the hottest loop.
+
+| The page says | Look at |
+|---|---|
+| `collector` has much of the time | MEMORY: the line that keeps much makes each collection long, the one that makes much and keeps nothing makes them many |
+| a line whose time is `tera's` | `calls into tera`: how often it called what. Can compiled code do it by itself, or call less? |
+| a line whose time is its `own` | the HOTTEST LOOP, and NOT INLINED |
+| `loading` or `JIT` in a short program | files and functions, not lines |
+
+- The time is sampled and the calls are counted. So `1,559,042 %print-simple` is exact, and `14%` is good to about 1%.
+- An instruction that waits for memory shows on the next one.
+- It is no race: a run that is looked at takes up to 12% longer.
+- It needs `nm`, `objdump` and `cc` (`apt-get install binutils gcc`). Builds from before 1.1.8 cannot say what they cost.
+
+## What the lab itself takes
 
 Measured on 4 vCPUs. Builds are stored in `~/.cache/tera-lab` by a hash of their sources, so a second request answers at once.
 

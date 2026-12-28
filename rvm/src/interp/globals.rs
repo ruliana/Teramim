@@ -104,7 +104,9 @@ impl Globals {
         }
     }
 
-    /// Current value of a root variable, if bound.
+    /// Current value of a root variable, if bound. (A call of its own: expanded
+    /// in the interpreter's loop, it made that take 2% more instructions.)
+    #[inline(never)]
     pub fn lookup(&self, name: &str) -> Option<Value> {
         let t = self.obarray();
         let var = hashtab::lookup(t, object::intern(name)).expect(hashtab::OWN_KEYS)?;

@@ -219,8 +219,8 @@ yet.
     tables and guardians, and off-heap buffers (section 6) need finalizers.
 - Cost: a write barrier on every heap store.
 
-**Allocation avoidance (R5).** Measured 2026-12-06 with
-`bench/alloc.sh` (the `alloc-stats` build), at Guile optimization level 2:
+**Allocation avoidance (R5).** Counted 2026-12-06, at Guile optimization
+level 2:
 
 | Program | Run-time allocations | Type | Removed by self-tagged flonums | Removable by per-function escape analysis |
 |---------|----------------------|------|--------------------------------|-------------------------------------------|
@@ -268,7 +268,7 @@ What follows from it, in order of payoff:
    closures that escape their function but die young.
 
 **M4 measurement** (2026-12-07, level 3, the 55 r7rs-benchmarks programs
-that finish; `alloc-stats` build, `RVM_GC_STATS=1`):
+that finish):
 - Allocation is dominated by 2-word objects (pairs) in every list program
   (deriv, divrec, nqueens, mperm, browse, destruc, primes: 160M to 620M
   each), built to be returned or stored. cpstak allocates 600M closures
@@ -896,8 +896,8 @@ mean over sets A and B (measurements in PR 109 and its results doc).
   symbol (`sym`; the hole's name is in the asm's text instead) and a slow
   path that joins the fast path again (allocation is `alloc_then!`). The
   generator refuses a stencil that does it.
-- **Knobs:** `RVM_PERF_MAP=1` writes a perf map naming compiled code,
-  `RVM_JIT_DEBUG=1` prints refused functions, `RVM_JIT_BIN=DIR` dumps code.
+- **To look at it:** `./lab cost` (docs/lab.md) shows the machine code of the
+  hottest loop, and the functions that were refused.
 
 **Loops in registers** (`rvm/src/jit/loops/`, 2026-12-23)
 - **Why.** A stencil stores its result in the frame, so a hot loop is a
@@ -1030,9 +1030,8 @@ speculative-compilation plan, 2026-12-21)
 - **Known gap:** a rebuild that finds nothing to inline leaves baseline
   code for good.
 - **Knobs:** `RVM_SPEC=0` turns tier 2 off; `RVM_SCHEDULE=hot=1` makes it follow
-  the plain code soon; `RVM_JIT_DEBUG=1` names the
-  functions tier 2 rewrote, `=2` also prints their tier-2 code, `=3`
-  says why a call was not inlined and reports each deoptimization.
+  the plain code soon. `./lab cost` (docs/lab.md) says why a call was not
+  inlined, and where inlined code went on in the plain code.
 
 **Costs and unknowns**
 - No optimization across instructions outside register loops (scheduling,
@@ -1705,8 +1704,8 @@ Deviations from section 10, all deliberate:
 
 Knobs added in M5: `RVM_WORKERS`, `RVM_PIN_ALL=1`,
 `RVM_NO_AUTOPAR=1`, `RVM_FIBER_STACK_WORDS`, `RVM_PROP_TIMEOUT`,
-`RVM_TRACE_ERRORS=2`. `RVM_GC_STATS=1` also prints fork, steal and wait
-counts. (The MMTk build, `--no-default-features`, was removed on
+`RVM_TRACE_ERRORS=2`. `RVM_COST=FILE` has the fork, steal and wait counts
+(`stat tasks`). (The MMTk build, `--no-default-features`, was removed on
 2026-12-08.)
 
 **M6: self-hosting.** First `eval`, run-time `load` and run-time macros, the
@@ -2361,7 +2360,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   single cells around, a futex wake each (paraffins 12.5 s against 3.7 s
   with one marker, 1.3M context switches; now 3.9 s, M10 3.6). Weak processing and the
   sweep stay on one thread. Mark phase at 960 MiB live: 523-596 ms on one
-  thread, 207-213 ms on four (`RVM_GC_TRACE` prints the mark time).
+  thread, 207-213 ms on four (`RVM_COST=FILE` has the mark time of each).
   tests/diff/gc-parallel-mark.scm covers weak tables and guardians.
 - **Locks:** a mutex's state is one atomic word (the owner); taking a
   free one is a compare-and-swap, and unlock wakes a sleeper only when

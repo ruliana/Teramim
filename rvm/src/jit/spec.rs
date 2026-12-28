@@ -50,18 +50,19 @@
 
 use super::stencil::Src;
 use crate::code::{self, Func, bytecode::*};
+use crate::interp::trace;
 use crate::object::{self as o, FALSE, Value};
-use crate::runtime::{self, BLOCKS, CONTROL, GENERIC, PURE};
+use crate::runtime::{self, BLOCKS, CONTROL, GENERIC, PURE, cost};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
-/// RVM_JIT_DEBUG=3: why tier 2 did not inline a call.
+/// Why the procedure at hand is not inlined (`Out::why`).
 macro_rules! why {
-    ($g:expr, $pc:expr, $($m:tt)*) => {
-        if super::debug() == 3 {
-            eprintln!("spec: not inlined: {} (#{}) pc {}: {}", crate::printer::to_string($g.name, false), $g.id, $pc, format!($($m)*));
+    ($out:expr, $($m:tt)*) => {
+        if cost::on() {
+            $out.why = format!($($m)*);
         }
     };
 }
@@ -111,6 +112,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     let mut out = Out {
         code: Vec::with_capacity(f.code.len() + 64),
         origin: Vec::with_capacity(f.code.len() + 64),
+        from: Vec::with_capacity(f.code.len() + 64),
         own: Vec::with_capacity(f.code.len() + 64),
         site: 0,
         bail_at: 0,
@@ -124,6 +126,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
         deopts: Vec::new(),
         djumps: Vec::new(),
         novel: false,
+        why: String::new(),
     };
     let n = f.code.len();
     let mut at = vec![0u32; n];
@@ -155,15 +158,6 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
             && let Some(t) = ins.target_mut()
         {
             *t = at[*t as usize];
-        }
-    }
-    if super::debug() > 0 {
-        eprintln!("spec: {} (#{}): {} calls inlined, {} -> {} instructions", crate::printer::to_string(f.name, false), f.id, sites, n, out.code.len());
-        if super::debug() == 2 {
-            for (i, ins) in out.code.iter().enumerate() {
-                let g = out.origin[i];
-                eprintln!("  {:4} {:5}{} {:?}", i, g & !FLAGS, if g & BAIL != 0 { "*" } else if g & INLINED != 0 { "+" } else { " " }, ins);
-            }
         }
     }
     // Publish the deoptimization points: global indices in the origins.
@@ -198,7 +192,7 @@ pub fn build(f: &'static Func, poll: u32, frame: &dyn Fn(S) -> Value) -> Option<
     drop(r);
     let code: &'static [I] = Box::leak(out.code.into_boxed_slice());
     PUBLISHED.fetch_add(1, Release);
-    Some(Src { code, origin: out.origin.into(), at: at.into(), misses, count: None })
+    Some(Src { code, origin: out.origin.into(), from: out.from.into(), at: at.into(), misses, count: None })
 }
 
 /// Tier-2 code built so far: `build` releases it, `ins` acquires.
@@ -254,9 +248,7 @@ pub extern "C" fn respec(id: u32, misses: u64) {
         return;
     }
     e.misses = 0;
-    if super::debug() == 3 {
-        eprintln!("spec: respec #{}: rounds {} compiles {}", id, e.rounds, e.compiles);
-    }
+    cost::note(id, 0, || "compiled again: it calls other procedures than those that were inlined".into());
     let f = code::full(id);
     f.native.store(std::ptr::null_mut(), Release);
     f.native_body.store(std::ptr::null_mut(), Release);
@@ -353,9 +345,7 @@ pub unsafe fn materialize(idx: usize, st: *mut u64, fp: usize) -> (usize, u32, u
     }
     let last = frames.last().expect("a deoptimization point has a frame");
     gone().insert((last.func, pc));
-    if super::debug() == 3 {
-        eprintln!("spec: deopt {}: {} frames, on in #{} at pc {}", idx, frames.len(), last.func, pc);
-    }
+    cost::note(last.func, pc, || "went on in the plain code, because the inlined code could not".into());
     (fp + last.pos as usize, last.func, pc as usize)
 }
 
@@ -377,12 +367,20 @@ enum Target {
 }
 
 impl Target {
+    fn name(self) -> String {
+        if let Target::Known(f) = self { trace::called(f) } else { name(self.value()) }
+    }
     fn value(self) -> Value {
         match self {
             Target::Closure(_, p) | Target::Prim(_, p) | Target::Generic(p) | Target::Method { g: p, .. } => p,
             Target::Known(_) => FALSE,
         }
     }
+}
+
+/// What `cost::note` calls a procedure.
+fn name(p: Value) -> String {
+    if o::is_closure(p) { trace::called(code::get(o::closure_code(p))) } else { crate::printer::to_string(p, false) }
 }
 
 /// Procedures a call site inlines at once.
@@ -624,6 +622,11 @@ impl Body {
         }
     }
 
+    /// The procedure in slot `fs`, which `pc` calls, if the code shows it.
+    fn called(&self, fs: S, pc: usize) -> Option<Value> {
+        self.predict(fs, pc, 0).or_else(|| hinted(self.f, pc))
+    }
+
     /// What the call `ins` at `pc` calls, if the code shows it and it can
     /// be inlined.
     fn callee_of(&self, ins: &I, pc: usize) -> Option<Target> {
@@ -635,7 +638,7 @@ impl Body {
             I::Call { f, nargs } | I::TailCall { f, nargs } => (f, nargs as usize),
             _ => return None,
         };
-        let p = self.predict(fs, pc, 0).or_else(|| hinted(self.f, pc))?;
+        let p = self.called(fs, pc)?;
         if o::is_closure(p) {
             let id = o::closure_code(p);
             code::try_get(id)?;
@@ -670,6 +673,9 @@ fn hinted(f: &Func, pc: usize) -> Option<Value> {
 struct Out {
     code: Vec<I>,
     origin: Vec<u32>,
+    /// The function that the instruction comes from, and its pc there
+    /// (or one shortly before it).
+    from: Vec<(u32, u32)>,
     /// The instruction is the function's own (its targets are own pcs).
     own: Vec<bool>,
     /// The call being inlined, where its frame setup starts (the pc an
@@ -699,6 +705,8 @@ struct Out {
     djumps: Vec<(usize, u32)>,
     /// A call site sees a procedure of a shape it did not inline before.
     novel: bool,
+    /// Why the last procedure that was not inlined was not, for `cost::note`.
+    why: String,
 }
 
 struct Mark {
@@ -734,6 +742,7 @@ impl Out {
     fn push(&mut self, ins: I, origin: u32, own: bool) -> usize {
         self.code.push(ins);
         self.origin.push(origin);
+        self.from.push(if own { (self.stack[0].0, origin) } else { (self.stack[self.stack.len() - 1].0, self.cur) });
         self.own.push(own);
         self.code.len() - 1
     }
@@ -826,6 +835,7 @@ impl Out {
     fn reset(&mut self, m: Mark) {
         self.code.truncate(m.len);
         self.origin.truncate(m.len);
+        self.from.truncate(m.len);
         self.own.truncate(m.len);
         self.bails.truncate(m.bails);
         self.stack.truncate(m.stack);
@@ -857,7 +867,13 @@ impl Out {
             let r = *f.code.get(pc + 1)?;
             (Some(r), value_slot(f, &r, fs)?)
         };
-        let Some(target) = base.callee_of(&ins, pc) else { why!(f, pc, "callee not known or not inlinable: {:?}", base.predict(fs, pc, 0).map(|v| crate::printer::to_string(v, true))); return None };
+        let Some(target) = base.callee_of(&ins, pc) else {
+            // (Primitives with effects are always called.)
+            if base.called(fs, pc).is_none_or(|p| !o::is(p, o::T_PRIM)) {
+                cost::note(f.id, pc as u32, || "the JIT does not know which procedure is called".into());
+            }
+            return None;
+        };
         let setup = setup(base, pc, &|s| s);
         // The setup becomes part of the site: take back its own code.
         let pm = setup.start;
@@ -865,6 +881,7 @@ impl Out {
         let taken: Vec<(I, u32, bool)> = (begin..self.code.len()).map(|j| (self.code[j], self.origin[j], self.own[j])).collect();
         self.code.truncate(begin);
         self.origin.truncate(begin);
+        self.from.truncate(begin);
         self.own.truncate(begin);
         let m = self.mark();
         self.site = pc as u32;
@@ -952,16 +969,25 @@ impl Out {
                         msrc[0] = ms;
                         self.inline(mf, Some(m), ms as usize, &msrc, &args, exit, frame)
                     }
-                    Target::Known(_) | Target::Generic(_) => None,
+                    Target::Known(_) | Target::Generic(_) => {
+                        why!(self, "the JIT does not know its methods");
+                        None
+                    }
                 };
                 match c {
                     Some(c) if self.code.len() - start <= MAX_SITE => {
                         conts.extend(c);
                         inlined += 1;
                     }
-                    _ => {
-                        // Not inlined: this procedure is called for
-                        // real, without counting a miss.
+                    c => {
+                        if c.is_some() {
+                            why!(self, "the code for this call gets too large");
+                        }
+                        if !matches!(t, Target::Prim(..)) {
+                            cost::note(f.id, pc as u32, || format!("{} is not inlined: {}", t.name(), self.why));
+                        }
+                        // This procedure is called for real, without
+                        // counting a miss.
                         self.reset(vm);
                         self.levels.clear();
                         self.dirty = false;
@@ -1000,14 +1026,10 @@ impl Out {
             if !held.is_empty() {
                 o::root_words(&held);
             }
-            if super::debug() == 3 {
-                eprintln!("spec: {} (#{}) pc {}: {} variants, {} inlined: {:?}", crate::printer::to_string(f.name, false), f.id, pc, kept.len(), inlined, kept.iter().map(|&p| if o::is_closure(p) { o::closure_code(p) as i64 } else { -1 }).collect::<Vec<_>>());
-            }
             Some(conts)
         })();
         let ok = conts.is_some();
         if !ok {
-            why!(f, pc, "callee not inlined");
             self.reset(m);
             for (i, g, o) in taken {
                 self.push(i, g, o);
@@ -1062,6 +1084,7 @@ impl Out {
             } else {
                 let row = scratch + 1..=scratch + n as S;
                 if scratch as usize + n as usize >= self.limit || frame.iter().enumerate().skip(1).any(|(i, s)| row.contains(s) && *s != scratch + i as S) {
+                    why!(self, "it has too many variables");
                     return None;
                 }
                 for (i, &s) in frame.iter().enumerate().skip(1) {
@@ -1073,6 +1096,7 @@ impl Out {
             };
             self.region(I::PrimCall { d, id, f, nargs: n });
         } else {
+            why!(self, "it may wait, or call a method");
             return None;
         }
         Some(match exit {
@@ -1091,11 +1115,15 @@ impl Out {
     fn inline(&mut self, g: &'static Func, slot0: Option<Value>, k: usize, src: &[S], args: &[Option<Value>], exit: Exit, frame: Frame) -> Option<Vec<usize>> {
         let m = self.mark();
         let saved = self.cur;
+        self.why.clear();
         let r = self.inline_clause(g, slot0, k, src, args, exit, frame);
-        self.cur = saved;
         if r.is_none() {
+            if self.why.is_empty() {
+                why!(self, "it uses {}", cost::operation(&g.code[self.cur as usize]));
+            }
             self.reset(m);
         }
+        self.cur = saved;
         r
     }
 
@@ -1105,11 +1133,17 @@ impl Out {
         // and `(mapping g)' in one pipeline.
         let recursive = self.stack.iter().any(|&(id, p)| id == g.id && p.zip(slot0).is_none_or(|(p, q)| p == q));
         if self.stack.len() > MAX_DEPTH || recursive || k + g.frame_len as usize > self.limit {
-            why!(g, 0, "depth {}, recursive {}, slots {}", self.stack.len(), recursive, k + g.frame_len as usize);
+            why!(self, "{}", if recursive { "it calls itself" } else { "too many calls deep, or too many variables" });
             return None;
         }
-        let Some(c0) = clause(g, nargs) else { why!(g, 0, "no clause for {} arguments", nargs); return None };
-        let Some(pcs) = reachable(g, c0) else { why!(g, c0, "a loop, or too large"); return None };
+        let Some(c0) = clause(g, nargs) else {
+            why!(self, "with {nargs} arguments it has optional or rest parameters to fill");
+            return None;
+        };
+        let Some(pcs) = reachable(g, c0) else {
+            why!(self, "it has a loop, or is too large");
+            return None;
+        };
         let body = Body::callee(g, &pcs, slot0, args);
         let mut ren: Vec<S> = (0..g.frame_len as usize).map(|j| (k + j) as S).collect();
         for (j, &s) in src.iter().enumerate() {
@@ -1190,20 +1224,15 @@ impl Out {
                         // common). The code after it is reached only
                         // from elsewhere.
                         None if !left(g.id, self.cur) => self.trap(self.cur),
-                        None => {
-                            why!(g, pc, "a call it cannot inline");
-                            return None;
-                        }
+                        None => return None,
                     }
                 }
                 I::TailCall { f: fs, nargs: n } | I::TailCallK { f: fs, nargs: n, .. } => match self.call(&body, pc, k, &ren, &map, exit) {
                     Some(c) => conts.extend(c),
                     None => {
+                        why!(self, "it has too many variables");
                         let frame: Vec<S> = (0..=n).map(|i| r(fs + i)).collect();
-                        if self.commit(ins, &frame, k + g.frame_len as usize, exit, &mut conts).is_none() {
-                            why!(g, pc, "tail call out of reach");
-                            return None;
-                        }
+                        self.commit(ins, &frame, k + g.frame_len as usize, exit, &mut conts)?;
                     }
                 },
                 // Error paths and multiple values: the original call
@@ -1227,13 +1256,11 @@ impl Out {
                     if !is_fresh(a) && !matches!(ins, I::Set2 { op: O2Set::CacheSet, .. }) {
                         self.dirty = true;
                     }
-                    let Some(ri) = ins.renamed(&r) else { why!(g, pc, "{:?}", ins); return None };
-                    self.region(ri);
+                    self.region(ins.renamed(&r)?);
                 }
                 I::PrimCall { id, .. } => {
                     let fl = runtime::registry().prims[id as usize].flags;
                     if fl & PURE == 0 || fl & (BLOCKS | CONTROL) != 0 {
-                        why!(g, pc, "impure primitive");
                         return None;
                     }
                     self.region(ins.renamed(&r)?);
@@ -1262,8 +1289,7 @@ impl Out {
                 | I::OpI { .. }
                 | I::MakeClosure { .. }
                 | I::PrimFast { .. } => {
-                    let Some(ri) = ins.renamed(&r) else { why!(g, pc, "{:?}", ins); return None };
-                    let j = self.region(ri);
+                    let j = self.region(ins.renamed(&r)?);
                     if let Some(t) = ins.target() {
                         fix.push((j, t));
                     }
@@ -1280,15 +1306,11 @@ impl Out {
                 | I::PushFluid { .. }
                 | I::PushState { .. }
                 | I::PopFluid
-                | I::BailCount => {
-                    why!(g, pc, "{:?}", ins);
-                    return None;
-                }
+                | I::BailCount => return None,
             }
         }
         for (j, t) in fix {
-            let Some(&tt) = map.get(&t) else { why!(g, t, "jump out of the clause"); return None };
-            *self.code[j].target_mut().unwrap() = tt as u32;
+            *self.code[j].target_mut().unwrap() = *map.get(&t)? as u32;
         }
         self.stack.pop();
         self.levels.pop();
@@ -1306,7 +1328,10 @@ impl Out {
             _ => return None,
         };
         let fs = (k + cs as usize) as S;
-        let target = body.callee_of(&ins, pc)?;
+        let Some(target) = body.callee_of(&ins, pc) else {
+            why!(self, "it calls {}", body.called(cs, pc).map_or("a procedure that the JIT does not know".into(), name));
+            return None;
+        };
         let args: Vec<Option<Value>> = (1..=n).map(|i| body.predict(cs + i, pc, 0)).collect();
         let m = self.mark();
         let st = setup(body, pc, &|s| ren[s as usize]);
@@ -1351,7 +1376,10 @@ impl Out {
         })();
         self.cur = saved;
         match r {
-            None => self.reset(m),
+            None => {
+                why!(self, "it calls {}: {}", target.name(), self.why);
+                self.reset(m)
+            }
             Some(_) => {
                 for q in st.src.iter().filter_map(|s| s.1) {
                     let j = map[&q];
