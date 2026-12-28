@@ -15,11 +15,14 @@
   (delete-file file))
 
 ;;; A socket that takes nothing more now: its text waits, a program does not.
-(let* ((ends (socketpair PF_UNIX SOCK_STREAM 0)) (out (car ends)) (in (cdr ends)))
-  (define sent
-    (let lp ((sent 0))
-      (let ((n (catch 'system-error (lambda () (send out (make-bytevector 10000 65) MSG_DONTWAIT)) (const #f))))
-        (if n (lp (+ sent n)) sent))))
+;;; (macOS ignores MSG_DONTWAIT in a send.)
+(let* ((ends (socketpair PF_UNIX SOCK_STREAM 0)) (out (car ends)) (in (cdr ends)) (flags (fcntl out F_GETFL)))
+  (define (fill sent)
+    (let ((n (catch 'system-error (lambda () (send out (make-bytevector 10000 65))) (const #f))))
+      (if n (fill (+ sent n)) sent)))
+  (fcntl out F_SETFL (logior O_NONBLOCK flags))
+  (define sent (fill 0))
+  (fcntl out F_SETFL flags)
   (setvbuf out 'block)
   (display "more" out)
   (say 'status (system* "true") (system "exit 3"))
