@@ -1,0 +1,113 @@
+;; An async ends every wait: it runs at once, and what the thread waited for
+;; goes on where it was, with nothing lost and nothing done twice. Guile
+;; ends only the waits on a port's descriptor for another thread's async,
+;; and drops the child of a `system*' (waits.scm.expected is from tera).
+(use-modules (ice-9 threads) (ice-9 rdelim) (ice-9 textual-ports) (ice-9 atomic)
+             ((ice-9 binary-ports) #:select (get-bytevector-n))
+             (rnrs bytevectors))
+
+(define (say . xs) (write xs) (newline))
+(define (temporary) (string-append (or (getenv "TMPDIR") "/tmp") "/waits-" (symbol->string (gensym "f"))))
+(define zeros (make-bytevector 100000 0))
+(define (for-ever thunk) (let lp () (thunk) (lp)))
+
+;;; The async throws: the wait is over.
+(define (stopped name wait)
+  (let* ((waits (make-atomic-box #f))
+         (th (call-with-new-thread
+              (lambda ()
+                (catch 'stop
+                  (lambda () (atomic-box-set! waits #t) (wait) 'returned)
+                  (lambda _ 'stopped))))))
+    (let lp () (if (not (atomic-box-ref waits)) (begin (usleep 100) (lp))))
+    (usleep 2000)
+    (system-async-mark (lambda () (throw 'stop)) th)
+    (say name (join-thread th))))
+
+(define in (pipe))
+(define out (pipe))
+(define out2 (pipe))
+(define sockets (socketpair PF_UNIX SOCK_STREAM 0))
+(define listening (socket PF_INET SOCK_STREAM 0))
+(bind listening AF_INET INADDR_LOOPBACK 0)
+(listen listening 1)
+
+(stopped 'read-char (lambda () (read-char (car in))))
+(stopped 'get-bytevector-n (lambda () (get-bytevector-n (car in) 100000)))
+(stopped 'select (lambda () (catch 'system-error (lambda () (select (list (car in)) '() '())) (lambda _ (sleep 100)))))
+(stopped 'accept (lambda () (accept listening)))
+(stopped 'recv! (lambda () (recv! (car sockets) (make-bytevector 10))))
+(stopped 'send (lambda () (for-ever (lambda () (send (car sockets) zeros)))))
+(setvbuf (cdr out) 'none) ; (what stays in a buffer would be written at exit)
+(stopped 'force-output (lambda () (for-ever (lambda () (display (make-string 1000 #\a) (cdr out)) (force-output (cdr out))))))
+(stopped 'sendfile (lambda () (sendfile (cdr out2) (open-input-file "/dev/zero") 100000000)))
+(stopped 'system* (lambda () (system* "sleep" "1")))
+(let ((file (temporary)))
+  (mknod file 'fifo #o600 0)
+  (stopped 'open-file (lambda () (open-input-file file)))
+  (delete-file file)
+  (let ((a (open-file file "w")) (b (open-file file "w")))
+    (flock a LOCK_EX)
+    (stopped 'flock (lambda () (flock b LOCK_EX))))
+  (delete-file file))
+
+;;; The async returns: the wait goes on.
+(define (disturbed name work)
+  (let* ((ran (make-atomic-box 0))
+         (done (make-atomic-box #f))
+         (th (call-with-new-thread (lambda () (let ((r (work ran))) (atomic-box-set! done #t) r)))))
+    (let lp ((n 0))
+      (if (not (atomic-box-ref done))
+          (begin
+            (system-async-mark (lambda () (atomic-box-set! ran (+ 1 (atomic-box-ref ran)))) th)
+            (usleep 300)
+            (lp (+ n 1)))))
+    (say name (join-thread th))))
+
+(define text
+  (string-concatenate (map (lambda (i) (string-append (number->string i) (if (zero? (modulo i 5000)) "\n" " "))) (iota 30000))))
+;; Reads PORT to its end with pauses, so that its writer waits.
+(define (slow-reader port)
+  (call-with-new-thread
+   (lambda ()
+     (let lp ((parts '()))
+       (usleep 500)
+       (let ((part (get-bytevector-n port 5000)))
+         (if (eof-object? part)
+             (string-concatenate (map utf8->string (reverse parts)))
+             (lp (cons part parts))))))))
+(define (written write-text)
+  (lambda (ran)
+    (let* ((p (pipe)) (reader (slow-reader (car p))))
+      (write-text (cdr p))
+      (close-port (cdr p))
+      (string=? text (join-thread reader)))))
+(disturbed 'display (written (lambda (p) (display text p))))
+(disturbed 'write-char (written (lambda (p) (string-for-each (lambda (c) (write-char c p)) text))))
+(disturbed 'unbuffered (written (lambda (p) (setvbuf p 'none) (display text p))))
+(disturbed 'line (written (lambda (p) (setvbuf p 'line) (display text p))))
+(let ((file (temporary)))
+  (call-with-output-file file (lambda (p) (display text p)))
+  (disturbed 'sendfile (written (lambda (p) (sendfile p (open-input-file file) (string-length text)))))
+  (delete-file file))
+(define (read-back read-text)
+  (lambda (ran)
+    (let ((p (pipe)))
+      (call-with-new-thread
+       (lambda ()
+         (let lp ((i 0))
+           (let ((to (min (string-length text) (+ i 7000))))
+             (display (substring text i to) (cdr p))
+             (force-output (cdr p))
+             (usleep 500)
+             (if (< to (string-length text)) (lp to) (close-port (cdr p)))))))
+      (string=? text (read-text (car p))))))
+(disturbed 'read-line
+           (read-back (lambda (p) (let lp ((lines '()))
+                                    (let ((l (read-line p 'concat)))
+                                      (if (eof-object? l) (string-concatenate (reverse lines)) (lp (cons l lines))))))))
+(disturbed 'get-string-n (read-back (lambda (p) (get-string-n p (string-length text)))))
+(disturbed 'get-string-all (read-back get-string-all))
+(disturbed 'get-bytevector-n (read-back (lambda (p) (utf8->string (get-bytevector-n p (string-length text))))))
+(disturbed 'system*
+           (lambda (ran) (status:exit-val (system* "sh" "-c" "sleep 0.05; exit 3"))))

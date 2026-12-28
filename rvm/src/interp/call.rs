@@ -179,9 +179,9 @@ pub fn ended(t: &mut Thread, nfp: usize, nargs: &mut usize, p: Value, r: runtime
             if t.ctx.drain != FALSE {
                 // Hand buffered output to Scheme, which returns `v`.
                 let port = std::mem::replace(&mut t.ctx.drain, FALSE);
-                if let Some(d) = runtime::ports::drain_proc() {
+                if let Some((f, args)) = runtime::ports::drain(port, v) {
                     *nargs = 0;
-                    instead(t, nfp, nargs, d, &[port, v]);
+                    instead(t, nfp, nargs, f, &args);
                     return None;
                 }
             }

@@ -6,7 +6,7 @@
 //! collector can scan them; in the child they stay there.
 
 use super::system::{str_arg, sys_error};
-use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, READS_STATE, VARIADIC, int_arg};
+use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, READS_STATE, VARIADIC, asyncs, int_arg};
 use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -44,6 +44,43 @@ pub fn fdes_finalizers_first(fd: i32) -> Option<Error> {
     crate::interp::globals::globals().lookup("%rvm-close-finalizing").map(|f| Error::Redirect(f, FALSE))
 }
 
+/// `sendfile`: `total` bytes went from the input to the output, and `rest`
+/// was read and is still to be written. (filesys.c: until COUNT bytes went out
+/// or the input ends. A read and a write loop on every system: Linux's
+/// sendfile is not Darwin's, and Guile has this loop for systems without one.)
+/// An async ends a wait, and `%rvm-send-rest` goes on with `rest` and `total`.
+fn send_file(a: &[Value], mut rest: Vec<u8>, mut total: usize) -> R<Value> {
+    let who = "sendfile";
+    let (out, inp) = (fd_of(a[0], who, 1)?, fd_of(a[1], who, 2)?);
+    let count = int_arg(a[2], who, 3)? as usize;
+    let start = opt_int(a, 3, who, -1)? as libc::off_t;
+    let later = |rest: &[u8], total: usize| asyncs::resume("%rvm-send-rest", o::cons(super::bytevectors::from_bytes(rest, 0), fix(total as i64)), a);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        while !rest.is_empty() {
+            let w = super::ports::write_fd(out, &rest).map_err(|_| later(&rest, total))?;
+            if w < 0 {
+                return Err(errno_err(who, a.to_vec()));
+            }
+            rest.drain(..w as usize);
+            total += w as usize;
+        }
+        let n = buf.len().min(count.saturating_sub(total));
+        if n == 0 {
+            return Ok(fix(total as i64));
+        }
+        let to = buf.as_mut_ptr() as *mut libc::c_void;
+        let r = asyncs::wait(|| {
+            blocking_fd(inp, libc::POLLIN, || unsafe { if start < 0 { libc::read(inp, to, n) } else { libc::pread(inp, to, n, start + total as libc::off_t) } })
+        });
+        match r.map_err(|_| later(&rest, total))? {
+            0 => return Ok(fix(total as i64)),
+            r if r < 0 => return Err(errno_err(who, a.to_vec())),
+            r => rest.extend_from_slice(&buf[..r as usize]),
+        }
+    }
+}
+
 /// `blocking` for `f`, waitpid(2) on `pid` with `options`. In turns the end
 /// of one process is waited for as a descriptor.
 fn waiting_for(pid: libc::pid_t, options: i32, f: impl FnMut() -> libc::c_int) -> libc::c_int {
@@ -64,20 +101,6 @@ fn waiting_for(pid: libc::pid_t, options: i32, f: impl FnMut() -> libc::c_int) -
         }
     }
     blocking(f)
-}
-
-/// `f`, which makes a blocking system call, started again after a signal interrupts it
-/// once the signal's handler has run (libguile's SCM_SYSCALL).
-fn restarting(mut f: impl FnMut() -> libc::c_int) -> R<libc::c_int> {
-    loop {
-        let r = f();
-        if r >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Ok(r);
-        }
-        if let Some(e) = super::asyncs::eintr() {
-            return Err(e);
-        }
-    }
 }
 
 fn check(r: libc::c_int, who: &str, args: &[Value]) -> R<libc::c_int> {
@@ -232,7 +255,7 @@ fn wait_status(st: i32) -> Value {
 /// with no descriptor (posix.c `scm_system_star`); a program that cannot
 /// be started counts as exit status 127, as the shell reports it.
 fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Value]) -> R<Value> {
-    let _ = c.flush_all();
+    c.flush_for_child()?;
     let mut opened = vec![];
     let mut fd = |p: Value, out: bool, std: i32| {
         if !ports {
@@ -255,16 +278,15 @@ fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Val
         unsafe { libc::close(fd) };
     }
     let Ok(pid) = spawned else { return Ok(wait_status(127 << 8)) };
-    let mut st = 0;
-    loop {
-        let w = waiting_for(pid, 0, || unsafe { libc::waitpid(pid, &mut st, 0) });
-        if w >= 0 {
-            break;
-        }
-        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Err(errno_err(who, args.to_vec()));
-        }
-    }
+    wait_for_child(fix(pid as i64), who, args)
+}
+
+/// Wait for the process that `system` or `system*` started: its status. An
+/// async ends the wait, and `%rvm-wait-for-child` goes on with it.
+fn wait_for_child(child: Value, who: &str, args: &[Value]) -> R<Value> {
+    let (pid, mut st) = (child.fix_val() as libc::pid_t, 0);
+    let r = asyncs::wait(|| waiting_for(pid, 0, || unsafe { libc::waitpid(pid, &mut st, 0) }));
+    check(r.map_err(|_| asyncs::resume("%rvm-wait-for-child", child, args))?, who, args)?;
     Ok(wait_status(st))
 }
 
@@ -506,7 +528,7 @@ pub fn register(b: &mut Builder) {
         let pid = super::c_int(a[0])?;
         let opts = opt_int(a, 1, "waitpid", 0)? as i32;
         let mut st = 0;
-        let r = check(restarting(|| waiting_for(pid, opts, || unsafe { libc::waitpid(pid, &mut st, opts) }))?, "waitpid", a)?;
+        let r = check(asyncs::wait(|| waiting_for(pid, opts, || unsafe { libc::waitpid(pid, &mut st, opts) }))?, "waitpid", a)?;
         Ok(o::cons(fix(r as i64), wait_status(st)))
     });
     prim!(b, "status:exit-val", 1, 1, PURE, |c, a| {
@@ -552,7 +574,7 @@ pub fn register(b: &mut Builder) {
             }
             i += 2;
         }
-        let _ = c.flush_all();
+        c.flush_for_child()?;
         let fds = [
             fd_of(fin.unwrap_or_else(super::ports::current_input), "spawn", 3)?,
             fd_of(fout.unwrap_or_else(super::ports::current_output), "spawn", 3)?,
@@ -577,6 +599,7 @@ pub fn register(b: &mut Builder) {
         }
         spawn_wait(c, &argv, true, "system*", a)
     });
+    prim!(b, "%rvm-wait-for-child", 1, VARIADIC, BLOCKS, |c, a| wait_for_child(a[0], "system*", &a[1..]));
     prim!(b, "environ", 0, 1, 0, |c, a| {
         if let Some(&env) = a.first() {
             let new = strings(env, "environ")?;
@@ -853,7 +876,7 @@ pub fn register(b: &mut Builder) {
         let p = cstr(a[0], "open-fdes", 1)?;
         let flags = super::c_int(a[1])?;
         let mode = opt_int(a, 2, "open-fdes", 0o666)? as libc::c_uint;
-        Ok(fix(check(restarting(|| blocking_open(&p, || unsafe { libc::open(p.as_ptr(), flags, mode) }))?, "open-fdes", a)? as i64))
+        Ok(fix(check(asyncs::wait(|| blocking_open(&p, || unsafe { libc::open(p.as_ptr(), flags, mode) }))?, "open-fdes", a)? as i64))
     });
     // The *at family (filesys.c): the first argument is a port or
     // descriptor open on a directory.
@@ -862,7 +885,7 @@ pub fn register(b: &mut Builder) {
         let (d, p) = (fd_of(a[0], who, 1)?, cstr(a[1], who, 2)?);
         let mode = opt_int(a, 3, who, 0o666)? as libc::c_uint;
         let flags = super::c_int(a[2])?;
-        Ok(fix(check(restarting(|| blocking(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) }))?, who, a)? as i64))
+        Ok(fix(check(asyncs::wait(|| blocking(|| unsafe { libc::openat(d, p.as_ptr(), flags, mode) }))?, who, a)? as i64))
     });
     prim!(b, "statat", 2, 3, 0, |c, a| {
         let who = "statat";
@@ -965,51 +988,11 @@ pub fn register(b: &mut Builder) {
     prim!(b, "flock", 2, 2, BLOCKS, |c, a| {
         let fd = fd_of(a[0], "flock", 1)?;
         let op = super::c_int(a[1])?;
-        check(restarting(|| blocking(|| unsafe { libc::flock(fd, op) }))?, "flock", a)?;
+        check(asyncs::wait(|| blocking(|| unsafe { libc::flock(fd, op) }))?, "flock", a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| {
-        let who = "sendfile";
-        let (out, inp) = (fd_of(a[0], who, 1)?, fd_of(a[1], who, 2)?);
-        let count = int_arg(a[2], who, 3)? as usize;
-        let mut off = opt_int(a, 3, who, -1)? as libc::off_t;
-        // filesys.c: keep going until COUNT bytes went out or the input
-        // ends. A read and a write loop on every system: Linux's sendfile
-        // is not Darwin's, and Guile has this loop for systems without one.
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut total = 0usize;
-        while total < count {
-            let n = buf.len().min(count - total);
-            let r = blocking_fd(inp, libc::POLLIN, || unsafe {
-                if off < 0 { libc::read(inp, buf.as_mut_ptr() as *mut _, n) } else { libc::pread(inp, buf.as_mut_ptr() as *mut _, n, off) }
-            });
-            if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            if r < 0 {
-                return Err(errno_err(who, a.to_vec()));
-            }
-            if r == 0 {
-                break;
-            }
-            let mut sent = 0usize;
-            while sent < r as usize {
-                let w = blocking_fd(out, libc::POLLOUT, || unsafe { libc::write(out, buf.as_ptr().add(sent) as *const _, r as usize - sent) });
-                if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                if w < 0 {
-                    return Err(errno_err(who, a.to_vec()));
-                }
-                sent += w as usize;
-            }
-            if off >= 0 {
-                off += r as libc::off_t;
-            }
-            total += r as usize;
-        }
-        Ok(fix(total as i64))
-    });
+    prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| send_file(a, Vec::new(), 0));
+    prim!(b, "%rvm-send-rest", 4, 5, BLOCKS, |c, a| send_file(&a[1..], super::bytevectors::bytes(o::get(a[0], 0)).to_vec(), o::get(a[0], 1).fix_val() as usize));
     prim!(b, "tcgetpgrp", 1, 1, 0, |c, a| {
         let fd = fd_of(a[0], "tcgetpgrp", 1)?;
         Ok(fix(check(unsafe { libc::tcgetpgrp(fd) }, "tcgetpgrp", a)? as i64))
@@ -1255,7 +1238,7 @@ pub fn register(b: &mut Builder) {
         let err = super::ports::port_fd(super::ports::current_error(), true).unwrap_or(-1);
         let out = from.map(|p| p.1).or_else(|| super::ports::port_fd(super::ports::current_output(), true)).unwrap_or(-1);
         let inp = to.map(|p| p.0).or_else(|| super::ports::port_fd(super::ports::current_input(), false)).unwrap_or(-1);
-        let _ = c.flush_all();
+        c.flush_for_child()?;
         let r = do_spawn(&file, &argv, None, [inp, out, err], true);
         unsafe {
             if let Some((_, w)) = from {

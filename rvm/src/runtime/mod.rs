@@ -55,27 +55,31 @@ pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;
 pub struct Ctx {
     /// Set by `exit`: the process exit status requested.
     pub exit: Option<i32>,
-    /// A Scheme port whose buffered output must be written before the
-    /// primitive's result is returned: the general call path then calls
-    /// `%rvm-port-drain` with the port and the result.
+    /// A port whose buffered output must be written before the
+    /// primitive's result is returned, by the kernel: the general call path
+    /// then calls `%rvm-port-drain` (`ports::drain`).
     pub drain: Value,
     /// The port buffer a `read` or `write` works on, a root: another
     /// thread can take it from the port while this one waits.
     pub busy_buffer: Value,
+    /// What a reader that may have to start again took from the port's
+    /// buffer before it was filled anew (`ports::restartable`).
+    pub taken: Option<ports::Taken>,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
-        Ctx { exit: None, drain: FALSE, busy_buffer: FALSE }
+        Ctx { exit: None, drain: FALSE, busy_buffer: FALSE, taken: None }
     }
-    /// Flush every open port (at exit).
-    pub fn flush_all(&mut self) -> R<()> {
-        ports::flush_all(self)
+    /// Flush every open port before a child process starts, which may write
+    /// to the same files. The only error is that an async comes first.
+    pub fn flush_for_child(&mut self) -> R<()> {
+        ports::flush_all(self).or_else(|e| if matches!(e, Error::Redirect(..)) { Err(e) } else { Ok(()) })
     }
     /// The process ends with status `code`: what its ports still hold is
     /// written. Output that is lost here is told, and is no success.
     pub fn finish(&mut self, code: i32) -> i32 {
-        let code = match self.flush_all() {
+        let code = match asyncs::undisturbed(|| ports::flush_all(self)) {
             Err(e) => {
                 eprintln!("tera: output lost at exit: {}", e.message());
                 code.max(1)
@@ -87,7 +91,7 @@ impl Ctx {
     }
     /// Flush the standard output port.
     pub fn flush(&mut self) {
-        ports::flush_stdout(self);
+        asyncs::undisturbed(|| ports::flush_stdout(self));
     }
 }
 
