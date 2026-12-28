@@ -60,17 +60,17 @@ mod backend {
         if unsafe { libc::epoll_ctl(ep, op, fd, &mut ev) } != 0 { Err(Error::last_os_error()) } else { Ok(()) }
     }
 
-    pub fn wait(ep: i32, out: &mut [Event], millis: i32) -> Result<usize> {
+    pub fn wait(ep: i32, out: &mut [Event], millis: i32) -> i32 {
         let mut buf = vec![libc::epoll_event { events: 0, u64: 0 }; out.len()];
         // SAFETY: epoll_wait writes at most `buf.len()` events.
         let n = crate::interp::thread::blocking_fds(&[readable(ep)], millis, |millis| unsafe { libc::epoll_wait(ep, buf.as_mut_ptr(), buf.len() as i32, millis) });
         if n < 0 {
-            return Err(Error::last_os_error());
+            return n;
         }
         for (o, e) in out.iter_mut().zip(&buf[..n as usize]) {
             *o = Event { events: e.events, fd: e.u64 as i32 };
         }
-        Ok(n as usize)
+        n
     }
 }
 
@@ -134,7 +134,7 @@ mod backend {
         if op == EPOLL_CTL_DEL && missing == 2 { Err(Error::from_raw_os_error(libc::ENOENT)) } else { Ok(()) }
     }
 
-    pub fn wait(kq: i32, out: &mut [Event], millis: i32) -> Result<usize> {
+    pub fn wait(kq: i32, out: &mut [Event], millis: i32) -> i32 {
         let mut buf: Vec<libc::kevent> = vec![unsafe { std::mem::zeroed() }; out.len()];
         let n = crate::interp::thread::blocking_fds(&[readable(kq)], millis, |millis| {
             let ts = libc::timespec { tv_sec: (millis / 1000) as _, tv_nsec: (millis % 1000) as i64 * 1_000_000 };
@@ -143,7 +143,7 @@ mod backend {
             unsafe { libc::kevent(kq, std::ptr::null(), 0, buf.as_mut_ptr(), buf.len() as i32, tsp) }
         });
         if n < 0 {
-            return Err(Error::last_os_error());
+            return n;
         }
         for (o, k) in out.iter_mut().zip(&buf[..n as usize]) {
             let eof = k.flags & libc::EV_EOF != 0;
@@ -163,7 +163,7 @@ mod backend {
             }
             *o = Event { events, fd };
         }
-        Ok(n as usize)
+        n
     }
 }
 
@@ -208,22 +208,10 @@ pub fn register(b: &mut Builder) {
         let evs = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut Event, buf.len() / size) };
         let timeout = int_arg(a[4], who, 5)?;
         let millis = if timeout < 0 { -1 } else { (timeout / 1_000_000).min(i32::MAX as i64) as i32 };
-        let r = if millis == 0 {
-            backend::wait(epfd, evs, 0)
-        } else {
-            let _s = super::asyncs::sleeping(Box::new(move || {
-                // SAFETY: one byte to the wake pipe; a full pipe is awake.
-                unsafe { libc::write(wakefd, [0u8].as_ptr() as *const libc::c_void, 1) };
-            }));
-            if super::asyncs::interrupted() {
-                return Ok(Value::fix(0));
-            }
-            backend::wait(epfd, evs, millis)
-        };
-        let mut n = match r {
-            Ok(n) => n,
-            Err(e) if e.raw_os_error() == Some(libc::EINTR) => return Ok(Value::fix(0)),
-            Err(e) => return Err(errno_err(who, e)),
+        let mut n = match super::asyncs::wait(|| backend::wait(epfd, evs, millis)) {
+            Err(super::asyncs::Interrupted) => return Ok(Value::fix(0)),
+            Ok(n) if n < 0 => return Err(errno_err(who, std::io::Error::last_os_error())),
+            Ok(n) => n as usize,
         };
         if let Some(i) = evs[..n].iter().position(|e| e.fd == wokefd) {
             evs.copy_within(i + 1..n, i);

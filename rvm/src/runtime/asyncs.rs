@@ -8,8 +8,13 @@
 //! delivery thread marks the thread that installed the handler.
 //!
 //! What another thread or the delivery thread may touch of a thread is
-//! its `Interrupt`: pending work, the thread's poll flag, and how to wake
-//! it when it sleeps in an interruptible wait.
+//! its `Interrupt`: pending work, the thread's poll flag, and how to end
+//! the wait it is in. The runtime's own waits, on a condition variable, say
+//! how to wake them (`sleeping`). A wait in a system call, any of them, is
+//! made with `wait` and ended by a signal (`Interrupt::kick`). A primitive
+//! whose wait ended for an async does not go on: the kernel runs the async
+//! and calls it again (`retry`), or its other half with what it had done so
+//! far (`resume`).
 
 use super::{Builder, Error, R, BLOCKS, int_arg};
 use crate::interp::schedule;
@@ -48,7 +53,16 @@ pub struct Interrupt {
     /// `sleep`, `usleep` and `pause` wait here.
     nap: Mutex<()>,
     nap_cv: Condvar,
+    /// Whether the thread is in `wait`, in a system call that KICK ends:
+    /// `AWAKE`, `WAITS`, or `KICKED` while the signal is being sent.
+    waits: AtomicU32,
+    /// The pthread that waits.
+    os: AtomicUsize,
 }
+
+const AWAKE: u32 = 0;
+const WAITS: u32 = 1;
+const KICKED: u32 = 2;
 
 impl Interrupt {
     pub fn new() -> &'static Interrupt {
@@ -60,6 +74,8 @@ impl Interrupt {
             links: Mutex::new(Links { poll: std::ptr::null(), wake: None }),
             nap: Mutex::new(()),
             nap_cv: Condvar::new(),
+            waits: AtomicU32::new(AWAKE),
+            os: AtomicUsize::new(0),
         }))
     }
     /// The thread starts taking polls at `poll`.
@@ -98,6 +114,23 @@ impl Interrupt {
         if let Some(w) = &l.wake {
             w();
         }
+        drop(l);
+        if self.waits.load(SeqCst) != AWAKE {
+            kick(self);
+        }
+    }
+    /// Send the thread KICK if it waits in a system call and has an async.
+    /// The signal may come just before the call starts, and end nothing:
+    /// true says to look again.
+    fn kick(&self) -> bool {
+        let waits = self.pending() && self.waits.compare_exchange(WAITS, KICKED, SeqCst, SeqCst).is_ok();
+        if waits {
+            // SAFETY: the thread lives, as it does not leave `wait` while
+            // KICKED is here.
+            unsafe { libc::pthread_kill(self.os.load(SeqCst) as libc::pthread_t, KICK) };
+            self.waits.store(WAITS, SeqCst);
+        }
+        waits
     }
     /// A fork this thread may be running was cancelled.
     pub fn cancel_task(&self) {
@@ -164,9 +197,161 @@ pub fn retry_with(name: &str, state: Value) -> Error {
     }
 }
 
-/// `r` unless it failed with EINTR and asyncs are pending.
-pub fn eintr() -> Option<Error> {
-    (std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) && interrupted()).then(retry)
+/// `retry` for a primitive that did a part of its work: the kernel calls
+/// primitive `rest` with `args`, which does what is left.
+pub fn resume(rest: &str, args: &[Value]) -> Error {
+    let reg = super::registry();
+    retry_with("%rvm-resume", o::cons(reg.objects[reg.by_name[rest] as usize], o::list(args)))
+}
+
+/// An async ended a wait. As an error of a primitive it is `retry`; one
+/// that must not start again keeps what it did, and says how to go on.
+pub struct Interrupted;
+
+impl From<Interrupted> for Error {
+    fn from(_: Interrupted) -> Error {
+        retry()
+    }
+}
+
+/// The result of `f`, a system call that may wait, made through `blocking`
+/// or one of its kind; -1 and errno when it fails, but never with EINTR:
+/// after a signal it starts again (libguile's SCM_SYSCALL), unless there is
+/// an async to run first, from this thread's signals or from another thread.
+/// A call that need not wait is always made: with an async already here it
+/// has until the kick, so that a reader that starts again at each async still
+/// gets further.
+pub fn wait<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> Result<T, Interrupted> {
+    struct Waits(Option<&'static Interrupt>);
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            if let Some(i) = self.0 {
+                while i.waits.compare_exchange(WAITS, AWAKE, SeqCst, SeqCst).is_err() {
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+    loop {
+        // Said before the look at what is pending: an async is seen here, or
+        // its sender sees that this thread waits.
+        let waits = Waits(me().filter(|t| !blocked(t)).map(|t| t.intr));
+        if let Some(i) = waits.0 {
+            i.os.store(unsafe { libc::pthread_self() } as usize, SeqCst);
+            i.waits.store(WAITS, SeqCst);
+            if i.pending() {
+                kick(i);
+            }
+        }
+        let r = f();
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        drop(waits);
+        if r == T::from(-1) && errno == Some(libc::EINTR) {
+            if interrupted() {
+                return Err(Interrupted);
+            }
+        } else {
+            // SAFETY: the calling thread's errno.
+            unsafe { *super::sys::errno_ptr() = errno.unwrap_or(0) };
+            return Ok(r);
+        }
+    }
+}
+
+/// Until when to wait: for ever if None. As an argument of a primitive it is
+/// a number of milliseconds (negative: for ever), or the pair that `Limit::value`
+/// makes, for a primitive that goes on after an async. (What is left in
+/// milliseconds would not do: rounded at each async, it might never get less.)
+#[derive(Clone, Copy)]
+pub struct Limit(Option<Instant>);
+
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(schedule::now);
+
+impl Limit {
+    pub fn arg(v: Value) -> R<Limit> {
+        let epoch = *EPOCH;
+        if o::is_pair(v) {
+            return Ok(Limit(Some(epoch + Duration::from_nanos(o::get(v, 0).fix_val() as u64))));
+        }
+        Ok(Limit(u64::try_from(super::c_int(v)?).ok().map(|ms| schedule::now() + Duration::from_millis(ms))))
+    }
+    pub fn value(self) -> Value {
+        self.0.map_or(Value::fix(-1), |at| o::cons(Value::fix(at.saturating_duration_since(*EPOCH).as_nanos() as i64), NIL))
+    }
+    /// What poll(2) takes, rounded up.
+    pub fn millis(self) -> i32 {
+        self.0.map_or(-1, |at| at.saturating_duration_since(schedule::now()).as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32)
+    }
+}
+
+/// Run `f` with the calling thread's asyncs kept waiting: none ends a wait
+/// in it. For what the runtime does behind the program's back.
+pub fn undisturbed<T>(f: impl FnOnce() -> T) -> T {
+    let by = |n: i32| {
+        if let Some(t) = me() {
+            t.block_asyncs = t.block_asyncs.wrapping_add_signed(n);
+            unblocked(t);
+        }
+    };
+    by(1);
+    let r = f();
+    by(-1);
+    r
+}
+
+/// The signal that ends a system call. Its handler does nothing; without
+/// SA_RESTART the call fails with EINTR. It is one that nothing else sends,
+/// and no real-time signal: of those every one is delivered, and a thread
+/// would have to take all that were sent while it was on its way.
+#[cfg(target_os = "macos")]
+const KICK: libc::c_int = libc::SIGEMT;
+#[cfg(not(target_os = "macos"))]
+const KICK: libc::c_int = libc::SIGSTKFLT;
+
+/// The threads to kick, and whether the thread that does it runs. It is a
+/// thread of its own because a kick may have to be repeated, and the one
+/// that marks an async must not wait for that.
+struct Kicks {
+    of: Vec<&'static Interrupt>,
+    runs: bool,
+}
+
+static KICKS: Mutex<Kicks> = Mutex::new(Kicks { of: Vec::new(), runs: false });
+static KICK_CV: Condvar = Condvar::new();
+
+fn kick(i: &Interrupt) {
+    // SAFETY: interrupts are never freed.
+    let i: &'static Interrupt = unsafe { &*(i as *const Interrupt) };
+    let mut k = KICKS.lock().unwrap();
+    if !k.of.iter().any(|o| std::ptr::eq(*o, i)) {
+        k.of.push(i);
+    }
+    if !k.runs {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: a handler that does nothing, for a signal nobody has.
+        unsafe {
+            let mut act: libc::sigaction = std::mem::zeroed();
+            act.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
+            libc::sigaction(KICK, &act, std::ptr::null_mut());
+        }
+        k.runs = helper_thread("kicks", kicker).is_ok();
+    }
+    KICK_CV.notify_one();
+}
+
+fn kicker() {
+    const FIRST: Duration = Duration::from_micros(100);
+    const LONGEST: Duration = Duration::from_millis(10);
+    let mut pause = FIRST;
+    let mut k = KICKS.lock().unwrap();
+    loop {
+        k.of.retain(|i| i.kick());
+        (k, pause) = if k.of.is_empty() {
+            (KICK_CV.wait(k).unwrap(), FIRST)
+        } else {
+            (KICK_CV.wait_timeout(k, pause).unwrap().0, LONGEST.min(2 * pause))
+        };
+    }
 }
 
 /// While this lives, `wake` is how the calling thread is woken for an
@@ -440,13 +625,15 @@ pub fn after_fork() {
     if PIPE_W.swap(-1, SeqCst) >= 0 {
         let _ = start_delivery();
     }
-    // The ticker thread is gone, and so are the tickers of the parent's
-    // threads; its condition variable names it as a waiter (waking a
-    // waiter that does not exist traps on macOS), so it starts over.
+    // The threads for kicks and ticks are gone, and so are the tickers of the parent's
+    // threads; a condition variable names its thread as a waiter (waking a
+    // waiter that does not exist traps on macOS), so they start over.
     // SAFETY: the child has one thread.
     unsafe {
         crate::jit::reset(&raw const TICK_CV, Condvar::new());
         crate::jit::reset(&raw const TICKERS, Mutex::new(Vec::new()));
+        crate::jit::reset(&raw const KICK_CV, Condvar::new());
+        crate::jit::reset(&raw const KICKS, Mutex::new(Kicks { of: Vec::new(), runs: false }));
     }
     TICK_ID.store(1, SeqCst);
 }

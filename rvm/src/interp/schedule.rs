@@ -635,6 +635,9 @@ pub fn wait_fds(fds: &[libc::pollfd], timeout: Option<Duration>) -> bool {
     if timeout == Some(Duration::ZERO) || poll(&mut now, 0) {
         return true;
     }
+    if crate::runtime::asyncs::interrupted() {
+        return false;
+    }
     wait_turn(park(0, now.clone(), timeout), me());
     poll(&mut now, 0) || !crate::runtime::asyncs::interrupted()
 }

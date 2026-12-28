@@ -1873,11 +1873,11 @@
 (define (%rvm-interrupted prim about . args)
   (%rvm-run-asyncs)
   (apply prim args))
-;; The same for `wait-condition-variable': the wait began at generation
-;; SINCE (threads.rs, wait_cv).
-(define (%rvm-wait-interrupted prim since cv mutex . timeout)
+;; The same for one that did a part of its work: REST is the call that does
+;; the other half (asyncs.rs, `resume').
+(define (%rvm-resume prim rest . args)
   (%rvm-run-asyncs)
-  (%rvm-wait-since cv mutex (if (pair? timeout) (car timeout) #f) since))
+  (apply (car rest) (cdr rest)))
 (define (call-with-blocked-asyncs thunk)
   (dynamic-wind
     (lambda () (%rvm-block-asyncs! 1))
@@ -2834,7 +2834,8 @@
          (cons 'list->integer list->integer))))
 
 ;;; ------------------------------------------------------------------
-;;; Ports whose stream is Scheme procedures (runtime/ports.rs, K_SCHEME).
+;;; Ports whose stream is Scheme procedures (runtime/ports.rs, K_SCHEME),
+;;; and the output of any port that an async kept a primitive from writing.
 ;;; Primitives cannot call Scheme: one that needs the stream redirects
 ;;; to a procedure here, which does the I/O and runs the primitive again.
 ;;;
@@ -2858,24 +2859,23 @@
 (define %rvm-port-wait
   (cdr (assq 'port-poll (%extension-bindings "scm_init_ice_9_ports"))))
 ;; ports.c, scm_flush.
-;; Calls the write procedure where scm_c_write_bytes would have: up to
-;; the last flush mark, or for all buffered bytes with ALL?.
-(define (%rvm-port-write-out! port all?)
-  (let ((pending (%rvm-port-pending port all?)))
-    (if pending
-        (let ((write (vector-ref (%rvm-port-procs port) 2))
-              (bv (car pending)))
-          (for-each
-           (lambda (segment)
-             (let lp ((start (car segment)) (count (cdr segment)))
-               (if (> count 0)
-                   (let ((n (write port bv start count)))
-                     (if n
-                         (lp (+ start n) (- count n))
-                         (begin (%rvm-port-wait port "w") (lp start count)))))))
-           (cdr pending))))))
+;; Calls the write procedure for PENDING, output taken from the buffer
+;; (ports.rs, `take_pending'), where scm_c_write_bytes would have.
+(define (%rvm-port-write-out! port pending)
+  (if pending
+      (let ((write (or (%rvm-port-method port 2) %rvm-stream-write))
+            (bv (car pending)))
+        (for-each
+         (lambda (segment)
+           (let lp ((start (car segment)) (count (cdr segment)))
+             (if (> count 0)
+                 (let ((n (write port bv start count)))
+                   (if n
+                       (lp (+ start n) (- count n))
+                       (begin (%rvm-port-wait port "w") (lp start count)))))))
+         (cdr pending)))))
 (define (%rvm-port-flush! port)
-  (%rvm-port-write-out! port #t))
+  (%rvm-port-write-out! port (%rvm-port-pending port)))
 ;; ports.c, scm_fill_input.
 (define (%rvm-port-fill! port need grow?)
   (let ((procs (%rvm-port-procs port)))
@@ -2903,13 +2903,13 @@
   (%rvm-port-fill! (car request) (cadr request) (cddr request))
   (apply prim args))
 (define (%rvm-port-flush-retry prim request . args)
-  (%rvm-port-flush! (car request))
+  (%rvm-port-write-out! (car request) (cdr request))
   (apply prim args))
 (define (%rvm-port-end-input-retry prim request . args)
   (%rvm-port-end-input! (car request))
   (apply prim args))
-(define (%rvm-port-drain port result)
-  (%rvm-port-write-out! port #f)
+(define (%rvm-port-drain port pending result)
+  (%rvm-port-write-out! port pending)
   result)
 (define (%rvm-flush-scheme-ports prim request)
   (for-each %rvm-port-flush! (%rvm-scheme-ports-pending)))

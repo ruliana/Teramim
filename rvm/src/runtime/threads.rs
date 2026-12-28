@@ -441,9 +441,9 @@ fn cv_arg(v: Value, who: &str) -> R<&'static CInner> {
 /// `wait-condition-variable cv mutex [timeout]`: release the mutex, wait,
 /// reacquire it. #t when woken, #f on timeout. An async ends the wait; the
 /// kernel runs it, with the mutex held, and calls `%rvm-wait-since` with
-/// the generation where the wait began: a signal that came meanwhile, after
+/// `since`, the generation where the wait began: a signal that came meanwhile, after
 /// the program looked at its condition, is a wake-up too.
-fn wait_cv(a: &[Value]) -> R<Value> {
+fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
     let who = "wait-condition-variable";
     let c = cv_arg(a[0], who)?;
     let m = a[1];
@@ -453,7 +453,7 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     let until = timeout_arg(a, 2, who)?;
     // Take the generation before releasing the mutex: a signal after the
     // release is not lost.
-    let start = a.get(3).map_or_else(|| c.generation.load(SeqCst), |since| since.fix_val() as u64);
+    let start = since.unwrap_or_else(|| c.generation.load(SeqCst));
     {
         let inner = minner(m);
         let owner = inner.owner.load(SeqCst);
@@ -494,9 +494,10 @@ fn wait_cv(a: &[Value]) -> R<Value> {
     // Reacquire; an async waits until the mutex is held again, and the
     // wait then starts over.
     lock(&a[1..2], None, false)?;
-    match woken {
+    // (A signal may have come before the mutex: it woke this thread too.)
+    match woken.or_else(|| (c.generation.load(SeqCst) != start).then_some(true)) {
         Some(w) => Ok(Value::bool(w)),
-        None => Err(super::asyncs::retry_with("%rvm-wait-interrupted", Value::fix(start as i64))),
+        None => Err(super::asyncs::resume("%rvm-wait-since", &[&[Value::fix(start as i64)], a].concat())),
     }
 }
 
@@ -536,7 +537,7 @@ pub fn register(b: &mut Builder) {
 
     // `current-thread` is also a CPS primcall, so it is in the root too.
     prim!(b, "current-thread", 0, 0, 0, |c, a| Ok(current_thread()));
-    prim!(b, "%rvm-wait-since", 4, 4, BLOCKS, |c, a| wait_cv(a));
+    prim!(b, "%rvm-wait-since", 3, 4, BLOCKS, |c, a| wait_cv(&a[1..], Some(a[0].fix_val() as u64)));
     b.begin_extension("scm_init_ice_9_threads");
     prim!(b, "current-thread", 0, 0, 0, |c, a| Ok(current_thread()));
     prim!(b, "%call-with-new-thread", 1, 1, BLOCKS, |c, a| {
@@ -601,7 +602,7 @@ pub fn register(b: &mut Builder) {
         Ok(v)
     });
     prim!(b, "condition-variable?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_CONDVAR)))));
-    prim!(b, "wait-condition-variable", 2, 3, BLOCKS, |c, a| wait_cv(a));
+    prim!(b, "wait-condition-variable", 2, 3, BLOCKS, |c, a| wait_cv(a, None));
     prim!(b, "signal-condition-variable", 1, 1, 0, |c, a| {
         signal_cv(cv_arg(a[0], "signal-condition-variable")?, false);
         Ok(TRUE)
