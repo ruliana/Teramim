@@ -31,14 +31,9 @@ jobs:
           uname -a; nproc; lscpu | grep -m1 -i "model name"; df -T /tmp; cat /sys/block/*/queue/read_ahead_kb | sort | uniq -c; cat /sys/kernel/mm/transparent_hugepage/enabled; free -m; cat /proc/buddyinfo
           mkdir /tmp/tera && tar -C /tmp/tera --strip-components=1 -xzf /tmp/archive/*.tar.gz
           mkdir /tmp/tera/cache; RVM_CACHE=/tmp/tera/cache /tmp/tera/bin/tera -c 1
-      - name: Copies of one build
-        run: timeout 400 python3 .github/tmp/settle.py /tmp/tera 8 5
-      - name: The test, again and again, as it was and now
+      - name: What decides it
         run: |
-          export TERA=/tmp/tera/bin/tera
-          for round in 1 2; do
-            for how in 5be6b5e HEAD; do
-              git show $how:tools/lab/programs.py > tools/lab/programs.py
-              for i in 1 2 3 4; do echo "== $how"; timeout 300 tests/lab/run.py cost_says_what_moved 2>&1 | head -5; done
-            done
-          done
+          grep -r . /sys/kernel/mm/transparent_hugepage/ 2>/dev/null | cut -c1-150 | head -60
+          grep "thp_\|pgfault\|numa_" /proc/vmstat > /tmp/before
+          sudo env PATH="$PATH" timeout 500 python3 .github/tmp/look.py /tmp/tera 4 14
+          grep "thp_\|pgfault\|numa_" /proc/vmstat | diff /tmp/before - || true
