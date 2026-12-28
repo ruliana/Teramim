@@ -842,13 +842,13 @@ pub fn register(b: &mut Builder) {
                 ((secs * 1000.0) + usecs / 1000.0).ceil().max(0.0) as i32
             }
         };
-        // SAFETY: poll(2) on the local array. An async ends it with EINTR,
-        // which the caller sees, as in Guile.
+        // An async ends it with nothing ready, as in Guile: the caller looks
+        // at the time again.
         let (at, n) = (fds.as_mut_ptr() as usize, fds.len() as libc::nfds_t);
+        // SAFETY: poll(2) on the local array.
         let r = wait(|| blocking_fds(&fds.clone(), timeout, |timeout| unsafe { libc::poll(at as *mut libc::pollfd, n, timeout) })).unwrap_or_else(|Interrupted| {
-            // SAFETY: the calling thread's errno.
-            unsafe { *super::sys::errno_ptr() = libc::EINTR };
-            -1
+            fds.iter_mut().for_each(|f| f.revents = 0);
+            0
         });
         if r < 0 {
             return Err(errno_err(who));

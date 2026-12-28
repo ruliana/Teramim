@@ -34,7 +34,7 @@
 
 (stopped 'read-char (lambda () (read-char (car in))))
 (stopped 'get-bytevector-n (lambda () (get-bytevector-n (car in) 100000)))
-(stopped 'select (lambda () (catch 'system-error (lambda () (select (list (car in)) '() '())) (lambda _ (sleep 100)))))
+(stopped 'select (lambda () (for-ever (lambda () (select (list (car in)) '() '())))))
 (stopped 'accept (lambda () (accept listening)))
 (stopped 'recv! (lambda () (recv! (car sockets) (make-bytevector 10))))
 (stopped 'send (lambda () (for-ever (lambda () (send (car sockets) zeros)))))
