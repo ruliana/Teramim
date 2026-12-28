@@ -21,7 +21,7 @@ class Saved:
     @property
     def in_turns(self):
         """Whether the run is the same each time (docs/lab.md, Schedules)."""
-        return any(term.startswith(("seed=", "turns")) for term in self.schedule.split())
+        return runs.in_turns(self.schedule)
 
     def __str__(self):
         words = [self.program, f"in {self.context}" if self.context != "plain" else "",
