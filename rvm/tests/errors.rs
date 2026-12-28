@@ -120,6 +120,11 @@ fn runtime_errors_name_the_mistake() {
         &["error: `cdr` needs a pair as argument 1, but got #f\n", "likely cause: `assq` returns #f when it finds nothing"],
     );
     check(
+        "lookup-let",
+        "(define (price x) (assq-ref '((tea . 3)) x))\n(define (total x n)\n  (let ((each (price x)))\n    (* each n)))\n(display (total 'cake 2))\n",
+        &["error: `*` needs a number as argument 1, but got #f\n", "note: `each` is #f\n"],
+    );
+    check(
         "typo",
         "(define (greet name)\n  (string-apend \"hello, \" name))\n(display (greet \"ana\"))\n",
         &["error: `string-apend` is not defined\n", "^^^^^^^^^^^^ not defined\n", "Did you mean `string-append`?\n"],

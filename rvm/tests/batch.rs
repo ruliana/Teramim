@@ -111,6 +111,32 @@ fn logs() {
     );
 }
 
+/// A variable keeps its name whatever its value comes from: a call, a
+/// condition, another variable.
+#[test]
+fn names() {
+    let d = dir(
+        "names",
+        &[(
+            "names.scm",
+            "\
+(define prices '((tea . 3) (cake . 4)))
+(define (price item) (assq-ref prices item))
+(define (total item n)
+  (define each (price item))
+  (let* ((all (* n each))
+         (off (if (> n 1) (price 'tea) (price 'cake)))
+         (tmp (price 'tea)))
+    (display (list each all off tmp))
+    (- all off tmp)))
+(display (total 'cake 3))
+",
+        )],
+    );
+    let (out, err, _) = batch(&d, &["--break", "names.scm:8 log: {each} {all} {off} {tmp}", "names.scm"]);
+    assert_eq!((out.as_str(), err.as_str()), ("(4 12 3 3)6", "[names.scm:8] 4 12 3 3\n"));
+}
+
 #[test]
 fn stops() {
     let d = dir("stops", &[("shop.scm", SHOP)]);
