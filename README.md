@@ -41,7 +41,31 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.6
+## What's new in 1.1.7
+
+A release of fixes. If your program uses threads, futures or `par-map`,
+or runs on a Mac, upgrade.
+
+- **Fix: memory could keep growing in programs with threads.** While
+  `par-map` or futures ran, the garbage of other threads was not
+  collected. One of the test programs took 1.4 GB, and now takes 58 MB.
+- **Fix, macOS: starting a child process could fail** when another thread
+  closed a file at that moment.
+- **Fix: variables without a name in the debugger.** `tera --batch`, frames
+  at the REPL and error reports did not know a variable bound to the
+  result of a call, as in `(let ((each (price item))) ...)`.
+- **Fix: slow TLS** on a socket without a buffer: it read one byte per
+  system call.
+- **Fix: `tera -c` with a misspelled module** took 45 seconds or more
+  to print its error.
+- **For work on Teramim itself:** `./lab` builds any version, repeats a run
+  with threads exactly, and searches for the schedule that makes a program
+  fail ([guide](docs/lab.md)). `RVM_SCHEDULE` replaces the variables
+  `RVM_GC_STRESS`, `RVM_LOCAL_GC_STRESS`, `RVM_HEAP_CHECK`,
+  `RVM_SCHED_SEED`, `RVM_DET_SEED`, `RVM_HEARTBEAT_US`,
+  `RVM_JIT_THRESHOLD` and `RVM_HOT`.
+
+## What changed in 1.1.6
 
 **Two things are gone.** Check these before you upgrade:
 
@@ -238,17 +262,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.6-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.7-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.6-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.6-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.7-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.7-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -258,7 +282,7 @@ export PATH="$PWD/tera-1.1.6-aarch64-apple-darwin/bin:$PATH"
   Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.6-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.7-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later

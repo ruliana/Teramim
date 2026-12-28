@@ -78,9 +78,19 @@ fn logs() {
         err
     };
     // A line, in the main thread, another and futures; a name.
+    let err = log(&["shop.scm:6 log: {base}+{tax}={(+ base tax)}"]);
+    let mut lines: Vec<_> = err.lines().collect();
+    // The two tasks of par-map run at the same time: either may be first.
+    lines.get_mut(3..).unwrap_or_default().sort();
     assert_eq!(
-        log(&["shop.scm:6 log: {base}+{tax}={(+ base tax)}"]),
-        "[shop.scm:6] 10+2=12\n[shop.scm:6] 20+4=24\n[shop.scm:6] 1000+200=1200\n[shop.scm:6] 50+10=60\n[shop.scm:6] 60+12=72\n"
+        lines,
+        [
+            "[shop.scm:6] 10+2=12",
+            "[shop.scm:6] 20+4=24",
+            "[shop.scm:6] 1000+200=1200",
+            "[shop.scm:6] 50+10=60",
+            "[shop.scm:6] 60+12=72"
+        ]
     );
     assert_eq!(log(&["price if: (< n 3) log: n={n}"]), "[shop.scm:2] n=1\n[shop.scm:2] n=2\n");
     // Each turn of a loop, with its variables; each clause.
