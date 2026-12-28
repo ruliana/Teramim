@@ -244,6 +244,54 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .more { margin-top: 1.5rem; font-weight: 600; }
 .more a::after { content: " →"; color: var(--accent); }
 
+/* The pages of page.html: lab, debugger, and theirs for agents */
+.boxed { background: var(--code-bg) !important; border-radius: 8px; }
+.chart + .boxed, figcaption + .boxed, .two + .boxed { margin-top: 1.75rem; }
+.gap { margin-top: 2.5rem; }
+.hero > * { min-width: 0; }
+.plot.auto { height: auto; }
+.plot .name { fill: var(--ink); font: 0.9rem var(--sans); }
+.plot .value { fill: var(--ink); font: 600 0.82rem var(--sans); }
+.plot .axis { fill: var(--ink-2); font: 11px var(--mono); }
+.plot .fill { fill: var(--ink-2); }
+.plot .pale { fill: var(--rule); }
+.plot .hot { fill: var(--accent); }
+.plot .lane { stroke: var(--rule); }
+.plot .step { stroke: var(--ink-2); stroke-dasharray: 2 3; }
+.plot .curve { fill: none; stroke: var(--ink-2); stroke-width: 2; }
+.plot .hit { fill: transparent; }
+.key.plain { background: var(--ink-2); }
+.key.none { border: 1.5px dashed var(--ink-2); }
+.cells { --mark: var(--ink-2); }
+.cells canvas { display: block; }
+.checks.three { grid-template-columns: repeat(3, 1fr); }
+.anatomy { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1rem 0 1.5rem; }
+.anatomy div { flex: 1 1 12rem; border-top: 3px solid var(--accent); background: var(--paper-2); border-radius: 0 0 8px 8px; padding: 0.9rem 1rem; }
+.anatomy code { font-weight: 600; font-size: 0.95rem; }
+.anatomy span { display: block; margin-top: 0.4rem; color: var(--ink-2); font-size: 0.9rem; }
+.anatomy span code { font-weight: 400; font-size: 0.85rem; }
+.stage.hot { background: var(--paper); }
+.seg.wrap { flex-wrap: wrap; }
+.compat-table.wide { max-width: none; margin-top: 2rem; }
+.compat-table thead th { border-top: 0; color: var(--ink-2); }
+.calls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+.calls div { background: var(--paper-2); border: 1.5px solid var(--ink-2); border-radius: 6px; padding: 0.7rem 0.9rem; font: 0.88rem var(--mono); }
+.calls .on { border: 2.5px solid var(--accent); font-weight: 600; }
+.calls .off { background: none; border-style: dashed; color: var(--ink-2); }
+#question-output { display: block; min-height: 12em; }
+
+.doc { max-width: 54rem; margin: 0 auto; padding: 3rem 1.25rem 0; }
+.doc h1 { font-size: clamp(2rem, 4vw, 3rem); }
+.doc h2 { font-size: 1.6rem; margin: 2.75rem 0 0.75rem; }
+.doc .raw { color: var(--ink-2); font-size: 0.93rem; border-left: 3px solid var(--accent); padding-left: 0.9rem; }
+.doc pre { margin: 1.1rem 0; }
+.doc li { margin-bottom: 0.4rem; }
+.doc table { border-collapse: collapse; width: 100%; font-size: 0.93rem; margin: 1.1rem 0; }
+.doc th, .doc td { text-align: left; vertical-align: top; padding: 0.5rem 1rem 0.5rem 0; border-top: 1px solid var(--rule); }
+.doc thead th { border-top: 0; color: var(--ink-2); }
+.doc code { white-space: normal; overflow-wrap: anywhere; }
+.doc pre code { white-space: pre; overflow-wrap: normal; }
+
 /* Footer */
 .foot {
   margin-top: 6rem; padding: 2.5rem max(1.25rem, calc((100% - var(--w)) / 2)) 3rem;
@@ -258,6 +306,7 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
   .fact:nth-child(3) { padding-left: 0; border-left: 0; }
   .fact:nth-child(n+3) { border-top: 1px solid var(--rule); }
   .grid4, .checks { grid-template-columns: 1fr 1fr; }
+  .checks.three { grid-template-columns: 1fr; }
   .limit-list { grid-template-columns: 1fr 1fr; }
   .limit-list > div:not(:nth-child(3n+1)) { padding-left: 0; border-left: 0; }
   .limit-list > div:nth-child(even) { padding-left: 1.5rem; border-left: 1px solid var(--rule); }
@@ -281,5 +330,6 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
   pre { font-size: 0.8rem; padding: 1rem; }
   pre.copyable { padding-top: 2.9rem; }
   .panel { border-radius: 0 0 8px 8px; }
-  .compat-table:not(.pure-table) td:last-child { display: none; }
+  .calls { grid-template-columns: 1fr 1fr; }
+  .compat-table:not(.pure-table, .wide) td:last-child { display: none; }
 }

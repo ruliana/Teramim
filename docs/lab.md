@@ -2,7 +2,8 @@
 
 `./lab` is the tool for building, testing and debugging Teramim. It is
 written for agents first: an answer is a few lines, and says which build it
-is about. It runs anywhere Python and `gh` do.
+is about. It runs anywhere Python and `gh` do. How to go from a failure to a
+fix with it: [The lab, for agents](../site/lab-agents.md).
 
 ## Builds
 

@@ -1,0 +1,184 @@
+# The lab, for agents
+
+`./lab` builds any version of Teramim, repeats a run exactly, finds the moment at which a program fails, and says when a change is done. Read this page before you debug or change Teramim itself. For your own Scheme program use the [debugger](https://ruliana.github.io/Teramim/debugger-agents.html) instead: the lab comes with the repository, not with a release.
+
+Run it from the root of a checkout of [ruliana/teramim](https://github.com/ruliana/teramim). It needs Python 3, `gh` with access to the repository, and cargo when Rust code changed. The reference is [docs/lab.md](https://github.com/ruliana/teramim/blob/main/docs/lab.md); each command has `--help`.
+
+## Which command
+
+| You have | Do |
+|---|---|
+| a failure that comes and goes, a crash, a hang | `./lab hunt PROGRAM` |
+| a program that fails every time | `./lab run PROGRAM --show N..M`, then `--who` |
+| a wrong value at a known event | `./lab run PROGRAM --who 'EVENT:v[2]'` |
+| "it worked in version X" | `./lab diff PROGRAM --build X --build .` |
+| "it got slower" | the same: it counts the work of each procedure |
+| a change that you think is done | `./lab prove` |
+| a script in `tests/` that wants a binary | `export TERA=$(./lab build)/bin/tera RVM=$TERA` |
+
+Do not run a failing program in a loop until it fails again. In a program with a real bug, 2,000 ordinary runs all passed, and hunt had the crash in 1 second.
+
+## Rules
+
+1. **Copy the last line.** Each answer of `run`, `diff` and `hunt` ends with the exact command that repeats it (`again`, `replay`, `first` and `then`). Paste that into the pull request.
+2. **Quote schedules.** `--at 'seed=1 check'` is one argument.
+3. **An event number belongs to one build and one program.** After any change to either, also in the program's path, hunt again.
+4. **A build is an argument.** Do not check out another commit to try it: `--build 1.1.6`, `--build pr/212`, `--build bcc584c`, `--build HEAD~2`. `.` is the working tree with what is not committed. Any number of builds and runs can go at the same time.
+5. **"NO FAILURE" is not a proof.** It says which runs were tried. Look at `tried` and give it more time, another seed or another context.
+6. **Do not add prints to the VM to find a value.** `--show` and `--who` have them all, in a build that you did not change.
+
+`run` calls a run good when the program ends with status 0. A file of the test-suite does so also when a test in it fails: read its output, or use `hunt` and `diff`, which compare the output.
+
+Exit status: 0 is good; 1 is a failure, or runs that differ; or the command could not run, and then the error output has a line that starts with `lab:`.
+
+## From a flaky failure to a fix
+
+Step 1. Hunt, for a minute.
+
+```console
+$ ./lab hunt r6rs-ports.test
+FAILS with gc at event 1,047,711, in plain
+  what      ENDS with status 0
+            output line 123
+              first   PASS: r6rs-ports.test: 8.2.13 Input/output ports: ...
+              then    ERROR: r6rs-ports.test: 8.2.13 Input/output ports: ...
+  where     get-line, rnrs/io/ports.scm:500
+  found     run 247, 25 s; 1 of 320 runs fail: gc in plain
+  first difference
+    first 1447270  %rvm-port-fill! kernel.scm:2892 | port=port/15[21907 ...] | need=1
+    then  1447293  %rvm-port-fill! kernel.scm:2892 | port=port/15[13703 ...] | need=0
+  tried     plain (2,454,056 events, 1,275 places)
+  replay    ./lab run r6rs-ports.test --at 'seed=1 check 1047711=gc'   fails 5 of 5 times
+```
+
+How to read it:
+
+- `where` is the code that ran when the collection was forced. The bug is seldom there.
+- `first difference` is the first state that a good run does not have. Start reading here. `first` is the good run, `then` the bad one. In this example the port to fill is another port, 400,000 events after the collection.
+- `found` says how rare it is: here 1 run of 320.
+- `replay` with `fails 5 of 5 times` is a failure you can work with.
+
+Step 2. Look at the events around the difference, then ask who wrote the bad value.
+
+```console
+$ ./lab run r6rs-ports.test --at 'seed=1 check 1047711=gc' --show 1447285..1447293
+$ ./lab run r6rs-ports.test --at 'seed=1 check 1047711=gc' --who '1447293:port[0]'
+```
+
+Each event is `NUMBER PROCEDURE PLACE | VARIABLE=VALUE ...`. `--who 'EVENT:v[1][0]'` goes into structures by position; a pair is `[0]` and `[1]`. The answer lists the writes to that word of memory, with the line of code that made each one. Another object may have been at the same address before, so read the list from its end:
+
+```console
+$ ./lab run who.scm --who '534:v[2]'
+  v[2] = 298 at event 534, written 27 times
+           14  <0> -> 0  _, who.scm:13
+          139  0 -> 4  fill, who.scm:2
+          331  4 -> 202  _, who.scm:5
+    ...
+```
+
+Step 3. Fix it, then hunt again. The old replay command proves nothing on the new build, because its event is another moment now.
+
+Step 4. Save it. Add a small program to `tests/diff`, record its answer, and add its schedule as a line of `tests/runs`. The line names a seed or every Nth event, never one event number:
+
+```sh
+./lab record tests/diff/my-bug.scm      # needs stock Guile; or write my-bug.scm.expected by hand
+./lab prove tests/diff/my-bug.scm       # every saved run of this program
+```
+
+Step 5. `./lab prove`. It also runs a new program with the commit where the branch left main, and says so when it passes there too. Then the program does not show the bug.
+
+## When hunt finds nothing
+
+Change one thing at a time, cheapest first:
+
+```sh
+./lab hunt p.scm --time 300                  # more moments
+./lab hunt p.scm --at 'seed=7 check'         # another order of the threads
+./lab hunt p.scm --in future                 # all the time in one context: thread, future, par, async
+./lab run  p.scm --at 'jitter=3 check'       # threads really together, for races between them
+./lab run  p.scm --at 'seed=1 /50=own-gc check'   # a collection at every 50th event
+```
+
+- The seed matters. One program with a real bug failed at 12 of its 1,401 events with seed 7, and at none with seeds 1 to 6. For a program with threads, hunt with several seeds.
+- Make the program small. hunt does as many runs as fit in the time, and a run of 0.02 seconds gets thousands of tries.
+- Keep `check`. Without it a stale pointer often goes unnoticed and the answer is right.
+- hunt cannot see a race inside the Rust code, between two events (`tests/tsan.sh`), nor a bug that needs two forced moments.
+- If it says that the program shows the collector, the program is at fault: it asks a guardian or leaves a port open without a `(gc)` first.
+
+## Schedules
+
+A schedule is a list of terms with spaces between them. Without `--at`, every command uses `seed=1 check`.
+
+| Term | Meaning |
+|---|---|
+| `seed=N` | one thread at a time; seed N decides when the turn changes and who is next |
+| `turns` | one thread at a time, without chance |
+| `1111=ACTION` | ACTION at event 1111 |
+| `/50=ACTION` | ACTION at every 50th event |
+| `check` | fill freed memory, stop at the first use of it |
+| `beat=N` | offer a fork to other threads every N events |
+| `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
+| `jitter=N` | threads together, with random pauses; this one does not repeat exactly |
+
+ACTION is `gc` (every heap), `own-gc` (the running task's heap), `switch` (the turn ends), `interrupt` or `tier` (compile the running function).
+
+- To show a stale reference: `--at 'seed=1 check 1111=own-gc 1111=gc'`.
+- To rule out the JIT: compare with `--at 'seed=1 check jit=4000000000'`, which only interprets.
+- A schedule works outside the lab too: `RVM_SCHEDULE="seed=7 check" tera p.scm`.
+
+## diff: two versions, or two schedules
+
+```sh
+./lab diff p.scm --build HEAD~1 --build .
+./lab diff p.scm --at 'seed=1' --at 'seed=1 jit=4000000000'
+```
+
+```console
+SAME RESULT  222 events, then 224
+  %rvm-run-asyncs, kernel.scm                                        0 -> 1
+  b, ice-9/boot-9.scm                                                2 -> 3
+```
+
+- `SAME, event by event` means that the change did not touch what this program does.
+- The table counts events of each procedure. Events are exact, seconds are not: use them to compare work on a busy machine.
+- It exits with 1 only when the answers differ. More work with the same answer is 0.
+- Builds from before the schedule (1.1.6 and older) are refused by `run`, `diff` and `hunt`. `./lab build 1.1.6` works.
+
+## prove: is it done?
+
+```sh
+./lab prove                     # a minute: what the change concerns comes first
+./lab prove --all               # all of them, about 20 minutes on 4 cores
+./lab prove tests/diff/x.scm    # every run of one program
+./lab prove --in future         # one context
+```
+
+```console
+FAILS  2 of 466 runs                                          74 s
+  runs      466 done now, 0 known to pass, 1615 left
+  change    concerns 2081 runs: 0 new or changed programs, 219 that enter changed procedures
+  next      ./lab prove --all
+```
+
+- `PROVEN for what it covers` means that every saved run passed. `NO FAILURE so far` means that time was up.
+- `no run enters NAME, which changed` means that nothing tests your change. Write a program that does.
+- A new store does not know yet which program enters what, so there every program counts as concerned. The runs at `seed=1 check` teach it: `./lab prove --at 'seed=1 check'`.
+- A change in `rvm/`, in `export/` or in a macro concerns every program.
+- What passed with the same build and program is not done again. `--again` does it.
+- `tests/diff/i18n-locales.scm` fails on a machine without a French locale. That is not your change.
+- A failure prints its `replay` command. Go back to step 2 above.
+
+## Cost
+
+Measured on 4 vCPUs. Builds are stored in `~/.cache/tera-lab` by a hash of their sources, so a second request answers at once.
+
+| `./lab build` of | Time |
+|---|---|
+| anything that was built before | 0.1 s |
+| a release | 2 s |
+| a commit of main that CI built in the last 30 days | 5 s |
+| a change in `runtime/kernel.scm` | 40 to 50 s |
+| a change in Rust | 60 s |
+| a change in the compiler (`export/`, the compiler passes) | 130 to 165 s |
+
+Give `hunt` and `prove` a time limit of two minutes in your shell. Both stop by themselves after about one, and then finish the runs they have started.

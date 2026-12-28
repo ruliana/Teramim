@@ -1,0 +1,172 @@
+<section class="hero">
+  <div class="hero-text">
+    <p class="eyebrow"><code>./lab</code></p>
+    <h1>Make rare bugs fail every&nbsp;time.</h1>
+    <p class="lede">Teramim is a virtual machine with threads, a garbage collector and a JIT. Its worst bugs need two of them to meet at one exact moment, so they show up once in a thousand runs, or never.</p>
+    <p class="lede small"><code>./lab</code> is the tool in Teramim's repository that decides what happens at which moment. It searches for the moment that breaks a program, and then repeats it as often as you like.</p>
+    <div class="cta">
+      <a class="btn primary" href="lab-agents.html">The version for agents</a>
+      <a class="btn" href="https://github.com/ruliana/teramim/blob/main/docs/lab.md">Reference</a>
+    </div>
+  </div>
+
+  <figure class="scoreboard" aria-labelledby="cells-cap">
+    <div class="sb-head"><span class="sb-big">12</span><span class="sb-of">of 1,401 moments</span></div>
+    <p id="cells-cap" class="sb-cap">Each square is one moment in the same run of one small program with a real bug. We forced a garbage collection at each of them, one run per square. At 12 of them the program crashes.</p>
+    <div class="cells" id="cells" role="img" aria-label="1,401 squares in order of time. Squares 1,227 to 1,238 are marked: a collection there crashes the program."></div>
+    <p class="sb-foot"><span class="key up"></span>crash <span class="key plain"></span>right answer</p>
+  </figure>
+</section>
+
+<section id="hidden" class="band">
+  <div class="sec-head">
+    <h2>A bug that tests don't see</h2>
+    <p>The program is 15 lines: futures that write to string ports. The bug shipped in Teramim 1.1.1 to 1.1.3. For this page it was put back into today's code.</p>
+  </div>
+  <div class="checks three">
+    <div><b>0 of 2,000</b><span>ordinary runs fail.</span></div>
+    <div><b>0 of 1,000</b><span>runs fail when chance alone decides which thread goes when.</span></div>
+    <div><b>12 of 8,972</b><span>runs fail when a collection is forced at every moment of 7 different thread orders.</span></div>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">Only one of the seven orders has bad moments, and they are all in one place.</p>
+    <div class="plot auto" id="needle"></div>
+    <figcaption>A line is one run, from its first event to its last; the seed decides the order of its threads. <span class="key up"></span>marks events 1,227 to 1,238 of seed 7.</figcaption>
+  </figure>
+  <p class="aside">You don't have to try every moment. <code>./lab hunt</code>, given seed 7, tried one moment in each place of the code and had the crash on its 216th run, after 1 second.</p>
+</section>
+
+<section id="schedule" class="band">
+  <div class="sec-head">
+    <h2>What a moment is</h2>
+    <p>Every time the program enters a function or starts another turn of a loop, that is an <em>event</em>. Events are counted from the start. One thread runs at a time, and a seed decides at which event the turn goes to another. So the same seed gives the same run, event by event.</p>
+  </div>
+  <div class="chart-controls">
+    <div class="seg wrap" role="group" aria-label="Seed" id="seeds"></div>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary" id="lanes-summary" aria-live="polite"></p>
+    <div class="plot auto" id="lanes"></div>
+    <div class="tip" id="lanes-tip" hidden></div>
+    <figcaption>Which thread runs at each event, for the program above. Up to event 600 only the first thread runs. These are recorded runs, not a drawing.</figcaption>
+  </figure>
+
+  <h3 class="gap">A schedule is one line of text</h3>
+  <div class="anatomy" aria-label="The parts of a schedule">
+    <div><code>seed=7</code><span>thread order number 7</span></div>
+    <div><code>check</code><span>fill freed memory with junk, and stop at the first use of it</span></div>
+    <div><code>1227=own-gc</code><span>at event 1,227, collect the running thread's memory</span></div>
+    <div><code>1227=gc</code><span>and then everyone's</span></div>
+  </div>
+  <p class="prose">With <code>check</code> this run crashes. Without it, the same run at the same moment prints the right answer: the bad pointer is there, and nobody notices. Time is counted in events too, and random numbers come from the seed, so the machine's speed changes nothing. A failure becomes a line that you can paste into a pull request.</p>
+</section>
+
+<section id="commands" class="band">
+  <div class="sec-head">
+    <h2>Five commands</h2>
+    <p>Each one answers one question, in a few lines.</p>
+  </div>
+  <ol class="pipeline five">
+    <li><span class="stage">build</span><small>Give me version X, ready to run.</small></li>
+    <li><span class="stage hot">hunt</span><small>Is there a moment that breaks this program?</small></li>
+    <li><span class="stage">run</span><small>What happened there, and who wrote that value?</small></li>
+    <li><span class="stage">diff</span><small>Where do two versions, or two schedules, part ways?</small></li>
+    <li><span class="stage">prove</span><small>Is my change done?</small></li>
+  </ol>
+</section>
+
+<section id="hunt" class="band">
+  <div class="sec-head">
+    <h2>hunt: how it searches</h2>
+    <p>A test file from Guile's own suite, and another old bug put back: a collection at the wrong moment made one port read what was meant for another. The file runs for 2.5 million events. Trying them all would take days.</p>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">2.5 million moments, 1,275 places, 320 runs, <em>one failure</em>. Found after 25 seconds.</p>
+    <div class="plot auto" id="funnel"></div>
+    <figcaption>Log scale. Moments in the same place of the code tend to act alike, so hunt tries one moment of each place first, in random order, and comes back for more if there is time. It ran on 4 cores.</figcaption>
+  </figure>
+  <div class="two gap">
+    <div>
+      <h3>What it tries</h3>
+      <ul>
+        <li>One action per run, at one event: collect this thread's memory, collect all memory, give the turn away, interrupt, or compile the running function.</li>
+        <li>The program alone, inside a future, and as four copies inside <code>par-map</code>.</li>
+        <li>A run fails if it crashes, never ends, or prints something else than without the action.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What it tells you</h3>
+      <ul>
+        <li>The event, and the line of code where it is.</li>
+        <li>How rare it is.</li>
+        <li>The first value that is different from a good run. Here, the port to fill was not the one that asked.</li>
+        <li>The command to replay it. This one failed 5 of 5 times.</li>
+      </ul>
+    </div>
+  </div>
+<pre class="term boxed"><code><span class="p">$</span> ./lab hunt r6rs-ports.test
+FAILS with gc at event 1,047,711, in plain
+  where     get-line, rnrs/io/ports.scm:500
+  found     run 247, 25 s; 1 of 320 runs fail: gc in plain
+  first difference
+    first 1447270  %rvm-port-fill! kernel.scm:2892 | port=port/15[<b>21907</b> ...] | need=<b>1</b>
+    then  1447293  %rvm-port-fill! kernel.scm:2892 | port=port/15[<b>13703</b> ...] | need=<b>0</b>
+  replay    ./lab run r6rs-ports.test --at 'seed=1 check 1047711=gc'   fails 5 of 5 times</code></pre>
+</section>
+
+<section id="who" class="band">
+  <div class="sec-head">
+    <h2>run: who wrote this?</h2>
+    <p>A wrong value is easy to see. The hard question is where it came from. As a run repeats exactly, <code>./lab run --who</code> does it again and watches that one word of memory from the start.</p>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">The third element of <code>v</code> should be 4. It was written 27 times.</p>
+    <div class="plot auto" id="writes"></div>
+    <div class="tip" id="writes-tip" hidden></div>
+    <figcaption>The value of <code>v[2]</code> over a run of 540 events. Point at a write to see who made it.</figcaption>
+  </figure>
+<pre class="term boxed"><code><span class="p">$</span> ./lab run who.scm --who '534:v[2]'
+  v[2] = 298 at event 534, written 27 times
+           14  &lt;0&gt; -> 0  _, who.scm:13
+          139  0 -> 4  fill, who.scm:2
+          331  4 -> 202  _, who.scm:5     <span class="c"># the line to look at</span>
+    ...</code></pre>
+</section>
+
+<section id="builds" class="band">
+  <div class="sec-head">
+    <h2>build: any version, by name</h2>
+    <p>The working tree, a release, a pull request, a commit: each is just an argument. A build is stored under a hash of its sources, so nothing is built twice, and a test never runs on a build that changes under it.</p>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">What already exists takes seconds. What changed takes one to two minutes.</p>
+    <div class="plot auto" id="builds-plot"></div>
+    <figcaption>Seconds until <code>./lab build</code> answers, one measurement each, on a 4-vCPU x86-64 cloud VM, 2026-12-28. The Rust part is included where it had to be compiled.</figcaption>
+  </figure>
+</section>
+
+<section id="prove" class="band">
+  <div class="sec-head">
+    <h2>prove: when is a change done?</h2>
+    <p>219 small programs have a recorded answer. <code>./lab prove</code> runs them alone, inside threads and futures, and under schedules. After a change it starts with the programs that enter the procedures you changed, and stops after a minute. CI does all of them.</p>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">2,081 saved runs. The same programs, in nine situations.</p>
+    <div class="plot auto" id="runs-plot"></div>
+    <figcaption>Saved runs on 2026-12-28, from <a href="https://github.com/ruliana/teramim/blob/main/tests/runs">tests/runs</a>. A minute on 4 cores does 400 to 470 of them; all take about 20 minutes. Once a bug that hunt found is fixed, its schedule becomes a line there.</figcaption>
+  </figure>
+</section>
+
+<section id="limits" class="band limits">
+  <div class="sec-head">
+    <h2>What it cannot do</h2>
+  </div>
+  <dl class="limit-list">
+    <div><dt>Races inside the Rust code</dt><dd>The turn can only change at an event. What two threads do between events needs other tools, such as ThreadSanitizer.</dd></div>
+    <div><dt>Two unlucky moments</dt><dd>hunt tries one action per run. A bug that needs two at different moments is not found.</dd></div>
+    <div><dt>"No failure" is no proof</dt><dd>It means that no run it tried has failed. In the chart of the seven orders, six show nothing.</dd></div>
+    <div><dt>The outside world</dt><dd>Networks, other processes and files that change are not repeated.</dd></div>
+    <div><dt>Event numbers move</dt><dd>They belong to one build and one program. After a change, hunt again.</dd></div>
+    <div><dt>It is for Teramim itself</dt><dd>It comes with the source, not with a release. For your own Scheme program there is the <a href="debugger.html">debugger</a>.</dd></div>
+  </dl>
+</section>

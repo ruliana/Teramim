@@ -145,20 +145,29 @@ def build(name):
         return found
     wanted = source(name)
     found = Build(wanted.id, wanted.label)
-    with locked(wanted.id):
-        if not os.path.exists(f"{found.dir}/sources.json"):
-            make(wanted, found.dir)
-            forget_old()
-        os.utime(found.dir)
+
+    def make_missing(how):
+        with locked(wanted.id):
+            if not os.path.exists(f"{found.dir}/sources.json") and make(wanted, found.dir, how):
+                forget_old()
+
+    make_missing(download)
+    if not os.path.exists(f"{found.dir}/sources.json"):
+        # Found without the lock: it can be this same build, under the name
+        # of a commit with the same sources. Then nothing is missing now.
+        base = nearest(wanted)
+        make_missing(lambda wanted, work: compile_build(base, wanted, work))
+    os.utime(found.dir)
     return found
 
 
-def make(wanted, into):
+def make(wanted, into, how):
+    """Make INTO, if HOW(WANTED, DIR) can fill a directory."""
     os.makedirs(f"{STORE}/builds", exist_ok=True)
     work = tempfile.mkdtemp(prefix=".new-", dir=f"{STORE}/builds")
     try:
-        if not (wanted.commit and download(wanted, work)):
-            compile_build(wanted, work)
+        if not how(wanted, work):
+            return False
         shutil.rmtree(into, ignore_errors=True)
         os.rename(work, into)
     finally:
@@ -168,6 +177,7 @@ def make(wanted, into):
     # Last: a directory with this file is a whole build.
     with open(f"{into}/sources.json", "w") as f:
         json.dump(wanted.files, f)
+    return True
 
 
 # ------------------------------------------------------------- download
@@ -201,6 +211,8 @@ def main_archives():
 
 def download(wanted, work):
     """The archive for the commit of WANTED, unpacked in WORK, if there is one."""
+    if not wanted.commit:
+        return False
     with tempfile.TemporaryDirectory() as tmp:
         if wanted.release and machine()[1]:
             name = f"tera-{wanted.label}-{machine()[1]}.tar.gz"
@@ -228,8 +240,7 @@ def download(wanted, work):
 
 # -------------------------------------------------------------- compile
 
-def compile_build(wanted, work):
-    base = nearest(wanted)
+def compile_build(base, wanted, work):
     with (contextlib.nullcontext(ROOT) if wanted.label == "." else checkout(wanted)) as tree:
         say(f"compiling {wanted.label} (Rust)")
         output("cargo", "build", "--release", "--manifest-path", f"{tree}/rvm/Cargo.toml")
@@ -244,6 +255,7 @@ def compile_build(wanted, work):
     if wanted.library() != library_of(base):
         say(f"compiling what differs from {base.id} in the library")
         update_library(base.dir, work)
+    return True
 
 
 def update_library(base, tree):

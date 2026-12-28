@@ -1,0 +1,115 @@
+<section class="hero">
+  <div class="hero-text">
+    <p class="eyebrow"><code>tera --batch</code></p>
+    <h1>Ask a program while it&nbsp;runs.</h1>
+    <p class="lede">You put a breakpoint and a question on the command line. The program runs, the answers appear, and you never edit the file or sit at a prompt.</p>
+    <p class="lede small">Made for coding agents, scripts and CI, where nobody is there to type. It works just as well for you.</p>
+    <div class="cta">
+      <a class="btn primary" href="debugger-agents.html">The version for agents</a>
+      <a class="btn" href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#debugging-without-a-prompt">Manual</a>
+    </div>
+  </div>
+<pre class="term boxed"><code><span class="p">$</span> tera --batch \
+    --break 'shop.scm:10 log: {item}: {count} x {each}' \
+    shop.scm
+[shop.scm:10] tea: 2 x 3
+[shop.scm:10] cake: 1 x 4
+[shop.scm:10] tea: 1 x 3
+[shop.scm:10] <b>scone: 2 x #f</b></code></pre>
+</section>
+
+<section id="questions" class="band">
+  <div class="sec-head">
+    <h2>One program, five questions</h2>
+    <p>This program adds up two shopping carts. The second one has a scone, and the shop sells no scones. So it prints 10 and then fails.</p>
+  </div>
+<pre class="code boxed"><code><span class="c"> 5</span>  (<span class="k">define</span> (price item)
+<span class="c"> 6</span>    (assq-ref prices item))
+<span class="c"> 7</span>
+<span class="c"> 8</span>  (<span class="k">define</span> (line-total item count)
+<span class="c"> 9</span>    (<span class="k">let</span> ((each (price item)))
+<span class="c">10</span>      (* count each)))</code></pre>
+
+  <div class="chart-controls gap">
+    <div class="seg wrap" role="group" aria-label="Question" id="questions-pick"></div>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary" id="question-title" aria-live="polite"></p>
+    <div class="calls" id="calls" role="img"></div>
+    <figcaption><span class="key up"></span>the debugger acts &nbsp; <span class="key plain"></span>runs as usual &nbsp; <span class="key none"></span>does not run any more. The four boxes are the four calls of <code>line-total</code>, in order.</figcaption>
+<pre class="term boxed"><code id="question-output"></code></pre>
+  </figure>
+</section>
+
+<section id="anatomy" class="band">
+  <div class="sec-head">
+    <h2>A breakpoint is one sentence</h2>
+    <p>Where, when, and what to do there.</p>
+  </div>
+  <div class="anatomy" aria-label="The parts of a breakpoint">
+    <div><code>--break shop.scm:10</code><span>a line, or the name of a function. <code>--catch KEY</code> is an error, also one that the program catches</span></div>
+    <div><code>if: (not each)</code><span>only when this is true. You can leave it out</span></div>
+    <div><code>pre: locals ;; bt</code><span>what to do. Nothing here means: show everything and end the program</span></div>
+  </div>
+  <table class="compat-table wide">
+    <thead><tr><th>What to do</th><th>The program</th><th>You get</th></tr></thead>
+    <tbody>
+      <tr><th>nothing</th><td>ends there</td><td>the calls, the source around it, the variables</td></tr>
+      <tr><th><code>log: TEXT {EXPR}</code></th><td>goes on</td><td>one line each time</td></tr>
+      <tr><th><code>do: COMMANDS</code></th><td>goes on</td><td>the same, and what the commands print, each time</td></tr>
+      <tr><th><code>pre: COMMANDS</code></th><td>ends there</td><td>the same, and what the commands print, once</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="steps" class="band">
+  <div class="sec-head">
+    <h2>Steps</h2>
+    <p>From the line where the program stopped, three commands move on. They differ in how deep they go.</p>
+  </div>
+  <figure class="chart">
+    <div class="plot auto" id="steps-plot"></div>
+    <figcaption>The program stopped at line 9 of <code>line-total</code>, before the call of <code>price</code>.</figcaption>
+  </figure>
+</section>
+
+<section id="how" class="band">
+  <div class="sec-head">
+    <h2>How it works</h2>
+    <p>The program that runs is your program. Nothing is inserted into its source.</p>
+  </div>
+  <ol class="pipeline five">
+    <li><span class="stage">Compile</span><small>Your file is compiled as always.</small></li>
+    <li><span class="stage">Mark</span><small>Before any of it runs, the places you named are marked in the compiled code.</small></li>
+    <li><span class="stage">Run</span><small>An interpreter that looks at the marks runs it, in every thread.</small></li>
+    <li><span class="stage hot">Stop</span><small>At a mark, your expressions are evaluated with the variables of that function.</small></li>
+    <li><span class="stage">Go on, or end</span><small>What you did not reach is named at the end.</small></li>
+  </ol>
+  <p class="prose">The debugger writes to the error output. The program's own output, input and exit status stay as they are, so a script that calls the program still works.</p>
+</section>
+
+<section id="cost" class="band">
+  <div class="sec-head">
+    <h2>What it costs</h2>
+    <p>With breakpoints the program is interpreted, without the JIT. Each bar is one benchmark program with a breakpoint that is never reached, against the same program run normally.</p>
+  </div>
+  <figure class="chart">
+    <p class="chart-summary">5 times slower by geometric mean. From 1.3 times, where a program works mostly inside the runtime, to 40 times, for a bare loop.</p>
+    <div class="plot auto" id="cost-plot"></div>
+    <figcaption>Wall time with start-up, warm cache, the best of 2 or 3 runs, on a 4-vCPU x86-64 cloud VM, 2026-12-28. The programs are in <a href="https://github.com/ruliana/teramim/tree/main/bench/apps">bench/apps</a>. Each stop costs about 0.1&nbsp;ms more, whether it prints or not. A program started without <code>--batch</code> pays nothing.</figcaption>
+  </figure>
+</section>
+
+<section id="limits" class="band limits">
+  <div class="sec-head">
+    <h2>What it cannot do</h2>
+  </div>
+  <dl class="limit-list">
+    <div><dt>Library code</dt><dd>Breakpoints work in the program's own files, not in Guile's library, and not in a file that defines several modules.</dd></div>
+    <div><dt>Values nobody needs</dt><dd>A variable that the rest of the function does not use may have no value any more. Arguments always have one.</dd></div>
+    <div><dt>Change a local variable</dt><dd>An expression sees the function's variables, but <code>set!</code> changes only those of the module.</dd></div>
+    <div><dt>Go back</dt><dd>It steps forward only. To see something earlier, run again with another breakpoint.</dd></div>
+    <div><dt>Names in 1.1.6</dt><dd>There, a <code>let</code> variable that holds what a call returned is shown as <code>tmp</code>. Later versions show its name.</dd></div>
+    <div><dt>Bugs in the VM</dt><dd>A crash that comes and goes in Teramim itself is a case for the <a href="lab.html">lab</a>.</dd></div>
+  </dl>
+</section>
