@@ -158,7 +158,7 @@ pub fn op1(op: O1, x: Value) -> R<u64> {
         O1::BvPointer => crate::runtime::bytevectors::data(x) as u64,
         O1::Sqrt => num::sqrt(x)?.0,
         O1::Abs => num::abs(x)?.0,
-        O1::Inexact => flonum(num::to_f64(x, "exact->inexact")?).0,
+        O1::Inexact => num::to_inexact(x, "exact->inexact")?.0,
         O1::ScmToF64 => num::to_f64(x, "scm->f64")?.to_bits(),
         O1::F64ToScm => flonum(f64::from_bits(rx)).0,
         O1::ScmToU64 => if x.is_fix() && x.fix_val() >= 0 { x.fix_val() as u64 } else { crate::runtime::to_ulong(x)? },

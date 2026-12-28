@@ -15,10 +15,10 @@
 ;;; License along with this program.  If not, see
 ;;; <http://www.gnu.org/licenses/>.
 
-;;; rvm: copy of Guile 3.0.12's module with two changes, marked "rvm:":
-;;; flonum zero in materialize-constant, and the `number?' and `real?'
+;;; rvm: copy of Guile 3.0.12's module with three changes, marked "rvm:":
+;;; flonum zero in materialize-constant, the `number?' and `real?'
 ;;; reducers test for a flonum without a `heap-object?' guard (a flonum
-;;; is an immediate here).
+;;; is an immediate here), and `logbit?' makes no mask beyond a fixnum.
 
 ;;; Commentary:
 ;;;
@@ -779,9 +779,11 @@
                (build-term
                  ($continue kn src ($primcall 'untag-fixnum #f (arg0)))))))))
   (cond
+   ;; rvm: the mask has as many bits as the index says.  Guile takes every
+   ;; index that is a fixnum (docs/guile-bugs.md, G69).
    ((and (type<=? type0 &exact-integer)
-         (<= 0 min0 (target-most-positive-fixnum))
-         (<= 0 max0 (target-most-positive-fixnum)))
+         (<= 0 min0)
+         (< max0 (integer-length (target-most-positive-fixnum))))
     (with-cps cps
       (letv mask res u64)
       (letk kt ($kargs () () ($continue k src ($const #t))))
