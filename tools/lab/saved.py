@@ -2,7 +2,7 @@
 import dataclasses, glob, hashlib, os, platform, re, sys
 
 import runs
-from builds import ROOT, STORE, LabError, git
+from builds import ROOT, STORE, LabError, git, hashed
 
 FILE = f"{ROOT}/tests/runs"
 RUNNER = "tests/contexts/in-context.scm"
@@ -86,11 +86,7 @@ def inputs():
     listing = git("ls-files", "-s", "tests/diff", "tests/stress", RUNNER).splitlines()
     files = {line.split("\t")[1]: line.split()[1] for line in listing}
     changed = git("ls-files", "-m", "-o", "--exclude-standard", "tests/diff", "tests/stress", RUNNER).split("\n")
-    changed = [f for f in changed if f and os.path.isfile(f"{ROOT}/{f}")]
-    if changed:
-        hashes = git("hash-object", "--stdin-paths", input="\n".join(changed).encode()).split()
-        files |= dict(zip(changed, hashes))
-    return files
+    return files | hashed([f for f in changed if f and os.path.isfile(f"{ROOT}/{f}")])
 
 
 class Passed:
@@ -98,9 +94,6 @@ class Passed:
     build, the program with its files, where and when what happens."""
 
     def __init__(self, build):
-        self.build = build
-        if not self.build.fixed:
-            return
         self.files = inputs()
         shared = sorted((f, h) for f, h in self.files.items() if "/aux/" in f or f == RUNNER)
         variables = sorted((k, v) for k, v in os.environ.items() if k.startswith("RVM_") and k != "RVM_CACHE")
@@ -113,11 +106,11 @@ class Passed:
         return f"{STORE}/passed/{hashlib.sha256(key.encode()).hexdigest()[:32]}"
 
     def knows(self, saved):
-        return self.build.fixed and os.path.exists(self.place(saved))
+        return os.path.exists(self.place(saved))
 
     def add(self, saved):
         # (Any other run can fail the next time.)
-        if not (saved.in_turns and self.build.fixed):
+        if not saved.in_turns:
             return
         os.makedirs(f"{STORE}/passed", exist_ok=True)
         with open(self.place(saved), "w") as f:

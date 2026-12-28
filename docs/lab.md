@@ -15,6 +15,7 @@ A build is an argument, not a step. Its name is one of
 | `1.1.3` | a release |
 | `pr/212` | the head of a pull request |
 | `bcc584c`, `HEAD~2` | a commit |
+| `/opt/tera` | the tree that is installed there |
 
 `./lab build NAME` prints the directory of a build: an installed tree
 (`bin/tera`, `share/tera`), complete with its library, compiled. Nothing in
@@ -30,7 +31,9 @@ number of them can be made and used at a time. The 40 used last are kept.
 What is missing is downloaded, if it is a release or a commit of main that
 CI still keeps an archive of (30 days), or else compiled:
 
-- the Rust part by cargo;
+- the Rust part by cargo, with the compiler that `rust-toolchain.toml`
+  names, which is CI's too: two builds differ in their sources and in
+  nothing else;
 - the library with `tera --image update`, from the build in the store whose
   library is most like it. It compiles the files that changed, then those
   that import one whose code changed, and every file when the compiler
@@ -70,6 +73,7 @@ terms, separated by spaces:
 | `beat=N` | a thread offers a fork to others every N events |
 | `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
 | `jitter=N` | not in turns: threads run together, and yield and sleep at random |
+| `luck=N` | compiled code lies elsewhere, and the first collection comes a little later; each N in its own way |
 
 An ACTION is `gc` (every heap), `own-gc` (the heap of the running task),
 `switch` (the turn ends), `interrupt` (an async: the thunk given to
@@ -201,9 +205,9 @@ a program answers something else.
   not by the time a collection takes.
 - **They are an alarm, not a verdict.** Instructions do not say how long
   they take: a program with 1% more of them has been 33% slower, and one with
-  29% more 3% slower.
+  29% more 3% slower. A race decides.
 - Valgrind counts the instructions, so this needs Linux on x86-64, and
-  `apt-get install valgrind time`.
+  `apt-get install valgrind`.
 - The programs do less than in the release benchmarks: `bench/sizes` has how
   much. A new benchmark program needs a line there.
 - What was counted once for a build and a program is kept with the build.
@@ -213,3 +217,51 @@ CI does it for every pull request (job `work`), against main, and comments
 on those that move something.
 
 `tests/lab/run.py` tests the lab.
+
+## Races
+
+**`./lab race`** says whether a build is faster than another one, or whether
+that is noise, and the same for the memory at the peak.
+
+    $ ./lab race --against 1.1.5 lattice array1 takl paraffins
+    RACE  3 faster, 1 by size                                     64 s
+                           time                             at size 1, 4, 16      memory
+      lattice              0.88  0.86 to 0.91 faster           0.98  0.94  0.75     0.62  0.62 to 0.62 less
+      array1               0.86  0.84 to 0.88 faster           0.84  0.87  0.89     0.85  0.85 to 0.89 less
+      takl                 0.88  0.87 to 0.90 faster           0.83  0.89  0.94     0.90  0.89 to 0.90 less
+      paraffins            1.01  0.99 to 1.02 by size          0.91  0.98  1.15     1.00  0.99 to 1.00 same
+      all                  0.91  0.90 to 0.92 faster           0.89  0.92  0.92     0.83  0.83 to 0.84 less
+      (against itself)     1.00  1.00 to 1.01 same             1.01  1.01  1.00     1.00  1.00 to 1.00 same
+
+The working tree takes 0.88 of the time of 1.1.5 on `lattice`, and 0.62 of the
+memory; the true number is between 0.86 and 0.91. All lines together are right
+with 95%.
+
+- Without names it races the programs that `./lab prove --work` says have
+  moved; `--all` races every one. It takes about 15 seconds for each program
+  on 4 cores.
+- **Both run at the same moment on the same core.** The system lets them take
+  turns every few milliseconds, so what else the machine does happens to both.
+  Equal builds come out within 1% of equal on a shared cloud machine where
+  the seconds of equal runs differ by 10 to 50%. (On two cores at the same
+  moment they differed by 12%: each core has its own neighbours.)
+- **One run is one sample.** A change can be faster at one size and slower at
+  another, or only because its compiled code landed in a good place. So a
+  sample is a run at each of three sizes (`bench/sizes`), and every sample has
+  other luck: `luck=N` moves the compiled code and the first collection.
+- **Nothing but the build differs.** Each of these has made a build slower
+  than its own copy, by 2 to 4% of a short program: a longer path to its
+  directory, files that Linux had read in other pieces (up to 2.5 MB of
+  memory too), and running less often than the other one. So both lie in the
+  store, have their files read anew before the race, and run equally often.
+  What is left is less than 0.3 ms and 1 MB, and counts as no difference.
+- **`not known yet`** means that the samples do not say. More of them do
+  (`--samples 80`; four times as many halve the interval). `same` means less
+  than 2% apart for sure, `by size` faster at one size and slower at another.
+- `(against itself)` is each of the two builds against itself. If that is not
+  equal, the first word is `UNFAIR`, and the race says nothing.
+- Each answer is checked: a build that answers something else is `WRONG`.
+- It measures processor time on one thread. A change to threads needs
+  `bench/par/run.sh`.
+- The processor matters. A change of the layout of compiled code has made a
+  program 33% slower on Intel and 9% faster on AMD.

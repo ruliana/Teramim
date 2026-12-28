@@ -12,19 +12,9 @@ of bench/par on 1 core and on 4).
       output matched the expected result.  Saved after each program; an
       existing -o file is resumed (its programs are skipped).  Exits 1
       when an output was wrong.
-  harness.py report RESULTS.json [BASELINE.json]
-      Table: Guile and rvm medians, speedup, RSS ratio, geometric means;
-      with a baseline, rvm's change against it.
-  harness.py compare BASELINE.json RESULTS.json [--tolerance 0.05]
-      The ratchet: exits 1 when a program's rvm/Guile time ratio grew by
-      more than the tolerance against the baseline (ratios, so baselines
-      carry across machines of one class).  Peak RSS ratios likewise
-      with --rss-tolerance (default 0.10).
-  harness.py merge OUT.json RESULTS.json...
-      Pool several runs: per program, the median of all their times and
-      the largest RSS.  Baselines are merged runs (one run on the cloud
-      VM can shift by 2x on allocation-heavy programs; docs/architecture.md
-      "M7 status").
+  harness.py report RESULTS.json
+      Table: Guile and rvm medians, speedup, RSS ratio, geometric means.
+To compare two builds of tera: ./lab race (docs/lab.md).
 
 Set C's log-power-regex needs POWER_REGEX (the src directory of the
 power-regex library) and is left out without it.
@@ -147,9 +137,9 @@ class Program:
         return self.prefix + [RVM, self.src]
 
 
-def run_once(cmd, stdin_path, cwd, **env):
+def run_once(cmd, stdin_path, cwd):
     """Wall seconds, peak RSS in KiB, exit status and stdout of one run."""
-    env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=cwd, **env)
+    env = dict(os.environ, LANG='C.UTF-8', BENCH_TMP=WORK)
     fin = open(stdin_path, 'rb') if stdin_path else subprocess.DEVNULL
     with tempfile.TemporaryFile() as out, tempfile.NamedTemporaryFile('r') as peak:
         cmd = ['/usr/bin/time', '-q', '-f', '%M', '-o', peak.name] + cmd
@@ -286,15 +276,14 @@ def geomean(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))
 
 
-def cmd_report(path, base_path=None):
+def cmd_report(path):
     r = json.load(open(path))['programs']
-    base = json.load(open(base_path))['programs'] if base_path else {}
     for bset in 'ABCP':
         names = [n for n in r if r[n]['set'] == bset]
         if not names:
             continue
         print('Set %s' % bset)
-        print('%-20s %9s %9s %8s %8s %8s%s' % ('program', 'guile s', 'rvm s', 'speedup', 'rss g MB', 'rss rvm', '  vs base' if base else ''))
+        print('%-20s %9s %9s %8s %8s %8s' % ('program', 'guile s', 'rvm s', 'speedup', 'rss g MB', 'rss rvm'))
         sp, rs = [], []
         for n in names:
             e = r[n]
@@ -304,64 +293,13 @@ def cmd_report(path, base_path=None):
             s = g / v if v else 0
             rr = e['rvm']['rss_kb'] / e['guile']['rss_kb'] if e['guile']['rss_kb'] else 0
             sp.append(s); rs.append(rr)
-            extra = ''
-            if n in base and 'rvm' in base[n]:
-                extra = '  %+6.1f%%' % (100.0 * (v / base[n]['rvm']['median'] - 1))
             flag = '' if e['guile']['ok'] and e['rvm']['ok'] else '  (output wrong: %s)' % ','.join(
                 i for i in ('guile', 'rvm') if not e[i]['ok'])
-            print('%-20s %9.3f %9.3f %7.2fx %8.1f %8.1f%s%s' % (
-                n, g, v, s, e['guile']['rss_kb'] / 1024.0, e['rvm']['rss_kb'] / 1024.0, extra, flag))
+            print('%-20s %9.3f %9.3f %7.2fx %8.1f %8.1f%s' % (
+                n, g, v, s, e['guile']['rss_kb'] / 1024.0, e['rvm']['rss_kb'] / 1024.0, flag))
         faster = sum(1 for s in sp if s > 1)
         print('  rvm faster on %d of %d; geometric mean speedup %.2fx; slowest %.2fx; RSS ratio geomean %.2fx'
               % (faster, len(sp), geomean(sp), min(sp) if sp else 0, geomean(rs)))
-    return 0
-
-
-def cmd_compare(base_path, path, tol, rss_tol):
-    base = json.load(open(base_path))['programs']
-    r = json.load(open(path))['programs']
-    bad = []
-    for n, e in sorted(r.items()):
-        if n not in base or 'rvm' not in e or 'guile' not in e:
-            continue
-        b = base[n]
-        ratio = e['rvm']['median'] / e['guile']['median']
-        bratio = b['rvm']['median'] / b['guile']['median']
-        if ratio > bratio * (1 + tol):
-            bad.append('%s: time ratio rvm/guile %.3f, baseline %.3f (%+.1f%%)'
-                       % (n, ratio, bratio, 100 * (ratio / bratio - 1)))
-        rr = e['rvm']['rss_kb'] / max(1, e['guile']['rss_kb'])
-        br = b['rvm']['rss_kb'] / max(1, b['guile']['rss_kb'])
-        if rr > br * (1 + rss_tol):
-            bad.append('%s: RSS ratio rvm/guile %.2f, baseline %.2f' % (n, rr, br))
-        if not e['rvm']['ok']:
-            bad.append('%s: rvm output wrong' % n)
-    for line in bad:
-        print('REGRESSION ' + line)
-    print('%d programs compared, %d regressions' % (len(r), len(bad)))
-    return 1 if bad else 0
-
-
-def cmd_merge(out_path, paths):
-    """Pool the runs of several result files: per program and
-    implementation, the median of all times and the largest RSS."""
-    merged = {'meta': {'merged_from': paths}, 'programs': {}}
-    for path in paths:
-        for n, e in json.load(open(path))['programs'].items():
-            m = merged['programs'].setdefault(n, {'set': e['set']})
-            for impl in ('guile', 'rvm'):
-                if impl not in e:
-                    continue
-                x = m.setdefault(impl, {'times': [], 'rss_kb': 0, 'ok': True, 'exit': 0})
-                x['times'] += e[impl]['times']
-                x['rss_kb'] = max(x['rss_kb'], e[impl]['rss_kb'])
-                x['ok'] = x['ok'] and e[impl]['ok']
-    for e in merged['programs'].values():
-        for impl in ('guile', 'rvm'):
-            if impl in e:
-                e[impl]['median'] = round(statistics.median(e[impl]['times']), 4)
-    with open(out_path, 'w') as f:
-        json.dump(merged, f, indent=1, sort_keys=True)
     return 0
 
 
@@ -373,17 +311,7 @@ def main(argv):
     if c == 'run':
         return cmd_run(argv[2:])
     if c == 'report':
-        return cmd_report(*argv[2:4])
-    if c == 'compare':
-        args = argv[2:]
-        tol, rss_tol = 0.05, 0.10
-        if '--tolerance' in args:
-            i = args.index('--tolerance'); tol = float(args[i + 1]); del args[i:i + 2]
-        if '--rss-tolerance' in args:
-            i = args.index('--rss-tolerance'); rss_tol = float(args[i + 1]); del args[i:i + 2]
-        return cmd_compare(args[0], args[1], tol, rss_tol)
-    if c == 'merge':
-        return cmd_merge(argv[2], argv[3:])
+        return cmd_report(argv[2])
     print(__doc__)
     return 2
 

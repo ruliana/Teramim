@@ -7,9 +7,10 @@ release and a working tree with the same sources are the same build, and
 nobody waits for a turn or runs code that is out of date.
 
 What is missing is downloaded (the archives of releases, and of main's CI
-runs) or made: the Rust part by cargo, the library from the build in the
-store that is most like it, of which only the files that the change
-reaches are compiled again (`tera --image update`, rvm/src/interp/image.rs).
+runs), copied (a tree that is installed elsewhere) or made: the Rust part by
+cargo, the library from the build in the store that is most like it, of which
+only the files that the change reaches are compiled again (`tera --image
+update`, rvm/src/interp/image.rs).
 """
 import contextlib, fcntl, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile
 
@@ -18,7 +19,9 @@ STORE = os.environ.get("LAB_HOME") or os.path.expanduser("~/.cache/tera-lab")
 REPOSITORY = "ruliana/teramim"
 # What a build is made from. LIBRARY is what the image depends on.
 LIBRARY = ["runtime", "export"]
-SOURCES = ["rvm", *LIBRARY]
+SOURCES = ["rvm", "rust-toolchain.toml", *LIBRARY]
+# What tools/install.sh installs.
+INSTALLED = ["bin/tera", "bin/tera-guild", "bin/tera-repl", "share/tera", "share/doc/tera", "share/guile/site/3.0", "lib/tera"]
 # Builds kept in the store; the ones not used for longest go.
 KEEP = 40
 # CI's archive and the release's, by machine.
@@ -57,10 +60,11 @@ def locked(name):
 
 
 class Source:
-    """The sources of a build: `files` maps each path to its git hash."""
+    """The sources of a build: `files` maps each path to its git hash. A tree
+    that is installed in DIR is its own source."""
 
-    def __init__(self, label, files, commit=None, release=None):
-        self.label, self.files, self.commit, self.release = label, files, commit, release
+    def __init__(self, label, files, commit=None, release=None, dir=None):
+        self.label, self.files, self.commit, self.release, self.dir = label, files, commit, release, dir
 
     @property
     def id(self):
@@ -77,19 +81,33 @@ def commit_source(label, commit, release=None):
     return Source(label, files, commit, release)
 
 
+def hashed(names, dir=ROOT):
+    """{name: git hash} of the files NAMES in DIR."""
+    paths = "\n".join(f"{dir}/{n}" for n in names)
+    return dict(zip(names, git("hash-object", "--stdin-paths", input=paths.encode()).split()))
+
+
 def tree_source():
     """The working tree, with what is not committed."""
     names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", *SOURCES).split("\0")
-    names = [n for n in names if n and os.path.isfile(f"{ROOT}/{n}")]
-    hashes = git("hash-object", "--stdin-paths", input="\n".join(names).encode()).split()
-    return Source(".", dict(zip(names, hashes)))
+    return Source(".", hashed([n for n in names if n and os.path.isfile(f"{ROOT}/{n}")]))
+
+
+def installed_source(dir):
+    """The tree that is installed in DIR. The files of the library have the
+    names that they have in the sources, for `nearest`."""
+    names = [p for p in INSTALLED if os.path.isfile(f"{dir}/{p}")]
+    names += [os.path.relpath(f"{d}/{f}", dir) for p in INSTALLED for d, _, files in os.walk(f"{dir}/{p}") for f in files]
+    return Source(dir, {n.removeprefix("share/tera/"): h for n, h in hashed(names, dir).items()}, dir=dir)
 
 
 def source(name):
-    """The sources that NAME means: `.`, a release (1.1.3), `pr/212`, or
-    whatever git takes for a commit."""
+    """The sources that NAME means: `.`, a directory with an installed tree, a
+    release (1.1.3), `pr/212`, or whatever git takes for a commit."""
     if name == ".":
         return tree_source()
+    if os.path.isfile(f"{name}/bin/tera"):
+        return installed_source(os.path.abspath(name))
     if re.fullmatch(r"v?\d+\.\d+\.\d+", name):
         tag = "v" + name.lstrip("v")
         fetch(f"refs/tags/{tag}:refs/tags/{tag}", f"refs/tags/{tag}")
@@ -116,17 +134,11 @@ def fetch(refspec, wanted):
 
 
 class Build:
-    """A build in the store, or in DIR."""
+    """A build in the store."""
 
-    def __init__(self, id, label, dir=None):
-        self.id, self.label, self.dir = id, label, dir or f"{STORE}/builds/{id}"
-        self.cache = f"{self.dir}/cache"
-        # An installed tree can change under its name.
-        self.fixed = dir is None
-
-    @property
-    def tera(self):
-        return f"{self.dir}/bin/tera"
+    def __init__(self, id, label):
+        self.id, self.label, self.dir = id, label, f"{STORE}/builds/{id}"
+        self.tera, self.cache = f"{self.dir}/bin/tera", f"{self.dir}/cache"
 
     def files(self):
         with open(f"{self.dir}/sources.json") as f:
@@ -137,13 +149,7 @@ class Build:
 
 
 def build(name):
-    """The build that NAME means, made if the store has none; or the
-    installed tree in the directory NAME."""
-    if os.path.isfile(f"{name}/bin/tera"):
-        found = Build(os.path.abspath(name), name, os.path.abspath(name))
-        found.cache = os.environ.get("RVM_CACHE") or f"{STORE}/caches/{hashlib.sha256(found.dir.encode()).hexdigest()[:12]}"
-        os.makedirs(found.cache, exist_ok=True)
-        return found
+    """The build that NAME means, made if the store has none."""
     wanted = source(name)
     found = Build(wanted.id, wanted.label)
 
@@ -152,7 +158,7 @@ def build(name):
             if not os.path.exists(f"{found.dir}/sources.json") and make(wanted, found.dir, how):
                 forget_old()
 
-    make_missing(download)
+    make_missing(copy if wanted.dir else download)
     if not os.path.exists(f"{found.dir}/sources.json"):
         # Found without the lock: it can be this same build, under the name
         # of a commit with the same sources. Then nothing is missing now.
@@ -178,6 +184,18 @@ def make(wanted, into, how):
     # Last: a directory with this file is a whole build.
     with open(f"{into}/sources.json", "w") as f:
         json.dump(wanted.files, f)
+    return True
+
+
+def copy(tree, into):
+    """The installed TREE, into another directory."""
+    for part in INSTALLED:
+        here, there = f"{tree.dir}/{part}", f"{into}/{part}"
+        if os.path.isdir(here):
+            shutil.copytree(here, there, symlinks=True)
+        elif os.path.exists(here):
+            os.makedirs(os.path.dirname(there), exist_ok=True)
+            shutil.copy2(here, there)
     return True
 
 
@@ -245,9 +263,7 @@ def compile_build(base, wanted, work):
     with (contextlib.nullcontext(ROOT) if wanted.label == "." else checkout(wanted)) as tree:
         say(f"compiling {wanted.label} (Rust)")
         output("cargo", "build", "--release", "--manifest-path", f"{tree}/rvm/Cargo.toml")
-        for part in ["share", "lib", "bin"]:
-            if os.path.exists(f"{base.dir}/{part}"):
-                shutil.copytree(f"{base.dir}/{part}", f"{work}/{part}", symlinks=True)
+        copy(base, work)
         target = os.environ.get("CARGO_TARGET_DIR", f"{tree}/rvm/target")
         shutil.copy2(f"{target}/release/tera", f"{work}/bin/tera")
         for part in LIBRARY:

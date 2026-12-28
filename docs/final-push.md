@@ -123,12 +123,10 @@ From the standing order:
 
 Added by this plan:
 - **Ratchets.** From M7 on, CI fails when a test-suite line that matched
-  stops matching. A set A or B program must not get more than 5% slower
-  than the committed baseline. That check runs on the cloud VM, not in
-  GitHub CI (amended in M7: a full run takes about 4.5 hours, and the
-  baseline belongs to the VM's machine class): `bench/harness.py
-  compare bench/baselines/cloud-vm-4.json NEW.json`. Flagged programs
-  are rerun before they count.
+  stops matching. For speed and memory CI says which benchmark programs
+  take 1% more instructions or memory, and `./lab race` says what that is
+  in seconds (docs/lab.md; until 1.1.7 a full run on the cloud VM, 4.5
+  hours, was compared with a committed baseline).
 - **No skipped tests.** A known difference is listed with its bucket and
   the milestone that removes it. The list only shrinks.
 - **Fragile parts.** Before touching the collector, fibers or threads:

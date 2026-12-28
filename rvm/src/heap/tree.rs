@@ -734,6 +734,11 @@ static EXTERNAL_SINCE: AtomicUsize = AtomicUsize::new(0);
 static EXTERNAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_EXTERNAL);
 const MIN_EXTERNAL: usize = 8 << 20;
 
+/// The first collection comes later than it would, by up to the least budget.
+pub fn try_luck() {
+    GLOBAL_BUDGET.fetch_add(schedule::luck(MIN_HEAP), Relaxed);
+}
+
 /// `bytes` outside the GC heap now owned by a heap object (`grow`), or
 /// given back by its finalizer. A collection is asked for when external
 /// allocation since the last one passes the external budget: the
