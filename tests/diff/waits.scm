@@ -28,6 +28,7 @@
 (define out (pipe))
 (define out2 (pipe))
 (define sockets (socketpair PF_UNIX SOCK_STREAM 0))
+(setsockopt (car sockets) SOL_SOCKET SO_SNDBUF 8192) ; (as on macOS)
 (define listening (socket PF_INET SOCK_STREAM 0))
 (bind listening AF_INET INADDR_LOOPBACK 0)
 (listen listening 1)

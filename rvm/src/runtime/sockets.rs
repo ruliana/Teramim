@@ -50,31 +50,70 @@ fn transfer(fd: i32, events: libc::c_short, flags: i32, mut f: impl FnMut() -> i
     wait(|| if flags & libc::MSG_DONTWAIT != 0 { blocking_sched(&mut f) } else { blocking_fd(fd, events, &mut f) })
 }
 
+/// `transfer` for `f`, which sends the part of `len` bytes that starts at an
+/// offset. In turns it may not wait, as a send does for room for all of them:
+/// it sends what there is room for, until all are sent or an async comes, which
+/// is when a send that waits returns too.
+fn send(fd: i32, flags: i32, len: usize, f: impl Fn(usize, i32) -> isize) -> Result<isize, Interrupted> {
+    // SAFETY: fcntl(2) without an argument.
+    let waits = flags & libc::MSG_DONTWAIT == 0 && unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK == 0;
+    if !(crate::interp::schedule::turns() && waits) {
+        return transfer(fd, libc::POLLOUT, flags, || f(0, flags));
+    }
+    let mut sent = 0;
+    loop {
+        match transfer(fd, libc::POLLOUT, flags, || f(sent, flags | libc::MSG_DONTWAIT)) {
+            Ok(-1) if errno() == libc::EAGAIN => blocking_sched(crate::interp::schedule::turn),
+            Err(_) | Ok(-1) if sent > 0 => return Ok(sent as isize),
+            Ok(n) if n >= 0 && sent + (n as usize) < len => sent += n as usize,
+            Ok(n) if n >= 0 => return Ok(sent as isize + n),
+            r => return r,
+        }
+    }
+}
+
 /// connect(2). In turns it does not wait itself: the socket is writable
-/// once the connection is made, or was refused. After an async too: the
-/// connection goes on being made, and macOS says so (EALREADY).
-fn connect(fd: i32, addr: &Sockaddr) -> Result<i32, Interrupted> {
+/// once the connection is made, or was refused. After an async (AGAIN) too:
+/// the connection goes on being made, and macOS says so (EALREADY, or
+/// EISCONN whether it is made or not).
+fn connect(who: &str, a: &[Value], mut again: bool) -> R<Value> {
+    let fd = sock_fd(a[0], who)?;
+    let (addr, _) = address_args(a[1], &a[2..], 2, who)?;
+    // SAFETY: fcntl(2) without an argument.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     // SAFETY: connect(2) reads the address.
     let call = || unsafe { libc::connect(fd, addr.ptr(), addr.len) };
-    // SAFETY: fcntl(2) with an integer.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags & libc::O_NONBLOCK != 0 {
-        return Ok(call());
+    let made = |r: i32, again: bool| {
+        if r < 0 && (errno() == libc::EALREADY || again && errno() == libc::EISCONN) { connected(fd) } else { Ok(r) }
+    };
+    let r = if flags & libc::O_NONBLOCK != 0 {
+        Ok(call())
+    } else if crate::interp::schedule::turns() {
+        let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+        set(flags | libc::O_NONBLOCK);
+        let r = match call() {
+            -1 if errno() == libc::EINPROGRESS => connected(fd),
+            r => made(r, again),
+        };
+        let e = errno();
+        set(flags);
+        unsafe { *super::sys::errno_ptr() = e };
+        r
+    } else {
+        wait(|| {
+            let r = blocking(call);
+            again |= r < 0 && errno() == libc::EINTR;
+            r
+        })
+        .and_then(|r| made(r, again))
+    };
+    match r {
+        Err(Interrupted) => Err(asyncs::resume("%rvm-connect-rest", a)),
+        // A non-blocking socket that has not connected yet.
+        Ok(-1) if matches!(errno(), libc::EINPROGRESS | libc::EAGAIN) => Ok(FALSE),
+        Ok(-1) => Err(errno_err(who)),
+        Ok(_) => Ok(TRUE),
     }
-    if !crate::interp::schedule::turns() {
-        let r = wait(|| blocking(call))?;
-        return if r < 0 && errno() == libc::EALREADY { connected(fd) } else { Ok(r) };
-    }
-    let set = |flags: i32| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
-    set(flags | libc::O_NONBLOCK);
-    let mut r = Ok(call());
-    if matches!(r, Ok(-1)) && matches!(errno(), libc::EINPROGRESS | libc::EALREADY) {
-        r = connected(fd);
-    }
-    let e = errno();
-    set(flags);
-    unsafe { *super::sys::errno_ptr() = e };
-    r
 }
 
 /// The result of the connection that socket `fd` is making.
@@ -426,19 +465,8 @@ pub fn register(b: &mut Builder) {
         }
         Ok(UNSPECIFIED)
     });
-    prim!(b, "connect", 2, VARIADIC, BLOCKS, |_c, a| {
-        let fd = sock_fd(a[0], "connect")?;
-        let (addr, _) = address_args(a[1], &a[2..], 2, "connect")?;
-        // SAFETY: connect(2) reads the address.
-        if connect(fd, &addr)? < 0 {
-            // A non-blocking socket that has not connected yet.
-            if matches!(errno(), libc::EINPROGRESS | libc::EAGAIN) {
-                return Ok(FALSE);
-            }
-            return Err(errno_err("connect"));
-        }
-        Ok(TRUE)
-    });
+    prim!(b, "connect", 2, VARIADIC, BLOCKS, |_c, a| connect("connect", a, false));
+    prim!(b, "%rvm-connect-rest", 2, VARIADIC, BLOCKS, |_c, a| connect("connect", a, true));
     prim!(b, "bind", 2, VARIADIC, 0, |_c, a| {
         let fd = sock_fd(a[0], "bind")?;
         let (addr, _) = address_args(a[1], &a[2..], 2, "bind")?;
@@ -505,7 +533,7 @@ pub fn register(b: &mut Builder) {
         let flags = opt_int(a, 2, "send")? as i32;
         let buf = bytes_arg(a[1], "send")?;
         // SAFETY: send(2) reads the buffer.
-        let n = transfer(fd, libc::POLLOUT, flags, || unsafe { libc::send(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags) })?;
+        let n = send(fd, flags, buf.len(), |at, flags| unsafe { libc::send(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags) })?;
         if n < 0 {
             return Err(errno_err("send"));
         }
@@ -546,7 +574,7 @@ pub fn register(b: &mut Builder) {
         };
         let buf = bytes_arg(a[1], who)?;
         // SAFETY: sendto(2) reads the buffer and the address.
-        let n = transfer(fd, libc::POLLOUT, flags, || unsafe { libc::sendto(fd, buf.as_ptr() as *const libc::c_void, buf.len(), flags, addr.ptr(), addr.len) })?;
+        let n = send(fd, flags, buf.len(), |at, flags| unsafe { libc::sendto(fd, buf[at..].as_ptr() as *const libc::c_void, buf.len() - at, flags, addr.ptr(), addr.len) })?;
         if n < 0 {
             return Err(errno_err(who));
         }
