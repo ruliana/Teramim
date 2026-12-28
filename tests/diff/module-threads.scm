@@ -39,3 +39,9 @@
                                    (vector-set! state 0 #t)
                                    (let wait () (if (not (vector-ref state 1)) (begin (yield) (wait)))))))))))
 (newline)
+
+;; Whatever a program says that it loads, a name is still found.
+(autoload-in-progress! #(1) #\a)
+(display (join-thread (call-with-new-thread
+                       (lambda () (primitive-eval '(with-mutex (make-mutex) 'found))))))
+(newline)
