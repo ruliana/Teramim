@@ -349,7 +349,10 @@ program go: a benchmark program or a file.
   does for it. The calls are counted, every one.
 - **MEMORY** is the process by what it is for, then the heap by the line that
   made it. The lines that make much cause collections, and what is alive makes
-  each of them long.
+  each of them long. How much of `tera itself` and of `files` is in memory is up
+  to Linux too, so there a change is told from 3 MB on. (On GitHub's machines a
+  service, `provjobd`, reads the code of each new program out of its memory, and
+  then all of it is there.)
 - **NOT INLINED, NOT COMPILED** is what the JIT left out and why, in the
   procedures with 1% of the time or more. (Nothing here, so it is not told.)
 - **HOTTEST LOOP** is machine code, of the program or of tera, with the share

@@ -11,6 +11,11 @@ import harness  # noqa: E402
 SIZES = 1, 4, 16
 PLACE = f"{STORE}/programs"
 TYPICAL = f"{ROOT}/bench/typical"
+# How many MB more an equal run can have, because of what Linux has in memory of
+# the files of a build. It brings in more than the program asked for, and all of
+# its code once somebody reads that out of the program's memory. `provjobd` does
+# so on GitHub's machines, 30 to 400 ms after the start.
+FILES = 3
 # A datum at the start of an input, with the comments before it: an atom or a
 # list without lists.
 DATUM = re.compile(r"(?:\s|;.*\n)*(?:\([^()]*\)|[^\s();]+)")
@@ -96,18 +101,16 @@ class Core:
 
 
 def settle(build):
-    """Have Linux read the files of BUILD anew, page by page; when nothing runs.
-    How much of a mapped file a program gets at once, and how fast, depends on
-    the pieces in which the file came into memory (2.5 MB of 14 for `hello`):
-    now these are the same for every build."""
+    """Have Linux read the files of BUILD anew; when nothing runs. How much of
+    a mapped file a program gets at once, and how fast, depends on how the
+    file came into memory (2.5 MB of 14 for `hello`): now that is about the
+    same for every build."""
     for file in build.tera, f"{build.dir}/share/tera/tera.rvi", *(entry.path for entry in os.scandir(build.cache)):
         if hasattr(os, "posix_fadvise") and os.path.isfile(file):  # (macOS has no such call.)
-            with open(file, "rb", buffering=0) as f:
+            with open(file) as f:
                 os.fsync(f.fileno())  # (Only what is on the disk can go.)
                 os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)  # (Linux reads ahead in larger pieces.)
-                while f.read(1 << 20):
-                    pass
+    builds.output(build.tera, "-c", "1", env=dict(os.environ, RVM_CACHE=build.cache))
 
 
 def names():

@@ -27,7 +27,7 @@ def memory(core, program, build):
 
 # What is measured, at which size of the programs (memory needs one at which
 # they have data), in what, and by how much two equal runs can differ.
-MEASURES = [(instructions, 1, "million", 0), (memory, 4, "MB", 3)]
+MEASURES = [(instructions, 1, "million", 0), (memory, 4, "MB", programs.FILES)]
 # What moved by less than this is not told.
 SHARE = 0.01
 
