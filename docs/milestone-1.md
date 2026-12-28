@@ -33,8 +33,8 @@ Guile's tree-il to CPS conversion bakes in Guile's heap layout. Two fixes:
 
 ## Differential tests
 
-`tests/run-diff.sh` runs every `tests/diff/*.scm` on stock Guile and on rvm and
-compares stdout and exit status. Result: 29 of 29 match, including three
+`tests/run-diff.sh` (now `./lab prove`) ran every `tests/diff/*.scm` on stock Guile and on rvm and
+compared stdout and exit status. Result: 29 of 29 match, including three
 error cases (wrong-type `car`, unbound variable, `error`). Float printing
 matches Guile's notation rules, which were checked against Guile.
 

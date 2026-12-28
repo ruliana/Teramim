@@ -1,6 +1,6 @@
 ;; Nested par-map whose inner calls all throw: every inner par-map
 ;; abandons the fork of its tail, which a worker may be running when the
-;; task that made it ends (tests/stress/par-seeds.sh). Found by P15 in CI:
+;; task that made it ends. Found by P15 in CI:
 ;; a thief folded its heap into the heap of the task that had abandoned
 ;; the fork, and two threads allocated from one heap.
 (use-modules (ice-9 futures) (ice-9 threads) (ice-9 atomic) (srfi srfi-1))

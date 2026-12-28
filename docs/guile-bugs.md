@@ -102,7 +102,7 @@ Status values:
   All threads wait on condition variables (gdb). Nested `par-map` without a throw did not hang in 30 runs.
 - **Expected:** `(2 2 2 2 2 2 2 2 2 2)`.
 - **Found by:** properties P12 and P14 (generated parallel programs compared with Guile); the M4 baseline `bench/par/futures.scm` hang is likely the same family.
-- **Workaround:** the property tests and `tests/run-diff.sh` run Guile under a time limit; the properties fall back to rvm's sequential form as the model when Guile hangs. rvm's scheduler does not have the problem (a waiting joiner runs other forks on its own stack; nothing is suspended).
+- **Workaround:** the property tests and `./lab record` run Guile under a time limit; the properties fall back to rvm's sequential form as the model when Guile hangs. rvm's scheduler does not have the problem (a waiting joiner runs other forks on its own stack; nothing is suspended).
 
 ## G9. A future's dynamic state depends on which thread runs it (quirk)
 

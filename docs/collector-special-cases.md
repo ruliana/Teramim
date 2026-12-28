@@ -183,8 +183,8 @@ The `set_raw` / `set` branch becomes one store whose barrier sees the
 merge coming (both objects end up in one heap).
 
 Effect: removes one cross-module ordering contract and one conditional.
-No speed change. Risk: low. Guarantee: tests/stress/par-seeds.sh
-(abandoned forks), the spec.
+No speed change. Risk: low. Guarantee: tests/stress/abandoned-forks.scm
+(200 schedules), the spec.
 
 ### S6. Fibers have heaps (last, and only if memory allows)
 

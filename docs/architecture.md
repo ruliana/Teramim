@@ -2337,7 +2337,7 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 **M11 status (multithreading, done 2026-12-15, PRs 67-73, 77, 78).**
 - A task never folds its base heap into another task's heap (PR 67: the
   abandoned-fork corruption found under GC stress); `race_point()` under
-  `jitter=N` (`RVM_SCHEDULE`) and tests/stress/par-seeds.sh in CI.
+  `jitter=N` (`RVM_SCHEDULE`) and tests/stress/abandoned-forks.scm in CI.
 - What a fiber swaps is one `Context` struct (PR 68).
 - **Parallel marking:** a global collection marks alone for its first
   65,536 objects, then with `RVM_GC_THREADS` threads (default: the number
@@ -2427,9 +2427,8 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
     (`flock`, `waitpid` for any child).
   - A poll looks at the schedule only on its slow path: without the variable
     it costs nothing (23 benchmarks, 0.996 of the time before).
-  - tests/stress/det-replay.sh (CI): 8 seeds x 4 runs of a
-    schedule-dependent program, each seed always prints the same, 8
-    distinct schedules. All programs of tests/diff repeat, and print what
+  - tests/lab/run.py (CI): 8 seeds x 3 runs of a schedule-dependent
+    program, each seed always prints the same, and not all seeds do. All programs of tests/diff repeat, and print what
     they print without a schedule.
 - **Local collections take the garbage of tasks:** in parallel mode a
   task heap's local budget starts at 1 MiB (was 8 MiB, the same as the

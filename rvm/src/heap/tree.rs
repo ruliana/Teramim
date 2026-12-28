@@ -534,7 +534,7 @@ pub struct HeapRec {
     inner: Mutex<Inner>,
     alloc: UnsafeCell<Alloc>,
     /// Bytes handed to the allocator since the last collection of this
-    /// heap, and the amount that triggers the next local one.
+    /// heap, and the amount that triggers the next local one (`local_budget`).
     since_gc: AtomicUsize,
     budget: AtomicUsize,
 }
@@ -565,6 +565,13 @@ fn count_task_heap(start: bool) {
 /// it ends and merges it into a heap only a global collection reaches.
 const LOCAL_MIN: usize = 1 << 20;
 
+/// The local budget of a heap with `live` bytes. A global heap never gets
+/// there: other threads hold its objects without pins, so it is only
+/// collected globally.
+fn local_budget(depth: u32, live: usize) -> usize {
+    if depth == 0 { usize::MAX } else { LOCAL_MIN.max(live) }
+}
+
 /// A heap with no parent is a global heap (depth 0): every thread starts
 /// in one of its own (the main thread's is `ROOT`). Global heaps are collected only globally and hold no pins; objects in
 /// them are shared between their threads freely. Depth orders the heaps
@@ -587,7 +594,7 @@ fn new_heap(parent: *mut HeapRec, owner: *mut HeapRec) -> *mut HeapRec {
         inner: Mutex::new(Inner::default()),
         alloc: UnsafeCell::new(NO_ALLOC),
         since_gc: AtomicUsize::new(0),
-        budget: AtomicUsize::new(LOCAL_MIN),
+        budget: AtomicUsize::new(local_budget(depth, 0)),
     }));
     if owner.is_null() {
         unsafe { (*h).owner = h };
@@ -1910,12 +1917,16 @@ pub fn owed_to_others() -> Option<std::time::Duration> {
     (owed > 0 && run()).then(|| std::time::Duration::from_nanos(owed))
 }
 
-/// The calling thread wants a local collection at its next poll.
+/// The calling thread wants a local collection at its next poll, if its heap
+/// has them.
 pub fn request_local_collection() {
     let m = super::current();
     if !m.is_null() {
         let m = unsafe { &*m };
-        heap_of(m).since_gc.store(usize::MAX / 2, Relaxed);
+        let h = heap_of(m);
+        if h.depth.load(Relaxed) > 0 {
+            h.since_gc.fetch_max(h.budget.load(Relaxed) + 1, Relaxed);
+        }
         poll_flag(thread_of(m)).store(1, Relaxed);
     }
 }
@@ -1937,18 +1948,8 @@ pub fn safepoint(tls: *mut u8) {
         let m = vm_mutator(tls as usize);
         collapse(m);
         let h = heap_of(m);
-        if h.since_gc.load(Relaxed) > h.budget.load(Relaxed) {
-            if h.depth.load(Relaxed) == 0 {
-                // A global heap is only collected globally: other threads
-                // hold its objects without pins.
-                h.since_gc.store(0, Relaxed);
-            } else if PAR.load(SeqCst) && h.children.load(SeqCst) == 0 {
-                local_collect(tls as usize, m);
-            } else if !PAR.load(SeqCst) {
-                // Back in sequential mode with a heap past its local
-                // budget: the global budget decides from here on.
-                h.since_gc.store(0, Relaxed);
-            }
+        if h.since_gc.load(Relaxed) > h.budget.load(Relaxed) && h.children.load(SeqCst) == 0 {
+            local_collect(tls as usize, m);
         }
     }
     hs().park_at_poll();
@@ -2063,7 +2064,7 @@ fn global_collect() {
         *alloc_of(h) = NO_ALLOC;
         let l = sweep(h);
         h.since_gc.store(0, Relaxed);
-        h.budget.store(LOCAL_MIN.max(l), Relaxed);
+        h.budget.store(local_budget(h.depth.load(Relaxed), l), Relaxed);
         live += l;
     }
     for &tp in &threads {
@@ -2160,7 +2161,7 @@ fn local_collect(tp: usize, m: &mut VmMutator) {
     let freed = since.saturating_sub(live);
     let _ = SINCE_GLOBAL.fetch_update(Relaxed, Relaxed, |g| Some(g.saturating_sub(freed)));
     h.since_gc.store(0, Relaxed);
-    h.budget.store(LOCAL_MIN.max(live * 2), Relaxed);
+    h.budget.store(local_budget(h.depth.load(Relaxed), live * 2), Relaxed);
     LOCAL_GCS.fetch_add(1, Relaxed);
     LOCAL_NS.fetch_add(now_ns() - start, Relaxed);
 }

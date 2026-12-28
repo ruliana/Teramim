@@ -1,5 +1,5 @@
 ;; An order that depends on the schedule: par-map elements and two
-;; threads note themselves in a shared list. tests/stress/det-replay.sh
+;; threads note themselves in a shared list. tests/lab/run.py
 ;; checks that one seed of the schedule always prints the same order.
 (use-modules (ice-9 threads))
 (define m (make-mutex))

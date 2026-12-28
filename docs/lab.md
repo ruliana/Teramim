@@ -134,6 +134,41 @@ What it cannot find: a race inside the Rust code, between two events
 that asks a guardian, or leaves a port open, without a `(gc)` before it looks
 shows the collector, and hunt says so: that is a fault of the program.
 
+## Saved runs
+
+**`./lab prove`** says when a change is done. It does the runs that
+`tests/runs` lists with the working tree, and stops after a minute
+(`--time`; `--all` does every one, some minutes on 4 cores). A line there is
+
+    tests/diff/*.scm  in thread future par async  at check
+
+programs, where they run, and a schedule. A program prints what its recording
+says: `PROGRAM.expected`, or what stock Guile printed
+(`tests/diff/recorded`, made by `./lab record PROGRAM`). A run that has no
+schedule is done twice, compiled and from the code cache. A crash fails
+always, a wrong answer unless a line `differs` gives the reason why that
+program must answer otherwise there.
+
+- **First comes what the change concerns:** programs that are new or changed,
+  then those that enter a procedure of the library that changed. Every run
+  in turns notes which procedures it enters. `prove` names a changed
+  procedure that no program enters. A change in Rust, in the compiler or in
+  a macro concerns every program.
+- **A new program must fail without the change:** `prove` runs it with the
+  commit where the branch left main (or `--against 1.1.3`), for as long
+  again, and says so when it passes there too.
+- **Time that is left** goes to hunts around the first of these programs.
+- **A run in turns that passed is not done again** with the same build and
+  the same program (`--again` does it). The others can fail the next time, so
+  they are always done.
+
+What fails is printed with the command that does it again. Once fixed, a
+schedule that `hunt` found becomes a line of `tests/runs`; as an event has
+another number after a change, a line names every Nth event or a seed.
+
+CI does all of them, on three machines for x86-64 (`--part 1/3`), one ARM and
+one Mac.
+
 The commands read a trace that the VM writes (`RVM_TRACE`,
 `rvm/src/interp/trace.rs`).
 

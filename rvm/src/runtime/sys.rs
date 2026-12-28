@@ -36,6 +36,43 @@ pub fn h_errno_ptr() -> *mut c_int {
     }
 }
 
+/// A child of `posix_spawn` closes the descriptors above 2 that the actions
+/// did not make. Darwin has a flag for that. It fails the spawn when it is
+/// told to close one that is not open, as when another thread closed it in
+/// between; glibc does not mind.
+pub unsafe fn spawn_closes_rest(actions: &mut libc::posix_spawn_file_actions_t, attributes: &mut libc::posix_spawnattr_t) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = attributes;
+        for fd in std::fs::read_dir("/dev/fd").into_iter().flatten().filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()) {
+            if fd > 2 {
+                unsafe { libc::posix_spawn_file_actions_addclose(actions, fd) };
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = actions;
+        unsafe { libc::posix_spawnattr_setflags(attributes, libc::POSIX_SPAWN_CLOEXEC_DEFAULT as _) };
+    }
+}
+
+/// What a descriptor that poll(2) calls writable takes without a wait: a
+/// pipe says so when it has room for this, a socket when it has for more.
+pub const WRITTEN_AT_ONCE: usize = libc::PIPE_BUF;
+
+/// Whether poll(2) says that a read of `fd` would not wait. On Darwin it
+/// says nothing when the last writer of a named pipe is gone. (A pipe
+/// without a name and a kqueue are S_IFIFO there too, with no links.)
+pub fn polls(fd: c_int) -> bool {
+    if cfg!(target_os = "linux") {
+        return true;
+    }
+    // SAFETY: fstat(2) into a local.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO || st.st_nlink == 0 }
+}
+
 /// `pipe2(2)`; Darwin has no such call, so the flags are set after the
 /// fact there (a window in which another thread's `fork` can inherit the
 /// descriptors).

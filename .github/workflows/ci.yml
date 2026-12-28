@@ -106,28 +106,34 @@ jobs:
         uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
-      - name: Differential tests against stock Guile
-        run: tests/run-diff.sh
-      - name: Differential tests with every function compiled on first call
-        run: RVM_SCHEDULE=jit=1 tests/run-diff.sh
+      - name: Locales
+        run: tests/guile-suite/setup-locales.sh
+      - name: What the saved runs must print is what stock Guile prints
+        run: ./lab record --check
       - name: Every module exports what Guile's does
         run: tests/exports/check.sh
       - name: The same random calls on Guile and tera
         run: tests/values/run.py
       - name: Every way to start a program, against Guile
         run: tests/cli/run.py
-  contexts:
+  prove:
+    # The saved runs (tests/runs, docs/lab.md): programs alone, inside
+    # threads, futures and par-map, and under schedules.
     needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Install Guile
-        uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
-      - name: The differential programs in threads, futures, par-map and under interrupts, heap checked
-        run: tests/contexts/run.py
+      - name: Locales
+        run: tests/guile-suite/setup-locales.sh
+      - name: The saved runs
+        run: ./lab prove --build /tmp/tera --all --times --part ${{ matrix.part }}
   libraries:
     needs: image
     runs-on: ubuntu-24.04
@@ -168,7 +174,7 @@ jobs:
       - name: Memory outside the heap is collected (regexes, bytevectors)
         run: $TERA tests/soak/external.scm
   fuzz:
-    # Many scheduler seeds, and a minute of each fuzzer (nightly.yml runs hours).
+    # A minute of each fuzzer (nightly.yml runs hours).
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -178,14 +184,6 @@ jobs:
         uses: ./.github/actions/install-guile
       - name: Install Teramim
         uses: ./.github/actions/install-tera
-      - name: Abandoned forks under 200 scheduler seeds
-        run: tests/stress/par-seeds.sh tests/stress/abandoned-forks.scm 200
-      - name: Stores into a heap that joins the global one, 40 scheduler seeds, heap checked
-        run: SCHEDULE="/50=own-gc check" tests/stress/par-seeds.sh tests/stress/store-at-merge.scm 40
-      - name: A seed gives the same order of threads every time
-        run: tests/stress/det-replay.sh
-      - name: An async that comes during a poll waits for the end of a guard
-        run: test "$(RVM_SCHEDULE=/100000000=own-gc $RVM tests/stress/async-at-poll.scm)" = "(enter-again 0 0)"
       - name: Reader fuzz against stock Guile (60 s)
         run: tests/fuzz/reader.sh 60
       - name: Random calls to every primitive (60 s)
@@ -212,7 +210,7 @@ jobs:
   test:
     # One required check for the jobs above. It must run and fail when one
     # of them does: GitHub counts a skipped check as passed.
-    needs: [image, bootstrap, unit, programs, contexts, libraries, fuzz, specs, stencils]
+    needs: [image, bootstrap, unit, programs, prove, libraries, fuzz, specs, stencils]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -335,13 +333,13 @@ jobs:
         run: cargo build --release --manifest-path rvm/Cargo.toml
       - name: Install with the image
         run: tools/install.sh /tmp/checked /tmp/image/stage2.rvi
-      - name: Differential tests
-        run: RVM=/tmp/checked/bin/tera RVM_CHECK=1 DIFF_RECORDED=1 tests/run-diff.sh
+      - name: The programs of tests/diff
+        run: RVM_CHECK=1 ./lab prove --build /tmp/checked --in plain --at "" --all --times
       - name: Random calls to every primitive (60 s)
         run: TERA=/tmp/checked/bin/tera tests/fuzz/primitives.py 60
   fresh-machine:
     # A machine with no Guile and no Rust: unpack the release archive,
-    # run a script, the REPL, the differential tests against Guile's
+    # run a script, the REPL, the programs of tests/diff against Guile's
     # recorded outputs and Guile's check-guile.
     needs: image
     runs-on: ubuntu-24.04
@@ -358,11 +356,13 @@ jobs:
       - name: Locales of the recorded outputs, tools of the test scripts
         run: |
           tests/guile-suite/setup-locales.sh
-          apt-get install -y -qq curl patch xz-utils ca-certificates >/dev/null
+          apt-get install -y -qq curl patch xz-utils ca-certificates python3 >/dev/null
       - name: Unpack
         run: mkdir /opt/tera && tar -C /opt/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
-      - name: Script, REPL, moved tree, differential tests
+      - name: Script, REPL, moved tree
         run: tests/install-check.sh /opt/tera
+      - name: The programs of tests/diff
+        run: ./lab prove --build /opt/tera --in plain --at "" --all --times
       - name: Out of threads, memory, addresses
         run: tests/limits.sh /opt/tera
       - name: check-guile
@@ -405,8 +405,7 @@ jobs:
   platform:
     # The other platforms of a release (docs/final-push.md, M12): build,
     # make the release archive around the bootstrap image, and run it:
-    # the install checks, the differential
-    # tests against recorded outputs, and the whole test-suite ratchet.
+    # the install checks, the saved runs, and the whole test-suite ratchet.
     needs: image
     strategy:
       fail-fast: false
@@ -446,19 +445,17 @@ jobs:
           name: tera-${{ matrix.os }}
           path: build/tera-*.tar.gz
           retention-days: ${{ env.KEEP_DAYS }}
-      - name: Script, REPL, moved tree, differential tests
+      - name: Script, REPL, moved tree
         run: tests/install-check.sh /tmp/tera
       - name: Imports compiled ahead, in parallel
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
       - name: Code that libraries ship
         run: RVM=/tmp/tera/bin/tera tests/shipped.sh
-      # AArch64 may show a thread's stores to the others in another order.
-      - name: Threads that share objects and ports, 40 times
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
-      - name: Differential tests with every function compiled on first call
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_SCHEDULE=jit=1 tests/run-diff.sh
+      # AArch64 may show a thread's stores to the others in another order.
+      - name: The saved runs
+        run: ./lab prove --build /tmp/tera --all --times
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera tests/guile-suite/check.sh /tmp/gsuite
@@ -471,7 +468,7 @@ jobs:
 
   macos:
     # macOS arm64 (docs/macos-arm64.md): build, release archive around the
-    # bootstrap image, install checks, the differential tests and the
+    # bootstrap image, install checks, the saved runs and the
     # test-suite ratchet (known-differences-darwin.txt).
     needs: image
     runs-on: macos-15
@@ -508,19 +505,17 @@ jobs:
         with:
           path: tests/guile-suite/src
           key: guile-3.0.12-src-${{ hashFiles('tests/guile-suite/fetch.sh', 'tests/guile-suite/*.patch') }}
-      - name: Script, REPL, moved tree, differential tests
+      - name: Script, REPL, moved tree
         run: tests/install-check.sh /tmp/tera
       - name: Imports compiled ahead, in parallel
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
       - name: Code that libraries ship
         run: RVM=/tmp/tera/bin/tera tests/shipped.sh
-      # AArch64 may show a thread's stores to the others in another order.
-      - name: Threads that share objects and ports, 40 times
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 WARM=40 tests/run-diff.sh tests/diff/publish.scm tests/diff/ports-shared.scm
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
-      - name: Differential tests with every function compiled on first call
-        run: RVM=/tmp/tera/bin/tera DIFF_RECORDED=1 RVM_SCHEDULE=jit=1 tests/run-diff.sh
+      # AArch64 may show a thread's stores to the others in another order.
+      - name: The saved runs
+        run: ./lab prove --build /tmp/tera --all --times
       - name: Test-suite ratchet
         if: always()
         run: RVM=/tmp/tera/bin/tera JOBS=3 tests/guile-suite/check.sh /tmp/gsuite

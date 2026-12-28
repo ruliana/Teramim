@@ -30,13 +30,13 @@ first test file with a regression).
   runs those files and compares them with `reference.txt` and
   `known-differences.txt`. Output of a file: `/tmp/gs/NAME.test.out`,
   `.err`; reference lines that did not match: `/tmp/gs/missing.txt`.
-- Differential tests, chosen files: `tests/run-diff.sh tests/diff/FILE.scm`.
-  A new file needs a recording: `RECORD=1 tests/run-diff.sh FILE`.
+- **`./lab prove` before a push** (docs/lab.md, Saved runs): in a minute, the
+  programs of `tests/diff` that the change concerns, alone, inside threads,
+  futures and par-map, and under schedules. `./lab prove tests/diff/FILE.scm`
+  does all runs of one. A new program needs a recording:
+  `./lab record tests/diff/FILE.scm`.
 - `tests/values/run.py` (6 s): the same random calls on Guile and tera,
   after a change to a primitive or a library procedure.
-- `tests/contexts/run.py FILE.scm`: a program of `tests/diff` inside a
-  thread, a future, par-map and under interrupts, with the heap checked.
-  Run it for each new or changed file.
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,
   after a change to options, load paths, the code cache or ports of the
   process.
@@ -59,7 +59,7 @@ first test file with a regression).
 
 Job `image` compiles the compiler and the library once; every other job
 starts from its archive or its image. A new check goes into the job of its
-kind (`programs`, `contexts`, `libraries`, `fuzz`), with `TERA` or `RVM`
+kind (`programs`, `prove`, `libraries`, `fuzz`), with `TERA` or `RVM`
 naming the binary. A new job is also added to `needs` of job `test`, the
 check that main requires.
 
@@ -73,12 +73,12 @@ and fix it in a new pull request.
 Most bugs that reached a release were two features together (a future and
 GOOPS, `-L` and the cache), each tested alone.
 
-- A new feature comes with a program in `tests/diff`: `tests/contexts` then
-  runs it in every context by itself. A new option, or a new way to start a
+- A new feature comes with a program in `tests/diff`: `tests/runs` then has it
+  run in every context by itself. A new option, or a new way to start a
   program, is a new row in `tests/cli/run.py`.
 - A bug in a combination is fixed in the path both features share, not with
   a test for that combination in one of them.
-- `differences.txt` of contexts and cli takes a line only with its reason;
+- A `differs` line of `tests/runs` and `differences.txt` of cli need a reason;
   for values, read what `--accept` adds, line by line. A crash is never listed: `tests/crash-lines` fails any test.
 - A failed CI job is run again only after its cause is written in the pull
   request.

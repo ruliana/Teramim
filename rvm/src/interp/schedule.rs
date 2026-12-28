@@ -373,6 +373,16 @@ impl Turns {
         self.unpark(|p| p.until.is_some_and(|u| u <= now));
     }
 
+    /// Those with a descriptor that is ready. (One system call for all: this
+    /// happens at the end of every turn.)
+    fn unpark_polled(&mut self) {
+        let mut fds: Vec<_> = self.parked.iter().flat_map(|p| p.fds.iter().copied()).collect();
+        if !fds.is_empty() && poll(&mut fds, 0) {
+            let mut fds = fds.iter();
+            self.unpark(|p| fds.by_ref().take(p.fds.len()).filter(|f| f.revents != 0).count() > 0);
+        }
+    }
+
     /// When the first parked thread goes on in any case, or a timer rings.
     fn first_due(&self) -> Option<u64> {
         self.parked.iter().filter_map(|p| p.until).chain(first_ring()).min()
@@ -387,7 +397,7 @@ impl Turns {
     fn pass(&mut self) {
         self.holder = 0;
         self.unpark_due();
-        self.unpark(|p| !p.fds.is_empty() && poll(&mut p.fds, 0));
+        self.unpark_polled();
         if self.ready.is_empty() {
             // One of the parked threads becomes the watch (`wait_turn`).
             if let (0, Some(p)) = (self.watch, self.parked.first()) {

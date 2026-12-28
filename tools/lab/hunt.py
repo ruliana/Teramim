@@ -94,7 +94,8 @@ def show(program, build, contexts, seconds, schedule):
                 failed.append((job, result))
     tried = ", ".join(f"{c} ({n:,} events, {k:,} places)" for c, (_, n, k) in bases.items())
     if not failed:
-        print(f"NO FAILURE in {done:,} runs{'':30}{time.time() - start:.0f} s")
+        verdict = f"NO FAILURE in {done:,} runs" if done else "NOTHING TRIED: too slow for the time given"
+        print(f"{verdict:60}  {time.time() - start:.0f} s")
         print(f"  tried     {tried or 'nothing'}")
         print(f"  actions   one of {', '.join(ACTIONS)} in each run\n  build     {build}")
         return 0

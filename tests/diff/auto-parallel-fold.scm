@@ -64,14 +64,14 @@
 (show (vector-ref (fold (lambda (x acc) (vector-set! acc 0 (+ (vector-ref acc 0) (work x))) acc)
                         (make-vector 1 0) l) 0))
 
-;; Another `fold' by that name.
+;; Several lists.
+(write (fold (lambda (x y acc) (+ (work x) y acc)) 0 l l)) (newline)
+
+;; Another `fold` by that name.
 (let ((fold (lambda (f init l) (f (car l) init))))
   (show (fold (lambda (x acc) (+ (work x) acc)) 0 l)))
 (define-module (other) #:export (total))
 (define (fold f init l) (list 'mine (f (car l) init)))
 (define (work x) (+ x 1))
 (define (total l) (fold (lambda (x acc) (+ (work x) acc)) 0 l))
-(define-module (guile-user) #:use-module (other))
 (write (total '(1 2))) (newline)
-;; Several lists.
-(write (fold (lambda (x y acc) (+ (work x) y acc)) 0 l l)) (newline)

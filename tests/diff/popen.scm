@@ -19,8 +19,8 @@
   (write (port-closed? p)) (newline))
 (let ((p (open-input-pipe "exit 3")))
   (write (status:exit-val (close-pipe p))) (newline))
-(let ((pid (spawn "true" '("true"))))
-  (write (status:exit-val (cdr (waitpid pid)))) (newline))
-(force-output)
-(let ((pid (spawn "sh" '("sh" "-c" "echo from-spawn"))))
-  (waitpid pid))
+;; `spawn' gives the child the current ports, which must be of files.
+(let* ((p (pipe))
+       (pid (with-output-to-port (cdr p) (lambda () (spawn "sh" '("sh" "-c" "echo from-spawn; exit 4"))))))
+  (close-port (cdr p))
+  (write (list (get-string-all (car p)) (status:exit-val (cdr (waitpid pid))))) (newline))

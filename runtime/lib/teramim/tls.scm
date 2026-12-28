@@ -45,6 +45,9 @@ Closing it says goodbye to the peer and closes PORT."
     ;; The peer may be gone.
     (false-if-exception (send-output connection port))
     (close-port port))
+  ;; A new socket has no buffer: each read of it would be of one byte.
+  ;; The longest record of TLS 1.3 has 16645 bytes.
+  (setvbuf port 'block 16645)
   (catch #t
     handshake
     (lambda (key . args)

@@ -120,6 +120,8 @@ class Build:
     def __init__(self, id, label, dir=None):
         self.id, self.label, self.dir = id, label, dir or f"{STORE}/builds/{id}"
         self.cache = f"{self.dir}/cache"
+        # An installed tree can change under its name.
+        self.fixed = dir is None
 
     @property
     def tera(self):
@@ -137,7 +139,7 @@ def build(name):
     """The build that NAME means, made if the store has none; or the
     installed tree in the directory NAME."""
     if os.path.isfile(f"{name}/bin/tera"):
-        found = Build(name, name, os.path.abspath(name))
+        found = Build(os.path.abspath(name), name, os.path.abspath(name))
         found.cache = os.environ.get("RVM_CACHE") or f"{STORE}/caches/{hashlib.sha256(found.dir.encode()).hexdigest()[:12]}"
         os.makedirs(found.cache, exist_ok=True)
         return found

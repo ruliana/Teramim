@@ -655,7 +655,7 @@ fn last_errno() -> i32 {
 fn wait_fd(fd: i32, events: libc::c_short) {
     let mut pfd = libc::pollfd { fd, events, revents: 0 };
     // SAFETY: poll on one local pollfd.
-    blocking_fd(fd, events, || unsafe { libc::poll(&mut pfd, 1, -1) });
+    blocking_fds(&[pfd], -1, |millis| unsafe { libc::poll(&mut pfd, 1, millis) });
 }
 
 /// Read into `dst`: the count (0 at end of file), or None when a
@@ -717,7 +717,9 @@ fn stream_write(p: Value, src: &[u8]) -> R<Option<usize>> {
     match kind(p) {
         K_FILE => {
             let fd = fd_of(p);
-            let (at, len) = (src.as_ptr() as usize, src.len());
+            // In turns no write may wait.
+            let most = if crate::interp::schedule::turns() { super::sys::WRITTEN_AT_ONCE } else { usize::MAX };
+            let (at, len) = (src.as_ptr() as usize, src.len().min(most));
             loop {
                 // SAFETY: `at` points at `len` bytes that outlive the call.
                 let n = blocking_fd(fd, libc::POLLOUT, || unsafe { libc::write(fd, at as *const _, len) });

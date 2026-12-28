@@ -25,6 +25,18 @@
 (mkdir nothing-trusted)
 
 ;;; The server: one thread for each connection.
+;; Returns when eight threads are here, or after 30 s.
+(define wait-for-eight
+  (let ((mutex (make-mutex)) (all-here (make-condition-variable)) (here 0))
+    (lambda ()
+      (with-mutex mutex
+        (set! here (1+ here))
+        (when (= here 8) (broadcast-condition-variable all-here))
+        (let ((end (+ (current-time) 30)))
+          (let loop ()
+            (when (and (< here 8) (wait-condition-variable all-here mutex end))
+              (loop))))))))
+
 (define (listen-with connection)
   (let ((listener (socket PF_INET SOCK_STREAM 0)))
     (bind listener AF_INET INADDR_LOOPBACK 0)
@@ -55,6 +67,7 @@
          (body (read-request-body request))
          (answer (match (split-and-decode-uri-path (uri-path (request-uri request)))
                    (("slow") (usleep 400000) (string->utf8 "slow"))
+                   (("together") (wait-for-eight) (string->utf8 "slow"))
                    (("echo") body)
                    (_ (string->utf8 "hello")))))
     (write-response (build-response
@@ -166,8 +179,8 @@
                     (lambda () (map (lambda (j) (gc) (get good "")) (iota 5)))))
                  (iota 8)))))
 
-;; One kernel thread, sockets that do not block: all wait for the slow
-;; answers at once (counted, not timed: a busy machine is slow too).
+;; One kernel thread, sockets that do not block: all wait at once for
+;; answers that come when the server has all eight requests.
 (define (fiber-get path)
   ;; By hand: macOS has no SOCK_NONBLOCK for `open-socket-for-uri'.
   (let ((port (socket PF_INET SOCK_STREAM 0)))
@@ -184,7 +197,7 @@
                                   (lambda ()
                                     (set! waiting (1+ waiting))
                                     (set! most (max most waiting))
-                                    (let ((answer (outcome (fiber-get "slow"))))
+                                    (let ((answer (outcome (fiber-get "together"))))
                                       (set! waiting (1- waiting))
                                       (put-message answers answer)))))
                                (iota 8))
