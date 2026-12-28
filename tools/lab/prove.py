@@ -6,6 +6,8 @@ import builds, diff, hunt, runs, saved
 from builds import ROOT, STORE
 
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 2))
+# Runs with `jitter` sleep most of the time: so many go beside the others.
+SLEEPERS = 2 * JOBS
 LIMIT = 600
 # Of a run whose output is not compared: some never end.
 LIMIT_NOT_COMPARED = 20
@@ -210,8 +212,9 @@ def show(build, wanted, seconds=None, change=None, again=False, times=False):
         except TimeIsUp:
             return s, None, None
 
-    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-        for s, failure, took in pool.map(one, todo):
+    with concurrent.futures.ThreadPoolExecutor(JOBS) as pool, concurrent.futures.ThreadPoolExecutor(SLEEPERS) as sleepers:
+        started = [(sleepers if "jitter" in s.schedule else pool).submit(one, s) for s in todo]
+        for s, failure, took in (f.result() for f in started):
             if took is None:
                 continue
             done += 1
