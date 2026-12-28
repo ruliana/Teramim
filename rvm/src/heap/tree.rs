@@ -1076,7 +1076,7 @@ fn race_point() {
         r
     });
     if r % 2 == 0 {
-        std::thread::sleep(std::time::Duration::from_micros(r % 400));
+        schedule::pause(std::time::Duration::from_micros(r % 400));
     }
 }
 
@@ -1522,7 +1522,7 @@ fn markers() -> usize {
         std::env::var("RVM_GC_THREADS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+            .unwrap_or_else(crate::runtime::tasks::processors)
             .max(1)
     })
 }

@@ -1,6 +1,6 @@
 """A run of tera: a build, a program, where it runs and a schedule
 (rvm/src/interp/schedule.rs), and what is known of it afterwards."""
-import dataclasses, os, re, shutil, signal, subprocess, sys, tempfile, time
+import contextlib, dataclasses, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 import builds
 from builds import ROOT, LabError
@@ -75,6 +75,34 @@ def do(run, trace="", limit=120, tmp=None):
     return result
 
 
+def in_turns(schedule):
+    """Whether one thread runs at a time, and the run is the same each time
+    (docs/lab.md, Schedules)."""
+    return re.search(r"(^| )(seed=|turns|\d+=)", schedule) is not None
+
+
+# How many runs in turns each processor has now.
+PINNED, PINNED_LOCK = {}, threading.Lock()
+
+
+@contextlib.contextmanager
+def processor(wanted):
+    """The processor for a run in turns, as the start of a command: passing
+    the turn to a thread on another one takes longer than most turns.
+    (macOS lets nobody choose.)"""
+    if not wanted or sys.platform != "linux" or not shutil.which("taskset"):
+        yield []
+        return
+    with PINNED_LOCK:
+        mine = min(os.sched_getaffinity(0), key=lambda cpu: PINNED.get(cpu, 0))
+        PINNED[mine] = PINNED.get(mine, 0) + 1
+    try:
+        yield ["taskset", "-c", str(mine)]
+    finally:
+        with PINNED_LOCK:
+            PINNED[mine] -= 1
+
+
 def do_once(run, trace="", limit=120, tmp=None):
     """Do RUN, for LIMIT seconds at most, in a directory for temporary files
     of its own (TMP, if its name must be known); TRACE is what RVM_TRACE says
@@ -90,16 +118,17 @@ def do_once(run, trace="", limit=120, tmp=None):
         if trace:
             env["RVM_TRACE"] = f"{tmp}/trace {trace}"
         command, cwd = arguments(run, env, tmp)
-        start = time.time()
-        p = subprocess.Popen([run.build.tera, *command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            out, err = p.communicate(timeout=limit)
-            code = p.returncode
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            out, err = p.communicate()
-            code = "no end"
+        with processor(trace or in_turns(run.schedule)) as pin:
+            start = time.time()
+            p = subprocess.Popen([*pin, run.build.tera, *command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                out, err = p.communicate(timeout=limit)
+                code = p.returncode
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                out, err = p.communicate()
+                code = "no end"
         crash = crash_in(0 if code == "no end" else code, err)
         if crash and crash.endswith(":"):
             # (Rust says why on the next line.)

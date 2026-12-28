@@ -218,7 +218,7 @@ pub struct Thread {
     /// When `trim_stacks` last gave pages back.
     trimmed: std::time::Instant,
     /// Says that its turn has come (`schedule`).
-    pub turn: std::sync::Condvar,
+    pub turn: std::sync::Arc<super::schedule::Turn>,
 }
 
 /// A resumer's context while the fiber it resumed runs.
@@ -559,7 +559,7 @@ impl Thread {
             intr: crate::runtime::asyncs::Interrupt::new(),
             block_asyncs: 0,
             trimmed: schedule::now(),
-            turn: std::sync::Condvar::new(),
+            turn: Default::default(),
         });
         t.intr.attach(&t.poll);
         t.steal_rng ^= &*t as *const Thread as u64;
