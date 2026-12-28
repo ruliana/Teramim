@@ -3,11 +3,11 @@
 
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
-import os, shutil, subprocess, sys, tempfile, threading, time
+import os, random, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
-import builds, programs, prove, runs, saved, work  # noqa: E402
+import builds, programs, prove, race, runs, saved, work  # noqa: E402
 
 TERA = os.path.abspath(os.environ["TERA"]) if "TERA" in os.environ else builds.build(".").tera
 INSTALLED = os.path.dirname(os.path.dirname(TERA))
@@ -75,8 +75,17 @@ def test_build_is_that_of_the_commit(tmp):
 def lab(*arguments):
     """The status and the output of `./lab ARGUMENTS`."""
     p = subprocess.run([f"{ROOT}/lab", *arguments], capture_output=True, text=True)
-    assert p.returncode < 2 and not p.stderr, p.stderr
+    assert p.returncode < 2 and p.stdout and "Traceback" not in p.stderr, p.stderr
     return p.returncode, p.stdout
+
+
+def fake(tmp, name, script):
+    """A build whose tera is a shell SCRIPT."""
+    os.makedirs(f"{tmp}/{name}/bin")
+    with open(f"{tmp}/{name}/bin/tera", "w") as f:
+        f.write(f"#!/bin/sh\n{script}\n")
+    os.chmod(f"{tmp}/{name}/bin/tera", 0o755)
+    return f"{tmp}/{name}"
 
 
 def program(tmp, text):
@@ -175,15 +184,37 @@ def test_every_benchmark_has_sizes(tmp):
 def test_work_repeats_and_answers_count(tmp):
     """Two counts of one build are the same, and a build that answers wrong
     is found."""
-    old, new = builds.build(INSTALLED), builds.build(INSTALLED)
-    for name, ((answer, x), (again, y)) in work.measure_all(old, new, ["fib", "hello"])[0].items():
-        assert answer and answer == again and abs(x / y - 1) < work.SHARE, (name, x, y)
-    os.makedirs(f"{tmp}/bin")
-    with open(f"{tmp}/bin/tera", "w") as f:
-        f.write(f"#!/bin/sh\n{TERA} \"$@\" | sed 's/CSVLINE/INCORRECT/; s/ello/allo/'\n")
-    os.chmod(f"{tmp}/bin/tera", 0o755)
-    status, text = lab("prove", "--work", "fib", "hello", "--build", tmp, "--against", INSTALLED)
+    build = builds.build(INSTALLED)
+    counted, _ = work.compare(build, build, ["fib", "hello"])
+    assert len(counted.ratios) == 2 and not counted.far, counted.rows
+    wrong = fake(tmp, "wrong", f"{TERA} \"$@\" | sed 's/CSVLINE/INCORRECT/; s/ello/allo/'")
+    status, text = lab("prove", "--work", "fib", "hello", "--build", wrong, "--against", INSTALLED)
     assert status == 1 and text.startswith("WRONG  answers of fib hello"), text
+
+
+def test_change_is_told_when_it_is_sure(tmp):
+    """Of 300 changes that are none, and of 300 of 3%, in noise of 1%."""
+    noise = random.Random(1)
+
+    def answers(change, samples):
+        found = [race.Change([noise.gauss(change, 0.01) for _ in range(samples)], 0.05).answer("faster", "slower") for _ in range(300)]
+        return {a: found.count(a) for a in found}
+
+    none = answers(0, 20)
+    assert none["same"] > 290 and none.get("faster", 0) + none.get("slower", 0) < 5, none
+    assert answers(0.03, 20) == {"slower": 300}
+    assert answers(0.03, 5) == {"not known yet": 300}
+
+
+def test_race_finds_the_slower_one(tmp):
+    """tera without its JIT, and one that answers wrong."""
+    slow = fake(tmp, "slow", f"RVM_JIT=0 exec {TERA} \"$@\"")
+    status, text = lab("race", "match", "hello", "--samples", "12", "--build", slow, "--against", INSTALLED)
+    line = next(line for line in text.splitlines() if line.startswith("  match "))
+    assert status == 0 and text.startswith("RACE") and "slower" in line, text
+    wrong = fake(tmp, "wrong", "echo wrong")
+    status, text = lab("race", "hello", "--samples", "1", "--build", wrong, "--against", INSTALLED)
+    assert status == 1 and text.startswith("WRONG  hello (at size 1)"), text
 
 
 def test_fetch_keeps_the_history(tmp):

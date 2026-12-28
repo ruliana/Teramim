@@ -58,6 +58,8 @@ pub struct Schedule {
     /// Calls before a function is compiled, and before tier 2 (`jit::Config`).
     pub jit: Option<u32>,
     pub hot: Option<u32>,
+    /// The seed of `luck`.
+    luck: u64,
 }
 
 impl Schedule {
@@ -74,6 +76,7 @@ impl Schedule {
                 "beat" => s.beat = Some(number()?.max(1)),
                 "jit" => s.jit = Some(number()? as u32),
                 "hot" => s.hot = Some(number()? as u32),
+                "luck" => s.luck = number()?,
                 _ => {
                     let action = match value {
                         "gc" => Action::Gc,
@@ -133,6 +136,7 @@ pub fn init() {
     TURNS.store(s.turns, Relaxed);
     // (Zero is a fixed point of the generator.)
     RNG.store(s.seed.unwrap_or(0).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, Relaxed);
+    LUCK.store(s.luck.wrapping_mul(0x9E37_79B9_7F4A_7C15), Relaxed);
     let _ = SCHEDULE.set(s);
 }
 
@@ -172,6 +176,22 @@ pub fn draw(x: &mut u64) -> u64 {
     *x ^= *x << 25;
     *x ^= *x >> 27;
     x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32
+}
+
+fn draw_from(state: &AtomicU64) -> u64 {
+    let mut x = state.load(Relaxed);
+    let r = draw(&mut x);
+    state.store(x, Relaxed);
+    r
+}
+
+static LUCK: AtomicU64 = AtomicU64::new(0);
+
+/// A number below `n`, for what is as it is by chance and can make a program
+/// faster or slower: the place of its compiled code, the moment of its first
+/// collection. Without `luck=N` always 0.
+pub fn luck(n: usize) -> usize {
+    draw_from(&LUCK) as usize % n
 }
 
 // ---------------------------------------------------------------- events
@@ -222,7 +242,7 @@ pub fn event(t: &mut Thread) {
         act(t, s, action);
     }
     if s.turns {
-        let by_chance = if s.seed.is_some() { draw_turn() % SWITCH == 0 } else { n % SLICE == 0 };
+        let by_chance = if s.seed.is_some() { draw_from(&RNG) % SWITCH == 0 } else { n % SLICE == 0 };
         if YIELDS.load(Relaxed) || by_chance {
             YIELDS.store(false, Relaxed);
             turn_at_poll();
@@ -316,13 +336,6 @@ static RNG: AtomicU64 = AtomicU64::new(0);
 static SLEPT: AtomicU64 = AtomicU64::new(0);
 /// Those of `takes`.
 static TOOK: AtomicU64 = AtomicU64::new(0);
-
-fn draw_turn() -> u64 {
-    let mut x = RNG.load(Relaxed);
-    let r = draw(&mut x);
-    RNG.store(x, Relaxed);
-    r
-}
 
 /// The processor time of all threads.
 fn work() -> u64 {
@@ -443,7 +456,7 @@ impl Turns {
             }
             return;
         }
-        let i = if get().seed.is_some() { draw_turn() as usize % self.ready.len() } else { 0 };
+        let i = if get().seed.is_some() { draw_from(&RNG) as usize % self.ready.len() } else { 0 };
         self.holder = self.ready.remove(i).unwrap();
         self.wake(self.holder);
     }
@@ -785,8 +798,8 @@ mod tests {
         let s = Schedule::parse("7=gc /50=own-gc 3=switch check").unwrap();
         assert!(s.turns && s.check);
         assert!(s.at == [(3, Action::Switch), (7, Action::Gc)] && s.every == [(50, Action::OwnGc)]);
-        let s = Schedule::parse("jit=1 hot=4").unwrap();
-        assert!(!s.acts() && s.jit == Some(1) && s.hot == Some(4));
+        let s = Schedule::parse("jit=1 hot=4 luck=2").unwrap();
+        assert!(!s.acts() && s.jit == Some(1) && s.hot == Some(4) && s.luck == 2);
         for bad in ["sed=1", "seed=x", "/0=gc", "5=collect", "gc"] {
             assert!(Schedule::parse(bad).is_none(), "{bad}");
         }

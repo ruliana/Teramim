@@ -286,6 +286,7 @@ fn run_proc(t: &mut interp::thread::Thread, p: object::Value, args: &[object::Va
 fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Ready>, String>>, file: String, env: String, argv: Vec<String>) -> i32 {
     runtime::asyncs::unblock_signals();
     interp::schedule::init();
+    heap::tree::try_luck();
     // (In turns the program is read before anything runs: the numbers of
     // open files are the program's to see.)
     while interp::schedule::turns() && !text.is_finished() {

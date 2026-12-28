@@ -60,7 +60,7 @@
         (else (error "json-write" x))))
 (define (field o k) (cdr (assoc k o)))
 (define stats (make-hash-table))
-(define out (open-output-file (data "out.jsonl")))
+(define out (open-output-file (string-append (getenv "BENCH_TMP") "/out.jsonl")))
 (call-with-input-file (data "events.jsonl")
   (lambda (p)
     (let lp ((l (read-line p)) (n 0))

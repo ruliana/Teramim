@@ -39,6 +39,9 @@ first test file with a regression).
   a change to the VM, the collector, the compiler or a library procedure: which
   benchmark programs take 1% more instructions or memory. The pull request
   says why, for each that goes up. CI counts too, and comments on what moved.
+- **`./lab race PROGRAM...`** (docs/lab.md, Races; 15 s for each) for every
+  number about speed: is the change faster or slower than main, and does it
+  need less memory. No timing scripts of one's own.
 - `tests/values/run.py` (6 s): the same random calls on Guile and tera,
   after a change to a primitive or a library procedure.
 - `tests/cli/run.py` (45 s): every way to start a program, against Guile,
