@@ -1,7 +1,7 @@
 """Runs programs one after the other, on the core that is its argument, and
 measures them. Each line of the input is (command, environment, directory,
-[input, output]); the answer is the wait status, the processor seconds and
-the KiB at the peak.
+[input, output, errors]); the answer is the wait status, the processor seconds
+and the KiB at the peak.
 
 A process of its own, and a small one: Linux counts for a program also the
 memory of the process that it was before `exec`, and the lab in Python has
@@ -18,7 +18,6 @@ for line in sys.stdin:
             os.chdir(directory)
             for i, name in enumerate(files):
                 os.dup2(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC if i else os.O_RDONLY, 0o666), i)
-            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             signal.alarm(600)  # It does not end.
             os.execvpe(command[0], command, environment)
         finally:

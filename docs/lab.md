@@ -262,7 +262,8 @@ with 95%.
   than 2% apart for sure, `by size` faster at one size and slower at another.
 - `(against itself)` is each of the two builds against itself. If that is not
   equal, the first word is `UNFAIR`, and the race says nothing.
-- Each answer is checked: a build that answers something else is `WRONG`.
+- Each answer is checked: a build that answers something else is `WRONG`, and
+  one that fails says how.
 - It measures processor time on one thread. A change to threads needs
   `bench/par/run.sh`.
 - The processor matters. A change of the layout of compiled code has made a
@@ -335,7 +336,7 @@ program go: a benchmark program or a file.
          11%  runtime::lists::register::f                95% for append  deriv-trees earley.scm:541
         ...
       MEMORY at the peak   356 MB: heap 339, runtime (Rust) 7.7, tera itself 6.0, files 3.5, compiled code 0.5, stacks 0.1
-        alive    186  made    471   in all (alive at the peak, made in the whole run)
+        alive    186  made    471   in all (alive at the last collection up to the peak, made in the whole run)
         alive    119  made    273   deriv-trees earley.scm:541
         ...
       HOTTEST LOOP  26% of the time, in heap::tree::Marker::drain: 286 instructions. (A slow one shows on the next.)

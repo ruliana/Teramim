@@ -130,13 +130,17 @@ class Report:
         return found
 
 
+class Wrong(Exception):
+    """The program failed, or gave another answer."""
+
+
 class Cost:
     """What PROGRAM costs with each of the builds: {build: reports}."""
 
     def __init__(self, program, pair):
         [self.program] = programs.load([program], SIZE)
         self.reports = {build: {} for build in pair}
-        self.answers = {build: set() for build in pair}
+        self.answer = None
         # (The first run may compile, and is no sample.)
         race.in_lanes([0], functools.partial(self.run, pair))
         for build in pair:
@@ -157,16 +161,13 @@ class Cost:
             core.start(self.program, build, RVM_COST=files[build], RVM_SCHEDULE=f"luck={luck}")
         for core, build in both:
             answer, *_ = core.end()
-            self.answers[build].add(answer)
+            if not answer or answer != (self.answer or answer):
+                raise Wrong(f"{self.program.name} with {build}: {answer if not answer else 'it answers differently'}")
+            self.answer = answer
             if not os.path.exists(files[build]):
                 raise LabError(f"{build} is from before RVM_COST and cannot say what a run costs. (./lab race says how fast it is)")
             self.reports[build][luck] = Report(files[build], self.program, build)
             os.remove(files[build])
-
-    def wrong(self):
-        """The builds that fail, or do not answer as the others."""
-        first = next(iter(self.answers.values()))
-        return [build for build, answers in self.answers.items() if None in answers or answers != first]
 
 
 def mean(reports, table):
@@ -246,7 +247,7 @@ def page(cost, build):
     parts = mean(reports, "memory")
     lines.append(f"  MEMORY at the peak   {mb(average(reports, 'peak'))} MB: " + ", ".join(f"{part} {mb(size)}" for part, size in parts.items()))
     alive, made = mean(reports, "alive"), mean(reports, "made")
-    lines.append(f"    alive {mb(sum(alive.values())):>6}  made {mb(sum(made.values())):>6}   in all (alive at the peak, made in the whole run)")
+    lines.append(f"    alive {mb(sum(alive.values())):>6}  made {mb(sum(made.values())):>6}   in all (alive at the last collection up to the peak, made in the whole run)")
     told = {line for table in (alive, made) for line, _ in head(table, average(reports, "peak"))}
     for line in sorted(told, key=lambda x: (-alive.get(x, 0), -made.get(x, 0)))[:MOST_SHOWN]:
         lines.append(f"    alive {mb(alive.get(line, 0)):>6}  made {mb(made.get(line, 0)):>6}   {named(line)}")
@@ -402,9 +403,10 @@ def moved(cost, old, new):
 def show(program, pair):
     """PAIR: a build, or the old one and the new one."""
     start = time.time()
-    cost = Cost(program, pair)
-    if wrong := cost.wrong():
-        print(f"WRONG  {program} fails, or answers differently: {', '.join(map(str, wrong))}")
+    try:
+        cost = Cost(program, pair)
+    except Wrong as e:
+        print(f"WRONG  {e}")
         return 1
     new = pair[-1]
     reports = cost.reports[new]

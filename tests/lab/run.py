@@ -215,6 +215,9 @@ def test_race_finds_the_slower_one(tmp):
     wrong = fake(tmp, "wrong", "echo wrong")
     status, text = lab("race", "hello", "--samples", "1", "--build", wrong, "--against", INSTALLED)
     assert status == 1 and text.startswith("WRONG  hello (at size 1)"), text
+    broken = fake(tmp, "broken", "case $* in *hello*) echo 'error: no file' >&2; exit 1; esac")
+    status, text = lab("race", "hello", "--samples", "1", "--build", broken, "--against", INSTALLED)
+    assert status == 1 and text.startswith(f"WRONG  hello (at size 1, {broken}: error: no file)"), text
 
 
 def test_blame_finds_every_change(tmp):
@@ -278,7 +281,7 @@ def test_cost_names_who_did_it(tmp):
     calls = [int(n.replace(",", "")) for n in re.findall(r"([\d,]+) assv ", lines)]
     assert "program.scm:4 " in lines and 950_000 < sum(calls) <= 1_000_000, text
     alive, made = map(float, re.search(r"alive +(\S+)  made +(\S+)   keep program.scm:2\n", memory).groups())
-    assert 10 < alive <= made < 17, text
+    assert 4 < alive <= made and 14 < made < 17, text
     assert re.search(r"HOTTEST LOOP .*tier 2.*\n(.*\n)*.* Logxor +_ program.scm:6\n", text), text
 
 

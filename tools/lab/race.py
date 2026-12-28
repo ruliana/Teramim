@@ -131,7 +131,8 @@ class Race:
                 core.start(self.programs[name, size], build, **env)
             (expected, *old), (answer, *new) = [core.end() for core in cores][::turn]
             if not expected or answer != expected:
-                self.wrong[(name, *pair)] = f"at size {size}" if expected else f"with {pair[0].label}"
+                failed = next((f", {build.label}: {a}" for build, a in zip(pair, (expected, answer)) if not a), "")
+                self.wrong[(name, *pair)] = f"at size {size}{failed}"
                 return None
             logs.append([math.log(y / x) if abs(y - x) >= least else 0 for x, y, least in zip(old, new, LEAST)])
         return logs

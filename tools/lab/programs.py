@@ -1,8 +1,9 @@
 """The benchmark programs (bench/harness.py) at three sizes (bench/sizes)."""
-import contextlib, dataclasses, fractions, functools, hashlib, os, re, shutil, subprocess, sys, tempfile
+import contextlib, dataclasses, fractions, functools, hashlib, os, re, shutil, signal, subprocess, sys, tempfile
 
 import builds
 from builds import ROOT, STORE, LabError
+from runs import crash_in
 
 sys.path.insert(0, f"{ROOT}/bench")
 import harness  # noqa: E402
@@ -24,6 +25,13 @@ class Program:
     @property
     def file(self):
         return f"{self.dir}/{os.path.basename(self.name).removesuffix('.scm')}.scm"
+
+
+class Failed(str):
+    """In place of an answer: how a run failed. It is false."""
+
+    def __bool__(self):
+        return False
 
 
 class Core:
@@ -59,18 +67,28 @@ class Core:
         self.program, desk = program, self.desk(program.size)
         env = dict(os.environ, LANG="C.UTF-8", BENCH_TMP=desk, RVM_CACHE=build.cache, RVM_WORKERS="0", RVM_GC_THREADS="1", **env)
         command = [*before, build.tera, program.file]
-        print((command, env, desk, [f"{program.dir}/input", f"{self.place.name}/output"]), file=self.process.stdin, flush=True)
+        files = [f"{program.dir}/input", f"{self.place.name}/output", f"{self.place.name}/errors"]
+        print((command, env, desk, files), file=self.process.stdin, flush=True)
 
     def end(self):
         """(what it answered, processor seconds, MB at the peak) of the
         program that was started. Two builds that do the same answer the
-        same; None is an error."""
+        same."""
         status, seconds, peak = self.process.stdout.readline().split()
-        with open(f"{self.place.name}/output", "rb") as f:
-            answer = f.read()
-        if self.program.name in harness.SET_A:  # (These print how long they took.)
-            answer = b"right" if harness.r7rs_right(answer) else None
-        return (None if status != "0" or answer is None else hashlib.sha256(answer).hexdigest()), float(seconds), int(peak) / 1024
+        output, errors = map(self.read, ("output", "errors"))
+        if code := os.waitstatus_to_exitcode(int(status)):
+            error = re.search(rb"^error: .*", errors, re.M)
+            answer = Failed(crash_in(code, errors) or (error[0].decode(errors="replace") if error else
+                                                       f"exit status {code}" if code > 0 else signal.strsignal(-code)))
+        elif self.program.name in harness.SET_A:  # (These print how long they took.)
+            answer = "right" if harness.r7rs_right(output) else Failed("it does not say that its result is right")
+        else:
+            answer = hashlib.sha256(output).hexdigest()
+        return answer, float(seconds), int(peak) / 1024
+
+    def read(self, name):
+        with open(f"{self.place.name}/{name}", "rb") as f:
+            return f.read()
 
     def run(self, *arguments, **env):
         self.start(*arguments, **env)

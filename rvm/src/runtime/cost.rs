@@ -158,8 +158,10 @@ struct Known {
     /// An address in its machine stack.
     stack: usize,
 }
-// SAFETY: a thread leaves the list before it ends.
+// SAFETY: a pthread_t is good in every thread, as long as its own is there.
 unsafe impl Send for Known {}
+/// While ON, a thread leaves the list before it ends. ON goes off under this
+/// lock, and nobody looks at the list after that.
 static THREADS: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
 /// This thread is sampled until the result is dropped.
@@ -257,17 +259,21 @@ fn time_of(c: Clock) -> u64 {
 
 fn sampler() {
     let mut x = 1u32;
-    while on() {
+    loop {
         // (Not evenly: never in step with a program that goes by the clock.)
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         std::thread::sleep(Duration::from_micros(500 + x as u64 % 1000));
-        for t in THREADS.lock().unwrap().iter_mut() {
+        let mut threads = THREADS.lock().unwrap();
+        if !on() {
+            return;
+        }
+        for t in threads.iter_mut() {
             let time = time_of(t.clock);
             if time > t.seen + 20_000 {
                 t.seen = time;
-                // SAFETY: a thread leaves the list before it ends.
+                // SAFETY: the thread is there (THREADS).
                 unsafe { libc::pthread_kill(t.id, SIGNAL) };
             }
         }
@@ -627,9 +633,11 @@ pub fn finish() {
     if peak.this {
         peak.alive = std::mem::take(&mut peak.last);
     }
+    let threads = THREADS.lock().unwrap();
     if !ON.swap(false, Relaxed) {
         return;
     }
+    drop(threads);
     let code = CODE.lock().unwrap();
     let calls = code.iter().flat_map(|c| &c.calls).map(|c| (number(c.count as *const AtomicU64 as usize), c.at)).collect();
     let mut names = Names { code, calls, used: BTreeSet::new(), tera: module(finish as *const () as usize).0 };

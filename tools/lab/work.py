@@ -22,7 +22,7 @@ def instructions(core, program, build):
 
 def memory(core, program, build):
     answers, _, peaks = zip(*(core.run(program, build) for _ in range(3)))
-    return answers[0] if len(set(answers)) == 1 else None, statistics.median(peaks)
+    return answers[0] if len(set(answers)) == 1 else programs.Failed("each time another answer"), statistics.median(peaks)
 
 
 # What is measured, at which size of the programs (memory needs one at which
@@ -111,7 +111,8 @@ def show(old, new, names):
             lines.append(f"    {name:18} {m.rows[name][0][1]:7.0f} {m.rows[name][1][1]:7.0f} {unit:7} {change(m.ratios[name]):>7}" if name else "    ...")
         if m.failing:
             lines.append(f"    not known for {len(m.failing)} programs that fail with {old.label}: {' '.join(m.failing[:5])}")
-    wrong = dict.fromkeys(name for m in compared for name in m.wrong)
+    wrong = {name: m.rows[name][1][0] for m in compared for name in m.wrong}
+    lines += [f"    {name:18} {how}" for name, how in wrong.items() if not how]
     verdict = "WRONG" if wrong else next(w for w in ("MOVED", "NOT KNOWN", "SAME") if w in words)
     print(f"{verdict}  {'answers of ' + ' '.join(wrong) if wrong else 'what the benchmark programs take':50}  {time.time() - start:.0f} s")
     print("\n".join(lines))
