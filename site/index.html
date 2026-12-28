@@ -42,7 +42,7 @@
       Guile's own compiler and libraries sit on a new VM, with a copy-and-patch JIT and a parallel garbage-collected runtime.</p>
     <p class="lede small">The command is <code>tera</code>. It takes <code>guile</code>'s options and installs nothing named <code>guile</code>, so the two live side by side.</p>
     <div class="cta">
-      <a class="btn primary" href="#install">Install 1.1.6</a>
+      <a class="btn primary" href="#install">Install 1.1.7</a>
       <a class="btn" href="https://github.com/ruliana/teramim">Source on GitHub</a>
     </div>
   </div>
@@ -78,24 +78,24 @@
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-x86">
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.6-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.6-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.7-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="linux-arm" hidden>
 <pre class="term copyable"><code><span class="c"># glibc 2.35+, libunistring5, libcrypt1</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-aarch64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.6-aarch64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.6-aarch64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-aarch64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.7-aarch64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.7-aarch64-unknown-linux-gnu/bin:$PATH"
 tera --version</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="macos" hidden>
 <pre class="term copyable"><code><span class="c"># macOS 15 or later. Signed ad hoc, not notarized.</span>
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.6/tera-1.1.6-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.6-aarch64-apple-darwin.tar.gz
-xattr -dr com.apple.quarantine tera-1.1.6-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
-export PATH="$PWD/tera-1.1.6-aarch64-apple-darwin/bin:$PATH"</code></pre>
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.7-aarch64-apple-darwin.tar.gz
+xattr -dr com.apple.quarantine tera-1.1.7-aarch64-apple-darwin  <span class="c"># only if a browser downloaded it</span>
+export PATH="$PWD/tera-1.1.7-aarch64-apple-darwin/bin:$PATH"</code></pre>
     </div>
     <div class="panel" role="tabpanel" data-panel="source" hidden>
 <pre class="term copyable"><code><span class="c"># Rust 1.85+, a C compiler, libunistring</span>
@@ -173,14 +173,14 @@ In ice-9/boot-9.scm:
 
 <section id="new" class="band">
   <div class="sec-head">
-    <h2>What's new in 1.1.6</h2>
-    <p><b>Two modules are gone:</b> <code>(teramim spec)</code>, and <code>(gnutls)</code>, since <code>https</code> needs nothing installed now. A program that imports either stops working. <a href="https://github.com/ruliana/teramim#whats-new-in-116">What to do, and the full list</a>.</p>
+    <h2>What's new in 1.1.7</h2>
+    <p>A release of fixes. If your program uses threads, futures, fibers or <code>par-map</code>, or runs on a Mac, upgrade. <a href="https://github.com/ruliana/teramim#whats-new-in-117">The full list</a>. Coming from 1.1.5 or older? <a href="https://github.com/ruliana/teramim#what-changed-in-116">Two modules are gone since 1.1.6</a>.</p>
   </div>
   <ul class="grid4">
-    <li><b>Less memory.</b> Small collections skip Teramim's own modules, and symbols, fluids and procedures that nothing uses are freed.</li>
-    <li><b>Errors, not crashes.</b> When memory, threads, files or disk run out, a program goes on or gets an error it can catch.</li>
-    <li><b>Compiled libraries.</b> A library can ship compiled code (<code>tera-guild compile -o</code>), and imports compile in parallel.</li>
-    <li><b>Faster numbers and text.</b> At 4 million digits, integers are faster than with GMP. Loops over text with accents are 3 to 4 times faster.</li>
+    <li><b>Memory with threads.</b> While <code>par-map</code> or futures ran, the garbage of other threads was not collected. A test program that took 1.4 GB now takes 58 MB.</li>
+    <li><b>Mutexes in fibers.</b> A fiber could be preempted while it had a mutex, and then end with an error or hang.</li>
+    <li><b>Child processes on macOS.</b> Starting one could fail when another thread closed a file at that moment.</li>
+    <li><b>Names in the debugger.</b> <code>tera --batch</code> and error reports now know variables that hold the result of a call.</li>
   </ul>
 </section>
 
@@ -411,7 +411,7 @@ In ice-9/boot-9.scm:
 <footer class="foot">
   <p class="homage">Guile is GNU's Ubiquitous Intelligent Language for Extensions. Teramim is one more way to run it.
     The language, the compiler and the manual are <a href="https://www.gnu.org/software/guile/">Guile's</a>.</p>
-  <p>Teramim 1.1.6 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 the Teramim authors ·
+  <p>Teramim 1.1.7 · Free software under the <a href="https://github.com/ruliana/teramim/blob/main/COPYING.LESSER">GNU LGPL v3 or later</a>, the same terms as Guile · © 2026 the Teramim authors ·
     <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md">Manual</a> ·
     <a href="https://github.com/ruliana/teramim/releases">Releases</a> ·
     <a href="https://github.com/ruliana/teramim">GitHub</a></p>

@@ -43,8 +43,8 @@ tera -c '(display 42)'  # evaluate an expression
 
 ## What's new in 1.1.7
 
-A release of fixes. If your program uses threads, futures or `par-map`,
-or runs on a Mac, upgrade.
+A release of fixes. If your program uses threads, futures, fibers or
+`par-map`, or runs on a Mac, upgrade.
 
 - **Fix: memory could keep growing in programs with threads.** While
   `par-map` or futures ran, the garbage of other threads was not
