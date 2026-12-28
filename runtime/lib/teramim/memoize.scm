@@ -2,6 +2,7 @@
 ;;; says so if that may be wrong (docs/manual.md, "Remembering results").
 
 (define-module (teramim memoize)
+  #:use-module (ice-9 atomic)
   #:use-module (rnrs bytevectors)
   #:use-module (teramim purity)
   #:export (memoize define/memoize))
@@ -20,10 +21,12 @@ something else another time."
                (lambda found
                  (hash-set! results (copy key) found)
                  (apply values found)))))))
+  ;; (Several threads may be in the first call at once: one of them asks.)
+  (define asked (make-atomic-box #f))
   (define run
     (lambda args
       (set! run call)
-      (let ((why (inconstancy f)))
+      (let ((why (and (not (atomic-box-swap! asked #t)) (inconstancy f))))
         (when why
           (format (current-warning-port)
                   ";;; WARNING: memoize: not proven to return the same each time: ~A\n" why)))
