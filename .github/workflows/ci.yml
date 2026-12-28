@@ -152,6 +152,11 @@ jobs:
         run: |
           (sudo apt-get update -qq || true) >/dev/null
           sudo apt-get install -y -qq valgrind libunistring-dev >/dev/null
+      - name: Keep the benchmark programs (their server fails at times)
+        uses: actions/cache@v4
+        with:
+          path: bench/src/r7rs-benchmarks
+          key: r7rs-${{ hashFiles('bench/fetch-r7rs.sh') }}
       - name: Work and memory
         run: |
           . tests/times.sh
@@ -165,6 +170,7 @@ jobs:
         # One comment, which follows the last push. (A fork's token may not write it.)
         if: always() && github.event.pull_request.head.repo.full_name == github.repository
         run: |
+          [ -s /tmp/work.txt ] || exit 0
           grep -q '^SAME' /tmp/work.txt || new=--create-if-none
           gh pr comment ${{ github.event.number }} --edit-last $new --body-file /tmp/work.md || [ -z "$new" ]
       - name: The lab
