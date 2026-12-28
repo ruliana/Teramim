@@ -1,0 +1,38 @@
+name: Debug
+on:
+  push:
+    branches: [claude/project-thread-76pjrx]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bootstrap-image, path: /tmp/image, run-id: 52263811638, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: tera-macos, path: /tmp/old-a, run-id: 52263811638, github-token: "${{ github.token }}" }
+      - run: brew install libunistring coreutils
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rvm }
+      - run: |
+          cargo build --release --manifest-path rvm/Cargo.toml 2>&1 | tail -1
+          make dist IMAGE=/tmp/image/stage2.rvi
+          mkdir /tmp/new /tmp/old && tar -C /tmp/new --strip-components=1 -xzf build/tera-*.tar.gz && tar -C /tmp/old --strip-components=1 -xzf /tmp/old-a/tera-*.tar.gz
+      - run: |
+          export RVM_CACHE=/tmp/cc; mkdir /tmp/cc; /tmp/new/bin/tera -c 1
+          export N=1
+          for m in sleep yield spin; do export J=$m
+            for p in "tests/stress/store-at-merge.scm|beat=1 /50=own-gc check" "tests/diff/publish.scm|" "tests/diff/ports-shared.scm|"; do
+              f=${p%%|*}; e=${p#*|}
+              s=$(date +%s)
+              for r in 1 2; do for i in 1 2 3; do (TMPDIR=$(mktemp -d) RVM_SCHEDULE="jitter=$r$i $e" gtimeout 200 /tmp/new/bin/tera $f >/dev/null 2>&1 || echo "exit $?") & done; wait; done
+              echo "RESULT $m $f: 6 runs, 3 at a time: $(( $(date +%s) - s )) s"
+            done
+          done

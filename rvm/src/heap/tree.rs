@@ -1074,7 +1074,7 @@ fn race_point() {
         r
     });
     if r % 2 == 0 {
-        std::thread::sleep(std::time::Duration::from_micros(r % 400));
+        crate::interp::schedule::pause(std::time::Duration::from_micros(r % 400));
     }
 }
 

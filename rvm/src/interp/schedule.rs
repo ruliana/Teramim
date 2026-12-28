@@ -211,7 +211,7 @@ pub fn event(t: &mut Thread) {
         if r % 16 == 0 {
             std::thread::yield_now();
         } else if r % 251 == 0 {
-            std::thread::sleep(Duration::from_micros(r % 200));
+            pause(Duration::from_micros(r % 200));
         }
     }
     let first = s.at.partition_point(|a| a.0 < n);
@@ -227,6 +227,16 @@ pub fn event(t: &mut Thread) {
             YIELDS.store(false, Relaxed);
             turn_at_poll();
         }
+    }
+}
+
+pub fn pause(d: Duration) {
+    static MODE: OnceLock<String> = OnceLock::new();
+    let start = Instant::now();
+    match MODE.get_or_init(|| std::env::var("J").unwrap_or_default()).as_str() {
+        "yield" => while start.elapsed() < d { std::thread::yield_now() },
+        "spin" => while start.elapsed() < d { std::hint::spin_loop() },
+        _ => std::thread::sleep(d),
     }
 }
 
