@@ -8,15 +8,18 @@ cost, and what was tried and dropped. The tools are those of the lab
 
 1. **Pick.** What is slower or larger than the last release comes first. The
    issue "Slower or larger than the last release" lists it, written anew every
-   night. Then comes the top of `./lab gaps`.
+   night. Leave out what a change in the first table below is known to cost.
+   Then comes the top of `./lab gaps`.
 2. **Explain.** `./lab blame` names the change that did it, `./lab cost` the
    place where the time or the memory goes.
 3. **Bound.** The share of that place in a run is the most that can be won.
-   Under 1%, stop, and write it into the table below.
+   Under 1%, stop, and write it into the table below. For a call of
+   `./lab gaps` it is the distance to Guile, in programs that make such a call:
+   if you can think of none, take the next line.
 4. **Change it.**
 5. **Count.** `./lab prove --work` says what else moved.
 6. **Race.** `./lab race`: each program that moved, and those that the change
-   is for.
+   is for. For a call, `./lab gaps NAME` before and after.
 7. **Decide**, by the rule below. What is kept is a pull request with the
    numbers. What is dropped is a line in the table below, with its numbers,
    and its code goes.
@@ -30,13 +33,16 @@ A pull request that changes a benchmark program claims no gain on it.
 
 Both are the mean over all programs: the line `all` of `./lab race --all`.
 Two changes cannot undo each other in turns: what one of them may trade away,
-the other may not trade back.
+the other may not trade back. What is kept although single programs lose by it
+gets a line here, with these programs: the nightly race lists them until the
+next release.
 
 | Change | Time | Memory | |
 |---|---|---|---|
 | Holes of 16 bytes in the heap are used again (PR 122) | 3.4% more | 9.2% less | kept |
 | The heap may grow to three times what is alive (PR 189) | 12 to 17% less | 5% more | kept |
 | A generational collector (PR 123) | 2.7% more | 4.1% less | dropped |
+| The heap does not grow by the clock any more, so equal runs need equal memory (PR 224) | the same; `mperm` 5 to 8% more, `records` and `read1` 3 to 4% | 3% less; `web` 5 to 11% more, `slatex`, `fft`, `match`, `json`, `regex` and `tail` 3 to 11% | kept |
 
 ## Tried and dropped
 
