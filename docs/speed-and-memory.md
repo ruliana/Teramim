@@ -13,11 +13,13 @@ cost, and what was tried and dropped. The tools are those of the lab
 2. **Explain.** `./lab blame` names the change that did it, `./lab cost` the
    place where the time or the memory goes.
 3. **Bound.** The share of that place in a run is the most that can be won.
-   Under 1%, stop, and write it into the table below.
+   Under 1%, stop, and write it into the table below. For a call of
+   `./lab gaps` it is the distance to Guile, in programs that make such a call:
+   if you can think of none, take the next line.
 4. **Change it.**
 5. **Count.** `./lab prove --work` says what else moved.
 6. **Race.** `./lab race`: each program that moved, and those that the change
-   is for.
+   is for. For a call, `./lab gaps NAME` before and after.
 7. **Decide**, by the rule below. What is kept is a pull request with the
    numbers. What is dropped is a line in the table below, with its numbers,
    and its code goes.
