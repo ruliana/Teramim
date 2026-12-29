@@ -3,11 +3,11 @@
 
 Usage: tests/lab/run.py [NAME...]    (TERA names the binary, PREFIX/bin/tera)
 """
-import contextlib, io, os, random, re, shutil, subprocess, sys, tempfile, threading, time
+import collections, contextlib, io, os, random, re, shutil, subprocess, sys, tempfile, threading, time, types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, f"{ROOT}/tools/lab")
-import blame, builds, programs, prove, race, runs, saved, work  # noqa: E402
+import blame, builds, cost, programs, prove, race, runs, saved, work  # noqa: E402
 
 TERA = os.path.abspath(os.environ["TERA"]) if "TERA" in os.environ else builds.build(".").tera
 INSTALLED = os.path.dirname(os.path.dirname(TERA))
@@ -300,6 +300,20 @@ def test_cost_says_what_moved(tmp):
     assert status == 0 and text.startswith("MOVED"), text
     moved = text.split("  from ")[0]
     assert re.search(r"lines .* lab/work.scm:4\n", moved) and not re.search("memory|alive|made", moved), text
+
+
+def test_cost_leaves_out_what_linux_does(tmp):
+    """Of a build's files Linux has now more in memory, now less: up to 3 MB
+    are no change of the program."""
+    def reports(mb):
+        tables = {table: collections.Counter() for table, *_ in cost.TABLES}
+        tables["memory"]["tera itself"] = mb * 2**20
+        return [types.SimpleNamespace(**tables, sum=1, peak=20 * 2**20) for _ in range(8)]
+
+    def moved(mb):
+        return cost.moved(types.SimpleNamespace(reports={"old": reports(4), "new": reports(4 + mb)}), "old", "new")
+
+    assert not moved(2.7) and len(moved(4)) == 1, (moved(2.7), moved(4))
 
 
 def test_fetch_keeps_the_history(tmp):

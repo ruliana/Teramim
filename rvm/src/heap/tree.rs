@@ -928,6 +928,12 @@ pub fn init() {
             libc::mallopt(libc::M_ARENA_MAX, 1)
         };
     }
+    // After a crash, Linux would write all of it to whatever takes core dumps:
+    // five minutes where that is a program (`core_pattern`), as on Ubuntu.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::madvise(BASE as *mut libc::c_void, size, libc::MADV_DONTDUMP)
+    };
     RESERVED.store(size, Relaxed);
 }
 

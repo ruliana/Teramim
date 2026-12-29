@@ -6,7 +6,7 @@
 //! collector can scan them; in the child they stay there.
 
 use super::system::{str_arg, sys_error};
-use super::{ALLOCATES, BLOCKS, Builder, Ctx, Error, PURE, R, READS_STATE, VARIADIC, asyncs, int_arg};
+use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC, asyncs, int_arg};
 use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
@@ -254,8 +254,7 @@ fn wait_status(st: i32) -> Value {
 /// descriptors from the current ports, /dev/null standing in for a port
 /// with no descriptor (posix.c `scm_system_star`); a program that cannot
 /// be started counts as exit status 127, as the shell reports it.
-fn spawn_wait(c: &mut Ctx, argv: &[CString], ports: bool, who: &str, args: &[Value]) -> R<Value> {
-    c.flush_for_child()?;
+fn spawn_wait(argv: &[CString], ports: bool, who: &str, args: &[Value]) -> R<Value> {
     let mut opened = vec![];
     let mut fd = |p: Value, out: bool, std: i32| {
         if !ports {
@@ -548,7 +547,7 @@ pub fn register(b: &mut Builder) {
             None | Some(&o::UNDEFINED) => Ok(TRUE),
             Some(&cmd) => {
                 let argv = [CString::new("/bin/sh").unwrap(), CString::new("-c").unwrap(), cstr(cmd, "system", 1)?];
-                spawn_wait(c, &argv, false, "system", a)
+                spawn_wait(&argv, false, "system", a)
             }
         }
     });
@@ -574,7 +573,6 @@ pub fn register(b: &mut Builder) {
             }
             i += 2;
         }
-        c.flush_for_child()?;
         let fds = [
             fd_of(fin.unwrap_or_else(super::ports::current_input), "spawn", 3)?,
             fd_of(fout.unwrap_or_else(super::ports::current_output), "spawn", 3)?,
@@ -597,7 +595,7 @@ pub fn register(b: &mut Builder) {
         if argv.is_empty() {
             return Err(Error::wrong_num_args(o::intern("system*")));
         }
-        spawn_wait(c, &argv, true, "system*", a)
+        spawn_wait(&argv, true, "system*", a)
     });
     prim!(b, "%rvm-wait-for-child", 1, VARIADIC, BLOCKS, |c, a| wait_for_child(a[0], "system*", &a[1..]));
     prim!(b, "environ", 0, 1, 0, |c, a| {
@@ -1238,7 +1236,6 @@ pub fn register(b: &mut Builder) {
         let err = super::ports::port_fd(super::ports::current_error(), true).unwrap_or(-1);
         let out = from.map(|p| p.1).or_else(|| super::ports::port_fd(super::ports::current_output(), true)).unwrap_or(-1);
         let inp = to.map(|p| p.0).or_else(|| super::ports::port_fd(super::ports::current_input(), false)).unwrap_or(-1);
-        c.flush_for_child()?;
         let r = do_spawn(&file, &argv, None, [inp, out, err], true);
         unsafe {
             if let Some((_, w)) = from {

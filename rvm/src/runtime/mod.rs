@@ -72,11 +72,6 @@ impl Ctx {
     pub fn new() -> Ctx {
         Ctx { exit: None, drain: FALSE, busy_buffer: FALSE, taken: None }
     }
-    /// Flush every open port before a child process starts, which may write
-    /// to the same files. The only error is that an async comes first.
-    pub fn flush_for_child(&mut self) -> R<()> {
-        ports::flush_all(self).or_else(|e| if matches!(e, Error::Redirect(..)) { Err(e) } else { Ok(()) })
-    }
     /// The process ends with status `code`: what its ports still hold is
     /// written. Output that is lost here is told, and is no success.
     pub fn finish(&mut self, code: i32) -> i32 {
