@@ -1,0 +1,52 @@
+# Temporary: whom does the service that reads the code of new programs leave alone? And does the test of `gaps` pass on macOS and ARM?
+name: tmp-hunt
+on:
+  push:
+    branches: [claude/project-thread-69hgs2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  box:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look
+        run: |
+          gh release download v1.1.7 -D /tmp/dist -p "tera-*-$(uname -m)-unknown-linux-gnu.tar.gz"
+          mkdir /tmp/tera; tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+          (sudo apt-get update -qq || true) >/dev/null; sudo apt-get install -y -qq guile-3.0 time >/dev/null
+          bash .github/tmp/box.sh
+  gaps:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, archive: tera-macos}
+          - {os: ubuntu-24.04-arm, archive: tera-ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: /tmp/dist
+          run-id: 52410682036
+          github-token: ${{ github.token }}
+      - if: runner.os == 'macOS'
+        run: |
+          brew install libunistring coreutils guile
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - if: runner.os == 'Linux'
+        run: (sudo apt-get update -qq || true) >/dev/null; sudo apt-get install -y -qq guile-3.0 libunistring-dev >/dev/null
+      - name: The tests
+        run: |
+          mkdir /tmp/tera; tar -C /tmp/tera --strip-components=1 -xzf /tmp/dist/tera-*.tar.gz
+          guile --version | head -1
+          TERA=/tmp/tera/bin/tera python3 tests/lab/run.py gaps_lists_what_is_slower cost_says_what_moved cost_leaves_out_what_linux_does build_has_no_modules_of_others
