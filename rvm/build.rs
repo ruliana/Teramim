@@ -68,7 +68,11 @@ fn link_libraries() {
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
     } else {
         println!("cargo:rerun-if-changed=c/glibc.c");
-        cc::Build::new().file("c/glibc.c").opt_level(2).compile("tera_glibc");
+        // An object, not an archive: a linker that reads archives in order
+        // (GNU ld, on ARM) is past it when aws-lc asks for its functions.
+        for object in cc::Build::new().file("c/glibc.c").opt_level(2).compile_intermediates() {
+            println!("cargo:rustc-link-arg={}", object.display());
+        }
     }
 }
 

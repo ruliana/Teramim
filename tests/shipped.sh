@@ -5,7 +5,8 @@
 # Usage: tests/shipped.sh   (RVM names the tera to test)
 cd "$(dirname "$0")/.." || exit 2
 RVM=${RVM:-$PWD/rvm/target/release/tera}
-d=$(mktemp -d /tmp/tera-shipped-XXXXXX)
+# (By its real name: /tmp is a link on macOS, and current-filename follows it.)
+d=$(cd "$(mktemp -d /tmp/tera-shipped-XXXXXX)" && pwd -P)
 fail=0
 . tests/times.sh
 check() { lap "$1"; if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected: $3"; echo "     got: $2"; fail=1; fi; }
