@@ -34,54 +34,46 @@ fn main() {
     }
     println!("cargo:rustc-env=RVM_HOST_TYPE={}", host_type());
     println!("cargo:rustc-env=RVM_PRIMS_HASH={:016x}", h);
-    link_unistring();
+    link_libraries();
     build_regex();
     build_mi_fork();
     probe_constants("cvars.txt", "cvars.rs", "CVARS");
     probe_constants("langinfo.txt", "langinfo.rs", "NL_ITEMS");
 }
 
-/// libunistring (src/runtime/unicode.rs).  Machines that have the library
-/// often lack the `libunistring.so` name the linker looks for (it comes
-/// with the development package), so link the versioned file when that
-/// is all there is.
-fn link_unistring() {
-    let dirs = [
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib64",
-        "/usr/lib",
-        "/usr/local/lib",
-        "/opt/homebrew/lib",
-    ];
-    // macOS has no libunistring of its own, and Homebrew's directory is
-    // not where a user's machine has one: link it into the binary.
+/// The libraries that a user's machine may lack, or have in another
+/// version, go into the binary: libunistring (src/runtime/unicode.rs) and,
+/// on Linux, libcrypt (macOS has crypt(3) in its libc). A distribution
+/// without the archives (Fedora) links its own shared ones.
+fn link_libraries() {
     let macos = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|t| t == "macos");
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let dirs = [
+        format!("/usr/lib/{arch}-linux-gnu"),
+        "/usr/lib64".into(),
+        "/usr/lib".into(),
+        "/usr/local/lib".into(),
+        "/opt/homebrew/lib".into(),
+    ];
+    for name in if macos { &["unistring"][..] } else { &["unistring", "crypt"] } {
+        // By path: ld64 prefers a dylib of the same name in any directory.
+        match dirs.iter().map(|d| format!("{d}/lib{name}.a")).find(|f| Path::new(f).exists()) {
+            Some(archive) => println!("cargo:rustc-link-arg={archive}"),
+            None => println!("cargo:rustc-link-lib=dylib={name}"),
+        }
+    }
     if macos {
-        // Any directory with the archive: another may hold only the dylib.
-        if let Some(d) = dirs.iter().find(|d| std::path::Path::new(d).join("libunistring.a").exists()) {
-            // By path: ld64 prefers a dylib of the same name in any directory.
-            println!("cargo:rustc-link-arg={}/libunistring.a", d);
-            println!("cargo:rustc-link-lib=iconv");
-            // Its locale-name lookup reads the user's preferences.
-            println!("cargo:rustc-link-lib=framework=CoreFoundation");
-            return;
+        println!("cargo:rustc-link-lib=iconv");
+        // libunistring's locale-name lookup reads the user's preferences.
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+    } else {
+        println!("cargo:rerun-if-changed=c/glibc.c");
+        // An object, not an archive: a linker that reads archives in order
+        // (GNU ld, on ARM) is past it when aws-lc asks for its functions.
+        for object in cc::Build::new().file("c/glibc.c").opt_level(2).compile_intermediates() {
+            println!("cargo:rustc-link-arg={}", object.display());
         }
     }
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
-        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        names.sort();
-        if names.iter().any(|n| n == "libunistring.so" || n == "libunistring.dylib") {
-            println!("cargo:rustc-link-search=native={}", d);
-            break;
-        }
-        if let Some(n) = names.iter().find(|n| n.starts_with("libunistring.so.")) {
-            println!("cargo:rustc-link-arg={}/{}", d, n);
-            return;
-        }
-    }
-    println!("cargo:rustc-link-lib=dylib=unistring");
 }
 
 fn probe_constants(list: &str, out_name: &str, table: &str) {

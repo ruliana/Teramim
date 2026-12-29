@@ -208,10 +208,12 @@ fn main() {
         unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(|s| s.as_str()) == Some("--cache") {
+    // In a bundle every argument is the program's; the first is its name.
+    let bundled = interp::load::bundled_program();
+    if bundled.is_empty() && args.first().map(|s| s.as_str()) == Some("--cache") {
         exit(interp::load::cache_command(&args[1..]));
     }
-    if args.first().map(|s| s.as_str()) == Some("--image") {
+    if bundled.is_empty() && args.first().map(|s| s.as_str()) == Some("--image") {
         exit(interp::image::command(&args[1..]));
     }
     // `tera FILE ARG...` exports FILE while the VM boots. Everything
@@ -221,10 +223,11 @@ fn main() {
     let shell = || format!("{}/runtime/shell.scm", interp::load::home());
     let arg0 = std::env::args().next().unwrap_or_else(|| "tera".into());
     let (mode, file, argv) = match args.as_slice() {
+        _ if !bundled.is_empty() => ("run", bundled[0].0.to_string_lossy().into_owned(), args.clone()),
         [m, f, r @ ..] if m == "--dump" => ("dump", f.clone(), [&[f.clone()], r].concat()),
-        // `tera check FILE`, `tera test FILE`, `tera doc NAME`: a tool, not
-        // a program, unless there is a program of that name.
-        [f, ..] if matches!(f.as_str(), "check" | "test" | "doc") && !Path::new(f).is_file() => {
+        // `tera check FILE`, `tera test FILE`, `tera doc NAME`, `tera bundle
+        // FILE`: a tool, not a program, unless there is a program of that name.
+        [f, ..] if matches!(f.as_str(), "check" | "test" | "doc" | "bundle") && !Path::new(f).is_file() => {
             let run = ["-c".to_string(), "((@ (teramim tools) main) (command-line))".into()];
             ("run", shell(), [&[arg0], &run[..], &args[..]].concat())
         }
@@ -242,6 +245,7 @@ fn main() {
     // Export the program while the VM boots (it needs only Guile).
     let text = std::thread::Builder::new().spawn({
         let (mode, file, env) = (mode, file.clone(), env.clone());
+        let programs = if bundled.is_empty() { vec![(file.clone().into(), env.clone())] } else { bundled };
         move || {
             let _sampled = cost::thread();
             cost::now(cost::Doing::Loading);
@@ -249,7 +253,10 @@ fn main() {
                 "dump" => interp::load::exported(Path::new(&file), &env)
                     .and_then(|t| interp::load::parse_text(&t))
                     .map(|ps| ps.into_iter().map(|p| interp::load::Ready::Cps(vec![p])).collect()),
-                _ => interp::load::program_units(Path::new(&file), &env),
+                _ => {
+                    let units: Result<Vec<_>, _> = programs.iter().map(|(f, env)| interp::load::program_units(f, env)).collect();
+                    units.map(|u| u.into_iter().flatten().collect())
+                }
             }
         }
     });

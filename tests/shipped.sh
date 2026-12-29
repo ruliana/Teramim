@@ -5,7 +5,8 @@
 # Usage: tests/shipped.sh   (RVM names the tera to test)
 cd "$(dirname "$0")/.." || exit 2
 RVM=${RVM:-$PWD/rvm/target/release/tera}
-d=$(mktemp -d /tmp/tera-shipped-XXXXXX)
+# (By its real name: /tmp is a link on macOS, and current-filename follows it.)
+d=$(cd "$(mktemp -d /tmp/tera-shipped-XXXXXX)" && pwd -P)
 fail=0
 . tests/times.sh
 check() { lap "$1"; if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected: $3"; echo "     got: $2"; fail=1; fi; }
@@ -69,6 +70,7 @@ check "shipped code runs" "$(run "$d/prog.scm")" "(6 plain)"
 check "shipped code: nothing compiled here" "$(taken)/ $(here)" "$all/ "
 check "shipped code, second run" "$(run "$d/prog.scm")" "(6 plain)"
 check "an error names the source here" "$(run -c '((@ (lib deep user) fail) 5)' | grep -c "lib/deep/user.scm:3")" 1
+check "current-filename is the place here" "$(cd / && run -c '(display ((@ (lib deep user) where)))')" "$d/moved/site/lib/deep/user.scm"
 fresh
 check "GUILE_LOAD_COMPILED_PATH" "$(GUILE_LOAD_PATH=$d/moved/site GUILE_LOAD_COMPILED_PATH=$d/none:$d/moved/ccache "$RVM" "$d/prog.scm" 2>&1) $(taken)/ $(here)" "(6 plain) $all/ "
 fresh

@@ -705,6 +705,18 @@ Status values:
 - **rvm:** makes a mask only when it fits in a fixnum
   (`tests/diff/one-answer.scm`).
 
+## G70. `current-filename` is `#f` in a file found on the load path (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `/tmp/q/lib/m.scm` has `(define-module (lib m) #:export (w))` and
+  `(define (w) (current-filename))`; `cd / && guile -L /tmp/q -c '(use-modules (lib m)) (display (w))'`.
+- **Expected:** `/tmp/q/lib/m.scm`, which it prints when it was compiled with
+  `/tmp/q` as the current directory.
+- **Cause:** the source of such a file is its name below the directory of the
+  load path, and the macro gives that to `canonicalize-path`, which looks
+  below the current directory.
+- **rvm:** looks for the name on the load path first (`tests/bundle.sh`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

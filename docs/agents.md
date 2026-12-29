@@ -10,6 +10,7 @@ could not run. The full manual is [manual.md](manual.md).
 tera check shop.scm              # every syntax error, unknown name, wrong argument count
 tera shop.scm                    # run it; an error shows the source and the likely cause
 tera test shop-test.scm          # SRFI 64: prints the failures, exits with 1
+tera bundle shop.scm             # one file, `shop`, that runs without tera
 tera doc fold                    # what it is, and the module to import
 tera -c '(display (+ 1 2))'      # one expression; prints only what the code prints
 tera -s /dev/stdin <<'EOF'       # a program without a file

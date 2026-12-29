@@ -1840,6 +1840,13 @@ principle). Measured on the 4-vCPU cloud VM.
     the release archive, which carries the stage-2 image, in a container
     with neither Guile nor Rust and passes all diff tests against
     recorded outputs and check-guile.
+- **Bundles** (`tera bundle`, `interp/bundle.rs`, `(teramim bundle)`): an
+  installed tree with `share/tera/code`, the compiled code of each of its
+  files under the file's own name. Where that directory is, there is no
+  cache, no compiler and no version to compare: a file has its code there or
+  is evaluated. Code that says where its file is (`current-filename`) says
+  `(%%rvm:here%% "NAME")` in a bundle and in what a library ships, and gets
+  the name of the place where it is found.
 - **Code cache:**
   - The key covers the macros and modules a file was expanded against,
     so editing a macro recompiles its users (`tests/cache.sh`). A file

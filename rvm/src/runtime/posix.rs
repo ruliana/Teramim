@@ -1035,7 +1035,6 @@ pub fn register(b: &mut Builder) {
     });
     }
     prim!(b, "crypt", 2, 2, 0, |c, a| {
-        #[cfg_attr(target_os = "linux", link(name = "crypt"))]
         unsafe extern "C" {
             fn crypt(key: *const libc::c_char, salt: *const libc::c_char) -> *mut libc::c_char;
         }

@@ -59,6 +59,7 @@ Commands of Teramim (each has --help):
   tera check FILE...   what is wrong in files, without running them
   tera test FILE...    run SRFI 64 tests; print the failures, exit with 1
   tera doc NAME        what a name is, and which module to import it from
+  tera bundle FILE     make one file of a program, which runs without tera
   tera-repl            operate a running REPL from a shell or a program:
                        evaluate, look into errors, replace functions
 Guides: share/doc/tera/agents.md and manual.md under the installation, or

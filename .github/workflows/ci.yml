@@ -208,6 +208,14 @@ jobs:
         run: tests/imports.sh
       - name: Code that libraries ship
         run: tests/shipped.sh
+      - name: Programs as one file
+        run: KEEP=/tmp/bundles tests/bundle.sh
+      - name: The same files on older systems, with nothing installed
+        run: |
+          for system in ubuntu:22.04 debian:12-slim; do
+            echo "$system"
+            docker run --rm -v "$PWD:/src:ro" -v /tmp/bundles:/bundles:ro $system sh /src/tests/bundle.sh --run /bundles
+          done
       - name: Soak (120 s)
         run: $TERA tests/soak/soak.scm 120
       - name: Dead memory goes back to the system
@@ -490,6 +498,8 @@ jobs:
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
       - name: Code that libraries ship
         run: RVM=/tmp/tera/bin/tera tests/shipped.sh
+      - name: Programs as one file
+        run: TERA=/tmp/tera/bin/tera tests/bundle.sh
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       # AArch64 may show a thread's stores to the others in another order.
@@ -551,6 +561,8 @@ jobs:
         run: RVM=/tmp/tera/bin/tera tests/imports.sh
       - name: Code that libraries ship
         run: RVM=/tmp/tera/bin/tera tests/shipped.sh
+      - name: Programs as one file
+        run: TERA=/tmp/tera/bin/tera tests/bundle.sh
       - name: Every module exports what Guile's does
         run: RVM=/tmp/tera/bin/tera tests/exports/check.sh
       # AArch64 may show a thread's stores to the others in another order.
