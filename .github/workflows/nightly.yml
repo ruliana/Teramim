@@ -104,21 +104,27 @@ jobs:
         run: |
           lscpu | sed -n 's/^Model name: *//p' | head -1 | tee race.txt
           echo "kind=$(lscpu | sed -n 's/^Vendor ID: *//p')" >>"$GITHUB_OUTPUT"
-      - name: Is it the first of its kind? (A name can be taken once.)
-        id: first
-        continue-on-error: true
+      - id: machine
         uses: actions/upload-artifact@v4
         with:
-          name: race-${{ steps.processor.outputs.kind }}
+          name: machine-${{ steps.processor.outputs.kind }}-${{ matrix.machine }}
           path: race.txt
+      - name: Is it the first of its kind?
+        id: first
+        run: |
+          sleep 30  # The list then has those that came in the same second.
+          first=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '
+            [.artifacts[] | select(.name | startswith("machine-${{ steps.processor.outputs.kind }}-"))]
+            | sort_by(.created_at, .id)[0].id')
+          [ "$first" != "${{ steps.machine.outputs.artifact-id }}" ] || echo "here=1" >>"$GITHUB_OUTPUT"
       - name: Keep the benchmark programs (their server fails at times)
-        if: steps.first.outcome == 'success'
+        if: steps.first.outputs.here
         uses: actions/cache@v4
         with:
           path: bench/src/r7rs-benchmarks
           key: r7rs-${{ hashFiles('bench/fetch-r7rs.sh') }}
       - name: Race
-        if: steps.first.outcome == 'success'
+        if: steps.first.outputs.here
         run: |
           (sudo apt-get update -qq || true) >/dev/null
           sudo apt-get install -y -qq libunistring-dev >/dev/null
@@ -126,11 +132,10 @@ jobs:
           { echo '```'; cat race.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           exit ${status:-0}
       - uses: actions/upload-artifact@v4
-        if: always() && steps.first.outcome == 'success'
+        if: always() && steps.first.outputs.here
         with:
           name: race-${{ steps.processor.outputs.kind }}
           path: race.txt
-          overwrite: true
   raced:
     # What is slower or larger than the last release: one issue, written anew
     # by each run on main. It closes by itself.
