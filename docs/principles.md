@@ -16,7 +16,8 @@ kept "in case". Git history keeps it.
   rehash and reread paths that only a moving collector needed.)
 - An experiment that was measured and rejected is recorded in the docs
   (what, numbers, why) and its code deleted. Re-measuring means
-  re-adding it.
+  re-adding it. For speed and memory there is one list:
+  [speed-and-memory.md](speed-and-memory.md#tried-and-dropped).
 - Before adding a knob, option or layer, check whether an existing one
   can do the job.
 - Dead code found while working is deleted in the same change, or in a

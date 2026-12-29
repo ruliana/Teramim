@@ -348,7 +348,7 @@ In ice-9/boot-9.scm:
     <p>Read this before you switch.</p>
   </div>
   <dl class="limit-list">
-    <div><dt>Memory</dt><dd>Peak resident memory is {{memory-a}} Guile's on the r7rs set and {{memory-b}} on the library set. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
+    <div><dt>Memory</dt><dd>Peak resident memory is {{memory-a}} Guile's on the r7rs set and {{memory-b}} on the library set. In each program, 3 to 4&nbsp;MB of it are not Teramim's doing: on GitHub's machines, which measure this, a service reads all of its code into memory, but not Guile's. Symbols and code compiled at run time are never freed. <a href="https://github.com/ruliana/teramim/blob/main/docs/memory-plan.md">Causes and plans</a>.</dd></div>
     <div><dt>Start-up</dt><dd><code>hello world</code> takes about {{hello}}&nbsp;ms against Guile's {{hello-guile}}&nbsp;ms. For many short-lived processes, Guile is faster.</dd></div>
     <div><dt>No C extensions</dt><dd>There is no libguile, so extensions written against <code>libguile.h</code> do not load. Bindings through <code>(system foreign)</code> work.</dd></div>
     <div><dt>No Guile bytecode</dt><dd><code>.go</code> files are neither loaded nor written. Teramim caches its own compiled form in <code>~/.cache/rvm</code>.</dd></div>
