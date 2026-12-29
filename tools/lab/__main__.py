@@ -1,7 +1,7 @@
 """The lab's command line (docs/lab.md)."""
 import argparse, glob, os, signal, sys, zlib
 
-import blame, builds, cost, diff, hunt, programs, prove, race, record, runs, saved, work
+import blame, builds, cost, diff, gaps, hunt, programs, prove, race, record, runs, saved, work
 
 
 def build_command(a):
@@ -73,7 +73,7 @@ def blame_command(a):
         number = blame.Counted(program)
     else:
         number = blame.Raced(program, a.samples, a.number)
-    return blame.show(number, f"{a.number} of {program}", a.old or builds.last_release(), a.new)
+    return blame.show(number, f"{a.number} of {program}", a.old, a.new)
 
 
 def cost_command(a):
@@ -81,6 +81,10 @@ def cost_command(a):
     if len(names) > 2:
         raise builds.LabError("cost looks at one build or compares two")
     return cost.show(a.program, tuple(builds.build(name) for name in names))
+
+
+def gaps_command(a):
+    return gaps.show(a.procedures, builds.build(a.build))
 
 
 def record_command(a):
@@ -102,7 +106,7 @@ def main():
         p.add_argument("arguments", nargs="*")
         p.add_argument("--in", dest="context", choices=runs.CONTEXTS, default=context)
 
-    build = dict(help="`.` (the default), 1.1.3, pr/N, a commit, the directory of an installed one")
+    build = dict(help="`.` (the default), `release` (the last one), 1.1.3, pr/N, a commit, the directory of an installed one")
     schedule = dict(help=f"the schedule (default: {runs.Run.schedule!r})")
     p = verb("build", build_command, "print the directory of a build")
     p.add_argument("build", nargs="?", default=".", **build)
@@ -150,7 +154,7 @@ def main():
     p = verb("blame", blame_command, "which commits moved a number of a program")
     p.add_argument("number", choices=["time", "memory", "instructions", "answer"])
     program(p)
-    p.add_argument("--from", dest="old", help="a build before the change (default: the last release)")
+    p.add_argument("--from", dest="old", default="release", help="a build before the change (default: the last release)")
     p.add_argument("--to", dest="new", default=".", help="one after it (default: the working tree)")
     p.add_argument("--at", default="", metavar="SCHEDULE", help="the schedule for an answer (default: none)")
     p.add_argument("--samples", type=int, default=blame.SAMPLES, help=f"races of each build, for time and memory (default: {blame.SAMPLES})")
@@ -158,6 +162,10 @@ def main():
     p = verb("cost", cost_command, "where the time and the memory of a program go; with two builds, what moved")
     p.add_argument("program", help="a benchmark program, or a file")
     p.add_argument("--build", action="append", **build)
+
+    p = verb("gaps", gaps_command, "the calls that take longer than on stock Guile")
+    p.add_argument("procedures", nargs="*", help="every call of these, slower or not")
+    p.add_argument("--build", default=".", **build)
 
     p = verb("record", record_command, "record what stock Guile prints for programs of tests/diff")
     p.add_argument("programs", nargs="*")

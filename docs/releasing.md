@@ -24,6 +24,9 @@ commit, stops within a minute if not, and then publishes:
    ([direct link](https://github.com/ruliana/teramim/actions/workflows/nightly.yml)).
    Its input sets the seconds per job. Not needed when a scheduled run
    passed on this commit.
+   It also races main against the last release. What is slower or larger is
+   in the issue "Slower or larger than the last release", and does not hold
+   up a release.
 3. When CI and that run are green, start the release, either way:
    - On GitHub: Actions, workflow "Release", "Run workflow" on branch main
      ([direct link](https://github.com/ruliana/teramim/actions/workflows/release.yml)).

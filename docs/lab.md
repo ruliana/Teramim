@@ -12,7 +12,7 @@ A build is an argument, not a step. Its name is one of
 | Name | Build |
 | --- | --- |
 | `.` | the working tree, with what is not committed |
-| `1.1.3` | a release |
+| `1.1.3`, `release` | a release, the last one |
 | `pr/212` | the head of a pull request |
 | `bcc584c`, `HEAD~2` | a commit |
 | `/opt/tera` | the tree that is installed there |
@@ -73,7 +73,7 @@ terms, separated by spaces:
 | `beat=N` | a thread offers a fork to others every N events |
 | `jit=N`, `hot=N` | calls before a function is compiled, and before the second tier |
 | `jitter=N` | not in turns: threads run together, and yield and sleep at random |
-| `luck=N` | compiled code lies elsewhere, and the first collection comes a little later; each N in its own way |
+| `luck=N` | compiled code lies elsewhere, and the first collection comes a little sooner or later; each N in its own way |
 
 An ACTION is `gc` (every heap), `own-gc` (the heap of the running task),
 `switch` (the turn ends), `interrupt` (an async: the thunk given to
@@ -204,7 +204,7 @@ only these. Programs that moved by 1% or more are listed. It fails only when
 a program answers something else.
 
 - **These numbers repeat where seconds do not.** Equal builds differ by less
-  than 0.3% in instructions and by 3 MB, on a busy machine too. That needs
+  than 0.3% in instructions and by 4 MB, on a busy machine too. That needs
   one thread (`RVM_WORKERS=0`), and a heap that grows by what is alive and
   not by the time a collection takes.
 - **They are an alarm, not a verdict.** Instructions do not say how long
@@ -268,6 +268,10 @@ with 95%.
   `bench/par/run.sh`.
 - The processor matters. A change of the layout of compiled code has made a
   program 33% slower on Intel and 9% faster on AMD.
+- **Every night** main races against the last release, all programs, on one
+  machine of each kind that GitHub gives (`nightly.yml`, job `race`). Its
+  summary has the pages. What is slower or larger is in the issue "Slower or
+  larger than the last release", which each run writes anew.
 
 ## Which change did it
 
@@ -350,7 +354,7 @@ program go: a benchmark program or a file.
 - **MEMORY** is the process by what it is for, then the heap by the line that
   made it. The lines that make much cause collections, and what is alive makes
   each of them long. How much of `tera itself` and of `files` is in memory is up
-  to Linux too, so there a change is told from 3 MB on. (On GitHub's machines a
+  to Linux too, so there a change is told from 4 MB on. (On GitHub's machines a
   service, `provjobd`, reads the code of each new program out of its memory, and
   then all of it is there.)
 - **NOT INLINED, NOT COMPILED** is what the JIT left out and why, in the
@@ -359,7 +363,8 @@ program go: a benchmark program or a file.
   of the time that each instruction takes.
 
 With two builds the page starts with what moved from the first to the second:
-each number that differs by 1% of the whole, and by more than luck does.
+each number that differs by 1% of the whole, and by more than luck does. (A line
+has the number that it has in the second build.)
 
     $ ./lab cost takl --build HEAD --build .
     MOVED  takl: 0.490 s -> 0.392 s, 14.8 -> 14.8 MB   7 s
@@ -380,5 +385,51 @@ Then comes the page of the second one, and at its end the hottest loop of both.
   `rvm/src/runtime/cost.rs`), so a build from before 1.1.8 cannot.
 - It needs `nm`, `objdump` and `cc` (`apt-get install binutils gcc`). On a Mac
   the memory of the process is one number, not split by what it is for.
+
+## What to improve next
+
+**`./lab gaps`** lists the calls that take at least twice as long as on stock
+Guile, for every procedure that Guile exports.
+
+```
+$ ./lab gaps
+GAPS  345 of 1445 calls take at least twice as long as on Guile 3.0.12   20 s
+                                                      with 10 things                 with 1,000 things
+  files  call                                            Guile     tera             Guile     tera
+     34  (string-join lstr sa)                          697 ns   766 ns   1.1x   245.9 us   1.9 ms   7.7x
+     40  (member v lstr)  (srfi srfi-1)                 646 ns  1221 ns   1.9x    40.3 us 121.3 us   3.0x
+      3  (search-path lstr s)                          4765 ns  6515 ns   1.4x   628.4 us   1.4 ms   2.3x
+      1  (list->integer ls)  (srfi srfi-60)              33 ns    44 ns   1.3x    6062 ns 404.4 us  66.7x
+     36  (count plus ls)  (srfi srfi-1)                 130 ns   281 ns   2.1x    11.4 us  29.6 us   2.6x
+      8  (with-exception-handler (lambda (e) 1) (lamb   240 ns   860 ns   3.6x     240 ns   880 ns   3.6x
+     80  (equal? v s)                                    35 ns   102 ns   2.8x      46 ns   100 ns   2.1x
+     39  (/ one i)                                       26 ns   161 ns   5.7x     123 ns   165 ns   1.3x
+     ...
+```
+
+Each call is timed with 10 and with 1,000 things in its arguments. (`lstr` is a
+list of strings and `sa` a string that is not ASCII: `argument` in
+`tools/lab/gaps.scm` has all kinds.) The first line is the call by which
+programs lose most: the time lost, by the number of files of the library and of
+the benchmark programs that call the procedure.
+
+- `./lab gaps string-join map` has every call of these, slower or not. That
+  also says what a change to a procedure did. It takes 3 seconds, all calls 20,
+  and 45 the first time with a build, which compiles them.
+- **Nobody writes these calls down.** Guile tries its own procedures with
+  arguments of 35 kinds and keeps up to four calls of each that take
+  different times (once for each version of Guile, 10 seconds more). A new
+  procedure of Guile is timed by itself. Only calls that need a state, a port or
+  a closure are in a list, at the end of that file.
+- Guile and tera take turns on one core, call by call: a moment in which the
+  machine is slow is slow for both. In a second run, half of the numbers in the
+  column `x` move by 10% or more, one in ten by 40%.
+- **It is where to look, not what a program would win.** That is the share of
+  the call in the program, which `./lab cost` has.
+- `FAIL, but not on Guile` is a difference from Guile: a bug, or a line of
+  `tests/values/differences.txt`.
+- It needs `guile` on the `PATH`, best the version that Teramim follows
+  (`tools/install-guile.sh`): an older one is slower or faster in places. Both
+  run on one thread.
 
 `tests/lab/run.py` tests the lab.

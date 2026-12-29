@@ -13,9 +13,10 @@ PLACE = f"{STORE}/programs"
 TYPICAL = f"{ROOT}/bench/typical"
 # How many MB more an equal run can have, because of what Linux has in memory of
 # the files of a build. It brings in more than the program asked for, and all of
-# its code once somebody reads that out of the program's memory. `provjobd` does
-# so on GitHub's machines, 30 to 400 ms after the start.
-FILES = 3
+# its code, and that of the libraries it uses, once somebody reads that out of the
+# program's memory: 3.6 MB. `provjobd` does so on GitHub's machines, 30 to 400 ms
+# after the start.
+FILES = 4
 # A datum at the start of an input, with the comments before it: an atom or a
 # list without lists.
 DATUM = re.compile(r"(?:\s|;.*\n)*(?:\([^()]*\)|[^\s();]+)")

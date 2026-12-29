@@ -77,6 +77,84 @@ jobs:
           workspaces: rvm -> /tmp/tsan
       - name: ThreadSanitizer, 40 scheduler seeds
         run: TSAN_TARGET=/tmp/tsan TSAN_SEEDS="$(seq -s ' ' "$GITHUB_RUN_NUMBER"00 "$GITHUB_RUN_NUMBER"39)" tests/tsan.sh
+  race:
+    # Main against the last release (docs/lab.md, Races), on each kind of
+    # processor that turns up: a change of where code lies has made a program
+    # 33% slower on Intel and 9% faster on AMD. GitHub does not say what a job
+    # will get, so several machines look, and the first of its kind races.
+    # What they find is for the next change, not against a release.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - {os: ubuntu-24.04-arm, machine: 9}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: processor
+        run: |
+          lscpu | sed -n 's/^Model name: *//p' | head -1 | tee race.txt
+          echo "kind=$(lscpu | sed -n 's/^Vendor ID: *//p')" >>"$GITHUB_OUTPUT"
+      - id: machine
+        uses: actions/upload-artifact@v4
+        with:
+          name: machine-${{ steps.processor.outputs.kind }}-${{ matrix.machine }}
+          path: race.txt
+      - name: Is it the first of its kind?
+        id: first
+        run: |
+          sleep 30  # The list then has those that came in the same second.
+          first=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '
+            [.artifacts[] | select(.name | startswith("machine-${{ steps.processor.outputs.kind }}-"))]
+            | sort_by(.created_at, .id)[0].id')
+          [ "$first" != "${{ steps.machine.outputs.artifact-id }}" ] || echo "here=1" >>"$GITHUB_OUTPUT"
+      - name: Keep the benchmark programs (their server fails at times)
+        if: steps.first.outputs.here
+        uses: actions/cache@v4
+        with:
+          path: bench/src/r7rs-benchmarks
+          key: r7rs-${{ hashFiles('bench/fetch-r7rs.sh') }}
+      - name: Race
+        if: steps.first.outputs.here
+        run: |
+          (sudo apt-get update -qq || true) >/dev/null
+          sudo apt-get install -y -qq libunistring-dev >/dev/null
+          ./lab race --all --samples 40 --build HEAD --against release >>race.txt || status=$?
+          { echo '```'; cat race.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          exit ${status:-0}
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.first.outputs.here
+        with:
+          name: race-${{ steps.processor.outputs.kind }}
+          path: race.txt
+  raced:
+    # What is slower or larger than the last release: one issue, written anew
+    # by each run on main. It closes by itself.
+    needs: race
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: race-*
+      - run: tools/raced.sh race-*/race.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
   report:
     # Scheduled runs notify nobody.
     needs: [long, tsan]

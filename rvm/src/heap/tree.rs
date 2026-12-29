@@ -737,9 +737,10 @@ static EXTERNAL_SINCE: AtomicUsize = AtomicUsize::new(0);
 static EXTERNAL_BUDGET: AtomicUsize = AtomicUsize::new(MIN_EXTERNAL);
 const MIN_EXTERNAL: usize = 8 << 20;
 
-/// The first collection comes later than it would, by up to the least budget.
+/// The first collection comes up to 1 MiB sooner or later than it would, and
+/// as often sooner: a build without this switch then needs no less memory.
 pub fn try_luck() {
-    GLOBAL_BUDGET.fetch_add(schedule::luck(MIN_HEAP), Relaxed);
+    GLOBAL_BUDGET.store(MIN_HEAP + schedule::luck(MIN_HEAP / 2) - schedule::luck(MIN_HEAP / 2), Relaxed);
 }
 
 /// `bytes` outside the GC heap now owned by a heap object (`grow`), or
