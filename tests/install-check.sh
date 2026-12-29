@@ -24,6 +24,11 @@ if [ "$(uname)" = Darwin ]; then
   check "a foreign library of the user's" "$("$tera" -c "(use-modules (system foreign) (system foreign-library)) (display ((foreign-library-function \"$lib/libanswer.dylib\" \"tera_answer\" #:return-type int)))" 2>/dev/null)" 42
   rm -rf "$lib"
   check "JIT entitlement" "$(codesign -d --entitlements - "$tera" 2>&1 | grep -c 'allow-unsigned-executable-memory')" 1
+else
+  # Libraries that every system with glibc has, and no symbol of a glibc
+  # after 2.35, a weak one neither (ld.so of an older one complains).
+  check "no library but glibc's and libgcc" "$(ldd "$tera" | grep -v -e linux-vdso -e ld-linux -e 'libgcc_s\.so\.1' -e 'libm\.so\.6' -e 'libc\.so\.6')" ""
+  check "glibc 2.35 is enough" "$(grep -aoE 'GLIBC_2\.[0-9]+' "$tera" | sort -u -t. -k2 -n | tail -1)" GLIBC_2.35
 fi
 # The first run takes the compiler and the library from the image in the
 # prefix: it compiles nothing itself.

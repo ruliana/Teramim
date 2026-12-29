@@ -233,90 +233,13 @@
              (srfi srfi-9)
              ((ice-9 threads) #:select (current-processor-count)))
 
-;; The module names FORM imports.
-(define (form-imports form)
-  (define (spec-name spec)              ; NAME or (NAME #:select ...)
-    (match spec
-      (((? pair? name) . _) name)
-      (_ spec)))
-  (define (import-set-name set)         ; R6RS and R7RS
-    (match set
-      (((or 'only 'except 'prefix 'rename 'library) (? pair? set) . _)
-       (import-set-name set))
-      (((or 'for) set . _) (import-set-name set))
-      (('srfi (or (? integer? n) (? srfi-keyword? (= srfi-number n))) . _)
-       `(srfi ,(symbol-append 'srfi- (string->symbol (number->string n)))))
-      ((? list?) (filter symbol? set))  ; (no version)
-      (_ #f)))
-  (define (srfi-keyword? x)             ; (srfi :1), read as a symbol
-    (and (symbol? x) (srfi-number x)))
-  (define (srfi-number x)
-    (let ((s (symbol->string x)))
-      (and (string-prefix? ":" s) (string->number (substring s 1)))))
-  (define (module-imports args)
-    (match args
-      ((#:use-module spec . rest) (cons (spec-name spec) (module-imports rest)))
-      ((_ . rest) (module-imports rest))
-      (_ '())))
-  (match form
-    ((? (negate list?)) '())
-    (('define-module _ . args) (module-imports args))
-    (('use-modules . specs) (map spec-name specs))
-    (('import . sets) (map import-set-name sets))
-    (((or 'library 'define-library) _ . declarations)
-     (append-map form-imports declarations))
-    (_ '())))
-
-;; The lists that FORM quotes, and the modules it names with `@' or
-;; imports further down.
-(define (form-mentions form)
-  (define (data x)
-    (cond ((module-name? x) (list x))
-          ((list? x) (append-map data x))
-          ((pair? x) (append (data (car x)) (data (cdr x))))
-          (else '())))
-  (let walk ((form form))
-    (match form
-      (((or 'quote 'quasiquote) x) (data x))
-      (((or '@ '@@) name _) (list name))
-      ((? list?) (append (form-imports form) (append-map walk form)))
-      (_ '()))))
-
-(define (module-name? x)
-  (and (pair? x) (list? x) (and-map symbol? x)))
-
-;; The names of the modules FILE imports, and of those it mentions.
-(define (file-imports file)
-  (define (names l) (delete-duplicates (filter module-name? l)))
-  (let lp ((forms (readable-forms file)) (imports '()) (mentions '()))
-    (match forms
-      (() (values (names imports) (names mentions)))
-      ((form . rest)
-       (lp rest
-           (append imports (form-imports form))
-           (append (form-mentions form) mentions))))))
-
-;; The forms of FILE up to one that cannot be read.
-(define (readable-forms file)
-  (define forms '())
-  (false-if-exception
-   (call-with-input-file file
-     (lambda (port)
-       (set-port-encoding! port (or (file-encoding port) "UTF-8"))
-       (let lp ()
-         (let ((form (read port)))
-           (unless (eof-object? form)
-             (set! forms (cons form forms))
-             (lp)))))))
-  (reverse forms))
-
 ;; The file that importing the module NAME would compile, or #f.
 (define (import-file name)
   (and (not (module-public-interface* name))
        (let ((file (%search-load-path (string-join (map symbol->string name) "/"))))
          (and file
               (%rvm-module-file? file)
-              (not (%rvm-export-cycle? file))
+              (not (%rvm-no-code? file))
               file))))
 (define (module-public-interface* name)
   (let ((m (resolve-module name #f #:ensure #f)))
@@ -343,7 +266,7 @@
   (define mentioned '())
   ;; The jobs for the modules FILE imports.
   (define (visit file chain above)
-    (call-with-values (lambda () (file-imports file))
+    (call-with-values (lambda () ((@ (rvm imports) file-imports) file))
       (lambda (imports mentions)
         (set! mentioned (append mentions mentioned))
         (filter-map (lambda (name) (visit-module name chain above)) imports))))

@@ -399,6 +399,8 @@ take `--json`. A program in the current directory named `check`, `test` or
   own, and prints the failures and one line for each file. The exit status
   is 1 when a test fails, an error ends a file, or a file has no test.
   (`tera FILE` exits with 0 when tests fail, as `guile` does.)
+- `tera bundle FILE` makes one file that runs without Teramim
+  ([Bundles](#bundles)).
 - `tera doc NAME` prints what a name is and its documentation, and the
   module to import when it needs one. The exit status is 2 when no
   installed module has the name.
@@ -545,6 +547,43 @@ module that came compiled behaves as Teramim's own do, and its other
 procedures may not see a definition replaced at the prompt. The source
 must be installed too. What `compile-file` writes does not say what it was made
 from, so only `load-compiled` takes that.
+
+## Bundles
+
+`tera bundle` makes one file of a program, which runs on a machine without
+Teramim:
+
+    tera bundle -L src -o shop src/shop.scm
+    scp shop server: && ssh server ./shop
+
+The file holds the program, the modules it uses with their compiled code, and
+the parts of Teramim they need; not the compiler, unless the program uses it.
+A small program takes 9 MB, one with Fibers and a web server 11 MB, one with
+the compiler 15 MB. The first run unpacks it into `~/.cache/tera-bundles`
+(`$XDG_CACHE_HOME`; without a home directory, a directory of the user's own
+under `$TMPDIR` or `/tmp`), which takes about 0.2 s and 30 MB. Later runs
+start as fast as `tera shop.scm`.
+
+- `-e FUNCTION` calls a function with the command line, as `tera -e` does. A
+  `-e` in the `#!` lines of the program counts too.
+- `-a PATH` takes a file or a directory that the program reads. It keeps its
+  place next to the program, so `(dirname (current-filename))` leads there.
+- `-m '(my module)'` takes a module that nothing names in the files. Which
+  modules a program uses is found by reading its files, not by running it: a
+  name that it puts together while it runs is not seen.
+
+All arguments of the bundle are the program's, and `(car (command-line))` is
+the name it was started by. `GUILE_LOAD_PATH`, `GUILE_AUTO_COMPILE` and the
+cache settings do not concern it. `eval` works, and `load` of a file that is
+not in the bundle: the evaluator runs it, slower than compiled code.
+
+- A bundle runs on the system and the processor it was made on: Linux with
+  glibc 2.35 or later (not musl, so not Alpine), or macOS 15. It needs `sh`,
+  `tar` and `gzip`.
+- C libraries that the program opens with the FFI are not in it.
+- The source of the program is in it, for error reports to show.
+- A macro that puts a directory of your machine into the code gets a warning:
+  the directory will not be there.
 
 ## Emacs
 

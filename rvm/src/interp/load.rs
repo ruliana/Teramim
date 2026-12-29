@@ -36,7 +36,14 @@ pub struct Layout {
     /// `site`): Guile's own, so libraries installed for Guile under the
     /// same prefix are found.
     pub site_base: String,
+    /// In a bundle (bundle.rs), where the compiled code of its files is, each
+    /// under the file's name below the prefix. It is all the code there is,
+    /// it is never out of date, and other files are evaluated.
+    pub code: Option<PathBuf>,
 }
+
+/// `Layout::code` below the prefix.
+pub const CODE: &str = "share/tera/code";
 
 pub fn layout() -> &'static Layout {
     static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
@@ -52,6 +59,7 @@ pub fn layout() -> &'static Layout {
                 guile_data: format!("{}/share/tera/guile", p),
                 pkglibdir: format!("{}/lib/tera/guile", p),
                 site_base: format!("{}/share/guile", p),
+                code: Some(Path::new(&p).join(CODE)).filter(|d| d.is_dir()),
                 prefix: p,
             };
         }
@@ -70,6 +78,7 @@ pub fn layout() -> &'static Layout {
             guile_data,
             pkglibdir: pkglibdir.to_string(),
             prefix: "/usr".into(),
+            code: None,
         }
     })
 }
@@ -105,10 +114,13 @@ fn env_dirs(name: &str) -> Vec<String> {
     std::env::var(name).unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-/// The load path at the start.
+/// The load path at the start. (A bundle has all of its modules: what the
+/// user set for other programs is not for it.)
 pub fn default_load_path() -> Vec<String> {
     let mut v = library_path().to_vec();
-    v.splice(2..2, env_dirs("GUILE_LOAD_PATH"));
+    if layout().code.is_none() {
+        v.splice(2..2, env_dirs("GUILE_LOAD_PATH"));
+    }
     v
 }
 
@@ -459,6 +471,9 @@ pub const COMPILE_ERROR: &str = "\u{0}rvm-error ";
 
 /// Run the exporter on `file`, starting in module `env`.
 pub fn export(file: &Path, env: &str) -> Result<String, String> {
+    if layout().code.is_some() {
+        return Err(format!("{} is not compiled in this bundle", file.display()));
+    }
     // The files the exporters up the process chain are exporting: a
     // self-hosted export of one of them would start an exporter that
     // needs that same file (the exporter's own program, export.scm, in
@@ -812,7 +827,7 @@ fn content(f: &Path) -> String {
 }
 
 /// The name `%load-path` finds `file` under.
-fn load_path_name(file: &Path) -> Option<String> {
+pub fn load_path_name(file: &Path) -> Option<String> {
     let file = std::fs::canonicalize(file).ok()?;
     let dirs = globals().lookup("%load-path").map(string_list).unwrap_or_default();
     dirs.iter().find_map(|d| {
@@ -866,7 +881,99 @@ fn shipped_entry(code: &[u8], st: &Stamp) -> Result<String, String> {
             None => return Err(format!("{} is another version", dep[0])),
         }
     }
-    Ok(format!("{}\n{}{}", deps, SHIPPED, lines.next().unwrap_or("")))
+    let body = lines.next().unwrap_or("");
+    let name = body.split_once(HERE).and_then(|(_, rest)| rest.split_once("\")")).map(|(name, _)| name);
+    let body = match name {
+        Some(name) => body.replace(&format!("{HERE}{name}\")"), &quoted(&st.file.to_string_lossy())).into(),
+        None => std::borrow::Cow::Borrowed(body),
+    };
+    Ok(format!("{}\n{}{}", deps, SHIPPED, body))
+}
+
+/// What stands for the absolute name of the file itself, which the macro
+/// `current-filename` writes into the code, in code that goes elsewhere:
+/// `(%%rvm:here%% "NAME")`. Shipped code gets the name in the place where it
+/// is found (`shipped_entry`), a bundle's below its prefix (`here`).
+const HERE: &str = "(%%rvm:here%% \"";
+
+/// `s` as `write` writes it, for a file name.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Exported CPS of `file` that does not say where the file is. NAME is for
+/// the constants, SOURCE for the table of source lines.
+fn without_place(text: &str, file: &Path, name: &str, source: &str) -> String {
+    let there = quoted(&file.to_string_lossy());
+    let name = quoted(name);
+    let here = format!("{HERE}{})", &name[1..]);
+    let source = quoted(source);
+    text.split_inclusive('\n')
+        .map(|l| l.replace(&there, if l.starts_with("(sources") { &source } else { &here }))
+        .collect()
+}
+
+/// The literal of `HERE`.
+fn here(a: &[Value]) -> Value {
+    let name = o::string_to_rust(a[0]);
+    o::literal_string(&format!("{}/{}", layout().prefix, name))
+}
+
+// ------------------------------------------------------------- bundles
+
+/// The code of `file`, which starts in module `env`, for a bundle where
+/// the file is `name` below the prefix; and a warning when the code says
+/// something about this machine.
+pub fn code_for_bundle(file: &Path, env: &str, name: &str) -> Result<(Vec<u8>, Option<String>), String> {
+    if library_file(file) {
+        let kernel = is_kernel_file(file);
+        let code = || load_code(file, env, kernel).map(|(_, code)| code.to_vec());
+        if code().is_none() {
+            compile_file(file, env)?;
+        }
+        return Ok((code().ok_or_else(|| format!("{} is not in the code cache", file.display()))?, None));
+    }
+    let env = &env_now(file, env.into());
+    let (canon, st) = stamp(file, env)?;
+    let text = exported(file, env)?;
+    let body = st.strip_str(&text).map_or(text.as_str(), |t| std::str::from_utf8(skip_headers(t.as_bytes())).unwrap_or(t));
+    let source = name.strip_prefix("share/guile/site/3.0/").unwrap_or(name);
+    let body = without_place(body, &canon, name, source);
+    let dir = canon.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| d.len() > 1 && body.contains(d.as_str()));
+    let warning = dir.map(|d| format!("the code of {} has the name of a directory of this machine: {}", file.display(), d));
+    let opts = crate::passes::Options::from_env();
+    let mut w = crate::code::cache::Writer::new();
+    for p in parse_text(&body)? {
+        super::run::compile_unit(p, opts, Some(&mut w)).map_err(|e| format!("compile error: {}", e))?;
+    }
+    if !w.ok {
+        return Err(format!("{} has a constant that compiled code cannot hold", file.display()));
+    }
+    Ok((w.finish(), warning))
+}
+
+/// The name of a file of Teramim below its prefix.
+pub fn library_name(file: &Path) -> Option<String> {
+    let file = std::fs::canonicalize(file).ok()?;
+    let below = |dir: &str, name: &str| {
+        let rest = file.strip_prefix(std::fs::canonicalize(dir).ok()?).ok()?;
+        Some(format!("{}/{}", name, rest.to_str()?))
+    };
+    library_file(&file).then(|| below(&guile_data(), "share/tera/guile").or_else(|| below(home(), "share/tera")))?
+}
+
+/// The compiled code of `file` in the bundle that this is.
+fn bundled_code(code: &Path, file: &Path) -> Option<PathBuf> {
+    static PREFIX: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| std::fs::canonicalize(&layout().prefix).ok());
+    let file = std::fs::canonicalize(file).ok()?;
+    Some(code.join(file.strip_prefix(PREFIX.as_ref()?).ok()?)).filter(|f| f.is_file())
+}
+
+/// The program of the bundle that this is, and what runs after it.
+pub fn bundled_program() -> Vec<(PathBuf, String)> {
+    let mut files = layout().code.as_ref().map_or(Vec::new(), |c| read_manifest(&c.join("program")));
+    files.retain(|(_, env)| env.starts_with("guile-user"));
+    files
 }
 
 /// Compile `file` and write what a library ships of it to `out`, a file or
@@ -892,7 +999,10 @@ fn ship(file: &Path, env: &str, out: &Path) -> Result<(), String> {
         text.push_str(&format!("\t{}\t{}", name, content(f)));
     }
     text.push('\n');
-    text.push_str(&body);
+    text.push_str(&match load_path_name(&st.file) {
+        Some(name) => without_place(&body, &st.file, &name, &name),
+        None => body,
+    });
     let mut out = out.to_path_buf();
     if out.is_dir() {
         let name = load_path_name(&st.file)
@@ -930,7 +1040,7 @@ fn cached_source(file: &Path, env: &str) -> Option<String> {
 /// Four lanes of multiply-xor over 8-byte words (start-up checks a few
 /// megabytes of compiled code: this runs at memory speed). Guards
 /// against damage, not against an adversary.
-fn checksum(b: &[u8]) -> u64 {
+pub fn checksum(b: &[u8]) -> u64 {
     const K: u64 = 0x9e37_79b9_7f4a_7c15;
     let word = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
     let mut h = [K, K.rotate_left(16), K.rotate_left(32), K.rotate_left(48)];
@@ -961,7 +1071,12 @@ fn read_entry(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Write a cache file: the bytes, then their checksum; atomically. Who
+/// What a file of the cache holds: the bytes, then their checksum.
+pub fn with_checksum(bytes: &[u8]) -> Vec<u8> {
+    [bytes, &checksum(bytes).to_le_bytes()].concat()
+}
+
+/// Write a cache file, atomically. Who
 /// can do without the entry drops the error.
 fn write_entry(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = cache_dir();
@@ -1250,22 +1365,34 @@ impl Drop for Mapped {
 }
 
 fn load_code(file: &Path, env: &str, kernel: bool) -> Option<Units> {
-    if !code_cache_on() {
-        return None;
-    }
-    let (_, st) = stamp(file, env).ok()?;
-    let (path, header) = code_cache_path(&st, kernel);
-    let bytes = Mapped::open(&path)?;
-    let mut body = st.strip(bytes.body()?.strip_prefix(header.as_slice())?)?;
-    // The files the expansion depended on (copied from the CPS entry).
-    if let Some(rest) = body.strip_prefix(b"; rvm-deps") {
-        let end = rest.iter().position(|&b| b == b'\n')?;
-        let line = std::str::from_utf8(&body[..10 + end + 1]).ok()?;
-        if !deps_valid(line) {
+    let path;
+    let bytes;
+    let body = if let Some(code) = &layout().code {
+        path = bundled_code(code, file)?;
+        bytes = Mapped::open(&path)?;
+        bytes.body()?
+    } else {
+        if !code_cache_on() {
             return None;
         }
-        body = &rest[end + 1..];
-    }
+        let (_, st) = stamp(file, env).ok()?;
+        let header;
+        (path, header) = code_cache_path(&st, kernel);
+        bytes = Mapped::open(&path)?;
+        let body = st.strip(bytes.body()?.strip_prefix(header.as_slice())?)?;
+        // The files the expansion depended on (copied from the CPS entry).
+        match body.strip_prefix(b"; rvm-deps") {
+            Some(rest) => {
+                let end = rest.iter().position(|&b| b == b'\n')?;
+                let line = std::str::from_utf8(&body[..10 + end + 1]).ok()?;
+                if !deps_valid(line) {
+                    return None;
+                }
+                &rest[end + 1..]
+            }
+            None => body,
+        }
+    };
     match crate::code::cache::decode(body) {
         Ok(u) => {
             touch(&path);
@@ -1385,7 +1512,7 @@ static LOADED: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn manifest_path() -> PathBuf {
-    cache_dir().join("boot-manifest")
+    layout().code.as_ref().map_or_else(|| cache_dir().join("boot-manifest"), |c| c.join("boot"))
 }
 
 /// Files a manifest lists, in order. A manifest that names a file that is
@@ -1398,13 +1525,17 @@ fn read_manifest(path: &Path) -> Vec<Key> {
     let keys: Vec<Key> = text
         .lines()
         .filter_map(|l| l.split_once('\t'))
-        .map(|(env, f)| (PathBuf::from(f), env.to_string()))
+        // (A bundle's lists name files below its prefix.)
+        .map(|(env, f)| (Path::new(&layout().prefix).join(f), env.to_string()))
         .collect();
     if keys.iter().all(|(f, _)| f.exists()) { keys } else { Vec::new() }
 }
 
 /// The manifest of the files `program` loaded after boot last time.
 fn program_manifest_path(program: &str) -> PathBuf {
+    if let Some(code) = &layout().code {
+        return code.join("program");
+    }
     let canon = std::fs::canonicalize(program).unwrap_or_else(|_| PathBuf::from(program));
     cache_dir().join(format!("prog-{:016x}", fnv(canon.to_string_lossy().as_bytes(), 0xcbf29ce484222325)))
 }
@@ -1453,7 +1584,7 @@ pub fn start_prefetch(program: Option<&str>) {
         *PROGRAM_LOADS.lock().unwrap() =
             Some(ProgramLoads {
                 path,
-                frozen: !more.is_empty() && std::env::var_os("RVM_EXPORT_CHILD").is_some(),
+                frozen: layout().code.is_some() || !more.is_empty() && std::env::var_os("RVM_EXPORT_CHILD").is_some(),
                 old: more.clone(),
                 now: Vec::new(),
                 seen: Default::default(),
@@ -1581,7 +1712,7 @@ pub fn finish_boot() {
     crate::code::cache::finish_boot();
     RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
     let keys = std::mem::take(&mut *LOADED.lock().unwrap());
-    if std::env::var_os("RVM_NO_BOOT").is_some() {
+    if std::env::var_os("RVM_NO_BOOT").is_some() || layout().code.is_some() {
         return;
     }
     let text: String = keys.iter().map(|(f, env)| format!("{}\t{}\n", env, f.display())).collect();
@@ -1742,20 +1873,26 @@ static HOME_CANON: std::sync::LazyLock<PathBuf> =
     std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
 
 /// The arguments `path env live?` of `%rvm-compile-file`: the path and the
-/// environment as the cache names it. An exporter started from here on
-/// searches where this program does.
+/// environment as the cache names it.
 fn to_compile(who: &str, a: &[Value]) -> Result<(String, String), Error> {
     let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type(who, 1, "string", a[0]))?;
     let path = copy_of(&path);
     let env = o::string_or_symbol(a[1]).unwrap_or_else(|| "guile-user".into());
     let env = if a[2] != FALSE && !library_file(Path::new(&path)) { format!("live {}", env) } else { env };
+    let env = env_now(Path::new(&path), env);
+    Ok((path, env))
+}
+
+/// `env` as the cache names it for `file` with the program's load path. An
+/// exporter that this thread starts from here on searches there.
+fn env_now(file: &Path, env: String) -> String {
     let now = |name| globals().lookup(name).map(string_list).unwrap_or_default();
     let path_now = now("%load-path");
-    let env = env_on_path(Path::new(&path), env, &path_now);
+    let env = env_on_path(file, env, &path_now);
     let added = |now: Vec<String>, start: Vec<String>| now.into_iter().filter(|d| !start.contains(d)).collect();
     PROGRAM_LOAD_PATH.set(added(path_now, default_load_path()));
     PROGRAM_COMPILED_PATH.set(added(now("%load-compiled-path"), default_compiled_path()));
-    Ok((path, env))
+    env
 }
 
 /// A read or syntax error in the file being compiled goes to kernel.scm as
@@ -1765,6 +1902,10 @@ fn or_compile_error(who: &str, r: Result<Value, String>) -> Result<Value, Error>
         Err(e) if e.starts_with(COMPILE_ERROR) => Ok(o::string(&e[COMPILE_ERROR.len()..])),
         r => r.map_err(|e| Error::misc(Some(who), "~A", vec![o::string(&e)])),
     }
+}
+
+fn file_names(keys: &[Key]) -> Value {
+    o::list(&keys.iter().map(|(f, _)| o::string(&f.to_string_lossy())).collect::<Vec<_>>())
 }
 
 pub fn register(b: &mut Builder) {
@@ -1792,12 +1933,16 @@ pub fn register(b: &mut Builder) {
             _ => FALSE,
         })
     });
-    // An exporter up the process chain is compiling this file, and
-    // rvm's compiler is cached: the file is evaluated from source, as
-    // Guile loads a file it is in the middle of compiling (modules
-    // that import each other). `export` covers the cold compiler.
-    prim!(b, "%rvm-export-cycle?", 1, 1, 0, |_c, a| {
-        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-export-cycle?", 1, "string", a[0]))?;
+    // Whether the file is to be evaluated from source, because there is no
+    // compiled form: a bundle does not have one, or an exporter up the
+    // process chain is compiling the file, and rvm's compiler is cached
+    // (as Guile loads a file it is in the middle of compiling: modules that
+    // import each other; `export` covers the cold compiler).
+    prim!(b, "%rvm-no-code?", 1, 1, 0, |_c, a| {
+        let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("%rvm-no-code?", 1, "string", a[0]))?;
+        if let Some(code) = &layout().code {
+            return Ok(Value::bool(bundled_code(code, Path::new(&path)).is_none()));
+        }
         let Ok(chain) = std::env::var("RVM_EXPORT_CHAIN") else { return Ok(o::FALSE) };
         let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
         // Not while a file the evaluator is made of is being compiled
@@ -1844,6 +1989,25 @@ pub fn register(b: &mut Builder) {
         let out = o::string_or_symbol(a[3]).ok_or_else(|| Error::wrong_type("%rvm-ship-file", 4, "string", a[3]))?;
         or_compile_error("compile", ship(Path::new(&path), &env, Path::new(&out)).map(|_| o::TRUE))
     });
+    // (%rvm-write-bundle out program entry first later data) => warnings.
+    // ENTRY is a file or #f, FIRST and LATER lists of files, DATA a list of
+    // files and their names in turn (bundle.rs, `Contents`).
+    prim!(b, "%rvm-write-bundle", 6, 6, 0, |_c, a| {
+        let files = |v| string_list(v).into_iter().map(PathBuf::from).collect::<Vec<_>>();
+        let what = super::bundle::Contents {
+            program: o::string_to_rust(a[1]).into(),
+            entry: o::is_string(a[2]).then(|| o::string_to_rust(a[2]).into()),
+            first: files(a[3]),
+            later: files(a[4]),
+            data: string_list(a[5]).chunks(2).map(|c| (c[0].clone().into(), c[1].clone())).collect(),
+        };
+        let r = super::bundle::write(&what, Path::new(&o::string_to_rust(a[0])));
+        or_compile_error("bundle", r.map(|w| o::list(&w.iter().map(|w| o::string(w)).collect::<Vec<_>>())))
+    });
+    // The files that the start of tera loads, and those that a compiler does.
+    prim!(b, "%rvm-boot-files", 0, 0, 0, |_c, _a| Ok(file_names(&compiler_manifests().0)));
+    prim!(b, "%rvm-compiler-files", 0, 0, 0, |_c, _a| Ok(file_names(&compiler_manifests().1)));
+    crate::object::register_literal_ctor("here", here);
     // (%rvm-export-begin path env live?) => what `%rvm-export-store` needs
     // once the file that `%rvm-compile-file` would take from the cache
     // under these arguments is exported; #f if it is there already, or if

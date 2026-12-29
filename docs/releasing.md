@@ -87,9 +87,11 @@ that without the change: the old files are the test.
 
 ## Platform notes
 
-- Linux builds come from Ubuntu 24.04. They need glibc 2.35 or later
-  (the 2.39 symbols Rust's standard library uses are weak), and
-  `libunistring.so.5` and `libcrypt.so.1`.
+- Linux builds come from Ubuntu 24.04. They need glibc 2.35 or later and
+  no other library: libunistring and libcrypt are in the binary, and
+  `rvm/c/glibc.c` has what they and Rust's library would ask of a newer
+  glibc. `install-check.sh` fails when the binary names a later version, and
+  CI runs bundles on Ubuntu 22.04 and Debian 12.
 - The macOS build links libunistring statically and needs macOS 15
   (Homebrew's `libunistring.a` targets it). It is signed ad hoc with the
   hardened runtime and the JIT entitlement (`tools/codesign-macos.sh`),

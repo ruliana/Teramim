@@ -60,6 +60,8 @@ first test file with a regression).
 - `tests/shipped.sh` (15 s): code that libraries ship, after a change to
   the exported CPS, the operations, primitives or the code cache. When it
   says that older code does not run: docs/releasing.md, Compiled code.
+- `tests/bundle.sh` (40 s): programs as one file, after a change to
+  `tera bundle`, the loader, load paths or what a start of tera reads.
 - Before a push: the test files of every area the diff touches, and
   `tools/bootstrap.sh /tmp/boot` when the loader, the exporter or the
   cache changed. CI does it for every change.

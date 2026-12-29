@@ -69,6 +69,7 @@ check "shipped code runs" "$(run "$d/prog.scm")" "(6 plain)"
 check "shipped code: nothing compiled here" "$(taken)/ $(here)" "$all/ "
 check "shipped code, second run" "$(run "$d/prog.scm")" "(6 plain)"
 check "an error names the source here" "$(run -c '((@ (lib deep user) fail) 5)' | grep -c "lib/deep/user.scm:3")" 1
+check "current-filename is the place here" "$(cd / && run -c '(display ((@ (lib deep user) where)))')" "$d/moved/site/lib/deep/user.scm"
 fresh
 check "GUILE_LOAD_COMPILED_PATH" "$(GUILE_LOAD_PATH=$d/moved/site GUILE_LOAD_COMPILED_PATH=$d/none:$d/moved/ccache "$RVM" "$d/prog.scm" 2>&1) $(taken)/ $(here)" "(6 plain) $all/ "
 fresh

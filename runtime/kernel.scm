@@ -187,15 +187,16 @@
 ;; loaded file in the current module, so a file loaded from any other
 ;; module, unless it starts by naming its own module, is read and
 ;; evaluated form by form, as Guile's primitive-load does (M6).
-;; So is a file that an exporter up the process chain is compiling
-;; (modules that import each other): its compiled form does not exist yet.
+;; So is a file whose compiled form does not exist: an exporter up the
+;; process chain is compiling it (modules that import each other), or a
+;; bundle came without it, and has no compiler.
 (define %c-read read)
 (define (%rvm-load-env path default)
   (let ((m (current-module)))
     (cond
      ((or (not m) (not (%module-system-booted?))) default)
      ;; (boot-9 loads files before it installs the reader.)
-     ((and (not (eq? read %c-read)) (%rvm-export-cycle? path)) #f)
+     ((and (not (eq? read %c-read)) (%rvm-no-code? path)) #f)
      ((eq? m (%root-module)) "guile")
      ((equal? (module-name m) '(guile-user)) (%rvm-user-env m))
      ((%rvm-module-file? path) default)
@@ -3704,6 +3705,18 @@
           (general name autoload version #:ensure ensure))))
   resolve-module)
 
+;; The macro `current-filename'.  A file found on the load path has its name
+;; there as its source: boot-9 takes that name as one below the current
+;; directory, and gives #f (docs/guile-bugs.md, G70).
+(define (%current-filename-macro)
+  (make-syntax-transformer
+   'current-filename 'macro
+   (lambda (x)
+     (let ((file (assq-ref (or (syntax-source x) '()) 'filename)))
+       (and (string? file)
+            (false-if-exception
+             (canonicalize-path (or (%search-load-path file) file))))))))
+
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
@@ -3720,5 +3733,6 @@
   (%stand-in-handlers!)
   (variable-set! (module-variable the-root-module 'resolve-module)
                  (%resolve-module/loaded resolve-module))
+  (variable-set! (module-variable the-root-module 'current-filename) (%current-filename-macro))
   (if %autopar?
       (variable-set! (module-variable the-root-module 'map) (%map/auto map))))

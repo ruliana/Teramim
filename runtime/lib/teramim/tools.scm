@@ -1,6 +1,6 @@
 ;;; tools.scm -- `tera check', `tera test' and `tera doc': one question
 ;;; about files or a name, with no REPL running (rvm/src/main.rs starts
-;;; them).  Exit status: 0; 1 for an error or a failed test; 2 when the
+;;; them, and `tera bundle', which is in bundle.scm).  Exit status: 0; 1 for an error or a failed test; 2 when the
 ;;; command cannot run.
 (define-module (teramim tools)
   #:use-module (srfi srfi-1)
@@ -166,6 +166,8 @@ Exit status: 0; 1 for an error or a failed test; 2 when the command cannot run.
 
 (define (main args)
   (setlocale LC_ALL "")
+  (when (equal? (cadr args) "bundle")
+    (exit ((@ (teramim bundle) bundle) (cddr args))))
   (let lp ((args (cddr args)) (words '()) (path '()) (json? #f))
     (match args
       (("-L" dir . rest) (lp rest words (cons dir path) json?))
