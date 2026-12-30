@@ -374,33 +374,50 @@ pub fn list(items: &[Value]) -> Value {
 pub fn list_with_tail(items: &[Value], tail: Value) -> Value {
     items.iter().rev().fold(tail, |acc, &x| cons(x, acc))
 }
-/// Length of a proper list; None if improper or cyclic.
-pub fn list_len(mut v: Value) -> Option<usize> {
-    let mut n = 0usize;
+/// Call `f` with each element of a list; None if it is improper or cyclic,
+/// which shows only once `f` has seen all of it (a circle: some turns).
+#[inline(always)]
+fn each(mut v: Value, mut f: impl FnMut(Value)) -> Option<()> {
     let mut slow = v;
+    let mut odd = false;
     // #nil ends a list too, as in Guile (Elisp lists).
-    while v != NIL && v != ELISP_NIL {
-        if !is_pair(v) {
-            return None;
-        }
-        n += 1;
+    while is_pair(v) {
+        f(get(v, 0));
         v = get(v, 1);
-        if n % 2 == 0 {
+        if odd {
             slow = get(slow, 1);
-            if slow == v && v != NIL {
+            if slow == v {
                 return None;
             }
         }
+        odd = !odd;
     }
+    (v == NIL || v == ELISP_NIL).then_some(())
+}
+/// Length of a proper list; None if improper or cyclic.
+pub fn list_len(v: Value) -> Option<usize> {
+    let mut n = 0;
+    each(v, |_| n += 1)?;
     Some(n)
 }
+/// A copy of the proper list `v` that ends in `tail`; None if `v` is
+/// improper or cyclic.
+pub fn copy_onto(v: Value, tail: Value) -> Option<Value> {
+    let mut copy = tail;
+    let mut last = None;
+    each(v, |x| {
+        let p = cons(x, tail);
+        match last.replace(p) {
+            Some(l) => init(l, 1, p),
+            None => copy = p,
+        }
+    })?;
+    Some(copy)
+}
 /// Proper list to Vec; None if improper or cyclic.
-pub fn list_to_vec(mut v: Value) -> Option<Vec<Value>> {
+pub fn list_to_vec(v: Value) -> Option<Vec<Value>> {
     let mut out = Vec::with_capacity(list_len(v)?);
-    while is_pair(v) {
-        out.push(get(v, 0));
-        v = get(v, 1);
-    }
+    each(v, |x| out.push(x))?;
     Some(out)
 }
 

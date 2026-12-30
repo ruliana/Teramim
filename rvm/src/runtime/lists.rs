@@ -1,6 +1,6 @@
 //! Pairs and lists plugin.
 
-use super::{ALLOCATES, Builder, COMPARES, EVERY_PAIR, Error, FRESH_LIST, PURE, R, VARIADIC, proper_list, writes};
+use super::{ALLOCATES, Builder, COMPARES, EVERY_PAIR, Error, FRESH_LIST, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, Value, car, cons, equal, get, is_pair, list, list_with_tail};
 use crate::prim;
 
@@ -19,6 +19,11 @@ fn cxr(v: Value, path: &str, who: &str) -> R<Value> {
         v = if c == 'a' { a } else { d };
     }
     Ok(v)
+}
+
+/// A copy of the list `l`, the argument `pos` of `who`, that ends in `tail`.
+fn copy_onto(l: Value, tail: Value, who: &str, pos: usize) -> R<Value> {
+    o::copy_onto(l, tail).ok_or_else(|| Error::wrong_type(who, pos, "list", l))
 }
 
 /// The equalities the list operations take.
@@ -113,7 +118,7 @@ pub fn register(b: &mut Builder) {
         }
         let mut acc = a[a.len() - 1];
         for (i, &l) in a[..a.len() - 1].iter().enumerate().rev() {
-            acc = list_with_tail(&proper_list(l, "append", i + 1)?, acc);
+            acc = copy_onto(l, acc, "append", i + 1)?;
         }
         Ok(acc)
     });
@@ -184,7 +189,7 @@ pub fn register(b: &mut Builder) {
         }
         Ok(acc)
     });
-    prim!(b, "list-copy", 1, 1, ALLOCATES | FRESH_LIST, |_c, a| Ok(list(&proper_list(a[0], "list-copy", 1)?)));
+    prim!(b, "list-copy", 1, 1, ALLOCATES | FRESH_LIST, |_c, a| copy_onto(a[0], NIL, "list-copy", 1));
     prim!(b, "list-tail", 2, 2, PURE, |_c, a| {
         let mut l = a[0];
         for _ in 0..crate::runtime::to_ulong(a[1])? {
@@ -232,7 +237,7 @@ pub fn register(b: &mut Builder) {
     // The copying forms are the linear-update ones on `list-copy` of
     // the list, as in list.c (an improper list is `list-copy`'s error).
     fn del(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq) -> R<Value> {
-        del_x(x, list(&proper_list(l, "list-copy", 1)?), eq, false)
+        del_x(x, copy_onto(l, NIL, "list-copy", 1)?, eq, false)
     }
     fn del_x(x: Value, l: Value, eq: fn(Value, Value) -> o::Eq, once: bool) -> R<Value> {
         let mut head = l;
