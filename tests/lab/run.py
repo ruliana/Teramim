@@ -252,8 +252,9 @@ def test_blame_finds_every_change(tmp):
 
 def test_blame_names_the_commit(tmp):
     """Of nine builds the last four answer wrong, and the others not the same
-    each time."""
-    good = fake(tmp, "good", f"{TERA} \"$@\"; date +%N")
+    each time: the number of a process, which no two have at once. (A clock can
+    say the same to three that run together, on macOS it counts microseconds.)"""
+    good = fake(tmp, "good", f"{TERA} \"$@\"; echo $$")
     bad = fake(tmp, "bad", "[ $1 = -c ] || { echo wrong; exit 3; }")
     points = [blame.Point(f"{i}{good if i < 5 else bad}", f"commit {i}") for i in range(9)]
     said = io.StringIO()

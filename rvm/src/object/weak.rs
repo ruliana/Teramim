@@ -127,22 +127,40 @@ pub fn make_guardian() -> Value {
     g
 }
 
+/// Threads share a guardian, so both chains change by compare-and-swap. An
+/// entry cannot leave a chain and come back between the load and the swap:
+/// only a collection fills the ready chain, and none runs here (no poll).
+fn swap_head(g: Value, chain: usize, from: Value, to: Value) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    crate::heap::write_barrier(g, chain, to);
+    slot(g, chain).compare_exchange(from.0, to.0, SeqCst, SeqCst).is_ok()
+}
+
 pub fn guard(g: Value, obj: Value) {
     if !obj.is_heap() {
         return; // never collected
     }
-    let e = make_entry(obj, NIL, get(g, 0));
-    put(g, 0, e);
+    let e = make_entry(obj, NIL, NIL);
+    loop {
+        let head = get(g, 0);
+        put(e, 2, head);
+        if swap_head(g, 0, head, e) {
+            return;
+        }
+    }
 }
 
-/// The next collected object, if any.
+/// The next collected object, if any: each goes to one caller.
 pub fn guardian_pop(g: Value) -> Option<Value> {
-    let r = get(g, 1);
-    if r == NIL {
-        return None;
+    loop {
+        let r = get(g, 1);
+        if r == NIL {
+            return None;
+        }
+        if swap_head(g, 1, r, get(r, 2)) {
+            return Some(get(r, 0));
+        }
     }
-    put(g, 1, get(r, 2));
-    Some(get(r, 0))
 }
 
 // ---------------------------------------------------------------- collector
