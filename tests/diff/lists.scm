@@ -11,3 +11,16 @@
 (write (memv 3 xs)) (newline)
 (write (list-ref xs 2)) (newline)
 (write (equal? (list 1 (vector 2 "x")) (list 1 (vector 2 "x")))) (newline)
+
+;; What `append` and `list-copy` copy, share and refuse.
+(define (refused thunk) (catch #t thunk (lambda (key . _) key)))
+(define shared (list 3 4))
+(define joined (append xs '() shared))
+(write (list (eq? (list-tail joined (length xs)) shared) (equal? xs (list-copy xs)) (eq? xs (list-copy xs)))) (newline)
+(write (list (append '(1 2) 3) (append '() 3) (append '(1 . #nil) '(2)) (append #nil '(1)) (list-copy '(1 . #nil)))) (newline)
+(for-each
+ (lambda (l)
+   (write (list (refused (lambda () (append l '(1)))) (refused (lambda () (append '(1) l '())))
+                (refused (lambda () (list-copy l)))))
+   (newline))
+ (list 5 '(1 . 2) '(1 2 . 3)))

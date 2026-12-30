@@ -42,7 +42,7 @@ next release.
 | Holes of 16 bytes in the heap are used again (PR 122) | 3.4% more | 9.2% less | kept |
 | The heap may grow to three times what is alive (PR 189) | 12 to 17% less | 5% more | kept |
 | A generational collector (PR 123) | 2.7% more | 4.1% less | dropped |
-| The heap does not grow by the clock any more, so equal runs need equal memory (PR 224) | the same; `mperm` 5 to 8% more, `records` and `read1` 3 to 4% | 3% less; `web` 5 to 11% more, `slatex`, `fft`, `match`, `json`, `regex` and `tail` 3 to 11% | kept |
+| The heap does not grow by the clock any more, so equal runs need equal memory (PR 224) | the same; `mperm` 5 to 8% more, `records`, `read1` and `earley` 2 to 6% | 3% less; `web` 5 to 11% more, `slatex`, `fft`, `match`, `json`, `regex` and `tail` 3 to 11% | kept |
 
 ## Tried and dropped
 
