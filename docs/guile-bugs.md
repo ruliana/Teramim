@@ -717,6 +717,34 @@ Status values:
   below the current directory.
 - **rvm:** looks for the name on the load path first (`tests/bundle.sh`).
 
+## G71. Some writes to a literal end the process (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** a compiled file with
+  `(get-bytevector-n! (open-bytevector-input-port #vu8(9 9)) #vu8(1 2 3) 0 2)`,
+  or `(array-set! #c64(1.0 2.0) 9.0 0)`: segmentation fault.
+- **Expected:** `wrong-type-arg`, as from `bytevector-u8-set!`.
+- **Cause:** these two do not look whether the bytevector is mutable, and the
+  literal is in the read-only pages of the `.go` file.
+- **rvm:** raises `wrong-type-arg` (`tests/diff/literal-writes-more.scm`).
+
+## G72. Bit operations on negative numbers give wrong answers (confirmed)
+
+- **Guile version:** 3.0.12 (`language/cps/specialize-numbers.scm`), at `-O2`.
+- **Repro:** a compiled file with
+  `(define (f v q n) (if (and (exact-integer? q) (<= -1000 q 1000)) (let lp ((i 0)) (if (< i n) (begin (vector-set! v i (logand i (logxor q i))) (lp (+ i 1))) v))))`,
+  `(set! f f)` and `(display (f (make-vector 9 0) -8 9))`.
+- **Expected:** `#(0 1 2 3 4 5 6 7 0)`, as from the evaluator and `-O1`. It
+  raises `out-of-range` with 18446744073709551609, a number that is nowhere
+  in the program.
+- **Cause:** of the result of `logxor` only the low 64 bits are used, so the
+  compiler boxes the machine word as an unsigned number. `logand` goes by the
+  inferred type, where the result fits a signed word, and unboxes that. The
+  same for `logior`, `logsub` and a difference of two natural numbers.
+- **rvm:** had it too, with a wrong answer in place of the error. A result
+  whose type is signed is boxed as a signed number
+  (`tests/diff/negative-bits.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.

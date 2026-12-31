@@ -173,6 +173,8 @@ const READ: std::sync::atomic::Ordering = if cfg!(feature = "tsan") { std::sync:
 /// through a pointer comes after the pointer on both.)
 #[inline(always)]
 pub fn set(v: Value, i: usize, x: Value) {
+    // The collector does not look into literals: what is stored there is lost.
+    debug_assert!(!heap::is_immortal(v) || header(v) & F_RO == 0, "store into a literal");
     heap::write_barrier(v, i, x);
     slot(v, i).store(x.0, Release);
 }
@@ -1101,7 +1103,10 @@ pub fn string_get(v: Value, i: usize) -> Option<char> {
     let w = view(v);
     (i < w.len).then(|| w.get(i))
 }
-pub fn string_set(v: Value, i: usize, c: char) {
+/// Store character `i`. False when the string has to become wide for it
+/// and there is no memory for that (`strings::store_char` raises it).
+#[must_use]
+pub fn string_set(v: Value, i: usize, c: char) -> bool {
     let w = view(v);
     let i = w.base + i;
     if !w.wide {
@@ -1114,12 +1119,17 @@ pub fn string_set(v: Value, i: usize, c: char) {
             for k in 0..n {
                 unsafe { (*(w.data.add(p + k) as *const std::sync::atomic::AtomicU8)).store(e[k], Relaxed) };
             }
-            return;
+            return true;
+        }
+        if 4 * w.clen >= MAX_TEXT || !heap::has_room(4 * w.clen) {
+            return false;
         }
         widen(w);
-        return string_set_wide(get(w.owner, 0), i, c);
+        string_set_wide(get(w.owner, 0), i, c);
+        return true;
     }
-    string_set_wide(w.buf, i, c)
+    string_set_wide(w.buf, i, c);
+    true
 }
 fn string_set_wide(buf: Value, i: usize, c: char) {
     unsafe { (*(buf_data(buf) as *const AtomicU32).add(i)).store(c as u32, Relaxed) };

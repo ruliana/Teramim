@@ -433,7 +433,7 @@ pub fn set3(op: O3Set, x: Value, y: Value, z: Value) -> R<()> {
             if !z.is_char() {
                 return Err(Error::wrong_type("string-set!", 3, "character", z));
             }
-            o::string_set(x, i, z.char_val());
+            crate::runtime::strings::store_char(x, i, z.char_val())?;
         }
         O3Set::StructSet => {
             if !o::is_struct(x) {

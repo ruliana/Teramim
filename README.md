@@ -41,10 +41,53 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.7
+## What's new in 1.1.8
 
-A release of fixes. If your program uses threads, futures, fibers or
-`par-map`, or runs on a Mac, upgrade.
+**Programs as one file.** `tera bundle -o shop shop.scm` makes a file that
+runs on a machine without Teramim. A small program takes 9 MB, one with
+Fibers and a web server 11 MB ([manual](docs/manual.md#bundles)).
+
+**The Linux binaries run on older systems**: Ubuntu 22.04 and Debian 12.
+They need glibc 2.35 and no other library. (1.1.7 asked for glibc 2.38,
+though this page said 2.35.)
+
+Two things behave differently, both as in Guile:
+
+- **A literal is read-only for every procedure.** `array-set!`,
+  `array-fill!`, `bitvector-set-bit!`, `get-string-n!` and others raise an
+  error where they changed a string, bytevector or bitvector that is written
+  in the program. Changing a string this way could damage memory later.
+- **Starting a program does not write out buffers.** If your program prints to
+  a file or a pipe and then calls `system`, call `(force-output)` first to
+  keep the order.
+
+Fixes. All of these are in 1.1.7 too:
+
+- **Wrong answers** of `logand` when it takes the result of another bit
+  operation or a subtraction, and that is negative. Guile 3.0.12 has this
+  bug in its compiler, and raises an error in the same place.
+- **Guardians** could give one object to two threads, or lose one. In
+  Fibers this could show as "Bad file descriptor".
+- **Text of other threads** could be lost, doubled or out of order in files
+  while a program was started, and the start could wait for ever.
+- **`cancel-thread` and `system-async-mark`** did not end most waits: reads,
+  writes, sockets, `system`, locks. A signal in the middle of a read lost
+  what was read already.
+- **A module that starts threads while it loads** could hang, and so could
+  the first long `map` of a program.
+- **A crash on Ubuntu** took five minutes, to write a core dump of the whole
+  address range.
+- **A crash** when a character with an accent was stored in a string of more
+  than a billion characters. It raises `out-of-memory`.
+
+Also: `append` copies each list once, which makes programs that use it a lot
+up to 10% faster. For work on Teramim itself, `./lab` measures speed and
+memory: `race`, `blame`, `cost`, `gaps` ([guide](docs/lab.md)).
+
+## What changed in 1.1.7
+
+If your program uses threads, futures, fibers or `par-map`, or runs on a
+Mac, do not stay on an older version.
 
 - **Fix: memory could keep growing in programs with threads.** While
   `par-map` or futures ran, the garbage of other threads was not
@@ -265,27 +308,27 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.7-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.7-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.8/tera-1.1.8-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.8-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.8-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.7/tera-1.1.7-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.7-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.7-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.8/tera-1.1.8-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.8-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.8-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
 
-- **Linux:** the binaries are built on Ubuntu 24.04. They need glibc
-  2.35 or later, `libunistring.so.5` and `libcrypt.so.1` (Debian and
-  Ubuntu packages `libunistring5` and `libcrypt1`). On an older system, [build from source](#build-from-source).
+- **Linux:** the binaries need glibc 2.35 or later (Ubuntu 22.04, Debian
+  12) and no other library. They do not run on musl (Alpine). On an older
+  system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.7-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.8-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later

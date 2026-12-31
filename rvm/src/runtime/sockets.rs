@@ -41,6 +41,11 @@ fn sock_fd(v: Value, who: &str) -> R<i32> {
     ports::open_file_fd(v).ok_or_else(|| Error::wrong_type(who, 1, "open file port", v))
 }
 
+/// The bytes to receive into.
+fn mut_bytes_arg<'a>(v: Value, who: &str) -> R<&'a mut [u8]> {
+    Ok(bv::bytes(bv::mut_bv_arg(v, who, 1)?))
+}
+
 fn bytes_arg<'a>(v: Value, who: &str) -> R<&'a mut [u8]> {
     if bv::is_bv(v) { Ok(bv::bytes(v)) } else { Err(Error::wrong_type(who, 1, "bytevector", v)) }
 }
@@ -529,7 +534,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "recv!", 2, 3, BLOCKS, |_c, a| {
         let fd = sock_fd(a[0], "recv!")?;
         let flags = opt_int(a, 2, "recv!")? as i32;
-        let buf = bytes_arg(a[1], "recv!")?;
+        let buf = mut_bytes_arg(a[1], "recv!")?;
         // SAFETY: recv(2) writes at most the buffer's length.
         let n = transfer(fd, libc::POLLIN, flags, || unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags) })?;
         if n < 0 {
@@ -552,7 +557,7 @@ pub fn register(b: &mut Builder) {
         let who = "recvfrom!";
         let fd = sock_fd(a[0], who)?;
         let flags = opt_int(a, 2, who)? as i32;
-        let buf = bytes_arg(a[1], who)?;
+        let buf = mut_bytes_arg(a[1], who)?;
         let end = match opt(a, 4) {
             Some(v) => super::index_arg(v, buf.len() + 1, who, 5)?,
             None => buf.len(),
