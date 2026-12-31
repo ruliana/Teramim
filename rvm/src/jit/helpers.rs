@@ -104,10 +104,7 @@ pub unsafe extern "C" fn string_ref(s: u64, i: u64, to: *mut u64) -> u32 {
 pub unsafe extern "C" fn string_set(s: u64, i: u64, c: u64) -> u32 {
     let (s, i, c) = (Value(s), Value(i), Value(c));
     let ok = o::is_mut(s, o::T_STRING) && i.is_fix() && (i.fix_val() as usize) < o::string_len(s) && c.is_char();
-    if ok {
-        o::string_set(s, i.fix_val() as usize, c.char_val());
-    }
-    ok as u32
+    (ok && o::string_set(s, i.fix_val() as usize, c.char_val())) as u32
 }
 fn char_test(x: u64, f: fn(char) -> bool) -> u64 {
     let v = Value(x);

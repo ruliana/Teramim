@@ -196,10 +196,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "primitive-epoll-wait", 5, 5, BLOCKS, |c, a| {
         let who = "primitive-epoll-wait";
         let (epfd, wakefd, wokefd) = (super::c_int(a[0])?, super::c_int(a[1])?, super::c_int(a[2])?);
-        if !bv::is_bv(a[3]) {
-            return Err(Error::wrong_type(who, 2, "bytevector", a[3]));
-        }
-        let buf = bv::bytes(a[3]);
+        let buf = bv::bytes(bv::mut_bv_arg(a[3], who, 2)?);
         let size = std::mem::size_of::<Event>();
         if buf.len() % size != 0 {
             return Err(Error::out_of_range(who, 2, a[3]));

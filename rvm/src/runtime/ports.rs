@@ -2099,7 +2099,7 @@ pub fn register(b: &mut Builder) {
                 if delim {
                     return Ok(o::cons(Value::chr(ch), Value::fix((j - start) as i64)));
                 }
-                o::string_set(a[1], j, ch);
+                super::strings::store_char(a[1], j, ch)?;
                 j += 1;
             }
             Ok(o::cons(FALSE, Value::fix((j - start) as i64)))
@@ -2121,7 +2121,7 @@ pub fn register(b: &mut Builder) {
                 if ch == EOF {
                     return Ok(if j == start { FALSE } else { Value::fix((j - start) as i64) });
                 }
-                o::string_set(a[0], j, ch.char_val());
+                super::strings::store_char(a[0], j, ch.char_val())?;
                 j += 1;
             }
             Ok(Value::fix((j - start) as i64))
@@ -2148,7 +2148,7 @@ pub fn register(b: &mut Builder) {
     // non-blocking descriptor is not ready.
     prim!(b, "%rvm-stream-read", 4, 4, BLOCKS, |_c, a| {
         let p = in_arg(a[0], "port-read", 1)?;
-        let dst = bv_arg(a[1], "port-read", 2)?;
+        let dst = bv::mut_bv_arg(a[1], "port-read", 2)?;
         let (start, count) = bv_range(a, 2, bv::len(dst), "port-read")?;
         Ok(match stream_read(p, &mut bv::bytes(dst)[start..start + count])? {
             Some(n) => Value::fix(n as i64),
@@ -2950,7 +2950,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-bytevector-n!", 4, 4, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-bytevector-n!", 1)?;
-        let dst = bv_arg(a[1], "get-bytevector-n!", 2)?;
+        let dst = bv::mut_bv_arg(a[1], "get-bytevector-n!", 2)?;
         let (start, n) = bv_range(a, 2, bv::len(dst), "get-bytevector-n!")?;
         let v = read_bytes(c, p, n)?;
         if v.is_empty() && n > 0 {
@@ -2972,7 +2972,7 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "get-bytevector-some!", 4, 4, BLOCKS, |c, a| {
         let p = in_arg(a[0], "get-bytevector-some!", 1)?;
-        let dst = bv_arg(a[1], "get-bytevector-some!", 2)?;
+        let dst = bv::mut_bv_arg(a[1], "get-bytevector-some!", 2)?;
         let (start, n) = bv_range(a, 2, bv::len(dst), "get-bytevector-some!")?;
         if n == 0 {
             return Ok(Value::fix(0));
@@ -2993,6 +2993,9 @@ pub fn register(b: &mut Builder) {
             return Err(Error::wrong_type("get-string-n!", 2, "string", a[1]));
         }
         let (start, n) = bv_range(a, 2, o::string_len(a[1]), "get-string-n!")?;
+        if n > 0 {
+            super::strings::mut_str_arg(a[1], "get-string-n!", 2)?;
+        }
         restartable(c, p, |c| {
             let mut j = 0;
             while j < n {
@@ -3000,7 +3003,7 @@ pub fn register(b: &mut Builder) {
                 if ch == EOF {
                     return Ok(if j == 0 { EOF } else { Value::fix(j as i64) });
                 }
-                o::string_set(a[1], start + j, ch.char_val());
+                super::strings::store_char(a[1], start + j, ch.char_val())?;
                 j += 1;
             }
             Ok(Value::fix(j as i64))

@@ -63,6 +63,11 @@ fn char_arg(v: Value, who: &str, pos: usize) -> R<char> {
     }
 }
 
+/// Store character `i` of a string that may be written to.
+pub fn store_char(s: Value, i: usize, c: char) -> R<()> {
+    if o::string_set(s, i, c) { Ok(()) } else { Err(Error::out_of_memory()) }
+}
+
 /// `room` for `n` characters of `size` bytes: a string holds less than
 /// 4 GiB of text.
 pub fn text_room(n: usize, size: usize) -> R<usize> {
@@ -115,7 +120,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "string-set!", 3, 3, writes(0), |_c, a| {
         mut_str_arg(a[0], "string-set!", 1)?;
         let i = str_index(a[1], o::string_len(a[0]), "string-set!", 2)?;
-        o::string_set(a[0], i, char_arg(a[2], "string-set!", 3)?);
+        store_char(a[0], i, char_arg(a[2], "string-set!", 3)?)?;
         Ok(o::UNSPECIFIED)
     });
     prim!(b, "substring", 1, 3, ALLOCATES, |_c, a| {
@@ -168,7 +173,7 @@ pub fn register(b: &mut Builder) {
         let c = char_arg(a[1], "string-fill!", 2)?;
         let (st, en) = range_arg(a, 2, o::string_len(a[0]))?;
         for i in st..en {
-            o::string_set(a[0], i, c);
+            store_char(a[0], i, c)?;
         }
         Ok(o::UNSPECIFIED)
     });
@@ -455,7 +460,7 @@ pub fn register(b: &mut Builder) {
         let (st, en) = range_arg(a, 1, s.len())?;
         s[st..en].reverse();
         for (i, c) in s.iter().enumerate() {
-            o::string_set(a[0], i, *c);
+            store_char(a[0], i, *c)?;
         }
         Ok(o::UNSPECIFIED)
     });
@@ -506,7 +511,7 @@ pub fn register(b: &mut Builder) {
             return Err(Error::out_of_range("string-copy!", 3, a[2]));
         }
         for (i, c) in src.iter().enumerate() {
-            o::string_set(t, at + i, *c);
+            store_char(t, at + i, *c)?;
         }
         Ok(o::UNSPECIFIED)
     }
@@ -522,7 +527,7 @@ pub fn register(b: &mut Builder) {
         let mapped = f(&s[st..en]);
         if bang && mapped.len() == en - st {
             for (i, c) in mapped.iter().enumerate() {
-                o::string_set(a[0], st + i, *c);
+                store_char(a[0], st + i, *c)?;
             }
             return Ok(a[0]);
         }
@@ -649,7 +654,7 @@ pub fn register(b: &mut Builder) {
             return Err(Error::throw("out-of-range", Some("string-xcopy!"), "target range [~s, ~s) too small for from and to [~s, ~s)", v.to_vec(), Some(v.to_vec())));
         }
         for (i, c) in src.iter().cycle().skip(first).take(n).enumerate() {
-            o::string_set(t, at as usize + i, *c);
+            store_char(t, at as usize + i, *c)?;
         }
         Ok(o::UNSPECIFIED)
     });

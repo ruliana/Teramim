@@ -155,19 +155,27 @@ pub fn bv_set(v: Value, e: usize, i: usize, x: Value) -> R<()> {
     root_set(v, Et::Bv(e), i, x)
 }
 
+/// Store into an array's root, which may be a literal: read-only.
 fn root_set(root: Value, et: Et, i: usize, x: Value) -> R<()> {
     match et {
-        Et::Vector => {
-            if !o::is_mut(root, o::T_VECTOR) {
-                return Err(Error::wrong_type("array-set!", 1, "mutable vector", root));
-            }
-            o::set(root, i, x)
-        }
+        Et::Vector if o::is_mut(root, o::T_VECTOR) => {}
+        Et::Vector => return Err(Error::wrong_type("vector-set!", 1, "mutable vector", root)),
+        Et::Str => drop(super::strings::mut_str_arg(root, "string-set!", 1)?),
+        Et::Bit => drop(super::bitvectors::mut_bitvector_arg(root, if x.is_true() { "bitvector-set-bit!" } else { "bitvector-clear-bit!" }, 1)?),
+        Et::Bv(e) => drop(bv::mut_bv_arg(root, &bv_setter(bv::ETYPES[e].0), 1)?),
+    }
+    root_init(root, et, i, x)
+}
+
+/// The same for a root that nobody else has yet, such as a new literal.
+fn root_init(root: Value, et: Et, i: usize, x: Value) -> R<()> {
+    match et {
+        Et::Vector => o::set(root, i, x),
         Et::Str => {
             if !x.is_char() {
                 return Err(Error::wrong_type_pos("string-set!", 3, x));
             }
-            o::string_set(root, i, x.char_val())
+            super::strings::store_char(root, i, x.char_val())?
         }
         Et::Bit => super::bitvectors::put(root, i, x.is_true()),
         Et::Bv(e) => {
@@ -551,7 +559,7 @@ fn literal(a: &[Value]) -> Value {
             args.extend(std::iter::repeat_n(Value::fix(0), elems.len() * bv::ETYPES[e].1));
             let r = f(&args);
             for (i, &x) in elems.iter().enumerate() {
-                let _ = root_set(r, et, i, x);
+                let _ = root_init(r, et, i, x);
             }
             r
         }
@@ -560,12 +568,12 @@ fn literal(a: &[Value]) -> Value {
         return root;
     }
     let v = o::alloc_immortal_object(ty(), 2 + 3 * rank, Value::fix(0));
-    o::set(v, 0, root);
-    o::set(v, 1, Value::fix(0));
+    o::init(v, 0, root);
+    o::init(v, 1, Value::fix(0));
     for (k, d) in dims.iter().enumerate() {
-        o::set(v, 2 + 3 * k, numbers::literal(numbers::norm_i128(d.lb as i128)));
-        o::set(v, 3 + 3 * k, numbers::literal(numbers::norm_i128(d.ub as i128)));
-        o::set(v, 4 + 3 * k, numbers::literal(numbers::norm_i128(d.inc as i128)));
+        o::init(v, 2 + 3 * k, numbers::literal(numbers::norm_i128(d.lb as i128)));
+        o::init(v, 3 + 3 * k, numbers::literal(numbers::norm_i128(d.ub as i128)));
+        o::init(v, 4 + 3 * k, numbers::literal(numbers::norm_i128(d.inc as i128)));
     }
     v
 }

@@ -100,6 +100,11 @@ fn bv_arg(v: Value, who: &str, pos: usize) -> R<Value> {
     if is_bitvector(v) { Ok(v) } else { Err(Error::wrong_type(who, pos, "bitvector", v)) }
 }
 
+/// The bitvector a primitive writes to (libguile: "mutable bitvector").
+pub fn mut_bitvector_arg(v: Value, who: &str, pos: usize) -> R<Value> {
+    if o::is_mut(v, ty()) { Ok(v) } else { Err(Error::wrong_type(who, pos, "mutable bitvector", v)) }
+}
+
 fn idx(v: Value, i: Value, who: &str) -> R<usize> {
     super::index_arg(i, len(v), who, 2)
 }
@@ -178,25 +183,25 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(!get(v, idx(v, a[1], "bitvector-bit-clear?")?)))
     });
     prim!(b, "bitvector-set-bit!", 2, 2, writes(0), |c, a| {
-        let v = bv_arg(a[0], "bitvector-set-bit!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-set-bit!", 1)?;
         put(v, idx(v, a[1], "bitvector-set-bit!")?, true);
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-clear-bit!", 2, 2, writes(0), |c, a| {
-        let v = bv_arg(a[0], "bitvector-clear-bit!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-clear-bit!", 1)?;
         put(v, idx(v, a[1], "bitvector-clear-bit!")?, false);
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-set-all-bits!", 1, 1, writes(0), |c, a| {
-        fill(bv_arg(a[0], "bitvector-set-all-bits!", 1)?, true);
+        fill(mut_bitvector_arg(a[0], "bitvector-set-all-bits!", 1)?, true);
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-clear-all-bits!", 1, 1, writes(0), |c, a| {
-        fill(bv_arg(a[0], "bitvector-clear-all-bits!", 1)?, false);
+        fill(mut_bitvector_arg(a[0], "bitvector-clear-all-bits!", 1)?, false);
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-flip-all-bits!", 1, 1, 0, |c, a| {
-        let v = bv_arg(a[0], "bitvector-flip-all-bits!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-flip-all-bits!", 1)?;
         for w in words(v).iter_mut() {
             *w = !*w;
         }
@@ -214,7 +219,7 @@ pub fn register(b: &mut Builder) {
         Ok((start..len(v)).find(|&i| get(v, i) == bit).map(|i| Value::fix(i as i64)).unwrap_or(FALSE))
     });
     prim!(b, "bitvector-set-bits!", 2, 2, 0, |c, a| {
-        let v = bv_arg(a[0], "bitvector-set-bits!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-set-bits!", 1)?;
         let k = bv_arg(a[1], "bitvector-set-bits!", 2)?;
         if len(k) > len(v) {
             return Err(Error::misc(None, "selection bitvector longer than target bitvector", vec![]));
@@ -225,7 +230,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-clear-bits!", 2, 2, 0, |c, a| {
-        let v = bv_arg(a[0], "bitvector-clear-bits!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-clear-bits!", 1)?;
         let k = bv_arg(a[1], "bitvector-clear-bits!", 2)?;
         if len(k) > len(v) {
             return Err(Error::misc(None, "selection bitvector longer than target bitvector", vec![]));
@@ -260,12 +265,12 @@ pub fn register(b: &mut Builder) {
         Ok(Value::bool(get(v, idx(v, a[1], "bitvector-ref")?)))
     });
     prim!(b, "bitvector-set!", 3, 3, 0, |c, a| {
-        let v = bv_arg(a[0], "bitvector-set!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bitvector-set!", 1)?;
         put(v, idx(v, a[1], "bitvector-set!")?, a[2].is_true());
         Ok(UNSPECIFIED)
     });
     prim!(b, "bitvector-fill!", 2, 2, 0, |c, a| {
-        fill(bv_arg(a[0], "bitvector-fill!", 1)?, a[1].is_true());
+        fill(mut_bitvector_arg(a[0], "bitvector-fill!", 1)?, a[1].is_true());
         Ok(UNSPECIFIED)
     });
     prim!(b, "bit-count", 2, 2, PURE, |c, a| {
@@ -280,7 +285,7 @@ pub fn register(b: &mut Builder) {
         Ok((start..len(v)).find(|&i| get(v, i) == bit).map(|i| Value::fix(i as i64)).unwrap_or(FALSE))
     });
     prim!(b, "bit-invert!", 1, 1, 0, |c, a| {
-        let v = bv_arg(a[0], "bit-invert!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bit-invert!", 1)?;
         for w in words(v).iter_mut() {
             *w = !*w;
         }
@@ -288,7 +293,7 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "bit-set*!", 3, 3, 0, |c, a| {
-        let v = bv_arg(a[0], "bit-set*!", 1)?;
+        let v = mut_bitvector_arg(a[0], "bit-set*!", 1)?;
         let bit = a[2].is_true();
         for i in selected(v, a[1], "bit-set*!")? {
             put(v, i, bit);

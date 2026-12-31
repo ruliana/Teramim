@@ -49,7 +49,7 @@
 ;;; Code:
 
 ;;; rvm: a copy of Guile 3.0.12's module/language/cps/specialize-numbers.scm
-;;; (LGPLv3+, header above) with three changes, marked "rvm:" (G16, G25, G45).
+;;; (LGPLv3+, header above) with four changes, marked "rvm:" (G16, G25, G45, G72).
 
 (define-module (language cps specialize-numbers)
   #:use-module (ice-9 match)
@@ -488,6 +488,19 @@ BITS indicating the significant bits needed for a variable.  BITS may be
            ((only-fixnum-bits-used? result)
             (lambda (cps k src u64)
               (u64->fixnum/truncate cps k src u64 (sigbits-ref sigbits result))))
+           ;; rvm: a result that may be negative, of which only the low 64
+           ;; bits are used.  What uses it goes by its type, and unboxes an
+           ;; s64: give it that, not a number above the range
+           ;; (docs/guile-bugs.md, G72).
+           ((and (type<=? type &exact-integer)
+                 (<= (ash -1 63) min max (1- (ash 1 63))))
+            (lambda (cps k src u64)
+              (with-cps cps
+                (letv s64)
+                (let$ box ((box-s64 result) k src s64))
+                (letk kbox ($kargs ('s64) (s64) ,box))
+                (build-term
+                  ($continue kbox src ($primcall 'u64->s64 #f (u64)))))))
            (else
             u64->scm)))))
     (define (box-f64 result)
