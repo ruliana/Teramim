@@ -27,7 +27,6 @@ use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, LockResult, PoisonError};
-use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 const PARTS: usize = 64;
@@ -271,9 +270,13 @@ impl<T> Deref for LazyLock<T> {
 #[derive(Default)]
 pub struct Condvar(Mutex<Vec<(u32, Arc<Waiter>)>>);
 
+/// One wait of one thread, with what it sleeps at. (Not `thread::park`: on
+/// macOS a thread parks at a semaphore of its process, and in the child of a
+/// fork the system stops the one that forked when it parks again.)
+#[derive(Default)]
 struct Waiter {
-    thread: Thread,
-    woken: AtomicBool,
+    woken: std::sync::Mutex<bool>,
+    cv: std::sync::Condvar,
 }
 
 impl Condvar {
@@ -294,20 +297,23 @@ impl Condvar {
     #[track_caller]
     fn sleep<'a, T>(&self, g: MutexGuard<'a, T>, until: Option<Instant>) -> LockResult<MutexGuard<'a, T>> {
         let of = g.of;
-        let me = Arc::new(Waiter { thread: std::thread::current(), woken: AtomicBool::new(false) });
+        let me = Arc::new(Waiter::default());
         self.0.lock().unwrap().push((GENERATION.load(Relaxed), me.clone()));
         drop(g);
         // (A wait with another lock held would keep that one from everybody.)
         assert_quiet();
-        while !me.woken.load(Acquire) {
+        let mut woken = me.woken.lock().unwrap();
+        while !*woken {
             match until.map(|t| t.saturating_duration_since(Instant::now())) {
-                None => std::thread::park(),
-                Some(Duration::ZERO) => {
-                    self.0.lock().unwrap().retain(|(_, w)| !Arc::ptr_eq(w, &me));
-                    break;
-                }
-                Some(left) => std::thread::park_timeout(left),
+                None => woken = me.cv.wait(woken).unwrap(),
+                Some(Duration::ZERO) => break,
+                Some(left) => woken = me.cv.wait_timeout(woken, left).unwrap().0,
             }
+        }
+        let late = !*woken;
+        drop(woken);
+        if late {
+            self.0.lock().unwrap().retain(|(_, w)| !Arc::ptr_eq(w, &me));
         }
         of.lock()
     }
@@ -331,8 +337,8 @@ impl Condvar {
                 std::mem::forget(w);
                 continue;
             }
-            w.woken.store(true, Release);
-            w.thread.unpark();
+            *w.woken.lock().unwrap() = true;
+            w.cv.notify_one();
             most -= 1;
         }
     }
