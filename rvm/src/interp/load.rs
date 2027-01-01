@@ -1109,12 +1109,12 @@ fn write_entry(path: &Path, bytes: &[u8]) -> Result<(), String> {
 // ------------------------------------------------------------ cache size
 
 /// The cache's size limit in bytes: `RVM_CACHE_LIMIT` megabytes,
-/// default 512.
+/// default 4096: a large program must fit (Guix takes about 1 GB).
 fn cache_limit() -> u64 {
     std::env::var("RVM_CACHE_LIMIT")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(512)
+        .unwrap_or(4096)
         .saturating_mul(1 << 20)
 }
 
