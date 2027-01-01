@@ -34,15 +34,18 @@
        ((and (string-prefix? short arg) (not (string-prefix? "--" arg)))
         (cons (substring arg (string-length short)) (cdr args)))
        (else #f))))
+  (define (check r)
+    (if (string? r) (%rvm-raise-written r)))
   (define (compile-1 file)
     (let ((file (canonicalize-path file)))
       (cond
        (output
         ;; As a module on the load path is compiled, whoever imports it.
-        (let ((r (%rvm-ship-file file "guile" #f output)))
-          (if (string? r) (%rvm-raise-written r))))
+        (check (%rvm-ship-file file "guile" #f output)))
        ;; The thunk `tera FILE' would run; making it stores the code.
-       (else (%compile-file file "guile-user"))))
+       (else
+        (check (%rvm-compiles? file "guile-user" #f))
+        (%compile-file file "guile-user"))))
     (format #t "compiled ~a\n" file))
   (let lp ((args args) (files '()))
     (cond

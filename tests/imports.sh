@@ -70,6 +70,26 @@ fresh
 check "import cycle" "$(run "$d/cycle.scm" | tail -1)" pong
 check "import cycle, cached" "$(run "$d/cycle.scm" | tail -1)" pong
 
+# Modules that an autoload brings while a file is compiled, each the next:
+# found by no reading, and the compiler that needs them evaluates them,
+# without another compiler for each (Guix: 200 processes, and no end).
+# Every expansion notes its process.
+i=0
+while [ $i -lt 12 ]; do
+  next=$(((i + 1) % 12))
+  module "auto$i" " #:autoload (t auto$next) (value$next) #:export (value$i)" "
+(define (value$i n) (if (zero? n) $i (value$next (- n 1))))
+(define-syntax here (lambda (s) (datum->syntax s (if (getenv \"PIDS\") (let ((p (open-file (getenv \"PIDS\") \"a\"))) (write (getpid) p) (newline p) (close-port p) (value$i 11)) 0))))
+(define v (here))"
+  i=$next
+  [ $i -eq 0 ] && break
+done
+echo '(use-modules (t auto0)) (write (value0 14)) (newline)' >"$d/autoloads.scm"
+fresh
+: >"$d/pids"
+check "autoloads in a circle" "$(PIDS=$d/pids run "$d/autoloads.scm" | tail -1)" 2
+check "autoloads in a circle: compilers" "$([ "$(sort -u "$d/pids" | wc -l)" -le 30 ] && echo few || sort -u "$d/pids" | wc -l)" few
+
 # An import that does not compile: the error is the program's, once, and
 # the same with the good imports cached and not.
 module user ' #:use-module (t number) #:use-module (t broken) #:export (x)' '(define x 1)'

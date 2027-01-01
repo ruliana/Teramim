@@ -570,7 +570,8 @@ const D_TABLE: usize = 1;
 const T_INDEX: usize = 0;
 const T_WIDTH: usize = 1;
 const T_ENTRIES: usize = 2;
-/// Most arguments a cache entry can key on (beyond: always `miss`).
+/// Most classes a cache entry can key on. An entry with more is left out of
+/// the table: `miss` finds it in the generic's own list.
 const MAX_ARGS: usize = 20;
 
 /// Number of classes before the first #f in `typev`.
@@ -593,10 +594,12 @@ fn make_table(cache: Value) -> R<Value> {
     let mut x = cache;
     while o::is_pair(x) {
         let e = pair_car(x);
-        if !(o::is_pair(e) && o::is_vector(pair_car(e)) && o::len_of(pair_car(e)) <= MAX_ARGS) {
+        if !(o::is_pair(e) && o::is_vector(pair_car(e))) {
             return Err(Error::wrong_type("%make-dispatcher", 1, "list of (typev . method)", cache));
         }
-        typevs.push((pair_car(e), pair_cdr(e)));
+        if key_width(pair_car(e)) <= MAX_ARGS {
+            typevs.push((pair_car(e), pair_cdr(e)));
+        }
         x = pair_cdr(x);
     }
     let width = typevs.iter().map(|&(t, _)| key_width(t)).max().unwrap_or(0);
@@ -705,7 +708,7 @@ fn dispatch_entry(d: Value, nargs: usize, arg: &impl Fn(usize) -> Value) -> Opti
             }
             off += 3 + o::get(table, off + 1).fix_val() as usize;
         }
-    } else if nargs <= MAX_ARGS {
+    } else {
         let width = o::get(table, T_WIDTH).fix_val() as usize;
         let k = nargs.min(width);
         for i in 0..k {

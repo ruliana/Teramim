@@ -753,6 +753,12 @@ pub fn external(bytes: usize, grow: bool) {
         return;
     }
     EXTERNAL.fetch_add(bytes, Relaxed);
+    external_pressure(bytes);
+}
+
+/// `bytes` outside the GC heap that a finalizer of the program's gives back:
+/// how many it gives back, nobody says.
+pub fn external_pressure(bytes: usize) {
     if EXTERNAL_SINCE.fetch_add(bytes, Relaxed) + bytes > EXTERNAL_BUDGET.load(Relaxed) {
         EXTERNAL_SINCE.store(0, Relaxed);
         request_collection();

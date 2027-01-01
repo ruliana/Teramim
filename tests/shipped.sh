@@ -118,6 +118,15 @@ use >/dev/null
 guild compile -L "$d/moved/site" -C "$d/moved/ccache" -o "$d/new.go" "$d/moved/site/lib/plain.scm" >/dev/null
 check "building does not copy an installed build" "$(taken)/ $(here)" "macro.scm top.scm user.scm / plain.scm "
 
+# A file that does not compile runs, but is nothing to ship.
+cat >"$d/uncompiled.scm" <<'X'
+(define (double x) (list '* 2 x))
+(define-macro (m x) (double x))
+(display (m 21))
+X
+check "a file that does not compile runs" "$("$RVM" "$d/uncompiled.scm" 2>/dev/null)" 42
+check "a file that does not compile is not shipped" "$(guild compile -o "$d/uncompiled.go" "$d/uncompiled.scm" >/dev/null 2>&1; echo $?) $(ls "$d" | grep -c uncompiled.go)" "1 0"
+
 # Code compiled by the first release that had this format.  When it does
 # not run any more, the format's number changes (docs/releasing.md).
 old=tests/shipped/format-1
