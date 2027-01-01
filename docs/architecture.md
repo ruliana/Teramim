@@ -2419,7 +2419,9 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
 - **Loading modules:** a module has a mutex while it is loaded
   (kernel.scm, `%with-module-lock`). Where waiting for it would close a circle,
   the thread goes on with the module as it is, notes that, and waits for the
-  rest when its own module is there. boot-9's one lock for all is only for
+  rest when its own module is there. Who looks a module up finds it first and
+  asks after that whether somebody loads it: the other way round, a load that
+  starts in between goes unseen, and half a module is used. boot-9's one lock for all is only for
   the tables of modules.
 - **Cancellation interrupts:** a fork records the stolen fork its maker
   ran (its parent); a fork is cancelled when it or an ancestor is. A

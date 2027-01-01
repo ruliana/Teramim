@@ -3808,14 +3808,24 @@
           (if (member file autoloads-in-progress)
               (%with-module-lock file (lambda () #f))
               (%wait-for-skipped file)))))
+  ;; After the module was found: who finds one that is being loaded also finds
+  ;; that somebody loads it.  And who finds that nobody does any more also finds
+  ;; what they skipped.
+  (define (whole name)
+    (if (or (others-load?) (pair? %skipped-locks))
+        (wait-until-whole name)))
   (define* (resolve-module name #:optional (autoload #t) (version #f) #:key (ensure #t))
-    (if (or (pair? %skipped-locks) (others-load?))
-        (wait-until-whole name))
     (let ((module (loaded name)))
       (cond
-       ((and module (not version)) module)
+       ((and module (not version))
+        (whole name)
+        module)
        ((or module (not autoload))
-        (general name #f version #:ensure ensure))
+        ;; (It has its version when it is whole.)
+        (if version (whole name))
+        (let ((module (general name #f version #:ensure ensure)))
+          (whole name)
+          module))
        (else
         (try-load-module name version)
         (general name #f #f #:ensure ensure)))))

@@ -27,6 +27,8 @@ tests/stress/store-and-publish.scm  at jitter=1..10 check
 tests/stress/finish-and-publish.scm  at jitter=1..10 check
 # Two threads make the first call of a memoized procedure.
 tests/diff/memoize-threads.scm  at seed=1..20 check
+# A module that another task has just started to load is used when it is whole.
+tests/diff/compile.scm  in par  at seed=1..40
 # An async that comes during a poll waits for the end of a guard.
 tests/stress/async-at-poll.scm  at /100000000=own-gc
 # Threads that fork for the first time, and a collection, wait for each other.
