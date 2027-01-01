@@ -80,7 +80,6 @@
   ;; define no module; their definitions stay in the root module, which
   ;; is not declarative.
   (finish-compiler-manifest!)
-  (when live? ((@ (system vm vm) set-default-vm-engine!) 'debug))
   (user-modules-declarative? (not live?))
   (let* ((env (if (equal? env-name '(guile-user))
                   (fresh-guile-user)
@@ -88,23 +87,36 @@
          ;; The imports of the module the file is loaded from.
          (_ (for-each (lambda (name) (module-use! env (resolve-interface name)))
                       (or uses '())))
-         (cps (call-with-input-file file
-                (lambda (port)
-                  ;; As compile-file: a coding: comment, else UTF-8.
-                  (set-port-encoding! port (or (file-encoding port) "UTF-8"))
-                  (read-and-compile port #:from 'scheme #:to 'cps #:env env
-                                    #:optimization-level level
-                                    ;; Only a program's private definitions
-                                    ;; may leave its module (-O3 seals them):
-                                    ;; the kernel, `@@' and `eval' find a
-                                    ;; library's by name, as Guile's -O2.
-                                    #:opts (if (and (= level 3)
-                                                    (or live?
-                                                        (not (equal? env-name '(guile-user)))
-                                                        uses
-                                                        (reflective-file? file)))
-                                               '(#:seal-private-bindings? #f)
-                                               '()))))))
+         ;; In a program under a debugger a loop is as it is written: a copy
+         ;; of its first turn has no variables to show.
+         (opts (if live?
+                   (cons* '(#:peel-loops? . #f) '(#:rotate-loops? . #f) (opts-for-level level))
+                   (opts-for-level level)))
+         (compile-port
+          (lambda (port)
+            (read-and-compile port #:from 'scheme #:to 'cps #:env env
+                              #:optimization-level level
+                              ;; Only a program's private definitions
+                              ;; may leave its module (-O3 seals them):
+                              ;; the kernel, `@@' and `eval' find a
+                              ;; library's by name, as Guile's -O2.
+                              #:opts (if (and (= level 3)
+                                              (or live?
+                                                  (not (equal? env-name '(guile-user)))
+                                                  uses
+                                                  (reflective-file? file)))
+                                         '(#:seal-private-bindings? #f)
+                                         '()))))
+         (text (call-with-input-file file
+                 (lambda (port)
+                   ;; As compile-file: a coding: comment, else UTF-8.
+                   (set-port-encoding! port (or (file-encoding port) "UTF-8"))
+                   (catch #t
+                     (lambda () (cps-text (compile-port port) opts live?))
+                     (lambda (key . args)
+                       (if (or (own-file? file) (memq key '(quit signal out-of-memory)))
+                           (apply throw key args))
+                       (evaluated-text file port key args opts)))))))
     ;; What the expansion loaded (modules of macros and imports): the
     ;; code cache recompiles FILE when one of them changes.
     (display "; rvm-deps" %cps-out)
@@ -116,13 +128,49 @@
                                            (string-prefix? %rvm-modules-dir f))))
                       (lset-difference* (loaded-module-files) %loaded-before)))
     (newline %cps-out)
-    ;; In a program under a debugger a loop is as it is written: a copy of
-    ;; its first turn has no variables to show.
-    (let ((opts (opts-for-level level)))
-      (emit-program (lower cps (if live?
-                                   (cons* '(#:peel-loops? . #f) '(#:rotate-loops? . #f) opts)
-                                   opts))
-                    %cps-out live?))))
+    (display text %cps-out)))
+
+(define (cps-text cps opts live?)
+  (call-with-output-string
+    (lambda (port) (emit-program (lower cps opts) port live?))))
+
+;; What stands for the code of FILE when it cannot be compiled: a program
+;; that has the evaluator run the file, form by form (kernel.scm,
+;; `%rvm-eval-file'), as Guile does when its auto-compilation fails.  Many
+;; a file runs that does not compile: a macro calls a procedure that the
+;; file defines without `eval-when', or a form puts a procedure in its
+;; expansion, or the load path is set by an ordinary form before the
+;; import that needs it.  What is wrong with the program itself, a syntax
+;; error say, it meets again where the program is when it gets there.
+;;
+;; The first line is the error, `(KEY . ARGS)', for who wants code and
+;; nothing else (`tera-guild compile', `tera bundle').
+(define (evaluated-text file port key args opts)
+  (define (written x) (call-with-output-string (lambda (p) (write x p))))
+  ;; A form that does not read back (it holds a procedure, say) is left
+  ;; out; its place in the source stays.
+  (define (readable x)
+    (and (false-if-exception (begin (call-with-input-string (written x) read) #t))
+         x))
+  (define error
+    (match (cons key (if (readable args) args (map readable args)))
+      ;; A syntax error with no source (an `if' with five parts): the file
+      ;; at least, where the report looks for the form.
+      (('syntax-error who msg #f . rest)
+       `(syntax-error ,who ,msg ((filename . ,(canonicalize-path file))) . ,rest))
+      (error error)))
+  ;; The end of the form that does not compile, or 0 when the file could be
+  ;; read and expanded to its end (`read-and-compile' closes it then).
+  (define position (if (port-closed? port) 0 (ftell port)))
+  (define message
+    (call-with-output-string
+      (lambda (port) (print-exception port #f key args))))
+  (string-append
+   "; rvm-evaluated " (string-map (lambda (c) (if (char=? c #\newline) #\space c)) (written error)) "\n"
+   (cps-text (compile `((@@ (guile) %rvm-eval-file) ,(canonicalize-path file) ,position ,message)
+                      #:from 'scheme #:to 'cps #:env (make-fresh-user-module)
+                      #:optimization-level level)
+             opts #f)))
 
 ;; A fresh (guile-user) for the program: its imports, nothing of the
 ;; exporter's, under the name the program runs in.  Since Guile 3.0.10 an
@@ -175,47 +223,20 @@
 
 (define %loaded-before (loaded-module-files))
 
-;; A read or syntax error, or an import of a module that does not
-;; exist, is the program's, not the exporter's: it goes
-;; back to the loader as data, `(KEY . ARGS)' after a "; rvm-error" line,
-;; with exit status 3, and the loader raises it again (kernel.scm,
-;; `%compile-file'), where the error report can read the source.
-(define (export-or-return-error file thunk)
-  (define (return-error key . args)
-    (let* ((written (lambda (x) (call-with-output-string (lambda (p) (write x p)))))
-           (readable? (lambda (x) (false-if-exception
-                                   (begin (call-with-input-string (written x) read) #t))))
-           ;; A form that does not read back (it holds a procedure,
-           ;; say) is left out; its place in the source stays.
-           (args (if (readable? args)
-                     args
-                     (map (lambda (a) (if (readable? a) a #f)) args)))
-           ;; A syntax error with no source (an `if' with five parts):
-           ;; the file at least, where the report looks for the form.
-           (args (match (cons key args)
-                   (('syntax-error who msg #f . rest)
-                    `(,who ,msg ((filename . ,(canonicalize-path file))) . ,rest))
-                   (_ args))))
-      (display "; rvm-error\n" %cps-out)
-      (write (cons key args) %cps-out)
-      (newline %cps-out)
-      (force-output %cps-out)
-      (primitive-exit 3)))
-  ;; boot-9's `resolve-interface'.
-  (define (return-missing-module key . args)
-    (match args
-      ((_ "~A ~S" ("no code for module" . _) . _) (apply return-error key args))
-      (_ (apply throw key args))))
-  (catch 'misc-error
-    (lambda () (catch 'read-error (lambda () (catch 'syntax-error thunk return-error)) return-error))
-    return-missing-module))
+;; Teramim's own files and Guile's are compiled, or the build fails: run by
+;; the evaluator they would be slow, and nobody would know.
+(define %rvm-runtime-dir (string-append (dirname (canonicalize-path %rvm-modules)) "/"))
+(define (own-file? file)
+  (let ((file (canonicalize-path file)))
+    (or (string-prefix? %rvm-runtime-dir file)
+        (string-prefix? %guile-system-dir file)
+        (string=? file (canonicalize-path (car (command-line)))))))
 
 ;;; The imports of a file, compiled ahead of it.
 ;;;
 ;;; Compiling a file loads the modules it imports, and each of those that
-;;; is not in the code cache would be compiled at that point by another
-;;; exporter (load.rs, `export'), one at a time, each starting cold.  So
-;;; the exporter first reads which modules the file imports, and what these
+;;; is not in the code cache would be evaluated from its source (load.rs,
+;;; `%rvm-no-code?'), in every process that needs it.  So the exporter first reads which modules the file imports, and what these
 ;;; import, and compiles the ones that are missing: every file in a fork of
 ;;; this process, which has the compiler loaded and its code compiled, as
 ;;; many at a time as there are processors, a file after the files it
@@ -225,71 +246,94 @@
 ;;; quoted list that names a missing module counts too, but no file waits
 ;;; for it.
 ;;;
-;;; This is only work done early.  An import that is not found by reading
-;;; (one that a macro makes, say) or does not compile is left to the file
-;;; that imports it: loaded on demand, with its error reported there.
+;;; An import that is not found by reading (one that a macro makes, or an
+;;; autoload that the expansion uses) has no compiled code yet: whoever
+;;; compiles the file evaluates it.
 
 (use-modules (srfi srfi-1)
              (srfi srfi-9)
              ((ice-9 threads) #:select (current-processor-count)))
 
-;; The file that importing the module NAME would compile, or #f.
-(define (import-file name)
-  (and (not (module-public-interface* name))
-       (let ((file (%search-load-path (string-join (map symbol->string name) "/"))))
-         (and file
-              (%rvm-module-file? file)
-              (not (%rvm-no-code? file))
-              file))))
-(define (module-public-interface* name)
-  (let ((m (resolve-module name #f #:ensure #f)))
-    (and m (module-public-interface m))))
-
-;; A file to compile.  IMPORTS are the jobs it waits for; BELOW is the
-;; most work on a way from it up to the file all this is for.
+;; Files to compile together: one, or several that import each other in a
+;; circle.  IMPORTS are the jobs it waits for; BELOW is the most work on a
+;; way from it up to the file all this is for.
 (define-record-type <job>
-  (make-job file chain size imports below state)
+  (make-job files size imports below state)
   job?
-  (file job-file)
-  (chain job-chain)                     ; RVM_EXPORT_CHAIN on its way here
+  (files job-files)
   (size job-size)
-  (imports job-imports set-job-imports!)
+  (imports job-imports)
   (below job-below set-job-below!)
   (state job-state set-job-state!))     ; waiting, a process, done, failed
 
-;; The jobs for what FILE imports or mentions and is not in the cache, the
-;; ones with most BELOW first.  A file that imports one it is itself
-;; imported by does not wait for that one.
-(define (missing-imports file chain live?)
-  (define seen (make-hash-table))       ; file -> job, #f: nothing to do
+(define (job files imports)
+  (make-job files (apply + (map (lambda (file) (stat:size (stat file))) files))
+            imports 0 'waiting))
+
+;; The jobs for what the file TOP imports or mentions and is not in the
+;; cache, the ones with most BELOW first; and the module name of each file.
+;; ABOVE are files that exporters up the process chain are compiling.
+;;
+;; The groups of files that import each other are found with Tarjan's
+;; algorithm.  TOP is in one too, although another process compiles it: who
+;; loads the others of its group evaluates it, and so needs all it imports.
+(define (missing-imports top above live?)
+  (define names (make-hash-table))      ; file -> module name
+  (define seen (make-hash-table))       ; file -> number, then job; or #f: nothing to do
+  (define waits (make-hash-table))      ; file -> jobs
+  (define number 0)
+  (define stack '())                    ; files whose group is not known yet
   (define jobs '())                     ; each before the jobs it waits for
   (define mentioned '())
-  ;; The jobs for the modules FILE imports.
-  (define (visit file chain above)
+  ;; The file that importing the module NAME would compile, or #f; as the
+  ;; load path names it (load.rs, `take_shipped').
+  (define (missing name)
+    (and (not (module-public-interface* name))
+         (let* ((found (%search-load-path (string-join (map symbol->string name) "/")))
+                (real (and found (canonicalize-path found)))
+                (file (if (equal? real top) top found)))
+           (and file
+                (%rvm-module-file? file)
+                (match (hash-get-handle seen file)
+                  ((_ . job) (and job file))
+                  (#f
+                   (hash-set! names file name)
+                   (or (and (not (member real above))
+                            (%rvm-export-begin file "guile" live?)
+                            file)
+                       (begin (hash-set! seen file #f) #f))))))))
+  ;; The job of FILE, or the least number on the stack that it leads to.
+  (define (visit file)
+    (define me (begin (set! number (1+ number)) number))
+    (hash-set! seen file me)
+    (set! stack (cons file stack))
     (call-with-values (lambda () ((@ (rvm imports) file-imports) file))
       (lambda (imports mentions)
         (set! mentioned (append mentions mentioned))
-        (filter-map (lambda (name) (visit-module name chain above)) imports))))
-  (define (visit-module name chain above)
-    (let ((file (import-file name)))
-      (and file
-           (match (hash-get-handle seen file)
-             ((_ . job) (and job (not (memq job above)) job))
-             (#f
-              (let ((job (and (%rvm-export-begin file "guile" live?)
-                              (make-job file (string-append chain "\n" (canonicalize-path file))
-                                        (stat:size (stat file)) '() 0 'waiting))))
-                (hash-set! seen file job)
-                (when job
-                  (set-job-imports! job (visit file (job-chain job) (cons job above)))
-                  (set! jobs (cons job jobs)))
-                job))))))
-  (visit file chain '())
+        (let* ((found (map (lambda (file) (or (hash-ref seen file) (visit file)))
+                           (filter-map missing imports)))
+               (least (apply min me (filter number? found))))
+          (hash-set! waits file (filter job? found))
+          (if (< least me)
+              least
+              (call-with-values (lambda () (break (lambda (f) (string=? f file)) stack))
+                (lambda (others rest)
+                  (let* ((group (cons file others))
+                         (new (job (delete top group)
+                                   (delete-duplicates (append-map (lambda (f) (hash-ref waits f)) group)
+                                                      eq?))))
+                    (set! stack (cdr rest))
+                    (for-each (lambda (f) (hash-set! seen f new)) group)
+                    (set! jobs (cons new jobs))
+                    new))))))))
+  (visit top)
   (let lp ()
     (match mentioned
       ((name . rest)
        (set! mentioned rest)
-       (visit-module name chain '())
+       (let ((file (missing name)))
+         (when (and file (not (hash-ref seen file)))
+           (visit file)))
        (lp))
       (() #t)))
   (for-each (lambda (job)
@@ -299,10 +343,38 @@
                             (set-job-below! import (max below (job-below import))))
                           (job-imports job))))
             jobs)
-  (stable-sort jobs (lambda (a b) (> (job-below a) (job-below b)))))
+  (values (stable-sort (remove (lambda (job) (null? (job-files job))) jobs)
+                       (lambda (a b) (> (job-below a) (job-below b))))
+          names))
+(define (module-public-interface* name)
+  (let ((m (resolve-module name #f #:ensure #f)))
+    (and m (module-public-interface m))))
 
 (define (export-imports! file live?)
-  (define jobs (missing-imports file (or (getenv "RVM_EXPORT_CHAIN") "") live?))
+  (define top (canonicalize-path file))
+  (define chain (or (getenv "RVM_EXPORT_CHAIN") ""))
+  ;; In a process of its own.  Files that import each other: all are
+  ;; evaluated first, once, and then each is compiled in a fork that has
+  ;; the others, as Guile compiles them in the process that loaded them.
+  (define (compile! names files)
+    (setenv "RVM_EXPORT_CHAIN" (string-join (cons chain (map canonicalize-path files)) "\n"))
+    (match files
+      ((file) (export-to-cache file live?))
+      (_
+       (for-each (lambda (file)
+                   (false-if-exception (resolve-interface (hash-ref names file))))
+                 files)
+       (run-jobs! (map (lambda (file) (job (list file) '())) files)
+                  (lambda (files) (export-to-cache (car files) live?))))))
+  (call-with-values (lambda () (missing-imports top (string-split chain #\newline) live?))
+    (lambda (jobs names)
+      (unless (null? jobs)
+        (finish-compiler-manifest!)
+        (run-jobs! jobs (lambda (files) (compile! names files)))))))
+
+;; Call COMPILE! with the files of each job, in a fork of this process, as
+;; many at a time as there are processors, a job after the ones it waits for.
+(define (run-jobs! jobs compile!)
   (define processors (min 8 (current-processor-count)))
   (define (state? . states) (lambda (job) (memq (job-state job) states)))
   (define (running) (filter (lambda (job) (integer? (job-state job))) jobs))
@@ -312,9 +384,8 @@
         (dynamic-wind
           (const #t)
           (lambda ()
-            (setenv "RVM_EXPORT_CHAIN" (job-chain job))
-            (dup2 2 1)                  ; the CPS of FILE goes to 1
-            (export-to-cache (job-file job) live?)
+            (dup2 2 1)                  ; the CPS of the file all this is for goes to 1
+            (compile! (job-files job))
             (primitive-_exit 0))
           (lambda () (primitive-_exit 1))))
       (set-job-state! job (or pid 'failed))))
@@ -325,28 +396,26 @@
                    (when (eqv? (job-state job) pid)
                      (set-job-state! job (if (eqv? 0 (status:exit-val status)) 'done 'failed))))
                  jobs))))
-  (unless (null? jobs)
-    (finish-compiler-manifest!)
-    (let lp ((warm? #f))
-      (for-each (lambda (job)
-                  (when (any (state? 'failed) (job-imports job))
-                    (set-job-state! job 'failed)))
-                (filter (state? 'waiting) jobs))
-      (let ((ready (filter (lambda (job)
-                             (and ((state? 'waiting) job)
-                                  (every (state? 'done) (job-imports job))))
-                           jobs)))
-        (cond
-         ((and (pair? ready) (< (length (running)) processors))
-          (start! (car ready))
-          (lp warm?))
-         ((null? (running)))
-         ((and (not warm?) (pair? (filter (state? 'waiting) jobs)))
-          (warm-up!)
-          (lp #t))
-         (else
-          (wait!)
-          (lp warm?)))))))
+  (let lp ((warm? #f))
+    (for-each (lambda (job)
+                (when (any (state? 'failed) (job-imports job))
+                  (set-job-state! job 'failed)))
+              (filter (state? 'waiting) jobs))
+    (let ((ready (filter (lambda (job)
+                           (and ((state? 'waiting) job)
+                                (every (state? 'done) (job-imports job))))
+                         jobs)))
+      (cond
+       ((and (pair? ready) (< (length (running)) processors))
+        (start! (car ready))
+        (lp warm?))
+       ((null? (running)))
+       ((and (not warm?) (pair? (filter (state? 'waiting) jobs)))
+        (warm-up!)
+        (lp #t))
+       (else
+        (wait!)
+        (lp warm?))))))
 
 ;; Export FILE, a module, into the code cache.
 (define (export-to-cache file live?)
@@ -385,12 +454,11 @@
   (hashq-remove! (module-submodules (resolve-module '(rvm) #f)) 'warm-up))
 
 (define (export-program file env-name uses live?)
-  (export-or-return-error
-   file
-   (lambda ()
-     (when (defined? '%rvm-export-begin)
-       (export-imports! file live?))
-     (export-file file env-name uses live?))))
+  ;; (Live: the imports are, too.)
+  (when live? ((@ (system vm vm) set-default-vm-engine!) 'debug))
+  (when (defined? '%rvm-export-begin)
+    (export-imports! file live?))
+  (export-file file env-name uses live?))
 
 (match (command-line)
   ((_ "--env" env file)

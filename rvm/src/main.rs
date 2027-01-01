@@ -356,13 +356,6 @@ fn vm_main(mode: &str, text: std::thread::JoinHandle<Result<Vec<interp::load::Re
     interp::schedule::program_runs(true);
     let units = match text.join().unwrap() {
         Ok(u) => u,
-        // A read or syntax error in the program: reported as an uncaught
-        // error of the program.
-        Err(e) if e.starts_with(interp::load::COMPILE_ERROR) => {
-            let report = interp::globals::globals().lookup("%rvm-report-compile-error").expect("kernel");
-            let s = object::string(&e[interp::load::COMPILE_ERROR.len()..]);
-            return run_proc(&mut t, report, &[s], "program").err().unwrap_or(1);
-        }
         Err(e) => {
             eprintln!("{}", e);
             exit(1)

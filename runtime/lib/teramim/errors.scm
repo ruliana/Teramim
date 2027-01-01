@@ -1557,11 +1557,13 @@ position (the last thing a procedure does) uses no stack.")))
 
 ;; A syntax error: (WHO MESSAGE SOURCE FORM SUBFORM).  SOURCE may give
 ;; only the file (export.scm adds it), or nothing: then the form is
-;; looked for in the file.
+;; looked for in the file, or in the one the evaluator is running.
 (define (syntax-error-report port args frames)
   (match args
     ((who message source form subform . _)
-     (let* ((file (and (pair? source) (assq-ref source 'filename)))
+     (let* ((file (if (pair? source)
+                      (assq-ref source 'filename)
+                      (and=> (current-load-port) port-filename)))
             (line (and (pair? source) (assq-ref source 'line)))
             (col (and (pair? source) (assq-ref source 'column)))
             (text (and file (file-text file)))

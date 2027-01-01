@@ -27,6 +27,9 @@ commit, stops within a minute if not, and then publishes:
    It also races main against the last release. What is slower or larger is
    in the issue "Slower or larger than the last release", and does not hold
    up a release.
+   Meanwhile run Guix's tests on the archive that CI built (too long for CI:
+   Guix compiles for an hour with Guile, and half an hour with tera, which
+   needs 16 GB): `TERA=.../bin/tera LIMIT=3000 tests/corpus/run.py guix`.
 3. When CI and that run are green, start the release, either way:
    - On GitHub: Actions, workflow "Release", "Run workflow" on branch main
      ([direct link](https://github.com/ruliana/teramim/actions/workflows/release.yml)).

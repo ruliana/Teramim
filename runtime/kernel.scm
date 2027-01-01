@@ -187,20 +187,22 @@
 ;; loaded file in the current module, so a file loaded from any other
 ;; module, unless it starts by naming its own module, is read and
 ;; evaluated form by form, as Guile's primitive-load does (M6).
-;; So is a file whose compiled form does not exist: an exporter up the
-;; process chain is compiling it (modules that import each other), or a
-;; bundle came without it, and has no compiler.
+;; So is a file without a compiled form, in a bundle, which has no
+;; compiler, and in the compiler, which does not start another one.
 (define %c-read read)
 (define (%rvm-load-env path default)
-  (let ((m (current-module)))
-    (cond
-     ((or (not m) (not (%module-system-booted?))) default)
-     ;; (boot-9 loads files before it installs the reader.)
-     ((and (not (eq? read %c-read)) (%rvm-no-code? path)) #f)
-     ((eq? m (%root-module)) "guile")
-     ((equal? (module-name m) '(guile-user)) (%rvm-user-env m))
-     ((%rvm-module-file? path) default)
-     (else #f))))
+  (let* ((m (current-module))
+         (env (cond
+               ((or (not m) (not (%module-system-booted?))) default)
+               ((eq? m (%root-module)) "guile")
+               ((equal? (module-name m) '(guile-user)) (%rvm-user-env m))
+               ((%rvm-module-file? path) default)
+               (else #f))))
+    ;; (boot-9 loads files before it installs the reader.)
+    (if (and env (not (eq? read %c-read))
+             (%rvm-no-code? path env (eq? %vm-engine 'debug)))
+        #f
+        env)))
 
 ;; The exporter expands a file loaded from (guile-user) in a fresh user
 ;; module with the same imports: "guile-user ((srfi srfi-1) ...)".  What
@@ -259,26 +261,36 @@
      (else (string-append "guile-user " (object->string (reverse names)))))))
 
 ;; (Kernel code cannot use `@': its module references go to the root.)
-(define (%rvm-eval-file path)
-  ((module-ref (resolve-interface '(ice-9 ports)) 'call-with-input-file) path
+;; A file that did not compile (export.scm, `evaluated-text') gives Guile's
+;; warning, with MESSAGE, once the form that ends at POSITION ran: the error
+;; of a form that cannot run either is the program's, and enough.
+(define* (%rvm-eval-file path #:optional position message)
+  (define (ports name) (module-ref (resolve-interface '(ice-9 ports)) name))
+  (define ftell (ports 'ftell))
+  (define (warn)
+    (let ((port ((ports 'current-warning-port))))
+      (display (string-append ";;; WARNING: compilation of " path " failed:\n") port)
+      (for-each (lambda (line) (display (string-append ";;; " line "\n") port))
+                (string-split (string-trim-right message) #\newline))))
+  ((ports 'call-with-input-file) path
     (lambda (port)
       (set-port-encoding! port (or (file-encoding port) "UTF-8"))
-      (let lp ((result (if #f #f)))
-        (let ((x (read port)))
-          (if (eof-object? x)
-              result
-              (lp (primitive-eval x))))))))
+      (with-fluids (((%load-port-fluid) port))
+        (let lp ((result (if #f #f)) (position (and %rvm-auto-compile? position)))
+          (if (and position (>= (ftell port) position))
+              (begin (warn) (lp result #f))
+              (let ((x (read port)))
+                (if (eof-object? x)
+                    result
+                    (lp (primitive-eval x) position)))))))))
 
-;; The thunk of the file compiled.  A read or syntax error in the file
-;; comes back from the compiler written, as `(KEY . ARGS)' (export.scm),
-;; and is raised here, in the program that loads the file.
+;; The thunk of the file compiled.
 ;; With the debug engine, which Guile's command line picks for a REPL and
 ;; for `--debug', the program's own files compile to code that can be
 ;; changed and inspected while it runs ("live", export.scm).
 (define %vm-engine 'regular)
 (define (%compile-file path env)
   (let ((r (%rvm-compile-file path env (eq? %vm-engine 'debug))))
-    (if (string? r) (%rvm-raise-written r))
     (%file-compiled path)
     r))
 ;; What the batch debugger ((teramim batch)) does with a file whose code is
@@ -301,12 +313,10 @@
   (let ((files %live-files))
     (set! %live-files '())
     files))
+;; What the tools that need code raise for a file that does not compile,
+;; written as `(KEY . ARGS)' (load.rs, `or_compile_error').
 (define (%rvm-raise-written s)
   (apply throw (read (open-input-string s))))
-;; A read or syntax error in the program itself (main.rs): reported as an
-;; error the program raised.
-(define (%rvm-report-compile-error s)
-  (%rvm-run-program (lambda () (%rvm-raise-written s))))
 
 ;; Whether `load' compiles the file (`tera --no-auto-compile' and
 ;; GUILE_AUTO_COMPILE=0 turn it off: the evaluator runs it, as in Guile).
@@ -2511,7 +2521,7 @@
   (newline port)
   (force-output port))
 (define* (backtrace #:optional highlights)
-  (let ((port (current-output-port))
+  (let ((port (%rvm-current-output-port))
         (stack (make-stack #t 1)))
     (if stack
         (begin
@@ -2519,7 +2529,7 @@
           (display-backtrace stack port #f #f highlights)
           (newline port)))))
 (define (display-application frame . rest)
-  (let ((port (if (pair? rest) (car rest) (current-output-port))))
+  (let ((port (if (pair? rest) (car rest) (%rvm-current-output-port))))
     (if (frame? frame)
         (begin
           (display "[" port)
@@ -2678,21 +2688,15 @@
                  (cons 'generic-function-name generic-function-name)))))
 
 ;; dynl.c: the old dynamic-linking API, forwarded to (system foreign-library).
-;; A C extension this VM implements itself (`load-extension') has no file:
-;; its library stands for the error, raised if something else is asked
-;; of it than the init function `dynamic-call' knows.
 (define (%foreign-library-ref name)
   (module-ref (resolve-interface '(system foreign-library)) name))
 (define* (dynamic-link #:optional filename)
-  (catch #t
-    (lambda () ((%foreign-library-ref 'load-foreign-library) filename))
-    (lambda args (lambda () (apply throw args)))))
-(define (dynamic-object? obj)
-  (or (procedure? obj) ((%foreign-library-ref 'foreign-library?) obj)))
+  ((%foreign-library-ref 'load-foreign-library) filename))
+(define (dynamic-object? obj) ((%foreign-library-ref 'foreign-library?) obj))
 ;; Libraries stay loaded, as in Guile 3.
 (define (dynamic-unlink obj) (if #f #f))
 (define (dynamic-pointer name obj)
-  ((%foreign-library-ref 'foreign-library-pointer) (if (procedure? obj) (obj) obj) name))
+  ((%foreign-library-ref 'foreign-library-pointer) obj name))
 (define (dynamic-func name obj) (dynamic-pointer name obj))
 (define (dynamic-call name obj)
   (let ((bindings (and (string? name) (%native-extension name))))
