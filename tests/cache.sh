@@ -36,6 +36,27 @@ check "entries to compare" "$(echo "$before" | wc -l)" 4
 touch "$d/lib/m.scm" "$d/prog.scm"
 check "timestamps changed" "$("$RVM" "$d/prog.scm")" 42
 check "timestamps changed: nothing recompiled" "$(entries)" "$before"
+# Another load path that finds the same files takes their entries; one that
+# finds another file for an import with macros does not.
+mkdir -p "$d/empty" "$d/other/lib"
+cat >"$d/lib/u.scm" <<X
+(define-module (lib u) #:use-module (lib m) #:export (six))
+(define (six) (twice 3))
+X
+sed 's/(\* 2 x)/(* 5 x)/' "$d/lib/m.scm" >"$d/other/lib/m.scm"
+echo '(use-modules (lib u)) (display (six))' >"$d/six.scm"
+six() { "$RVM" "$@" -s "$d/six.scm"; }
+users() { ls -i "$RVM_CACHE" | grep ' \(m\|u\|six\)\.scm-.*\.cps' | sort; }
+check "a load path" "$(six -L "$d")" 6
+before=$(users)
+check "the same files on another path" "$(six -L "$d/empty" -L "$d")" 6
+check "the same files on another path: nothing compiled" "$(users)" "$before"
+check "another file for an import" "$(six -L "$d/other" -L "$d")" 15
+check "the first path again" "$(six -L "$d")" 6
+cp "$d/other/lib/m.scm" "$d/empty/m.scm"
+check "a file that no import finds" "$(six -L "$d/empty" -L "$d")" 6
+mkdir "$d/empty/lib" && mv "$d/empty/m.scm" "$d/empty/lib"
+check "the file is found now" "$(six -L "$d/empty" -L "$d")" 15
 # Size limit: with a 1 MB limit the next write trims everything but
 # rvm's compiler (never evicted), so the program's own entries go.
 before=$(du -sk "$RVM_CACHE" | cut -f1)

@@ -11,7 +11,11 @@
 //!    new is reached.
 //! 2. Clearing: entries whose weak side died are unlinked; survivors and
 //!    the entry objects are forwarded. Weak words that held a dead object
-//!    become FALSE.
+//!    become FALSE. When C code is to run as a finalizer now, what a dead
+//!    entry held strongly is kept for this collection, as in Guile, where
+//!    the entry goes after it: libraries say with a weak table which object
+//!    must outlive another until its finalizer has run (Guile-Git: a
+//!    commit, its repository).
 //! 3. Guardians: each registered object that is still unreached is moved
 //!    to its guardian's ready list and kept alive (resurrected). If any
 //!    was, the collector closes over it and step 1 runs again. Clearing
@@ -35,16 +39,27 @@ static T_GUARDIAN: OnceLock<u16> = OnceLock::new();
 static REGISTRY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Objects that own memory outside the heap (buffers, compiled
-/// regexes, mutexes, fibers): (object, data, bytes, free). When the
-/// object dies, `free(data, bytes)` runs and its `bytes` leave the collector's
-/// count of external memory (`heap::external`).
-type Finalizer = (u64, usize, usize, fn(usize, usize));
+/// regexes, mutexes, fibers): (object, data, bytes, free, whether `free`
+/// runs C code of the program's). When the object dies, `free(data, bytes)`
+/// runs and its `bytes` leave the collector's count of external memory
+/// (`heap::external`).
+type Finalizer = (u64, usize, usize, fn(usize, usize), bool);
 static FINALIZERS: Mutex<Vec<Finalizer>> = Mutex::new(Vec::new());
 
 /// Run `free(data, bytes)` once `obj` is unreachable; `obj` owns `bytes` until
 /// then.
 pub fn add_finalizer(obj: Value, data: usize, bytes: usize, free: fn(usize, usize)) {
-    FINALIZERS.lock().unwrap().push((obj.0, data, bytes, free));
+    add(obj, data, bytes, free, false);
+}
+
+/// The same when `free` runs C code of the program's, which may use objects
+/// that `obj` only names (step 2).
+pub fn add_c_finalizer(obj: Value, data: usize, bytes: usize, free: fn(usize, usize)) {
+    add(obj, data, bytes, free, true);
+}
+
+fn add(obj: Value, data: usize, bytes: usize, free: fn(usize, usize), runs_c: bool) {
+    FINALIZERS.lock().unwrap().push((obj.0, data, bytes, free, runs_c));
     crate::heap::external(bytes, true);
 }
 
@@ -238,9 +253,9 @@ fn forward_chain(tr: &mut dyn WeakTracer, head: Value, i: usize) {
     }
 }
 
-/// Step 3 for one table (already forwarded): unlink dead entries, forward
-/// the rest.
-fn clear_table(tr: &mut dyn WeakTracer, t: Value) {
+/// Step 2 for one table (already forwarded): unlink dead entries, forward
+/// the rest. What a dead entry held strongly goes to `held`, if there is one.
+fn clear_table(tr: &mut dyn WeakTracer, t: Value, mut held: Option<&mut Vec<Value>>) {
     let w = table_weakness(t);
     let b = get(t, 0);
     let mut removed = 0i64;
@@ -259,6 +274,10 @@ fn clear_table(tr: &mut dyn WeakTracer, t: Value) {
                 prev = ne;
             } else {
                 removed += 1;
+                if let Some(held) = &mut held {
+                    held.extend((w & WK == 0).then_some(k));
+                    held.extend((w & WV == 0).then_some(v));
+                }
             }
             e = next;
         }
@@ -306,9 +325,25 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     // Step 2: clear tables before guardians resurrect anything, so an
     // entry for a resurrected object is gone, as with Guile's short
     // disappearing links. Idempotent, so later rounds repeat it safely.
-    for &t in &live {
-        if !is(t, guardian_type()) {
-            clear_table(tr, t);
+    // Weak-key tables first: a value they hold is still in the weak-value
+    // table that names it, which then holds its key a collection longer.
+    // (Every object with a finalizer that `define-wrapped-pointer-type`
+    // wraps is such a value, and its pointer such a key.)
+    let dying = |tr: &dyn WeakTracer, o: u64| tr.owns(Value(o)) && !tr.is_live(Value(o));
+    let c_runs = FINALIZERS.lock().unwrap().iter().any(|&(o, .., runs_c)| runs_c && dying(tr, o));
+    for weak_values in [false, true] {
+        let mut held = Vec::new();
+        for &t in &live {
+            if !is(t, guardian_type()) && (table_weakness(t) == WV) == weak_values {
+                clear_table(tr, t, c_runs.then_some(&mut held));
+            }
+        }
+        held.retain(|&v| !tr.is_live(v));
+        for &v in &held {
+            tr.trace(v);
+        }
+        if !held.is_empty() {
+            return true;
         }
     }
     for w in WORDS.lock().unwrap().iter().flat_map(|b| b.iter()) {
@@ -343,7 +378,7 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     // Step 5: finalizers of dead objects (Rust memory only).
     let mut fins = FINALIZERS.lock().unwrap();
     let mut dead = Vec::new();
-    fins.retain_mut(|(o, data, bytes, free)| {
+    fins.retain_mut(|(o, data, bytes, free, _)| {
         let v = Value(*o);
         if !tr.owns(v) || tr.is_live(v) {
             *o = tr.trace(v).0;
@@ -354,7 +389,9 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
         }
     });
     drop(fins);
-    for (data, bytes, free) in dead {
+    // Newest first, as destructors run: what was made from another object
+    // goes before it.
+    for (data, bytes, free) in dead.into_iter().rev() {
         free(data, bytes);
         crate::heap::external(bytes, false);
     }

@@ -5,7 +5,7 @@
 //! does. `primitive-fork` forks with the other threads stopped where the
 //! collector can scan them; in the child they stay there.
 
-use super::system::{str_arg, sys_error};
+use super::system::{str_arg, sys_error, system_text};
 use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC, asyncs, int_arg};
 use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
@@ -18,7 +18,7 @@ fn errno_err(who: &str, args: Vec<Value>) -> Error {
 }
 
 fn cstr(v: Value, who: &str, pos: usize) -> R<CString> {
-    CString::new(str_arg(v, who, pos)?).map_err(|_| nul_error(v))
+    CString::new(system_text(v, who, pos)?).map_err(|_| nul_error(v))
 }
 
 /// Text for a libc function that reads it in the locale's encoding.
@@ -824,7 +824,8 @@ pub fn register(b: &mut Builder) {
         Ok(UNSPECIFIED)
     });
     prim!(b, "fsync", 1, 1, 0, |c, a| {
-        check(unsafe { libc::fsync(super::c_int(a[0])?) }, "fsync", a)?;
+        super::ports::flush_file_port(c, a[0])?;
+        check(unsafe { libc::fsync(fd_of(a[0], "fsync", 1)?) }, "fsync", a)?;
         Ok(UNSPECIFIED)
     });
     prim!(b, "close-fdes", 1, 1, 0, |c, a| {
@@ -955,7 +956,7 @@ pub fn register(b: &mut Builder) {
     // (a reflink where the file system has them) or never.
     prim!(b, "copy-file", 2, VARIADIC, BLOCKS, |c, a| {
         let who = "copy-file";
-        let (from, to) = (str_arg(a[0], who, 1)?, str_arg(a[1], who, 2)?);
+        let (from, to) = (system_text(a[0], who, 1)?, system_text(a[1], who, 2)?);
         let mut cow = o::intern("auto");
         let mut i = 2;
         while i < a.len() {
@@ -987,7 +988,11 @@ pub fn register(b: &mut Builder) {
         check(asyncs::wait(|| blocking(|| unsafe { libc::flock(fd, op) }))?, "flock", a)?;
         Ok(UNSPECIFIED)
     });
-    prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| send_file(a, Vec::new(), 0));
+    prim!(b, "sendfile", 3, 4, BLOCKS, |c, a| {
+        // What the port has buffered goes out first.
+        super::ports::flush_file_port(c, a[0])?;
+        send_file(a, Vec::new(), 0)
+    });
     prim!(b, "%rvm-send-rest", 4, 5, BLOCKS, |c, a| send_file(&a[1..], super::bytevectors::bytes(o::get(a[0], 0)).to_vec(), o::get(a[0], 1).fix_val() as usize));
     prim!(b, "tcgetpgrp", 1, 1, 0, |c, a| {
         let fd = fd_of(a[0], "tcgetpgrp", 1)?;
@@ -1119,7 +1124,7 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&format!("{}/guile-{}-{}", dir, std::process::id(), n)))
     });
     prim!(b, "lstat", 1, 2, 0, |c, a| {
-        let p = str_arg(a[0], "lstat", 1)?;
+        let p = system_text(a[0], "lstat", 1)?;
         let m = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,
             Err(e) => {
@@ -1327,6 +1332,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
         let prefetch = crate::interp::load::hold_prefetch();
         let jit = crate::jit::pause();
         let (events, forkers) = super::tasks::hold();
+        let tickers = super::asyncs::hold();
         crate::heap::fork(|| {
             // The last one: a thread may allocate with another lock held.
             let lock = crate::AllocatorForkLock::take();
@@ -1336,6 +1342,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
                 jit.child();
                 events.child();
                 forkers.child();
+                tickers.child();
                 prefetch.child();
                 crate::interp::schedule::child();
             }

@@ -140,15 +140,7 @@ fn encode(s: &str, enc: Option<&str>, string: Value, strategy: &str) -> R<Vec<u8
                         let e = if (c as u32) < 0x10000 { format!("\\u{:04x}", c as u32) } else { format!("\\U{:06x}", c as u32) };
                         out.extend_from_slice(e.as_bytes());
                     }
-                    Err(_) => {
-                        return Err(Error::throw(
-                            "encoding-error",
-                            Some("scm_to_stringn"),
-                            "cannot convert wide string to output locale",
-                            vec![],
-                            Some(vec![string]),
-                        ))
-                    }
+                    Err(_) => return Err(super::system::unencodable(string)),
                 }
             }
             Ok(out)
@@ -1189,7 +1181,10 @@ pub fn register(b: &mut Builder) {
         let h = ptr_arg(a[0], "dlsym", 1)?;
         let name = std::ffi::CString::new(super::system::str_arg(a[1], "dlsym", 2)?).unwrap_or_default();
         unsafe { libc::dlerror() };
-        let s = unsafe { libc::dlsym(h as *mut libc::c_void, name.as_ptr()) };
+        let mut s = unsafe { libc::dlsym(h as *mut libc::c_void, name.as_ptr()) };
+        if s.is_null() {
+            s = libguile_function(name.to_bytes());
+        }
         if s.is_null() {
             let m = dl_error();
             return Err(Error::misc(Some("dlsym"), "Error resolving ~S: ~S", vec![a[1], m]));
@@ -1209,10 +1204,33 @@ fn fresh(addr: u64) -> Value {
     p
 }
 
+/// The functions of libguile that libraries written in Scheme look up in the
+/// running program: C of their own they have none, but these only C can
+/// reach. What takes or returns Scheme objects is the C API, which there is
+/// not.
+fn libguile_function(name: &[u8]) -> *mut libc::c_void {
+    /// Counts towards the next collection (Guile-Git, guile-lzlib).
+    extern "C" fn gc_register_allocation(bytes: usize) {
+        crate::heap::external_pressure(bytes);
+    }
+    /// Guix and the Shepherd turn the finalizer thread off around a fork.
+    /// There is no such thread here: only the setting is kept, which the
+    /// caller puts back.
+    extern "C" fn set_automatic_finalization_enabled(on: libc::c_int) -> libc::c_int {
+        static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        ON.swap(on != 0, std::sync::atomic::Ordering::Relaxed) as libc::c_int
+    }
+    match name {
+        b"scm_gc_register_allocation" => gc_register_allocation as *mut libc::c_void,
+        b"scm_set_automatic_finalization_enabled" => set_automatic_finalization_enabled as *mut libc::c_void,
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// Run the C function `f` on the address when the pointer dies.
 fn set_finalizer(p: Value, f: u64) {
     let data = Box::into_raw(Box::new((f, address(p)))) as usize;
-    crate::object::weak::add_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
+    crate::object::weak::add_c_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
 }
 
 fn run_finalizer(data: usize, _: usize) {

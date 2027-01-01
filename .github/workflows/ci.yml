@@ -198,13 +198,8 @@ jobs:
         uses: ./.github/actions/install-tera
       - name: Fibers library test-suite (fetched at the bundled commit)
         run: tests/fibers/run.sh
-      - name: Keep the ecosystem's tarballs (their servers fail at times)
-        uses: actions/cache@v4
-        with:
-          path: /tmp/tera-ecosystem
-          key: ecosystem-${{ hashFiles('tests/ecosystem/**') }}
-      - name: Ecosystem libraries run their own tests (guile-json, guile-lib, guile-gcrypt, guile-sqlite3, Haunt, Nyacc, Goblins)
-        run: tests/ecosystem/run.sh
+      - name: Goblins runs its own tests
+        run: tests/goblins.sh
       - name: Geiser in Emacs (evaluate, compile, documentation, callers)
         run: |
           (sudo apt-get update -qq || true) >/dev/null
@@ -231,6 +226,38 @@ jobs:
         run: $TERA tests/soak/give-back.scm
       - name: Memory outside the heap is collected (regexes, bytevectors)
         run: $TERA tests/soak/external.scm
+  corpus:
+    # Real projects, unmodified: what passes on stock Guile passes on tera.
+    # (Not Guix, which takes hours: a release does it, docs/releasing.md.)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Guile
+        uses: ./.github/actions/install-guile
+      - name: Install Teramim
+        uses: ./.github/actions/install-tera
+      - name: What the projects need to build
+        run: |
+          (sudo apt-get update -qq || true) >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends autoconf automake libtool pkg-config gettext texinfo \
+            libgc-dev libffi-dev libunistring-dev libgit2-dev libgcrypt20-dev liblz-dev zlib1g-dev libsqlite3-dev >/dev/null
+      - name: Keep the archives (their servers fail at times)
+        uses: actions/cache@v4
+        with:
+          path: /tmp/tera-corpus/archives
+          key: corpus-${{ hashFiles('tests/corpus/projects.txt') }}
+      - name: Build the projects with stock Guile
+        run: tests/corpus/run.py --prepare --not guix
+      - name: Run their tests on both
+        run: tests/corpus/run.py --not guix --out /tmp/corpus.jsonl
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-results
+          path: /tmp/corpus.jsonl
+          retention-days: 7
   fuzz:
     # A minute of each fuzzer (nightly.yml runs hours).
     needs: image
@@ -268,7 +295,7 @@ jobs:
   test:
     # One required check for the jobs above. It must run and fail when one
     # of them does: GitHub counts a skipped check as passed.
-    needs: [image, bootstrap, unit, programs, prove, work, libraries, fuzz, specs, stencils]
+    needs: [image, bootstrap, unit, programs, prove, work, libraries, corpus, fuzz, specs, stencils]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -29,6 +29,12 @@ tests/stress/finish-and-publish.scm  at jitter=1..10 check
 tests/diff/memoize-threads.scm  at seed=1..20 check
 # An async that comes during a poll waits for the end of a guard.
 tests/stress/async-at-poll.scm  at /100000000=own-gc
+# Threads that fork for the first time, and a collection, wait for each other.
+tests/stress/first-forks.scm  at luck=1..40
+# A forked child uses what threads that it does not have slept at.
+tests/stress/fork-sleepers.scm
+# The line editor waits for a line, and other threads go on.
+tests/stress/readline-threads.scm
 
 # Last, the slow ones: four copies, one thread at a time.
 tests/diff/*.scm  in par  at seed=1 check
@@ -46,6 +52,7 @@ differs tests/diff/gc-loop.scm in par at seed=1 check
 differs tests/diff/asyncs-order.scm in par  # signals
 differs tests/diff/asyncs-signals.scm in par async  # signals; prints processor time that the handler uses
 differs tests/diff/auto-parallel-alarm.scm in par  # one alarm for all
+differs tests/diff/ffi-libguile.scm in par  # automatic finalization is one switch for all
 differs tests/diff/futures-escape.scm in par  # one alarm for all
 differs tests/diff/loops.scm in par  # one alarm for all
 differs tests/diff/restart-frames.scm in par  # signals

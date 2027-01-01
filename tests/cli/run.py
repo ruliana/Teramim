@@ -52,6 +52,12 @@ PROGRAMS = {
     "error": "(display 1) (car 5)",
     "throw": "(display 1) (throw 'my-key 1 2)",
     "syntax-error": "(display 1) (let ((x)) x)",
+    # Files that do not compile, and run all the same.
+    "macro-uses-procedure": "(define (double x) (list '* 2 x)) (define-macro (m x) (double x)) (display (m 21))",
+    "procedure-in-code": "(define-macro (m x) (list car (list 'quote x))) (display (m (1 2)))",
+    "path-then-import": '(set! %load-path (cons "mods" %load-path)) (use-modules (m a)) (twice (display a))',
+    "reader-then-use": "(read-hash-extend #\\? (lambda (c port) 7)) (display (list #? #?))",
+    "error-after-macro": "(define (f x) x) (define-macro (m x) (f x)) (display (m 1)) (car 5)",
     "unread": "(display 1) (display (+ 1 2)",
     "unbound": "(display 1) (no-such-thing 3)",
     "no-module": "(display 1) (use-modules (no such module))",

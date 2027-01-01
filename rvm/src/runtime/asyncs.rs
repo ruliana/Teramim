@@ -82,6 +82,17 @@ impl Interrupt {
     pub fn attach(&self, poll: *const AtomicU32) {
         self.links.lock().unwrap().poll = poll;
     }
+    /// In a forked child, for the thread it has (`poll`) and for those it
+    /// does not have (null). The threads of the parent may have held these
+    /// locks: the one that delivers signals runs on during a fork.
+    pub fn after_fork(&self, poll: *const AtomicU32) {
+        // SAFETY: the child has one thread, which holds none of them.
+        unsafe {
+            crate::jit::reset(&self.links, Mutex::new(Links { poll, wake: None }));
+            crate::jit::reset(&self.nap, Mutex::new(()));
+            crate::jit::reset(&self.nap_cv, Condvar::new());
+        }
+    }
     /// The thread is gone: nothing more is delivered.
     pub fn detach(&self) {
         let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
@@ -625,13 +636,11 @@ pub fn after_fork() {
     if PIPE_W.swap(-1, SeqCst) >= 0 {
         let _ = start_delivery();
     }
-    // The threads for kicks and ticks are gone, and so are the tickers of the parent's
-    // threads; a condition variable names its thread as a waiter (waking a
+    // The threads for kicks and ticks are gone; a condition variable names its thread as a waiter (waking a
     // waiter that does not exist traps on macOS), so they start over.
     // SAFETY: the child has one thread.
     unsafe {
         crate::jit::reset(&raw const TICK_CV, Condvar::new());
-        crate::jit::reset(&raw const TICKERS, Mutex::new(Vec::new()));
         crate::jit::reset(&raw const KICK_CV, Condvar::new());
         crate::jit::reset(&raw const KICKS, Mutex::new(Kicks { of: Vec::new(), runs: false }));
     }
@@ -671,7 +680,7 @@ fn itimer_pair(v: &libc::itimerval) -> Value {
 
 /// A thunk to run as an async of a thread once per period of the
 /// thread's processor time.
-struct Ticker {
+pub struct Ticker {
     id: u64,
     intr: &'static Interrupt,
     thunk: &'static o::Root,
@@ -697,6 +706,12 @@ impl Ticker {
 static TICKERS: Mutex<Vec<Ticker>> = Mutex::new(Vec::new());
 static TICK_CV: Condvar = Condvar::new();
 static TICK_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The lock of the thread that ticks, which also queues asyncs while the
+/// world is stopped (`posix::fork_with`).
+pub fn hold() -> crate::jit::Held<Vec<Ticker>> {
+    crate::jit::Held::new(&TICKERS)
+}
 
 /// Marks the threads whose tick is due. One thread for the process; it
 /// sleeps while nobody asked for ticks.
