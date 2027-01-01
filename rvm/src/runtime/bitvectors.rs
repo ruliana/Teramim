@@ -5,7 +5,7 @@
 use super::{ALLOCATES, Builder, Error, FRESH, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_BITV: OnceLock<u16> = OnceLock::new();
 

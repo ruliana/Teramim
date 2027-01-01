@@ -13,7 +13,7 @@ use super::{ALLOCATES, Builder, COMPARES, Error, PURE, R, VARIADIC};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use crate::runtime::numbers::{self, Num};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_ARRAY: OnceLock<u16> = OnceLock::new();
 

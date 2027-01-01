@@ -48,8 +48,7 @@ use crate::runtime::cost;
 use super::own::{Own, Private};
 use super::share;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- layout
 

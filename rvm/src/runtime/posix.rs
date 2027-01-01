@@ -11,7 +11,7 @@ use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 fn errno_err(who: &str, args: Vec<Value>) -> Error {
     sys_error(who, std::io::Error::last_os_error(), args)

@@ -21,7 +21,7 @@ use super::numbers;
 use super::{ALLOCATES, Builder, Error, R, READS_STATE, bytevectors as bv};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_PTR: OnceLock<u16> = OnceLock::new();
 static NULL: OnceLock<&'static o::Root> = OnceLock::new();

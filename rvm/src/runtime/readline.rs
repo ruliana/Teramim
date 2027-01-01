@@ -17,8 +17,7 @@ use rustyline::history::{History, MemHistory, SearchDirection};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Config, Context, Editor, ExternalPrinter, Helper};
 use std::borrow::Cow;
-use crate::sync::{Condvar, Mutex};
-use std::sync::OnceLock;
+use crate::sync::{Condvar, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 /// The Scheme procedure that completes a word: text -> list of strings.

@@ -2135,7 +2135,7 @@ fn variables(t: &crate::code::TopRef) -> Vec<Value> {
 }
 
 /// Boot-9's directory of modules (`%set-module-root!`, kernel.scm).
-pub static MODULE_ROOT: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+pub static MODULE_ROOT: crate::sync::OnceLock<&'static o::Root> = crate::sync::OnceLock::new();
 
 /// The loaded module `name`, or its public interface.
 fn named_module(name: &[String], public: bool) -> Option<Value> {

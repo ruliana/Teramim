@@ -30,7 +30,7 @@
 //! refuses handle access on weak tables, and so do the primitives.
 
 use super::*;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

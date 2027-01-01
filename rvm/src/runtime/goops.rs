@@ -9,8 +9,7 @@ use super::structs::{self as st, OFFSET_USER};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use crate::runtime::numbers::{self, Num};
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 
 pub const F_GOOPS_CLASS: i64 = 1 << 9;
 pub const F_GOOPS_SLOT: i64 = 1 << 10;
@@ -565,7 +564,7 @@ fn pair_cdr(p: Value) -> Value {
     o::get(p, 1)
 }
 /// The vtable of dispatchers (`<generic-dispatcher>`), made on first use.
-static DISPATCHER_VTABLE: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+static DISPATCHER_VTABLE: crate::sync::OnceLock<&'static o::Root> = crate::sync::OnceLock::new();
 const D_MISS: usize = 0;
 const D_TABLE: usize = 1;
 const T_INDEX: usize = 0;
@@ -761,7 +760,7 @@ const SITE_FILLS: i64 = 8;
 
 /// The entry no generic matches.
 fn empty_entry() -> Value {
-    static E: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+    static E: crate::sync::OnceLock<&'static o::Root> = crate::sync::OnceLock::new();
     E.get_or_init(|| o::root(o::vector(&[FALSE; 2 + 2 * SITE_ROWS]))).get()
 }
 

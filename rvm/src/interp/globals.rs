@@ -12,8 +12,7 @@ use crate::object::{self, UNDEFINED, Value, hashtab};
 use crate::runtime;
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 
 pub struct Globals {
     /// The root obarray (a hash table): rooted.

@@ -11,7 +11,7 @@
 use crate::code::bytecode::{B1, B2, BImm, O1, O2, O2Set, O3Set, OI, OISet, Rep};
 use crate::ir::sexp::Sexp;
 use rustc_hash::FxHashMap;
-use std::sync::LazyLock;
+use crate::sync::LazyLock;
 
 /// The instruction of an operation.
 #[derive(Clone, Copy)]

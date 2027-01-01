@@ -11,8 +11,8 @@ use super::{Builder, Error, R, ALLOCATES, PURE, VARIADIC};
 use crate::object::{self as o, FALSE, Value};
 use crate::prim;
 use std::ffi::CString;
-use crate::sync::Mutex;
-use std::sync::{Arc, OnceLock};
+use crate::sync::{Mutex, OnceLock};
+use std::sync::Arc;
 
 static T_REGEXP: OnceLock<u16> = OnceLock::new();
 

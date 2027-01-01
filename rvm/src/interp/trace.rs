@@ -22,8 +22,7 @@ use crate::object::{self as o, Scan, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 
 struct Trace {
     out: std::fs::File,

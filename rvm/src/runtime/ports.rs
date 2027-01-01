@@ -36,7 +36,7 @@ use super::{asyncs, ALLOCATES, BLOCKS, Builder, Ctx, Error, FRESH, PURE, R, READ
 use crate::interp::thread::{blocking_fd, blocking_fds, blocking_open};
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value, hashtab as ht};
 use crate::{prim, printer};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static T_PORT: OnceLock<u16> = OnceLock::new();
@@ -3084,7 +3084,7 @@ fn encode_into(p: Value, buf: Value, chars: &[char]) -> R<usize> {
     Ok(taken)
 }
 /// `%file-port-name-canonicalization' (kernel.scm), once registered.
-static CANON_FLUID: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+static CANON_FLUID: crate::sync::OnceLock<&'static o::Root> = crate::sync::OnceLock::new();
 
 /// fports.c's fport_canonicalize_filename: under 'relative, the name
 /// relative to the first `%load-path' directory that contains the file;

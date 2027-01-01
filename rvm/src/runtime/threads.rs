@@ -14,8 +14,7 @@ use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
-use crate::sync::{Condvar, Mutex};
-use std::sync::OnceLock;
+use crate::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static T_THREAD: OnceLock<u16> = OnceLock::new();

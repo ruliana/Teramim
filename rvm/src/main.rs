@@ -146,7 +146,7 @@ pub fn release_free_memory() {
     }
 }
 
-pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+pub static START: crate::sync::OnceLock<std::time::Instant> = crate::sync::OnceLock::new();
 
 /// Use AArch64's atomic instructions (LSE) where the processor has them.
 /// Rust's standard library does this at start-up, except in 1.101.0 on

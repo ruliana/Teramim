@@ -32,8 +32,7 @@ mod stencil;
 use crate::code::{self, Func};
 use crate::interp::thread::Thread;
 use crate::runtime::cost;
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
 pub const RETURN: u32 = 0;

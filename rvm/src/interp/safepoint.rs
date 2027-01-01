@@ -7,7 +7,7 @@ use crate::heap;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 
 /// Called at every slow-path poll (the scheduler's heartbeat, 10.5).
-static POLL_HOOK: std::sync::OnceLock<fn(&mut Thread)> = std::sync::OnceLock::new();
+static POLL_HOOK: crate::sync::OnceLock<fn(&mut Thread)> = crate::sync::OnceLock::new();
 
 pub fn set_poll_hook(f: fn(&mut Thread)) {
     let _ = POLL_HOOK.set(f);

@@ -232,7 +232,7 @@ struct Round {
 }
 
 fn rounds() -> crate::sync::MutexGuard<'static, FxHashMap<u32, Round>> {
-    static R: std::sync::OnceLock<Mutex<FxHashMap<u32, Round>>> = std::sync::OnceLock::new();
+    static R: crate::sync::OnceLock<Mutex<FxHashMap<u32, Round>>> = crate::sync::OnceLock::new();
     R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -299,7 +299,7 @@ struct Deopt {
 
 /// Where deoptimized code went on: (function id, pc).
 fn gone() -> crate::sync::MutexGuard<'static, FxHashSet<(u32, u32)>> {
-    static G: std::sync::OnceLock<Mutex<FxHashSet<(u32, u32)>>> = std::sync::OnceLock::new();
+    static G: crate::sync::OnceLock<Mutex<FxHashSet<(u32, u32)>>> = crate::sync::OnceLock::new();
     G.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -309,7 +309,7 @@ fn left(id: u32, pc: u32) -> bool {
 }
 
 fn deopts() -> crate::sync::MutexGuard<'static, Vec<Deopt>> {
-    static D: std::sync::OnceLock<Mutex<Vec<Deopt>>> = std::sync::OnceLock::new();
+    static D: crate::sync::OnceLock<Mutex<Vec<Deopt>>> = crate::sync::OnceLock::new();
     D.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -391,7 +391,7 @@ const VARIANTS: usize = 4;
 /// first, FALSE where none. The words are weak: a closure can hold all of
 /// a program's data, and the code compiled for it checks its shape only.
 fn seen() -> crate::sync::MutexGuard<'static, FxHashMap<(u32, u32), &'static [AtomicU64]>> {
-    static R: std::sync::OnceLock<Mutex<FxHashMap<(u32, u32), &'static [AtomicU64]>>> = std::sync::OnceLock::new();
+    static R: crate::sync::OnceLock<Mutex<FxHashMap<(u32, u32), &'static [AtomicU64]>>> = crate::sync::OnceLock::new();
     R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 

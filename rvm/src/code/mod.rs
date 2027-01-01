@@ -172,7 +172,7 @@ pub struct Func {
     /// Debug tables, encoded (`debug::Dbg`).
     pub dbg: &'static [u8],
     /// Stack maps: `Func::maps`, once a scan met a frame of the function.
-    pub live: std::sync::OnceLock<StackMaps>,
+    pub live: crate::sync::OnceLock<StackMaps>,
     /// The same in the mapped cache file.
     pub maps: StackMaps,
     /// Native entry point, null until the JIT compiles the function (J3).
@@ -192,7 +192,7 @@ pub struct Func {
     /// Pcs where native code may be entered: 0 and loop heads (for OSR).
     pub entries: Box<[u32]>,
     /// What it does besides computing: `Func::eff`, once asked for.
-    pub effects: std::sync::OnceLock<Box<EffInfo>>,
+    pub effects: crate::sync::OnceLock<Box<EffInfo>>,
     /// The same as written to the code cache.
     pub summary: &'static [u8],
     /// The part of the cache file it came from (empty: compiled here).
@@ -303,7 +303,7 @@ pub struct CodeTable {
     append: crate::sync::Mutex<()>,
 }
 
-static TABLE: std::sync::OnceLock<CodeTable> = std::sync::OnceLock::new();
+static TABLE: crate::sync::OnceLock<CodeTable> = crate::sync::OnceLock::new();
 
 pub fn table() -> &'static CodeTable {
     TABLE.get_or_init(|| CodeTable {
@@ -376,7 +376,7 @@ pub fn full(id: u32) -> &'static Func {
 /// What the table holds for every function not read yet. Its code makes
 /// whoever calls it read the function, by its id, and start again.
 fn lazy() -> &'static Func {
-    static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
+    static P: crate::sync::OnceLock<&'static Func> = crate::sync::OnceLock::new();
     P.get_or_init(|| empty(Box::new([bytecode::I::Decode])))
 }
 
@@ -396,7 +396,7 @@ pub fn try_full(id: u32) -> Option<&'static Func> {
 
 /// An empty function, for initializing references before any call.
 pub fn placeholder() -> &'static Func {
-    static P: std::sync::OnceLock<&'static Func> = std::sync::OnceLock::new();
+    static P: crate::sync::OnceLock<&'static Func> = crate::sync::OnceLock::new();
     P.get_or_init(|| empty(Box::new([])))
 }
 

@@ -10,7 +10,7 @@ use super::thread::*;
 use crate::code::{self, bytecode::*};
 use crate::object::{self as o, FALSE, NIL, Value};
 use crate::runtime::{self, Builder, CONTROL, Error, FRESH_LIST, READS_STATE};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 /// What the dispatch loop does after a control primitive.
 pub enum Ctl {

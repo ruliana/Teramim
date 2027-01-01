@@ -46,7 +46,7 @@ pub struct Layout {
 pub const CODE: &str = "share/tera/code";
 
 pub fn layout() -> &'static Layout {
-    static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
+    static L: crate::sync::OnceLock<Layout> = crate::sync::OnceLock::new();
     L.get_or_init(|| {
         let prefix = std::env::current_exe()
             .ok()
@@ -163,7 +163,7 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
 /// one of Guile's.
 fn library_file(file: &Path) -> bool {
     // The directories as the load path has them, and as they are.
-    static DIRS: std::sync::OnceLock<[Vec<PathBuf>; 2]> = std::sync::OnceLock::new();
+    static DIRS: crate::sync::OnceLock<[Vec<PathBuf>; 2]> = crate::sync::OnceLock::new();
     let [named, real] = DIRS.get_or_init(|| {
         let named = [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)].map(PathBuf::from);
         let real = named.iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
@@ -269,7 +269,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 /// The cache directory of a process whose own cannot take the compiler.
-static STAND_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static STAND_IN: crate::sync::OnceLock<PathBuf> = crate::sync::OnceLock::new();
 
 /// The user's private directory for `STAND_IN`: code that runs is read
 /// from it, so nobody else may own it or write to it.
@@ -390,7 +390,7 @@ fn compiler_cached() -> bool {
 /// directory) leaves its place to a directory under the temporary one.
 /// Whether there is an image and the cache has its files now.
 fn image_taken() -> bool {
-    static TAKEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static TAKEN: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *TAKEN.get_or_init(|| {
         let image = PathBuf::from(format!("{}/tera.rvi", home()));
         if !image.is_file() {
@@ -453,7 +453,7 @@ fn stage0_available() -> bool {
 }
 
 fn guile_available() -> bool {
-    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static G: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *G.get_or_init(|| {
         Command::new("guile")
             .arg("--version")
@@ -637,7 +637,7 @@ pub const PASSES: [&str; 14] = [
 
 fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {}", file.display(), e))?;
-    static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static EXP: crate::sync::OnceLock<u64> = crate::sync::OnceLock::new();
     // The exporter and the pipeline module it shares with (rvm compile).
     let exp = *EXP.get_or_init(|| {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
@@ -697,7 +697,7 @@ impl Version {
     /// The file as it is now. Remembered: a file is a dependency of many.
     fn of(f: &Path) -> Version {
         type Seen = std::collections::HashMap<PathBuf, Version>;
-        static SEEN: std::sync::LazyLock<crate::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+        static SEEN: crate::sync::LazyLock<crate::sync::Mutex<Seen>> = crate::sync::LazyLock::new(Default::default);
         let (mtime, len) = Version::meta(f);
         if let Some(v) = SEEN.lock().unwrap().get(f).filter(|v| (v.mtime, v.len) == (mtime, len)) {
             return *v;
@@ -964,7 +964,7 @@ pub fn library_name(file: &Path) -> Option<String> {
 
 /// The compiled code of `file` in the bundle that this is.
 fn bundled_code(code: &Path, file: &Path) -> Option<PathBuf> {
-    static PREFIX: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| std::fs::canonicalize(&layout().prefix).ok());
+    static PREFIX: crate::sync::LazyLock<Option<PathBuf>> = crate::sync::LazyLock::new(|| std::fs::canonicalize(&layout().prefix).ok());
     let file = std::fs::canonicalize(file).ok()?;
     Some(code.join(file.strip_prefix(PREFIX.as_ref()?).ok()?)).filter(|f| f.is_file())
 }
@@ -1277,7 +1277,7 @@ fn verify_entry(path: &Path) -> Result<(), String> {
 /// `RVM_NO_CODE_CACHE` and the debugging options that change or inspect
 /// the backend's output.
 fn code_cache_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ON: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let o = crate::passes::Options::from_env();
         std::env::var_os("RVM_NO_CODE_CACHE").is_none()
@@ -1289,7 +1289,7 @@ fn code_cache_on() -> bool {
 
 /// Identity of this rvm build: the executable's size and mtime.
 fn build_id() -> u64 {
-    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static ID: crate::sync::OnceLock<u64> = crate::sync::OnceLock::new();
     *ID.get_or_init(|| {
         let exe = std::env::current_exe().ok();
         let m = exe.as_ref().and_then(|e| std::fs::metadata(e).ok());
@@ -1772,8 +1772,8 @@ const CODE_FORMAT: u32 = 1;
 /// The first line of compiled code as a bytevector or a file; the text of
 /// the lowered CPS follows (runtime/modules/rvm/compile.scm), compressed
 /// in a file that a library ships.
-static CODE_HEADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("tera-code {} {}\n", CODE_FORMAT, env!("CARGO_PKG_VERSION")));
+static CODE_HEADER: crate::sync::LazyLock<String> =
+    crate::sync::LazyLock::new(|| format!("tera-code {} {}\n", CODE_FORMAT, env!("CARGO_PKG_VERSION")));
 
 /// The text after the first line of compiled code that this tera can run.
 fn text_of_code(code: &[u8]) -> Result<String, String> {
@@ -1850,8 +1850,8 @@ pub fn compile_kernel(file: &Path) -> Result<Value, String> {
     r
 }
 
-static HOME_CANON: std::sync::LazyLock<PathBuf> =
-    std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
+static HOME_CANON: crate::sync::LazyLock<PathBuf> =
+    crate::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
 
 /// The arguments `path env live?` of `%rvm-compile-file`: the path and the
 /// environment as the cache names it.

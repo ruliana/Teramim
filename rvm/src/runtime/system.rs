@@ -7,8 +7,7 @@ use super::{ALLOCATES, BLOCKS, Builder, Error, PURE, R, READS_STATE, VARIADIC};
 use crate::interp::schedule;
 use crate::object::{self as o, hashtab as ht, FALSE, NIL, TRUE, UNDEFINED, UNSPECIFIED, Value};
 use crate::prim;
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- types
 

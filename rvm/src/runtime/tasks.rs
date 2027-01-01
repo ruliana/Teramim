@@ -35,8 +35,7 @@ use crate::passes::effects::{Effect, MAX_STEPS, effect_of};
 use crate::prim;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use crate::sync::{Condvar, Mutex, RwLock};
-use std::sync::OnceLock;
+use crate::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 static T_FUTURE: OnceLock<u16> = OnceLock::new();
@@ -100,7 +99,7 @@ static EVENT_CV: Condvar = Condvar::new();
 static TIMER: Mutex<bool> = Mutex::new(false);
 static TIMER_CV: Condvar = Condvar::new();
 static TIMER_ASLEEP: AtomicBool = AtomicBool::new(true);
-static STARTED: std::sync::Once = std::sync::Once::new();
+static STARTED: OnceLock<()> = OnceLock::new();
 static WORKER_LOOP: OnceLock<&'static o::Root> = OnceLock::new();
 static STEALS: AtomicU64 = AtomicU64::new(0);
 static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
@@ -167,7 +166,7 @@ fn wake_timer() {
 /// First fork of the process: start the workers and the heartbeat, as
 /// many as the system allows. Without them forks run where they are joined.
 fn start() {
-    STARTED.call_once(|| {
+    STARTED.get_or_init(|| {
         let Some(lp) = WORKER_LOOP.get() else { return };
         for _ in 0..worker_count() {
             if super::threads::spawn(lp.get()).is_err() {

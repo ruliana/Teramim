@@ -208,6 +208,59 @@ impl<G: DerefMut> DerefMut for RwGuard<G> {
     }
 }
 
+/// A value made at its first use. Who makes it holds a lock meanwhile: others
+/// wait for the value.
+pub struct OnceLock<T>(std::sync::OnceLock<T>);
+
+impl<T> OnceLock<T> {
+    pub const fn new() -> OnceLock<T> {
+        OnceLock(std::sync::OnceLock::new())
+    }
+    #[inline(always)]
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+    #[inline(always)]
+    #[track_caller]
+    pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T {
+        match self.0.get() {
+            Some(x) => x,
+            None => {
+                let _inside = Inside::new();
+                self.0.get_or_init(f)
+            }
+        }
+    }
+    #[track_caller]
+    pub fn set(&self, x: T) -> Result<(), T> {
+        let _inside = Inside::new();
+        self.0.set(x)
+    }
+}
+
+impl<T> Default for OnceLock<T> {
+    fn default() -> OnceLock<T> {
+        OnceLock::new()
+    }
+}
+
+/// The same, with the way to make it.
+pub struct LazyLock<T>(OnceLock<T>, fn() -> T);
+
+impl<T> LazyLock<T> {
+    pub const fn new(f: fn() -> T) -> LazyLock<T> {
+        LazyLock(OnceLock::new(), f)
+    }
+}
+
+impl<T> Deref for LazyLock<T> {
+    type Target = T;
+    #[track_caller]
+    fn deref(&self) -> &T {
+        self.0.get_or_init(self.1)
+    }
+}
+
 /// A condition variable. Who waits is outside the gate, also at the end of
 /// the wait, when it takes its lock again. (std's takes it by itself.)
 #[derive(Default)]
@@ -335,7 +388,7 @@ mod tests {
                         if names.any(|n| {
                             let end = if n.starts_with('{') { n.find('}') } else { n.find(|c: char| !c.is_alphanumeric()) };
                             let n = &n[..end.unwrap_or(n.len())];
-                            ["Mutex", "RwLock", "Condvar", "Barrier"].iter().any(|lock| n.contains(lock))
+                            ["Mutex", "RwLock", "Condvar", "Barrier", "Once", "Lazy"].iter().any(|lock| n.contains(lock))
                         }) {
                             found.push(format!("{}:{}: {l}", p.display(), i + 1));
                         }

@@ -25,8 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, OsString, c_int, c_void};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use crate::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 static ON: AtomicBool = AtomicBool::new(false);

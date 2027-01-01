@@ -21,8 +21,8 @@ use crate::heap;
 use crate::object as o;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use crate::sync::{Condvar, Mutex, MutexGuard};
-use std::sync::{Arc, OnceLock};
+use crate::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]

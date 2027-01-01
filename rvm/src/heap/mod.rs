@@ -301,7 +301,7 @@ pub trait WeakTracer {
     }
 }
 
-static HOOKS: std::sync::OnceLock<VmHooks> = std::sync::OnceLock::new();
+static HOOKS: crate::sync::OnceLock<VmHooks> = crate::sync::OnceLock::new();
 
 pub fn set_hooks(h: VmHooks) {
     let _ = HOOKS.set(h);

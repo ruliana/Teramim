@@ -265,7 +265,7 @@ pub fn wait<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> Result<T, Inte
 #[derive(Clone, Copy)]
 pub struct Limit(Option<Instant>);
 
-static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(schedule::now);
+static EPOCH: crate::sync::LazyLock<Instant> = crate::sync::LazyLock::new(schedule::now);
 
 impl Limit {
     pub fn arg(v: Value) -> R<Limit> {
