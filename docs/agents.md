@@ -68,7 +68,11 @@ tera-repl retry e1               # after a fix, make the failed call again
   fixed was already passed along, as in `(map tax l)`, go further out:
   `tera-repl retry e1 --frame total`.
 - Long values are cut; `--full` prints them whole.
-- A saved file reloads by itself. `--json` works with every command.
+- A saved file reloads by itself within a second. Before a `retry` right
+  after an edit, run `tera-repl reload`. `--json` works with every command.
+
+Recipes, and what each message means:
+[The REPL, for agents](https://ruliana.github.io/Teramim/repl-agents.md).
 
 ## Writing the code
 

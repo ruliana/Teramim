@@ -106,6 +106,9 @@ fn interrupts() {
     assert_eq!(r.ok(&["eval", "--as", "a", "(eof-object? (read-char))"]), "$1 = #t\n");
     r.ok(&["eval", "--as", "a", "(exit)"]);
     assert_eq!(r.ok(&["eval", "--as", "a", "(+ 1 1)"]), "$2 = 2\n");
+    // A report of the session that starts over quotes its own line.
+    let (_, _, err) = r.run(&["eval", "--as", "a", "(list undefined-thing)"]);
+    assert!(err.contains("| (list undefined-thing)\n"), "{err}");
     r.end();
 }
 
@@ -153,6 +156,18 @@ fn check_a_file() {
     assert_eq!(check("(define (f x) (no-such-name x))"), 0);
     assert_eq!(check("(define (f x) (car x)"), 1);
     assert_eq!(check("(let ((x)) x)"), 1);
+    r.end();
+}
+
+/// A client's code is in no file: `load` looks in the current directory.
+#[test]
+fn load_beside_the_repl() {
+    let r = Repl::start("load");
+    std::fs::create_dir(r.dir.join("sub")).unwrap();
+    std::fs::write(r.dir.join("shop.scm"), "(load \"sub/in.scm\")").unwrap();
+    std::fs::write(r.dir.join("sub/in.scm"), "(load \"b.scm\")").unwrap();
+    std::fs::write(r.dir.join("sub/b.scm"), "(define b 7)").unwrap();
+    assert_eq!(r.ok(&["eval", "(load \"shop.scm\") b"]), "$1 = 7\n");
     r.end();
 }
 
@@ -221,6 +236,14 @@ fn fix_and_go_on() {
     assert_eq!(r.run(&["eval", "(list 'total (total '((a . 3) (b . x))))"]).0, 1);
     assert_eq!(r.run(&["retry", "e3", "--frame", "nothing"]).0, 1);
     assert!(r.ok(&["return", "e3", "(* 2 50)", "--frame", "price"]).ends_with("= (total 106)\n"));
+
+    // A fix in the file, right before the retry.
+    r.ok(&["eval", "--module", "(shop)", "(define (tax x) (car x))"]);
+    assert_eq!(r.run(&["eval", "(list 'total (total '((a . 3))))"]).0, 1);
+    std::fs::write(r.dir.join("shop.scm"), module.replace("(car 'oops)", "2")).unwrap();
+    let (code, out, err) = r.run(&["retry", "e4"]);
+    assert!(code == 0 && out.ends_with("= (total 63)\n"), "{out} {err}");
+    assert_eq!(err, "shop.scm: reloaded tax\n");
     r.end();
 }
 
