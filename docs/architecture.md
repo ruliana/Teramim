@@ -1384,8 +1384,9 @@ which knows two things that std's do not tell.
   fork closes it and waits until nobody is inside, so the child finds every
   lock free. There is no list of locks to hold across a fork, and no order.
 
-What the gate does not see: std's `Once` and `OnceLock` while they are being
-filled, and locks inside C libraries other than the allocator's.
+A value made at its first use (`OnceLock`, `LazyLock`) counts as a lock while
+it is being made. What the gate does not see: locks inside C libraries other
+than the allocator's.
 
 ### 10.9 Verification
 
