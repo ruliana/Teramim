@@ -92,6 +92,7 @@ impl Session {
             .env("TERM", "xterm")
             .env("GUILE_HISTORY", history)
             .env("XDG_RUNTIME_DIR", history.parent().unwrap())
+            .current_dir(history.parent().unwrap())
             .stdin(end())
             .stdout(end())
             .stderr(end())
@@ -273,6 +274,19 @@ fn repl_errors() {
     s.send("(let ((a 1) a) a)\r");
     s.expect("error: this `let` form has the wrong shape");
     s.expect(" --> <prompt>:14:1");
+    s.quit();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What is typed is in no file: `load` looks in the current directory.
+#[test]
+fn load_at_the_prompt() {
+    let d = dir("load");
+    std::fs::write(d.join("shop.scm"), "(define price 7)").unwrap();
+    let mut s = Session::start(&d.join("history"), false);
+    s.expect("scheme@(guile-user)> ");
+    s.send("(load \"shop.scm\")\rprice\r");
+    s.expect("$1 = 7");
     s.quit();
     let _ = std::fs::remove_dir_all(&d);
 }

@@ -55,8 +55,8 @@ pre code { white-space: pre; }
 }
 .brand { font: 600 1.15rem var(--serif); text-decoration: none; display: flex; align-items: center; gap: 0.5rem; }
 .logo { display: block; }
-.top nav { display: flex; gap: 1.3rem; font-size: 0.92rem; }
-.top nav a { text-decoration: none; color: var(--ink-2); }
+.top nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.2rem 1.3rem; font-size: 0.92rem; }
+.top nav a { white-space: nowrap; text-decoration: none; color: var(--ink-2); }
 .top nav a:hover { color: var(--ink); }
 .top nav .gh { color: var(--ink); font-weight: 600; }
 
@@ -241,10 +241,14 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; }
 .two ul { padding-left: 1.1rem; margin: 0; color: var(--ink-2); font-size: 0.95rem; }
 .two li { margin-bottom: 0.6rem; }
+.two > * { min-width: 0; }
+.tools p { color: var(--ink-2); font-size: 0.95rem; margin: 0 0 1rem; }
+.tools .boxed { margin: 1.25rem 0; }
+.tools .more { color: var(--ink); margin: 0 0 0.4rem; }
 .more { margin-top: 1.5rem; font-weight: 600; }
 .more a::after { content: " →"; color: var(--accent); }
 
-/* The pages of page.html: lab, debugger, and theirs for agents */
+/* The pages of page.html: lab, repl, debugger, and theirs for agents */
 .boxed { background: var(--code-bg) !important; border-radius: 8px; }
 .chart + .boxed, figcaption + .boxed, .two + .boxed { margin-top: 1.75rem; }
 .gap { margin-top: 2.5rem; }
@@ -278,7 +282,7 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .calls div { background: var(--paper-2); border: 1.5px solid var(--ink-2); border-radius: 6px; padding: 0.7rem 0.9rem; font: 0.88rem var(--mono); }
 .calls .on { border: 2.5px solid var(--accent); font-weight: 600; }
 .calls .off { background: none; border-style: dashed; color: var(--ink-2); }
-#question-output { display: block; min-height: 12em; }
+#question-output, #repair-output { display: block; min-height: 12em; }
 
 .doc { max-width: 54rem; margin: 0 auto; padding: 3rem 1.25rem 0; }
 .doc h1 { font-size: clamp(2rem, 4vw, 3rem); }
