@@ -123,7 +123,7 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 /// all. `task_begin(f)` / `task_end(saved, done)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
 pub use tree::{
-    fiber_shared, is_published, note_store, publish, request_local_collection, task_begin, task_collapse, task_end, task_promote,
+    fiber_shared, is_published, note_store, publish, request_local_collection, store, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
 };
 
@@ -158,12 +158,6 @@ pub fn alloc_immortal_words(words: usize) -> *mut u64 {
 /// Whether `v` was made by `alloc_immortal_words`.
 pub fn is_immortal(v: Value) -> bool {
     backend::is_immortal(v)
-}
-
-/// Write barrier for storing `x` into payload word `i` of `obj`.
-#[inline(always)]
-pub fn write_barrier(obj: Value, i: usize, x: Value) {
-    backend::write_barrier(obj, i, x)
 }
 
 /// Address of four words, `base`, `size`, `skip` and `listed` (`tree::Gate`):

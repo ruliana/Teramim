@@ -625,19 +625,16 @@ pub fn register(b: &mut Builder) {
         });
         prim!(b, "atomic-box-set!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-set!")?;
-            crate::heap::write_barrier(bx, 0, a[1]);
-            abox_slot(bx).store(a[1].0, std::sync::atomic::Ordering::SeqCst);
+            crate::heap::store(bx, a[1], || abox_slot(bx).store(a[1].0, SeqCst));
             Ok(UNSPECIFIED)
         });
         prim!(b, "atomic-box-swap!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-swap!")?;
-            crate::heap::write_barrier(bx, 0, a[1]);
-            Ok(Value(abox_slot(bx).swap(a[1].0, std::sync::atomic::Ordering::SeqCst)))
+            Ok(Value(crate::heap::store(bx, a[1], || abox_slot(bx).swap(a[1].0, SeqCst))))
         });
         prim!(b, "atomic-box-compare-and-swap!", 3, 3, 0, |c, a| {
             let bx = abox_arg(a[0], "atomic-box-compare-and-swap!")?;
-            crate::heap::write_barrier(bx, 0, a[2]);
-            Ok(match abox_slot(bx).compare_exchange(a[1].0, a[2].0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst) {
+            Ok(match crate::heap::store(bx, a[2], || abox_slot(bx).compare_exchange(a[1].0, a[2].0, SeqCst, SeqCst)) {
                 Ok(old) | Err(old) => Value(old),
             })
         });
