@@ -132,8 +132,7 @@ pub fn make_guardian() -> Value {
 /// only a collection fills the ready chain, and none runs here (no poll).
 fn swap_head(g: Value, chain: usize, from: Value, to: Value) -> bool {
     use std::sync::atomic::Ordering::SeqCst;
-    crate::heap::write_barrier(g, chain, to);
-    slot(g, chain).compare_exchange(from.0, to.0, SeqCst, SeqCst).is_ok()
+    crate::heap::store(g, to, || slot(g, chain).compare_exchange(from.0, to.0, SeqCst, SeqCst).is_ok())
 }
 
 pub fn guard(g: Value, obj: Value) {

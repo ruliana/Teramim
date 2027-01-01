@@ -1307,40 +1307,65 @@ fn close_early() {
 
 static PINS: AtomicU64 = AtomicU64::new(0);
 
+/// The one way a reference gets into an object that is not new: `write`
+/// stores `x` in a slot of `obj` (an atomic operation, Release at least).
+/// The store and the publishing are one step to the other tasks: a pin of
+/// `obj` comes before the barrier, which then pins `x`, or finds `x` in the
+/// slot, or is found by the second look.
 #[inline(always)]
-pub fn write_barrier(obj: Value, _i: usize, x: Value) {
+pub fn store<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
     if (obj.0 as usize).wrapping_sub(GATE.base) < GATE.size.load(Relaxed) && x.is_heap() {
-        barrier_slow(obj, x);
+        if !barrier_slow(obj, x) {
+            return write();
+        }
+        race_point();
+        let r = write();
+        pin_if_pinned(obj, x);
+        return r;
+    }
+    write()
+}
+
+/// `x` was just stored in `obj`: pin it if `obj` is pinned. (The fence and
+/// the SeqCst operations of `pin` order the two sides: one sees the other.)
+#[inline(never)]
+fn pin_if_pinned(obj: Value, x: Value) {
+    std::sync::atomic::fence(SeqCst);
+    if is_published(obj) {
+        pin(x);
     }
 }
 
+/// Publish `x` if `obj` is shared now. True if `obj` may become shared
+/// while `x` is stored: it is in a heap above the one of this task, where a
+/// fork of the task may pin it.
 #[inline(never)]
-fn barrier_slow(obj: Value, x: Value) {
+fn barrier_slow(obj: Value, x: Value) -> bool {
     let xa = x.0 as usize;
     if !in_region(xa) {
-        return;
+        return false;
     }
     note_store(obj, x);
     if !PAR.load(Relaxed) || is_pinned(xa) {
-        return;
+        return false;
     }
     if pin_all() {
-        return pin(x);
+        pin(x);
+        return false;
     }
     let oa = obj.0 as usize;
     if in_region(oa) {
         if !is_pinned(oa) {
-            if block_of(oa) == block_of(xa) {
-                return;
-            }
             // Both are on the storing task's chain of heaps (anything
             // else it can hold is pinned), where depth orders ancestors.
             let (ho, hx) = (owner(oa), owner(xa));
+            let m = super::current();
+            let private = !m.is_null() && std::ptr::eq(ho, unsafe { (*m).backend } as *const HeapRec);
             // A global `obj` (depth 0) may be held by any thread: a
             // local `x` stored there is pinned, a global one needs none.
-            let d = unsafe { (*ho).depth.load(Relaxed) };
-            if ho == hx || unsafe { (*hx).depth.load(Relaxed) } <= d {
-                return;
+            let (d, dx) = unsafe { ((*ho).depth.load(Relaxed), (*hx).depth.load(Relaxed)) };
+            if ho == hx || dx <= d {
+                return !private && dx > 0;
             }
         }
     }
@@ -1348,6 +1373,7 @@ fn barrier_slow(obj: Value, x: Value) {
     // heap than `x`: other tasks can reach `x` from now on. Objects in
     // global heaps (depth 0) are never pinned (see `pin`, HeapTree.tla).
     pin(x);
+    false
 }
 
 /// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
@@ -1411,9 +1437,9 @@ pub fn pin(x: Value) {
         }
         batch.push((h as usize, a));
         let mut visit = |p: *mut u64| {
-            // (Acquire: another task may have made what it finds here, see
-            // `%task-finish!`.)
-            let w = unsafe { (*(p as *const AtomicU64)).load(Acquire) };
+            // (Another task may have made what it finds here; SeqCst, after
+            // the bit: see `pin_if_pinned`.)
+            let w = unsafe { (*(p as *const AtomicU64)).load(SeqCst) };
             if Value(w).is_heap() && in_region(w as usize) {
                 stack.push(w);
             }

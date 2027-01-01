@@ -175,8 +175,7 @@ const READ: std::sync::atomic::Ordering = if cfg!(feature = "tsan") { std::sync:
 pub fn set(v: Value, i: usize, x: Value) {
     // The collector does not look into literals: what is stored there is lost.
     debug_assert!(!heap::is_immortal(v) || header(v) & F_RO == 0, "store into a literal");
-    heap::write_barrier(v, i, x);
-    slot(v, i).store(x.0, Release);
+    heap::store(v, x, || slot(v, i).store(x.0, Release));
 }
 
 /// Initializing store into a just-allocated object (no barrier needed).
