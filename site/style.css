@@ -55,8 +55,8 @@ pre code { white-space: pre; }
 }
 .brand { font: 600 1.15rem var(--serif); text-decoration: none; display: flex; align-items: center; gap: 0.5rem; }
 .logo { display: block; }
-.top nav { display: flex; gap: 1.3rem; font-size: 0.92rem; }
-.top nav a { text-decoration: none; color: var(--ink-2); }
+.top nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.2rem 1.3rem; font-size: 0.92rem; }
+.top nav a { white-space: nowrap; text-decoration: none; color: var(--ink-2); }
 .top nav a:hover { color: var(--ink); }
 .top nav .gh { color: var(--ink); font-weight: 600; }
 
@@ -241,6 +241,10 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; }
 .two ul { padding-left: 1.1rem; margin: 0; color: var(--ink-2); font-size: 0.95rem; }
 .two li { margin-bottom: 0.6rem; }
+.two > * { min-width: 0; }
+.tools p { color: var(--ink-2); font-size: 0.95rem; margin: 0 0 1rem; }
+.tools .boxed { margin: 1.25rem 0; }
+.tools .more { color: var(--ink); margin: 0 0 0.4rem; }
 .more { margin-top: 1.5rem; font-weight: 600; }
 .more a::after { content: " →"; color: var(--accent); }
 
