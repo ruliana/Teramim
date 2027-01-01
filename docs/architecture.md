@@ -1136,6 +1136,14 @@ chain that threads share.
   memory model allows. CI also holds the steps of two real runs against
   `Publish.tla` (`tests/trace.py`).
 
+**The owner of a heap** (`heap/own.rs`). One task allocates in a heap, folds
+it into the one above and continues there. The right to do so is a value,
+`Own`. It is made with the heap, cannot be copied, and is in one place: the
+thread that runs the task, what a thread keeps of a task it suspended, or the
+heap below of the same task. Who steals a fork gets the `Own` of a new heap,
+and nothing of the maker's. A collector gets at the same state with
+`Stopped`, the value that stopping the world gives.
+
 ### 10.4 Deep immutability
 
 A second header bit next to the literal read-only bit: `F_DEEP`
