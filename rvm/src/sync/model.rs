@@ -11,36 +11,32 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize as Count, Ordering::Relaxed};
 use loom::thread;
 
-/// Two threads with a lock each, and a fork: it finds neither inside.
+/// A thread that takes a lock twice, and a fork: it finds no half of it.
 #[test]
 fn nobody_is_inside_a_closed_gate() {
-    let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(2);
-    model.max_branches = 20_000;
-    model.check(|| {
-        let gate = Arc::new(gate::Gate::<2> {
+    loom::model(|| {
+        let gate = Arc::new(gate::Gate::<1> {
             closed: atomic::AtomicBool::new(false),
-            inside: std::array::from_fn(|_| gate::Part(atomic::AtomicUsize::new(0))),
+            inside: [gate::Part(atomic::AtomicUsize::new(0))],
         });
-        let work = Arc::new([Count::new(0), Count::new(0)]);
-        let threads: Vec<_> = (0..2)
-            .map(|i| {
-                let (gate, work) = (gate.clone(), work.clone());
-                thread::spawn(move || {
-                    gate.enter(i);
-                    work[i].store(1, Relaxed);
-                    work[i].store(2, Relaxed);
-                    gate.leave(i);
-                })
+        let work = Arc::new(Count::new(0));
+        let thread = {
+            let (gate, work) = (gate.clone(), work.clone());
+            thread::spawn(move || {
+                for i in 0..2 {
+                    gate.enter(0);
+                    work.store(2 * i + 1, Relaxed);
+                    work.store(2 * i + 2, Relaxed);
+                    gate.leave(0);
+                }
             })
-            .collect();
+        };
         gate.close();
-        let seen: Vec<_> = work.iter().map(|w| w.load(Relaxed)).collect();
-        assert!(!seen.contains(&1), "half a critical section in the child");
+        let seen = work.load(Relaxed);
+        assert!(seen % 2 == 0, "half a critical section in the child");
         thread::yield_now();
-        let again: Vec<_> = work.iter().map(|w| w.load(Relaxed)).collect();
-        assert_eq!(seen, again, "a lock taken through a closed gate");
+        assert_eq!(seen, work.load(Relaxed), "a lock taken through a closed gate");
         gate.open();
-        threads.into_iter().for_each(|t| t.join().unwrap());
+        thread.join().unwrap();
     });
 }
