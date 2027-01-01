@@ -2599,6 +2599,11 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   up to 16 bytes with an integer field now pass through the FFI on
   AArch64; larger and all-float structs raise an error there.
   macOS arm64 was done afterwards: docs/macos-arm64.md.
+- **Load paths and the code cache (1.1.9).** An entry of the cache is for one
+  load path, as the path decides which file an import with macros names. It
+  also serves another path that finds the same files under the same names
+  (`env_on_path` in `rvm/src/interp/load.rs`): each entry says what it was made
+  from. Before, every new `-L DIR` compiled the whole program again.
 - **Ecosystem (step 3, PR 84; since 1.1.9 `tests/corpus`).** At first five
   libraries ran their own tests, with a hand-written list of files and with
   files written by `sed` in place of `configure`. What we had not listed we did
