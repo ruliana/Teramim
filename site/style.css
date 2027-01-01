@@ -248,7 +248,7 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .more { margin-top: 1.5rem; font-weight: 600; }
 .more a::after { content: " →"; color: var(--accent); }
 
-/* The pages of page.html: lab, debugger, and theirs for agents */
+/* The pages of page.html: lab, repl, debugger, and theirs for agents */
 .boxed { background: var(--code-bg) !important; border-radius: 8px; }
 .chart + .boxed, figcaption + .boxed, .two + .boxed { margin-top: 1.75rem; }
 .gap { margin-top: 2.5rem; }
@@ -282,7 +282,7 @@ figcaption { font-size: 0.85rem; color: var(--ink-2); margin-top: 1rem; max-widt
 .calls div { background: var(--paper-2); border: 1.5px solid var(--ink-2); border-radius: 6px; padding: 0.7rem 0.9rem; font: 0.88rem var(--mono); }
 .calls .on { border: 2.5px solid var(--accent); font-weight: 600; }
 .calls .off { background: none; border-style: dashed; color: var(--ink-2); }
-#question-output { display: block; min-height: 12em; }
+#question-output, #repair-output { display: block; min-height: 12em; }
 
 .doc { max-width: 54rem; margin: 0 auto; padding: 3rem 1.25rem 0; }
 .doc h1 { font-size: clamp(2rem, 4vw, 3rem); }

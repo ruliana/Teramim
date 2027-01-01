@@ -112,6 +112,7 @@ path { stroke: #d9d3c3 } .b { font-weight: 600 } .dim { fill: #6b6557 } .small {
 
 # The pages inside page.html: (title, description, script).
 PAGES = {
+    'repl': ('The REPL', 'A Scheme program that stays open: ask it things from the command line, fix an error and go on with the call that failed.', 'charts.js'),
     'lab': ('The lab', 'How Teramim finds bugs that show up once in a thousand runs, and repeats them every time.', 'charts.js'),
     'debugger': ('The debugger', 'Breakpoints on the command line: see values in a running Scheme program without editing it.', 'charts.js'),
 }
