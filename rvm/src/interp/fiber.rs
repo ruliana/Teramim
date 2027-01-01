@@ -235,6 +235,8 @@ pub fn register(b: &mut Builder) {
 }
 
 /// The fiber primitives among the control primitives.
+// (Inlined for the reason at `ops::bv_slice`.)
+#[inline(always)]
 pub fn call(t: &mut Thread, id: u16, nfp: usize, _nargs: usize) -> Option<Ctl> {
     let ids = IDS.get()?;
     if id == ids.resume {
