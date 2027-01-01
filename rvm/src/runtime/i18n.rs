@@ -28,7 +28,7 @@ fn is_locale(v: Value) -> bool {
 
 fn make(handle: libc::locale_t) -> Value {
     let v = o::alloc_object(ty(), 1, Value(0));
-    o::set_raw(v, 0, handle as u64);
+    o::set_raw(v, 0, handle as usize);
     v
 }
 

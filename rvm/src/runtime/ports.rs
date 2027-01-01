@@ -174,7 +174,7 @@ fn fx(v: Value, i: usize) -> usize {
 // Fixnum fields need no write barrier.
 #[inline(always)]
 fn set_fx(v: Value, i: usize, x: usize) {
-    o::set_raw(v, i, Value::fix(x as i64).0);
+    o::set_now(v, i, Value::fix(x as i64));
 }
 pub fn fd_of(p: Value) -> i32 {
     o::get(p, STREAM).fix_val() as i32
@@ -271,7 +271,7 @@ fn beof(b: Value) -> bool {
     o::get(b, B_EOF) != FALSE
 }
 fn set_beof(b: Value, eof: bool) {
-    o::set_raw(b, B_EOF, Value::bool(eof).0);
+    o::set_now(b, B_EOF, Value::bool(eof));
 }
 fn breset(b: Value) {
     set_fx(b, B_CUR, 0);
@@ -622,7 +622,7 @@ fn track_text(p: Value, s: &[u8]) {
     let pos = o::get(p, POSITION);
     if let (true, c) = (o::get(pos, 0).is_fix(), o::get(pos, 1)) && c.is_fix() {
         let n = s.iter().filter(|&&b| b & 0xc0 != 0x80).count();
-        o::set_raw(pos, 1, Value::fix(c.fix_val() + n as i64).0);
+        o::set_now(pos, 1, Value::fix(c.fix_val() + n as i64));
     }
 }
 
@@ -637,8 +637,8 @@ fn track(p: Value, cs: impl Iterator<Item = char>) {
     for ch in cs {
         advance(&mut line, &mut col, ch);
     }
-    o::set_raw(pos, 0, Value::fix(line).0);
-    o::set_raw(pos, 1, Value::fix(col).0);
+    o::set_now(pos, 0, Value::fix(line));
+    o::set_now(pos, 1, Value::fix(col));
 }
 
 fn sys_err(who: &str, p: Value) -> Error {

@@ -302,7 +302,7 @@ pub fn fiber_suspending(t: &mut Thread) {
 fn dynstate(v: &Fluids) -> Value {
     let s = o::alloc_object(*T_DYNSTATE.get().unwrap(), 2 * v.iter().count(), FALSE);
     for (i, w) in v.iter().flatten().enumerate() {
-        o::set_raw(s, i, w);
+        o::init(s, i, Value(w));
     }
     s
 }

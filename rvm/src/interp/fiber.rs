@@ -191,7 +191,7 @@ pub fn register(b: &mut Builder) {
         unsafe { (*d).cx.next_id = (d as u64) << 20 | 1 };
         let f = o::alloc_object(*T_FIBER.get().unwrap(), 3, FALSE);
         o::init(f, F_STATE, IDLE);
-        o::set_raw(f, F_DATA, d as u64 | 1);
+        o::set_raw(f, F_DATA, d as usize | 1);
         o::init(f, F_VALUE, a[0]);
         o::weak::add_finalizer(f, d as usize, std::mem::size_of::<Data>(), free_data);
         Ok(f)

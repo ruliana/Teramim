@@ -313,7 +313,7 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
     };
     let k = alloc_cont(delimited, n, m, lo);
     for i in 0..n {
-        o::set_raw(k, CONT_HDR + i, t.word(lo + i));
+        o::init(k, CONT_HDR + i, Value(t.word(lo + i)));
     }
     for (j, e) in t.cx.dynstack[from..].iter_mut().enumerate() {
         // A fluid binding shares a box with its copies: the value inside
@@ -332,21 +332,21 @@ fn capture(t: &mut Thread, delimited: bool, lo: usize, hi: usize, from: usize) -
 
 fn alloc_cont(delimited: bool, n: usize, m: usize, base: usize) -> Value {
     let k = o::alloc_object(o::T_CONT, CONT_HDR + n + m * ENT_W, Value::fix(0));
-    o::set_raw(k, 0, delimited as u64);
-    o::set_raw(k, 1, n as u64);
-    o::set_raw(k, 2, m as u64);
-    o::set_raw(k, 3, base as u64);
+    o::set_raw(k, 0, delimited as usize);
+    o::set_raw(k, 1, n as usize);
+    o::set_raw(k, 2, m as usize);
+    o::set_raw(k, 3, base as usize);
     k
 }
 
 fn set_cont_entry(k: Value, i: usize, e: Entry) {
     let at = CONT_HDR + cont_n(k) + i * ENT_W;
-    o::set_raw(k, at, e.kind as u64 | (e.escape as u64) << 8);
-    o::set_raw(k, at + 1, e.id);
-    o::set_raw(k, at + 2, e.fp as u64);
-    o::set_raw(k, at + 3, e.a.0);
-    o::set_raw(k, at + 4, e.b);
-    o::set_raw(k, at + 5, e.c);
+    o::set_raw(k, at, e.kind as usize | (e.escape as usize) << 8);
+    o::set_raw(k, at + 1, o::Word::bits(e.id));
+    o::set_raw(k, at + 2, e.fp as usize);
+    o::init(k, at + 3, e.a);
+    o::init(k, at + 4, Value(e.b));
+    o::init(k, at + 5, Value(e.c));
 }
 
 /// The frame that called the header at `h`: its frame pointer.
@@ -377,7 +377,7 @@ fn continuation_of_frame(k: Value, h: usize, tag: Value, top: Value) -> Option<V
     let old = &w[lo..fp];
     let c = alloc_cont(true, old.len() + new.len(), kept - from - 1, 0);
     for (i, &x) in old.iter().chain(new).enumerate() {
-        o::set_raw(c, CONT_HDR + i, x);
+        o::init(c, CONT_HDR + i, Value(x));
     }
     for i in from + 1..kept {
         let mut e = entries[i];

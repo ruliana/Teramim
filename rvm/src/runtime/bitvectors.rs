@@ -28,7 +28,7 @@ fn words<'a>(v: Value) -> &'a mut [u64] {
 
 pub fn make(n: usize) -> Value {
     let v = o::alloc_object(ty(), 1 + n.div_ceil(64), Value(0));
-    o::set_raw(v, 0, n as u64);
+    o::set_raw(v, 0, n as usize);
     v
 }
 
@@ -89,7 +89,7 @@ fn literal(a: &[Value]) -> Value {
     // (%%rvm:bitvector%% bit...)
     let n = a.len();
     let v = o::alloc_immortal_object(ty(), 1 + n.div_ceil(64), Value(0));
-    o::set_raw(v, 0, n as u64);
+    o::set_raw(v, 0, n as usize);
     for (i, b) in a.iter().enumerate() {
         put(v, i, b.fix_val() != 0);
     }

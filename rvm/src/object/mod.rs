@@ -215,9 +215,38 @@ pub fn get_raw(v: Value, i: usize) -> u64 {
     slot(v, i).load(Relaxed)
 }
 
+/// A word that is no reference: a number, an address. References have
+/// `set`, or `init` in a new object. (`u64` is not taken as one, for a
+/// `Value` is a `u64` inside: say `Word::bits`.)
+#[derive(Clone, Copy)]
+pub struct Word(u64);
+
+impl Word {
+    pub fn bits(x: u64) -> Word {
+        Word(x)
+    }
+}
+impl From<usize> for Word {
+    fn from(x: usize) -> Word {
+        Word(x as u64)
+    }
+}
+impl From<f64> for Word {
+    fn from(x: f64) -> Word {
+        Word(x.to_bits())
+    }
+}
+
 #[inline(always)]
-pub fn set_raw(v: Value, i: usize, x: u64) {
-    slot(v, i).store(x, Relaxed);
+pub fn set_raw(v: Value, i: usize, x: impl Into<Word>) {
+    slot(v, i).store(x.into().0, Relaxed);
+}
+
+/// Store a value that is no heap object, which needs no barrier.
+#[inline(always)]
+pub fn set_now(v: Value, i: usize, x: Value) {
+    assert!(!x.is_heap(), "a reference stored without its barrier");
+    slot(v, i).store(x.0, Relaxed);
 }
 
 // ---------------------------------------------------------------- types
@@ -460,7 +489,7 @@ pub fn flonum(f: f64) -> Value {
 #[inline(never)]
 pub fn box_flonum(f: f64) -> Value {
     let v = new_obj(T_FLONUM, 0, 1);
-    set_raw(v, 0, f.to_bits());
+    set_raw(v, 0, f);
     v
 }
 pub fn immortal_flonum(f: f64) -> Value {
@@ -468,7 +497,7 @@ pub fn immortal_flonum(f: f64) -> Value {
         Some(v) => v,
         None => {
             let v = new_immortal(T_FLONUM, F_RO, 1);
-            set_raw(v, 0, f.to_bits());
+            set_raw(v, 0, f);
             v
         }
     }
@@ -656,9 +685,9 @@ fn symbol_words(name: &str) -> usize {
 fn build_symbol(v: Value, name: &str, h: u64) -> Value {
     let bytes = unsafe { ptr(v).add(4) } as *mut u8;
     unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), bytes, name.len()) };
-    set_raw(v, 0, h);
-    set_raw(v, 1, bytes as u64);
-    set_raw(v, 2, name.len() as u64);
+    set_raw(v, 0, Word::bits(h));
+    set_raw(v, 1, bytes as usize);
+    set_raw(v, 2, name.len() as usize);
     v
 }
 
@@ -888,7 +917,7 @@ fn new_utf8(flags: u64, immortal: bool, blen: usize, clen: usize, fill: impl FnO
     let dw = blen.div_ceil(8);
     let words = 1 + dw + table_words(blen, clen);
     let buf = if immortal { new_immortal(T_STRBUF, flags, words) } else { new_obj(T_STRBUF, flags, words) };
-    set_raw(buf, 0, (clen as u64) << 32 | blen as u64);
+    set_raw(buf, 0, (clen as usize) << 32 | blen as usize);
     let bytes = unsafe {
         if dw > 0 {
             (ptr(buf).add(1 + dw) as *mut u64).write(0);
@@ -905,7 +934,7 @@ fn new_utf8(flags: u64, immortal: bool, blen: usize, clen: usize, fill: impl FnO
 fn new_wide(flags: u64, clen: usize) -> Value {
     check_len(4 * clen);
     let buf = new_obj(T_STRBUF, F_WIDE | flags, 1 + clen.div_ceil(2));
-    set_raw(buf, 0, (clen as u64) << 32 | 4 * clen as u64);
+    set_raw(buf, 0, (clen as usize) << 32 | 4 * clen as usize);
     buf
 }
 fn wrap(buf: Value, flags: u64, immortal: bool) -> Value {
@@ -1031,9 +1060,9 @@ pub const F_SHARED: u64 = 1 << 24;
 pub fn shared_substring(s: Value, start: usize, end: usize) -> Value {
     let (owner, base) = if header(s) & F_SHARED != 0 { (get(s, 1), get_raw(s, 2) as usize) } else { (s, 0) };
     let v = new_obj(T_STRING, F_SHARED | header(s) & (F_RO | F_DEEP), 3);
-    set_raw(v, 0, (end - start) as u64);
+    set_raw(v, 0, (end - start) as usize);
     init(v, 1, owner);
-    set_raw(v, 2, (base + start) as u64);
+    set_raw(v, 2, (base + start) as usize);
     v
 }
 fn scan_string(v: Value, f: &mut dyn FnMut(*mut u64)) {
@@ -1383,7 +1412,7 @@ pub fn is_variable(v: Value) -> bool {
 /// stores a capture that is not (G1).
 pub fn closure(code: u32, nfree: usize) -> Value {
     let v = new_obj(T_CLOSURE, F_DEEP, 1 + nfree);
-    set_raw(v, 0, code as u64);
+    set_raw(v, 0, code as usize);
     for i in 0..nfree {
         init(v, 1 + i, FALSE);
     }
@@ -1391,7 +1420,7 @@ pub fn closure(code: u32, nfree: usize) -> Value {
 }
 pub fn immortal_closure(code: u32) -> Value {
     let v = new_immortal(T_CLOSURE, F_RO | F_DEEP, 1);
-    set_raw(v, 0, code as u64);
+    set_raw(v, 0, code as usize);
     v
 }
 #[inline(always)]
@@ -1406,7 +1435,7 @@ pub fn is_closure(v: Value) -> bool {
 
 pub fn prim_object(id: u16) -> Value {
     let v = new_immortal(T_PRIM, F_RO | F_DEEP, 1);
-    set_raw(v, 0, id as u64);
+    set_raw(v, 0, id as usize);
     v
 }
 pub fn prim_id(v: Value) -> u16 {

@@ -1205,7 +1205,7 @@ pub fn register(b: &mut Builder) {
 
 fn fresh(addr: u64) -> Value {
     let p = o::alloc_object(ty(), 2, FALSE);
-    o::set_raw(p, 0, addr);
+    o::set_raw(p, 0, o::Word::bits(addr));
     p
 }
 

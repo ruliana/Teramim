@@ -168,7 +168,7 @@ pub fn register(b: &mut Builder) {
         let c = compile(&pat, cflags & !REG_NOSUB).map_err(|msg| regexp_error("make-regexp", msg, o::list(&[a[0]])))?;
         let v = o::alloc_object(ty(), 1, Value::fix(0));
         let p = Arc::into_raw(c);
-        o::set_raw(v, 0, p as u64);
+        o::set_raw(v, 0, p as usize);
         crate::object::weak::add_finalizer(v, p as usize, 0, free_regex);
         Ok(v)
     });

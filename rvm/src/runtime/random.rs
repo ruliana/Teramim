@@ -27,9 +27,9 @@ fn print_rstate(v: Value, _w: bool, out: &mut String) {
 
 fn make(w: u32, c: u32) -> Value {
     let s = o::alloc_object(ty(), 3, Value::fix(0));
-    o::set_raw(s, 0, w as u64);
-    o::set_raw(s, 1, c as u64);
-    o::set_raw(s, 2, 0f64.to_bits());
+    o::set_raw(s, 0, w as usize);
+    o::set_raw(s, 1, c as usize);
+    o::set_raw(s, 2, 0f64);
     s
 }
 
@@ -40,8 +40,8 @@ fn state(v: Value, who: &str, pos: usize) -> R<Value> {
 fn bits(s: Value) -> u32 {
     let x = A * o::get_raw(s, 0) + o::get_raw(s, 1);
     let w = x as u32;
-    o::set_raw(s, 0, w as u64);
-    o::set_raw(s, 1, x >> 32);
+    o::set_raw(s, 0, w as usize);
+    o::set_raw(s, 1, o::Word::bits(x >> 32));
     w
 }
 
@@ -71,12 +71,12 @@ fn uniform01(s: Value) -> f64 {
 fn normal01(s: Value) -> f64 {
     let next = f64::from_bits(o::get_raw(s, 2));
     if next != 0.0 {
-        o::set_raw(s, 2, 0f64.to_bits());
+        o::set_raw(s, 2, 0f64);
         return next;
     }
     let r = (-2.0 * uniform01(s).ln()).sqrt();
     let a = 2.0 * std::f64::consts::PI * uniform01(s);
-    o::set_raw(s, 2, (r * a.cos()).to_bits());
+    o::set_raw(s, 2, (r * a.cos()));
     r * a.sin()
 }
 
@@ -179,7 +179,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%copy-random-state", 1, 1, 0, |c, a| {
         let s = state(a[0], "copy-random-state", 1)?;
         let n = make(o::get_raw(s, 0) as u32, o::get_raw(s, 1) as u32);
-        o::set_raw(n, 2, o::get_raw(s, 2));
+        o::set_raw(n, 2, o::Word::bits(o::get_raw(s, 2)));
         Ok(n)
     });
     prim!(b, "random-state->datum", 1, 1, ALLOCATES, |c, a| {

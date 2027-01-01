@@ -42,7 +42,7 @@ impl Tls {
         let tls = Box::new(Mutex::new(Tls { conn, peer, input: VecDeque::new() }));
         let v = o::alloc_object(*T_TLS.get().unwrap(), 1, Value::fix(0));
         let p = Box::into_raw(tls);
-        o::set_raw(v, 0, p as u64);
+        o::set_raw(v, 0, p as usize);
         o::weak::add_finalizer(v, p as usize, BYTES, |p, _| drop(unsafe { Box::from_raw(p as *mut Mutex<Tls>) }));
         v
     }
