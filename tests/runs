@@ -24,6 +24,7 @@ tests/stress/store-at-merge.scm  at jitter=1..40 beat=1 /50=own-gc check
 tests/stress/pins-closed.scm  at check
 # A store while another task pins what it goes into.
 tests/stress/store-and-publish.scm  at jitter=1..10 check
+tests/stress/finish-and-publish.scm  at jitter=1..10 check
 # Two threads make the first call of a memoized procedure.
 tests/diff/memoize-threads.scm  at seed=1..20 check
 # An async that comes during a poll waits for the end of a guard.
