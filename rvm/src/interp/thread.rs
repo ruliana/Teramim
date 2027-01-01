@@ -239,10 +239,10 @@ pub struct FiberSave {
 }
 
 /// What a thread keeps of the task it suspended to run a stolen fork: its
-/// heap (opaque, from `heap::task_begin`), its dynamic state and its
+/// heap (from `heap::task_begin`), its dynamic state and its
 /// thread-local values (roots).
 pub struct TaskSave {
-    pub heap: [usize; 2],
+    pub heap: crate::heap::Own,
     pub fluids: Fluids,
     pub locals: Fluids,
     pub latent_base: usize,
