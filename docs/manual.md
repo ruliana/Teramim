@@ -145,6 +145,17 @@ fails, the error is printed as Guile prints it.
   as in Guile. Libraries can do the same for loops of their own with
   `(teramim parallel)`.
   `RVM_NO_AUTOPAR=1` turns this off.
+- **Deadlocks.** Threads that wait for each other's mutexes hang in Guile.
+  Here the last of them gets an error, `deadlock: threads wait for each
+  other's mutexes`, with the key and the arguments of Guile's `mutex already
+  locked by thread`. A wait with a time limit never raises it. Not found: a
+  circle with a condition variable, a join or a mutex that any thread may
+  unlock in it.
+- **Modules and threads.** Threads load different modules at the same time;
+  Guile loads one after the other. When threads load modules that import
+  each other, the code in the bodies of these modules can find names of the other
+  that are not there yet, as in one thread. Once the import returns, both
+  modules are whole.
 - **Fibers.** `(fibers)` is bundled (upstream commit f08253b with
   patches marked "Teramim:"); it does not need to be installed.
 - **Debugging.** VM hooks, traps, `,trace`, statprof and coverage work
