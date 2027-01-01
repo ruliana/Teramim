@@ -46,6 +46,7 @@ differs tests/diff/gc-loop.scm in par at seed=1 check
 differs tests/diff/asyncs-order.scm in par  # signals
 differs tests/diff/asyncs-signals.scm in par async  # signals; prints processor time that the handler uses
 differs tests/diff/auto-parallel-alarm.scm in par  # one alarm for all
+differs tests/diff/ffi-libguile.scm in par  # automatic finalization is one switch for all
 differs tests/diff/futures-escape.scm in par  # one alarm for all
 differs tests/diff/loops.scm in par  # one alarm for all
 differs tests/diff/restart-frames.scm in par  # signals

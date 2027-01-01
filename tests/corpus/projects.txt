@@ -63,6 +63,12 @@ dsv https://github.com/artyom-poptsov/guile-dsv/archive/4824ce10e74076d3e22d7ae3
   path: modules .
   files: tests/*.scm
 
+zlib https://deb.debian.org/debian/pool/main/g/guile-zlib/guile-zlib_0.2.2.orig.tar.gz 6f6cca4b32ca79f3f4627cdb7ea68569a3cc38be60468991e2b5c085783e38c1
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+
 png https://github.com/artyom-poptsov/guile-png/archive/de914ee8f9243f704227418e2c947c4dfe4516af.tar.gz 96070a33bec314c3b731d17abd847557bc335ecbdbce7221b45443b0a40ceb4e
   build: make
   in: tests
@@ -81,12 +87,6 @@ git https://deb.debian.org/debian/pool/main/g/guile-git/guile-git_0.12.1.orig.ta
   path: .
   files: tests/*.scm
   not: helpers.scm
-
-zlib https://deb.debian.org/debian/pool/main/g/guile-zlib/guile-zlib_0.2.2.orig.tar.gz 6f6cca4b32ca79f3f4627cdb7ea68569a3cc38be60468991e2b5c085783e38c1
-  build: make
-  in: .
-  path: .
-  files: tests/*.scm
 
 lzlib https://deb.debian.org/debian/pool/main/g/guile-lzlib/guile-lzlib_0.4.1.orig.tar.xz 7c2eade4a1e70a0c7f447186261123d11ac380d18c5a17123a8998bcb21f2511
   build: make

@@ -243,6 +243,12 @@ jobs:
         run: tests/corpus/run.py --prepare --not guix
       - name: Run their tests on both
         run: tests/corpus/run.py --not guix --out /tmp/corpus.jsonl
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-results
+          path: /tmp/corpus.jsonl
+          retention-days: 7
   fuzz:
     # A minute of each fuzzer (nightly.yml runs hours).
     needs: image
