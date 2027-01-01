@@ -3858,6 +3858,20 @@
   ((module-ref internal 'make-syntax)
    (part 'syntax-expression) (part 'syntax-wrap) (part 'syntax-module) #f))
 
+;; An interface that loads its module when somebody asks for one of BINDINGS is
+;; asked for every name that is looked up.  boot-9 catches whatever is thrown
+;; meanwhile, also what an async throws: only the names it offers go there.
+;; (`%pure?' reads BINDINGS out of the closure: effects.rs, `declines'.)
+(define (%make-autoload-interface/asked general)
+  (define (make-autoload-interface module name bindings)
+    (let* ((interface (general module name bindings))
+           (load (module-binder interface)))
+      (set-module-binder! interface
+        (lambda (module name define?)
+          (and (memq name bindings) (load module name define?))))
+      interface))
+  make-autoload-interface)
+
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
@@ -3875,6 +3889,17 @@
   (variable-set! (module-variable the-root-module 'resolve-module)
                  (%resolve-module/loaded resolve-module))
   (variable-set! (module-variable the-root-module 'try-module-autoload) %try-module-autoload)
+  (let* ((autoload (module-variable the-root-module 'make-autoload-interface))
+         (user (resolve-module '(guile-user) #f))
+         (make (%make-autoload-interface/asked (variable-ref autoload))))
+    (variable-set! autoload make)
+    ;; boot-9 has made this one already.
+    (set-module-uses! user
+      (map (lambda (used)
+             (if (eq? (module-kind used) 'autoload)
+                 (make user '(system base compile) '(compile compile-file))
+                 used))
+           (module-uses user))))
   (variable-set! (module-variable the-root-module 'current-filename) (%current-filename-macro))
   (let ((load (module-variable the-root-module 'load)))
     (variable-set! load (%load-macro (macro-transformer (variable-ref load)))))

@@ -746,6 +746,22 @@ Status values:
   whose type is signed is boxed as a signed number
   (`tests/diff/negative-bits.scm`).
 
+## G73. What an async throws is lost during a lookup of a name (confirmed)
+
+- **Guile version:** 3.0.9 (run), 3.0.12 (`ice-9/boot-9.scm`).
+- **Repro:** `tests/diff/async-in-autoload.scm`: a thread looks names up in a
+  module that has an `#:autoload` of another one, and an async throws there.
+- **Expected:** the throw ends the thread. In 3.0.9, 47 of 500 were lost: the
+  thread goes on, with `;;; Failed to autoload` and a name that nobody
+  autoloads as a warning.
+- **Cause:** the interface of an autoload is asked for every name, and
+  `make-autoload-interface` looks whether the name is one of its own inside
+  `false-if-exception`. `(guile-user)` has such an interface, so any program
+  has. `cancel-thread` does not throw, and is not lost.
+- **rvm:** had it too. Only the names of the autoload go there now. What
+  arrives while the module itself is loaded is still caught: the warning says
+  so, and the name is unbound.
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
