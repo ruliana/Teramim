@@ -1332,6 +1332,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
         let prefetch = crate::interp::load::hold_prefetch();
         let jit = crate::jit::pause();
         let (events, forkers) = super::tasks::hold();
+        let tickers = super::asyncs::hold();
         crate::heap::fork(|| {
             // The last one: a thread may allocate with another lock held.
             let lock = crate::AllocatorForkLock::take();
@@ -1341,6 +1342,7 @@ fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<
                 jit.child();
                 events.child();
                 forkers.child();
+                tickers.child();
                 prefetch.child();
                 crate::interp::schedule::child();
             }
