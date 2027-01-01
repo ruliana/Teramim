@@ -48,7 +48,8 @@ use crate::runtime::cost;
 use super::own::{Own, Private};
 use super::share;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------- layout
 
@@ -620,7 +621,7 @@ fn find(mut h: *mut HeapRec) -> *mut HeapRec {
 }
 
 /// Lock the heap `h` stands for (it cannot be merged while locked).
-fn lock_heap(h: *mut HeapRec) -> (&'static HeapRec, std::sync::MutexGuard<'static, Inner>) {
+fn lock_heap(h: *mut HeapRec) -> (&'static HeapRec, crate::sync::MutexGuard<'static, Inner>) {
     loop {
         let r: &'static HeapRec = unsafe { &*find(h) };
         let g = r.inner.lock().unwrap();
@@ -884,8 +885,8 @@ fn hs() -> &'static Handshake {
     HS.get_or_init(Handshake::new)
 }
 
-pub fn fork(f: impl FnOnce() -> i32) -> i32 {
-    hs().fork(f)
+pub fn child() {
+    hs().child()
 }
 
 /// Bytes of the address range that are the heap's: `SIZE`, or less
@@ -1104,10 +1105,12 @@ fn finish_task(m: &mut VmMutator, done: &mut dyn FnMut()) {
 }
 
 pub fn enter_native() {
+    crate::sync::assert_quiet();
     hs().enter_native();
 }
 
 pub fn leave_native() {
+    crate::sync::assert_quiet();
     hs().leave_native();
 }
 
@@ -1507,7 +1510,7 @@ const CHUNK_PAYS: usize = 1024;
 /// Work shared by the marking threads of one global collection.
 struct Shared {
     pool: Mutex<MarkPool>,
-    wake: std::sync::Condvar,
+    wake: crate::sync::Condvar,
     /// Idle markers (mirrors `Pool::idle` for a lock-free test).
     idle: AtomicUsize,
     /// Chunks in the pool not taken yet.
@@ -1631,7 +1634,7 @@ impl Marker {
         let n = markers();
         let sh = Shared {
             pool: Mutex::new(MarkPool { chunks: Vec::new(), idle: 0 }),
-            wake: std::sync::Condvar::new(),
+            wake: crate::sync::Condvar::new(),
             idle: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
             sleepers: AtomicUsize::new(0),
@@ -1868,7 +1871,6 @@ fn clear_marks(h: &HeapRec, keep_early: bool) {
 static GLOBAL_REQ: AtomicBool = AtomicBool::new(false);
 /// The next global collection traces the early objects too: `(gc)` asked.
 static FULL_REQ: AtomicBool = AtomicBool::new(false);
-static COLLECTOR: Mutex<()> = Mutex::new(());
 static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_GCS: AtomicU64 = AtomicU64::new(0);
 static PAUSE_NS: AtomicU64 = AtomicU64::new(0);
@@ -2006,9 +2008,9 @@ pub fn each_mutator<T>(f: impl Fn(usize) -> T) -> Vec<T> {
 /// they stay parked there for good). `parked`: the caller is in a
 /// blocking region, so a collection under way can finish first.
 pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
-    let guard = COLLECTOR.lock().unwrap_or_else(|e| e.into_inner());
     let me = usize::from(!parked);
     let stopped = hs().stop_all(
+        hs().turn(),
         || THREADS.lock().unwrap().len() - me,
         || {
             for &tp in THREADS.lock().unwrap().iter() {
@@ -2018,14 +2020,13 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     );
     let r = f();
     hs().resume(stopped);
-    drop(guard);
     r
 }
 
 /// A global collection by the calling mutator, which is at a poll: stop
 /// the others, mark from every root, sweep every heap.
 fn global_collect() {
-    let Ok(_guard) = COLLECTOR.try_lock() else {
+    let Some(turn) = hs().try_turn() else {
         // Another thread is collecting: it will stop this one at a poll.
         return;
     };
@@ -2037,6 +2038,7 @@ fn global_collect() {
     // This thread counts as parked for the handshake.
     hs().enter_native();
     let stopped = hs().stop_all(
+        turn,
         || THREADS.lock().unwrap().len(),
         || {
             for &tp in THREADS.lock().unwrap().iter() {

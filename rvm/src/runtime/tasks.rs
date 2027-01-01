@@ -35,7 +35,8 @@ use crate::passes::effects::{Effect, MAX_STEPS, effect_of};
 use crate::prim;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Condvar, Mutex, OnceLock, RwLock};
+use crate::sync::{Condvar, Mutex, RwLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 static T_FUTURE: OnceLock<u16> = OnceLock::new();
@@ -122,12 +123,6 @@ pub fn worker_count() -> usize {
 
 /// Microseconds between two heartbeats.
 const HEARTBEAT_US: u64 = 100;
-
-/// The locks that idle workers and the heartbeat thread take at any time,
-/// also while the world is stopped (`posix::fork_with`).
-pub fn hold() -> (crate::jit::Held<u64>, crate::jit::Held<Vec<usize>>) {
-    (crate::jit::Held::new(&EVENTS), crate::jit::Held::new(&FORKERS))
-}
 
 fn notify_event() {
     let mut g = EVENTS.lock().unwrap();

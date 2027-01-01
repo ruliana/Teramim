@@ -22,7 +22,7 @@ use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Condvar, Mutex};
+use crate::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Bits of `Interrupt::flags`.
@@ -349,7 +349,7 @@ fn kicker() {
         (k, pause) = if k.of.is_empty() {
             (KICK_CV.wait(k).unwrap(), FIRST)
         } else {
-            (KICK_CV.wait_timeout(k, pause).unwrap().0, LONGEST.min(2 * pause))
+            (KICK_CV.wait_timeout(k, pause).unwrap(), LONGEST.min(2 * pause))
         };
     }
 }
@@ -625,16 +625,10 @@ pub fn after_fork() {
     if PIPE_W.swap(-1, SeqCst) >= 0 {
         let _ = start_delivery();
     }
-    // The threads for kicks and ticks are gone, and so are the tickers of the parent's
-    // threads; a condition variable names its thread as a waiter (waking a
-    // waiter that does not exist traps on macOS), so they start over.
-    // SAFETY: the child has one thread.
-    unsafe {
-        crate::jit::reset(&raw const TICK_CV, Condvar::new());
-        crate::jit::reset(&raw const TICKERS, Mutex::new(Vec::new()));
-        crate::jit::reset(&raw const KICK_CV, Condvar::new());
-        crate::jit::reset(&raw const KICKS, Mutex::new(Kicks { of: Vec::new(), runs: false }));
-    }
+    // The threads for kicks and ticks are gone, and so are the tickers of
+    // the parent's threads.
+    TICKERS.lock().unwrap().clear();
+    *KICKS.lock().unwrap() = Kicks { of: Vec::new(), runs: false };
     TICK_ID.store(1, SeqCst);
 }
 
@@ -709,7 +703,7 @@ fn ticker_thread() {
             continue;
         };
         if next > now {
-            g = TICK_CV.wait_timeout(g, next - now).unwrap().0;
+            g = TICK_CV.wait_timeout(g, next - now).unwrap();
             continue;
         }
         for k in g.iter_mut().filter(|k| k.next <= now) {

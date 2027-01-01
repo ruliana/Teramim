@@ -651,7 +651,7 @@ struct Callback {
     args: &'static o::Root,
 }
 
-static CALLBACKS: std::sync::Mutex<Vec<Callback>> = std::sync::Mutex::new(Vec::new());
+static CALLBACKS: crate::sync::Mutex<Vec<Callback>> = crate::sync::Mutex::new(Vec::new());
 
 thread_local! {
     /// (key . args) of a throw that left a callback on this thread; the

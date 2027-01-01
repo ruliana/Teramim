@@ -28,7 +28,8 @@ use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------- header
 

@@ -19,7 +19,8 @@ use rustls::{CertificateError, ClientConfig, ClientConnection, Connection, Digit
 use rustls::{RootCertStore, ServerConfig, ServerConnection, SignatureScheme};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 static T_TLS: OnceLock<u16> = OnceLock::new();
 static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| Arc::new(aws_lc_rs::default_provider()));

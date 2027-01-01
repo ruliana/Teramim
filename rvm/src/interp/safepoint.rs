@@ -25,6 +25,7 @@ pub fn collect(t: &mut Thread) {
 /// Returns whether the thread has asyncs to run now: the caller then
 /// raises `Error::Interrupt` at the poll.
 pub fn poll_slow(t: &mut Thread) -> bool {
+    crate::sync::assert_quiet();
     // (Not a plain store: what a thread did before it set the flag that this
     // clears is seen below.)
     t.poll.swap(if t.trace_level > 0 { 1 } else { 0 }, SeqCst);

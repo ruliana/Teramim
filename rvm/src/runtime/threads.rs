@@ -14,7 +14,8 @@ use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
-use std::sync::{Condvar, Mutex, OnceLock};
+use crate::sync::{Condvar, Mutex};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 static T_THREAD: OnceLock<u16> = OnceLock::new();
@@ -186,37 +187,16 @@ pub fn spawn(thunk: Value) -> R<Value> {
     Ok(me)
 }
 
-/// OS threads spawned and not yet running their own code: the C
-/// library and the allocator set a new thread up while holding locks of
-/// their own, which a fork in that window would leave held in the child
-/// (`posix::fork_with` waits for zero).
-static STARTING: Mutex<usize> = Mutex::new(0);
-static STARTED: Condvar = Condvar::new();
-
-/// Spawn an OS thread, counted in `STARTING` until it runs `f`.
+/// Spawn an OS thread. Until it runs `f`, the C library and the allocator
+/// set it up with locks of their own, which a fork would leave held in the
+/// child.
 pub fn spawn_os<F: FnOnce() + Send + 'static>(b: std::thread::Builder, f: F) -> std::io::Result<std::thread::JoinHandle<()>> {
-    fn done() {
-        let mut n = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-        *n -= 1;
-        if *n == 0 {
-            STARTED.notify_all();
-        }
-    }
-    *STARTING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    let starting = crate::sync::busy();
     b.spawn(move || {
         let _sampled = super::cost::thread();
-        done();
+        drop(starting);
         f()
     })
-    .inspect_err(|_| done())
-}
-
-/// Wait until every thread `spawn_os` started runs its own code.
-pub fn wait_started() {
-    let mut n = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-    while *n > 0 {
-        n = STARTED.wait(n).unwrap_or_else(|e| e.into_inner());
-    }
 }
 
 // ---------------------------------------------------------------- mutexes

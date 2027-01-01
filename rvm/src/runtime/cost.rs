@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, OsString, c_int, c_void};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -598,7 +599,7 @@ pub fn took(what: &str, time: Duration) {
 /// code 3, `t+1f` of tera, a library has its name. The places in compiled code
 /// get a line of their own at the end.
 struct Names {
-    code: std::sync::MutexGuard<'static, Vec<Code>>,
+    code: crate::sync::MutexGuard<'static, Vec<Code>>,
     calls: FxHashMap<Caller, usize>,
     used: BTreeSet<(usize, usize)>,
     tera: usize,

@@ -33,7 +33,7 @@ use tables::{INDEX, NBASE, NPINS, St, Sym};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::mem::offset_of;
-use std::sync::Mutex;
+use crate::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 
 /// How a hole is filled (the generator's KINDS, in order).
@@ -274,7 +274,7 @@ fn counting(count: &'static AtomicU64, target: i64) -> [u8; COUNTING] {
 }
 const COUNTING: usize = 48;
 
-fn arena() -> Result<std::sync::MutexGuard<'static, Option<Arena>>, String> {
+fn arena() -> Result<crate::sync::MutexGuard<'static, Option<Arena>>, String> {
     let mut g = ARENA.lock().unwrap();
     if g.is_none() {
         let p = crate::runtime::sys::map_code(ARENA_SIZE).ok_or("mmap failed")?;

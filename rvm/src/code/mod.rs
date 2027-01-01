@@ -300,7 +300,7 @@ const MAX_FUNCS: usize = 1 << 20;
 pub struct CodeTable {
     slots: &'static [AtomicPtr<Func>],
     len: AtomicUsize,
-    append: std::sync::Mutex<()>,
+    append: crate::sync::Mutex<()>,
 }
 
 static TABLE: std::sync::OnceLock<CodeTable> = std::sync::OnceLock::new();
@@ -314,7 +314,7 @@ pub fn table() -> &'static CodeTable {
             std::slice::from_raw_parts(p as *const AtomicPtr<Func>, MAX_FUNCS)
         },
         len: AtomicUsize::new(0),
-        append: std::sync::Mutex::new(()),
+        append: crate::sync::Mutex::new(()),
     })
 }
 

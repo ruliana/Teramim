@@ -420,8 +420,8 @@ fn export_again(tmp: &Path, entries: &mut [Entry], wanted: impl Fn(&Entry) -> bo
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
-    let work = std::sync::Mutex::new(entries.iter_mut().filter(|e| e.compiled() && wanted(e)));
-    let done = std::sync::Mutex::new(Vec::new());
+    let work = crate::sync::Mutex::new(entries.iter_mut().filter(|e| e.compiled() && wanted(e)));
+    let done = crate::sync::Mutex::new(Vec::new());
     std::thread::scope(|sc| {
         for _ in 0..jobs.max(1) {
             sc.spawn(|| loop {

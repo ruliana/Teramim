@@ -223,7 +223,7 @@ fn fnv(data: &[u8], mut h: u64) -> u64 {
 }
 
 /// The copies of the files that can be read only once.
-static READ_ONCE: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+static READ_ONCE: crate::sync::Mutex<Vec<(PathBuf, PathBuf)>> = crate::sync::Mutex::new(Vec::new());
 
 /// The file to compile when the program names `file`. Compiling reads a
 /// file several times, in two processes, and the error report reads it
@@ -499,7 +499,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     // While the compiler is not cached, one exporter at a time: each
     // would otherwise export the compiler's files for itself (the
     // prefetch threads run up to four).
-    static COLD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static COLD: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
     let _cold = (self_hosted && !compiler_ready()).then(|| COLD.lock().unwrap_or_else(|e| e.into_inner()));
     // Across processes too (parallel test runs on a cold cache): the
     // first exporter fills the cache with the compiler, the others wait
@@ -697,7 +697,7 @@ impl Version {
     /// The file as it is now. Remembered: a file is a dependency of many.
     fn of(f: &Path) -> Version {
         type Seen = std::collections::HashMap<PathBuf, Version>;
-        static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+        static SEEN: std::sync::LazyLock<crate::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
         let (mtime, len) = Version::meta(f);
         if let Some(v) = SEEN.lock().unwrap().get(f).filter(|v| (v.mtime, v.len) == (mtime, len)) {
             return *v;
@@ -1479,36 +1479,17 @@ struct Prefetch {
     ready: std::collections::HashMap<Key, Option<Parsed>>,
 }
 
-static PREFETCH: std::sync::Mutex<Option<Prefetch>> = std::sync::Mutex::new(None);
-static PREFETCH_CV: std::sync::Condvar = std::sync::Condvar::new();
-/// Shared by the prefetch threads while each works on a file, and taken
-/// alone across `fork`: a child must find no lock held by a thread it does
-/// not have.
-static PREFETCHING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static PREFETCH: crate::sync::Mutex<Option<Prefetch>> = crate::sync::Mutex::new(None);
+static PREFETCH_CV: crate::sync::Condvar = crate::sync::Condvar::new();
 
-/// The prefetch threads held still between two files (across `fork`).
-pub struct PrefetchHeld(std::sync::RwLockWriteGuard<'static, ()>);
-
-pub fn hold_prefetch() -> PrefetchHeld {
-    PrefetchHeld(PREFETCHING.write().unwrap_or_else(|e| e.into_inner()))
-}
-
-impl PrefetchHeld {
-    /// In the child of the fork: nobody will bring the files not read yet,
-    /// so the loader reads them itself.
-    pub fn child(self) {
-        std::mem::forget(self.0);
-        // SAFETY: the child has one thread.
-        unsafe {
-            crate::jit::reset(&PREFETCHING, std::sync::RwLock::new(()));
-            crate::jit::reset(&PREFETCH_CV, std::sync::Condvar::new());
-        }
-        if let Some(p) = PREFETCH.lock().unwrap().as_mut() {
-            p.ready.retain(|_, r| r.is_some());
-        }
+/// In the child of a fork nobody will bring the files not read yet, so the
+/// loader reads them itself.
+pub fn child() {
+    if let Some(p) = PREFETCH.lock().unwrap().as_mut() {
+        p.ready.retain(|_, r| r.is_some());
     }
 }
-static LOADED: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
+static LOADED: crate::sync::Mutex<Vec<Key>> = crate::sync::Mutex::new(Vec::new());
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn manifest_path() -> PathBuf {
@@ -1559,7 +1540,7 @@ struct ProgramLoads {
     /// exported. Written only when missing.
     frozen: bool,
 }
-static PROGRAM_LOADS: std::sync::Mutex<Option<ProgramLoads>> = std::sync::Mutex::new(None);
+static PROGRAM_LOADS: crate::sync::Mutex<Option<ProgramLoads>> = crate::sync::Mutex::new(None);
 
 /// Only the kernel's own files are compiled in kernel mode.
 fn is_kernel_file(f: &Path) -> bool {
@@ -1619,7 +1600,7 @@ pub fn start_prefetch(program: Option<&str>) {
     // loader finds out (`take_shipped` reads Scheme values).
     let compiler = std::env::var_os("RVM_EXPORT_CHILD").is_some()
         && PROGRAM_LOADS.lock().unwrap().as_ref().is_some_and(|p| p.frozen);
-    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+    let queue = std::sync::Arc::new(crate::sync::Mutex::new(
         order.into_iter().map(|(prog, _, k)| (prog == 1 && !(compiler && library_file(&k.0)), k)).collect::<Vec<_>>(),
     ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
@@ -1639,7 +1620,7 @@ pub fn start_prefetch(program: Option<&str>) {
             };
             let (prog, k) = k;
             cost::now(cost::Doing::Loading);
-            let _working = PREFETCHING.read().unwrap_or_else(|e| e.into_inner());
+            let _working = crate::sync::busy();
             let kernel = is_kernel_file(&k.0);
             let r = if prog {
                 load_code(&k.0, &k.1, kernel).map(|u| Ok(Ready::Code(u)))
@@ -2175,7 +2156,7 @@ pub fn register(b: &mut Builder) {
     let _: fn(&str) -> R<()> = |_| Ok(());
 }
 
-static DIRS: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
+static DIRS: crate::sync::Mutex<Vec<(&'static str, String)>> = crate::sync::Mutex::new(Vec::new());
 
 fn dir(name: &str) -> Value {
     for (n, d) in DIRS.lock().unwrap().iter() {

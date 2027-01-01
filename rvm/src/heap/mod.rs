@@ -137,7 +137,7 @@ pub use tree::{
 /// heap references (top-level variables) are roots.
 pub fn alloc_immortal_words(words: usize) -> *mut u64 {
     const CHUNK: usize = 1 << 20;
-    static IMMORTAL: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+    static IMMORTAL: crate::sync::Mutex<(usize, usize)> = crate::sync::Mutex::new((0, 0));
     let bytes = words * 8;
     let chunk = |size: usize| -> usize {
         let layout = std::alloc::Layout::from_size_align(size, 8).unwrap();
@@ -207,9 +207,9 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     backend::world_stopped(parked, f)
 }
 
-/// `f`, a fork, inside `world_stopped` (see `Handshake::fork`).
-pub fn fork(f: impl FnOnce() -> i32) -> i32 {
-    backend::fork(f)
+/// In the child of a fork (see `Handshake::child`).
+pub fn child() {
+    backend::child()
 }
 
 /// Bytes outside the heap owned by a heap object (`tree::external`).

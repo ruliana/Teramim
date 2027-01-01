@@ -19,6 +19,7 @@ mod object;
 mod passes;
 mod printer;
 mod runtime;
+mod sync;
 
 use runtime::cost;
 use std::path::Path;

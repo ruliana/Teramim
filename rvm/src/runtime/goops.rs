@@ -9,7 +9,8 @@ use super::structs::{self as st, OFFSET_USER};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use crate::runtime::numbers::{self, Num};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::OnceLock;
 
 pub const F_GOOPS_CLASS: i64 = 1 << 9;
 pub const F_GOOPS_SLOT: i64 = 1 << 10;
