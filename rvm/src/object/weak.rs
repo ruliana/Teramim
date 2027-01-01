@@ -128,24 +128,20 @@ pub fn make_guardian() -> Value {
     g
 }
 
-/// Threads share a guardian: both chains change by `share::push` and `pop`.
-/// (No entry comes back during a `pop`: only a collection fills the ready
-/// chain, and none runs here, as there is no poll.)
-fn swap_head(g: Value, chain: usize, from: u64, to: u64) -> bool {
-    compare_and_swap(g, chain, Value(from), Value(to)).is_ok()
-}
-
+// Threads share a guardian: both chains change by `share::push` and `pop`.
+// (No entry comes back during a `pop`: only a collection fills the ready
+// chain, and none runs here, as there is no poll.)
 pub fn guard(g: Value, obj: Value) {
     if !obj.is_heap() {
         return; // never collected
     }
     let e = make_entry(obj, NIL, NIL);
-    share::push(|| get(g, 0).0, |next| put(e, 2, Value(next)), |first| swap_head(g, 0, first, e.0));
+    share::push(&Chain(g, 0), e.0, |next| put(e, 2, Value(next)));
 }
 
 /// The next collected object, if any: each goes to one caller.
 pub fn guardian_pop(g: Value) -> Option<Value> {
-    share::pop(|| get(g, 1).0, NIL.0, |e| get(Value(e), 2).0, |e, next| swap_head(g, 1, e, next)).map(|e| get(Value(e), 0))
+    share::pop(&Chain(g, 1), NIL.0, |e| get(Value(e), 2).0).map(|e| get(Value(e), 0))
 }
 
 // ---------------------------------------------------------------- collector

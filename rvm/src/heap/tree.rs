@@ -548,8 +548,15 @@ unsafe impl Send for HeapRec {}
 
 /// Every heap record (merged ones until the next global collection).
 static HEAPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-/// Parallel mode: stores take the barrier (native code tests this byte).
-static PAR: AtomicBool = AtomicBool::new(false);
+/// Heaps below a root that are not merged yet, for who only reads: the count
+/// in `TASK_HEAPS`.
+static PAR: AtomicUsize = AtomicUsize::new(0);
+
+/// Parallel mode: stores take the barrier.
+#[inline(always)]
+fn parallel(o: std::sync::atomic::Ordering) -> bool {
+    PAR.load(o) > 0
+}
 
 /// Heaps below a root (depth > 0) that are not merged yet: nonzero is
 /// parallel mode. `PAR` and `GATE` follow the count under its lock: two
@@ -560,7 +567,7 @@ static TASK_HEAPS: Mutex<usize> = Mutex::new(0);
 fn count_task_heap(start: bool) {
     let mut n = TASK_HEAPS.lock().unwrap();
     if start { *n += 1 } else { *n -= 1 }
-    PAR.store(*n > 0, SeqCst);
+    PAR.store(*n, SeqCst);
     set_gate();
 }
 
@@ -769,14 +776,14 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     TOTAL_ALLOCATED.fetch_add(bytes as u64, Relaxed);
     let g = SINCE_GLOBAL.fetch_add(bytes, Relaxed) + bytes;
     let l = h.since_gc.fetch_add(bytes, Relaxed) + bytes;
-    let par = PAR.load(Relaxed);
+    let par = parallel(Relaxed);
     if l == bytes && h.depth.load(Relaxed) == 0 {
         ALLOCATING.fetch_add(1, Relaxed);
     }
     // Every heap allocating at the same time as the first gets 2 MiB more
     // before a global collection: task heaps, and those of the other
     // threads that allocated since the last one (idle workers do not).
-    let extra = *TASK_HEAPS.lock().unwrap() + ALLOCATING.load(Relaxed).saturating_sub(1);
+    let extra = PAR.load(Relaxed) + ALLOCATING.load(Relaxed).saturating_sub(1);
     let limit = GLOBAL_BUDGET.load(Relaxed) + extra * LOCAL_MIN * 2;
     if g > limit {
         m.asked = true;
@@ -1192,7 +1199,7 @@ pub fn task_end(saved: [usize; 2], done: &mut dyn FnMut()) {
 /// left (after a join).
 pub fn task_collapse() {
     let m = super::current();
-    if !m.is_null() && PAR.load(Relaxed) {
+    if !m.is_null() && parallel(Relaxed) {
         collapse(unsafe { &mut *m });
     }
 }
@@ -1226,7 +1233,7 @@ struct Gate {
 static GATE: Gate = Gate { base: BASE, size: AtomicUsize::new(0), skip: AtomicUsize::new(0), listed: &LISTED };
 
 fn set_gate() {
-    let (size, skip) = if PAR.load(SeqCst) {
+    let (size, skip) = if parallel(SeqCst) {
         (usize::MAX, 0)
     } else if CLOSED.load(SeqCst) {
         (CHUNK, CHUNK)
@@ -1308,7 +1315,7 @@ pub fn store<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
 fn store_slow<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
     let (oa, xa) = (obj.0 as usize, x.0 as usize);
     note_store(obj, x);
-    if !PAR.load(Relaxed) {
+    if !parallel(Relaxed) {
         return write();
     }
     // An `x` that is pinned or global needs no pin.
@@ -1353,7 +1360,7 @@ fn pin_all() -> bool {
 /// Publish `x` to every task (as a store into a pinned object would):
 /// nothing to do while no task heap exists.
 pub fn publish(x: Value) {
-    if PAR.load(Relaxed) {
+    if parallel(Relaxed) {
         pin(x);
     }
 }
@@ -1363,7 +1370,7 @@ pub fn publish(x: Value) {
 /// the calling thread allocates in (another task may resume it, and a
 /// local collection of this heap would not see its stack).
 pub fn fiber_shared(f: Value) -> bool {
-    if !PAR.load(Relaxed) {
+    if !parallel(Relaxed) {
         return false;
     }
     let m = super::current();
@@ -1981,7 +1988,7 @@ pub fn safepoint(tls: *mut u8) {
             global_collect();
             hs().park_at_poll();
         }
-    } else if PAR.load(Relaxed) {
+    } else if parallel(Relaxed) {
         let m = vm_mutator(tls as usize);
         collapse(m);
         let h = heap_of(m);
@@ -2057,7 +2064,7 @@ fn global_collect() {
     );
     GLOBAL_REQ.store(false, SeqCst);
     cost::before_collection();
-    let par = PAR.load(SeqCst);
+    let par = parallel(SeqCst);
     let threads: Vec<usize> = THREADS.lock().unwrap().clone();
     let recs: Vec<usize> = HEAPS.lock().unwrap().clone();
     let heaps: Vec<&HeapRec> =

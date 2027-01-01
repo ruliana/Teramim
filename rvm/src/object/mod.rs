@@ -199,6 +199,17 @@ pub fn compare_and_swap(v: Value, i: usize, old: Value, x: Value) -> Result<Valu
     heap::store(v, x, || slot(v, i).compare_exchange(old.0, x.0, SeqCst, SeqCst)).map(Value).map_err(Value)
 }
 
+/// Word `.1` of an object: the head of a chain that threads share.
+pub struct Chain(pub Value, pub usize);
+impl heap::share::Head for Chain {
+    fn first(&self) -> u64 {
+        get(self.0, self.1).0
+    }
+    fn swap(&self, from: u64, to: u64) -> bool {
+        compare_and_swap(self.0, self.1, Value(from), Value(to)).is_ok()
+    }
+}
+
 /// Payload word `i`, in the one order of all SeqCst operations.
 pub fn get_in_order(v: Value, i: usize) -> Value {
     Value(slot(v, i).load(SeqCst))

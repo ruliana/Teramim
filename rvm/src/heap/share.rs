@@ -73,27 +73,33 @@ pub fn join<'a, C: Cell + 'a>(link: impl FnOnce(), between: fn(), pins: impl Ite
     }
 }
 
-/// Put an entry in front of a chain that threads share. `next` stores what
-/// comes after it, `swap` is a compare-and-swap of the head.
-pub fn push(head: impl Fn() -> u64, next: impl Fn(u64), swap: impl Fn(u64) -> bool) {
+/// The first entry of a chain that threads share. Nothing else stores one.
+pub trait Head {
+    fn first(&self) -> u64;
+    /// `to` in the place of `from`, in one step; false if `from` is not first.
+    fn swap(&self, from: u64, to: u64) -> bool;
+}
+
+/// Put `entry` in front of a chain. `next` stores what comes after it.
+pub fn push(head: &impl Head, entry: u64, next: impl Fn(u64)) {
     loop {
-        let first = head();
+        let first = head.first();
         next(first);
-        if swap(first) {
+        if head.swap(first, entry) {
             return;
         }
     }
 }
 
-/// Take the first entry of a chain that threads share: each goes to one.
-/// (An entry must not come back while a `pop` runs.)
-pub fn pop(head: impl Fn() -> u64, end: u64, next: impl Fn(u64) -> u64, swap: impl Fn(u64, u64) -> bool) -> Option<u64> {
+/// Take the first entry of a chain: each goes to one. (An entry must not
+/// come back while a `pop` runs.)
+pub fn pop(head: &impl Head, end: u64, next: impl Fn(u64) -> u64) -> Option<u64> {
     loop {
-        let first = head();
+        let first = head.first();
         if first == end {
             return None;
         }
-        if swap(first, next(first)) {
+        if head.swap(first, next(first)) {
             return Some(first);
         }
     }
@@ -255,15 +261,20 @@ mod tests {
     #[test]
     fn threads_share_a_chain() {
         struct Chain([AtomicU64; 3]); // the head, then the next of 1 and of 2
-        impl Chain {
+        impl Head for Chain {
+            fn first(&self) -> u64 {
+                self.0[0].load(Acquire)
+            }
             fn swap(&self, from: u64, to: u64) -> bool {
                 self.0[0].compare_exchange(from, to, SeqCst, SeqCst).is_ok()
             }
+        }
+        impl Chain {
             fn push(&self, e: u64) {
-                push(|| self.0[0].load(Acquire), |n| self.0[e as usize].store(n, Relaxed), |n| self.swap(n, e));
+                push(self, e, |n| self.0[e as usize].store(n, Relaxed));
             }
             fn pop(&self) -> Option<u64> {
-                pop(|| self.0[0].load(Acquire), 0, |e| self.0[e as usize].load(Relaxed), |e, n| self.swap(e, n))
+                pop(self, 0, |e| self.0[e as usize].load(Relaxed))
             }
         }
         for take_together in [false, true] {
