@@ -18,9 +18,8 @@
   #:use-module (system syntax)
   #:use-module (rvm compile)
   #:use-module ((system repl error-handling) #:select (error-stack))
-  #:use-module ((rvm repl) #:select (before-compile-hook))
   #:use-module ((teramim errors) #:select (text->lines col->index))
-  #:use-module ((teramim repl) #:select (sources current-client exclusively interruptible))
+  #:use-module ((teramim repl) #:select (sources current-client before-run-hook exclusively interruptible))
   #:export (text-forms form-key form-name form-datum form-syntax form-line form-text
             definition-place
             reload-changed! start-reloading! news
@@ -356,8 +355,8 @@ last such call: an editor may be writing them."
 (define (start-reloading!)
   "Reload files as they change."
   (news "terminal")
-  ;; What an evaluation uses is what the files say when it starts.
-  (add-hook! before-compile-hook
+  ;; What a client runs is what the files say when it starts.
+  (add-hook! before-run-hook
              (lambda ()
                (reload-automatically! #f)
                (for-each (lambda (line)

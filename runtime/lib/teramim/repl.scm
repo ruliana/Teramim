@@ -17,6 +17,7 @@
   #:use-module ((teramim errors) #:select (own-frame-index))
   #:use-module ((system repl debug) #:select (stack->vector))
   #:export (exclusively interruptible
+            before-run-hook
             current-client
             add-source! forget-last-source! sources
             repl-error error-name error-owner error-key error-frames
@@ -52,6 +53,10 @@
 
 (define lock (make-mutex))
 
+;; Runs before a client's code is compiled, and before the program of an
+;; error goes on.
+(define before-run-hook (make-hook))
+
 ;; The name of the client that this code runs for.
 (define current-client (make-parameter "terminal"))
 
@@ -60,8 +65,11 @@
 (define texts '())
 
 (define (add-source! file text)
+  "Add TEXT to the end of FILE; the result is the line, from 0, where it starts."
   (exclusively lock
-    (set! texts (assoc-set! texts file (cons text (or (assoc-ref texts file) '()))))))
+    (let ((before (or (assoc-ref texts file) '())))
+      (set! texts (assoc-set! texts file (cons text before)))
+      (fold (lambda (t line) (+ line (string-count t #\newline))) 0 before))))
 
 ;; The last text of FILE was no expression: keep only its line breaks,
 ;; so that the lines after it keep their numbers.
@@ -160,6 +168,7 @@
 ;; Thunks that go on with the program of E, as if the frame INDEX had
 ;; just been called again, or had returned what THUNK returns.
 (define (error-retry e index)
+  (run-hook before-run-hook)
   (let* ((frame (error-frame e index))
          (arguments (cdr (frame-call-representation frame)))
          (variable (hashv-ref (error-variables e) (%frame-function frame)))

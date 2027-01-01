@@ -64,7 +64,7 @@
              (lambda _ #f))))))))
 
 (define-record-type <session>
-  (make-session name lock wake queue input module running line thread)
+  (make-session name lock wake queue input module running thread)
   session?
   (name session-name)
   (lock session-lock)                   ; guards the queue and the input
@@ -73,7 +73,6 @@
   (input session-input set-session-input!)      ; strings from `stdin'
   (module session-module set-session-module!)
   (running session-running set-session-running!) ; the job, or #f
-  (line session-line set-session-line!)         ; lines evaluated so far
   (thread session-thread set-session-thread!))
 
 (define sessions '())
@@ -84,7 +83,7 @@
 
 (define (open-session! name)
   (let ((s (make-session name (make-mutex) (make-condition-variable) '() '()
-                         (resolve-module '(guile-user)) #f 0 #f)))
+                         (resolve-module '(guile-user)) #f #f)))
     (set! sessions (append sessions (list s)))
     (set-session-thread! s (call-with-new-thread (lambda () (run-session s))))
     s))
@@ -329,11 +328,9 @@
            (set-port-line! port (- (or (field message "line") 1) 1))
            (set-port-column! port (- (or (field message "column") 1) 1)))
           (else
-           (let ((code (string-append code "\n")))
-             (add-source! (session-file s) code)
-             (set-port-filename! port (session-file s))
-             (set-port-line! port (session-line s))
-             (set-session-line! s (+ (session-line s) (string-count code #\newline))))))
+           ;; The file outlives the session: functions defined there do.
+           (set-port-filename! port (session-file s))
+           (set-port-line! port (add-source! (session-file s) (string-append code "\n")))))
     (let lp ()
       (let ((form (read-syntax port)))
         (unless (eof-object? form)

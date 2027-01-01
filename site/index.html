@@ -22,11 +22,13 @@
     <a href="#install">Install</a>
     <a href="#new">New in 1.1</a>
     <a href="#pure">Pure functions</a>
+    <a href="#ai">For AI</a>
     <a href="#speed">Speed</a>
     <a href="#compatibility">Compatibility</a>
     <a href="#limits">Limits</a>
     <a href="#built">How it was built</a>
     <a href="lab.html">Lab</a>
+    <a href="repl.html">REPL</a>
     <a href="debugger.html">Debugger</a>
     <a class="gh" href="https://github.com/ruliana/teramim">GitHub</a>
   </nav>
@@ -279,6 +281,48 @@ In ice-9/boot-9.scm:
   <p class="aside"><code>(define/memoize (fib n) ...)</code>, new in 1.1.6, defines a memoized function in one step.
     <a href="https://github.com/ruliana/teramim/blob/main/docs/manual.md#remembering-results">Manual</a> ·
     <a href="https://github.com/ruliana/teramim/blob/main/docs/architecture.md#106-purity-inference-and-automatic-parallelism">How the proof works</a></p>
+</section>
+
+<section id="ai" class="band">
+  <div class="sec-head">
+    <h2>Tools for AI</h2>
+    <p>A coding agent cannot sit at a prompt. These two tools let it look inside a program from the command line, one command at a time, and neither waits for input. Here both find the same mistake: the shop has no price for a scone.</p>
+  </div>
+  <div class="two tools">
+    <div>
+      <h3>The REPL</h3>
+      <p>The program stays loaded between commands. An error stays open: the agent reads its variables, fixes the cause, and goes on with the call that failed.</p>
+<pre class="term boxed"><code><span class="p">$</span> tera-repl serve &amp;
+<span class="p">$</span> tera-repl load shop.scm
+<span class="p">$</span> tera-repl eval "(total '((tea . 1) (scone . 2)))"
+error: `*` needs a number as argument 2, but got #f
+<span class="c">...</span>
+This error is e1: `tera-repl frames e1' looks into it.
+<span class="p">$</span> tera-repl eval --in e1 'item'
+$1 = scone
+<span class="p">$</span> tera-repl eval "(set! prices (acons 'scone 2 prices))"
+<span class="p">$</span> tera-repl retry e1
+$2 = 7</code></pre>
+      <p>It can also join the REPL you have open, and share its definitions and data. <code>--json</code> gives every answer as data.</p>
+      <p class="more"><a href="repl.html">The REPL</a></p>
+      <p class="more"><a href="repl-agents.html">The REPL, for agents</a></p>
+    </div>
+    <div>
+      <h3>The batch debugger</h3>
+      <p>Breakpoints go on the command line, each with its question. The program runs once and the answers are printed, with no edit to make or undo.</p>
+<pre class="term boxed"><code><span class="p">$</span> tera --batch \
+    --break 'shop.scm:10 log: {item}: {count} x {each}' \
+    shop.scm
+[shop.scm:10] tea: 2 x 3
+[shop.scm:10] cake: 1 x 4
+[shop.scm:10] tea: 1 x 3
+[shop.scm:10] scone: 2 x #f</code></pre>
+      <p>A breakpoint can have a condition, run commands, or stop at an error that the program catches.</p>
+      <p class="more"><a href="debugger.html">The debugger</a></p>
+      <p class="more"><a href="debugger-agents.html">The debugger, for agents</a></p>
+    </div>
+  </div>
+  <p class="aside">To give an agent the whole set of commands, point it to <a href="https://github.com/ruliana/teramim/blob/main/docs/agents.md">Teramim for coding agents</a>. The same file is in every download, as <code>share/doc/tera/agents.md</code>.</p>
 </section>
 
 <section id="speed" class="band">
