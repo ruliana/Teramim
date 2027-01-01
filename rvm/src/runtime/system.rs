@@ -323,6 +323,23 @@ pub(crate) fn str_arg(v: Value, who: &str, pos: usize) -> R<String> {
     }
 }
 
+/// Text for the system: a file name, a variable of the environment, an
+/// argument of a program. It goes there as UTF-8. Where the locale has no such
+/// character, Guile writes another one ("?" or what looks like it), or raises
+/// this error, as `%default-port-conversion-strategy` says.
+pub(crate) fn system_text(v: Value, who: &str, pos: usize) -> R<String> {
+    let s = str_arg(v, who, pos)?;
+    if super::ports::conversion_errors() && !super::i18n::in_codeset(&s) {
+        return Err(unencodable(v));
+    }
+    Ok(s)
+}
+
+/// scm_to_stringn's error.
+pub(crate) fn unencodable(string: Value) -> Error {
+    Error::throw("encoding-error", Some("scm_to_stringn"), "cannot convert wide string to output locale", vec![], Some(vec![string]))
+}
+
 /// strerror(3) for `errno`.
 pub(crate) fn strerror(errno: i32) -> String {
     let msg = std::io::Error::from_raw_os_error(errno).to_string();
@@ -722,21 +739,21 @@ pub fn register(b: &mut Builder) {
         Ok(o::string(&d.to_string_lossy()))
     });
     prim!(b, "canonicalize-path", 1, 1, 0, |c, a| {
-        let p = str_arg(a[0], "canonicalize-path", 1)?;
+        let p = system_text(a[0], "canonicalize-path", 1)?;
         let r = std::fs::canonicalize(&p).map_err(|e| sys_error("canonicalize-path", e, vec![a[0]]))?;
         Ok(o::string(&r.to_string_lossy()))
     });
     prim!(b, "file-exists?", 1, 1, 0, |c, a| {
-        let p = str_arg(a[0], "file-exists?", 1)?;
+        let p = system_text(a[0], "file-exists?", 1)?;
         Ok(Value::bool(std::path::Path::new(&p).exists()))
     });
     prim!(b, "access?", 2, 2, 0, |c, a| {
-        let p = std::ffi::CString::new(str_arg(a[0], "access?", 1)?).map_err(|_| Error::wrong_type("access?", 1, "string", a[0]))?;
+        let p = std::ffi::CString::new(system_text(a[0], "access?", 1)?).map_err(|_| Error::wrong_type("access?", 1, "string", a[0]))?;
         // SAFETY: access(2) on a NUL-terminated path.
         Ok(Value::bool(unsafe { libc::access(p.as_ptr(), super::c_int(a[1])?) } == 0))
     });
     prim!(b, "delete-file", 1, 1, 0, |c, a| {
-        let p = str_arg(a[0], "delete-file", 1)?;
+        let p = system_text(a[0], "delete-file", 1)?;
         std::fs::remove_file(&p).map_err(|e| sys_error("delete-file", e, vec![a[0]]))?;
         Ok(UNSPECIFIED)
     });
@@ -762,9 +779,9 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "stat", 1, 2, 0, |c, a| {
         let m = if o::is_string(a[0]) {
-            std::fs::metadata(str_arg(a[0], "stat", 1)?)
+            std::fs::metadata(system_text(a[0], "stat", 1)?)
         } else {
-            let fd = if super::numbers::is_exact_integer(a[0]) { Some(super::c_int(a[0])?) } else { super::ports::port_fd(a[0], false) };
+            let fd = if super::numbers::is_exact_integer(a[0]) { Some(super::c_int(a[0])?) } else { super::ports::open_file_fd(a[0]) };
             fd_metadata(fd.ok_or_else(|| Error::wrong_type("stat", 1, "open file port", a[0]))?)
         };
         match m {

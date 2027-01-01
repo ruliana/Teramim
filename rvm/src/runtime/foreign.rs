@@ -140,15 +140,7 @@ fn encode(s: &str, enc: Option<&str>, string: Value, strategy: &str) -> R<Vec<u8
                         let e = if (c as u32) < 0x10000 { format!("\\u{:04x}", c as u32) } else { format!("\\U{:06x}", c as u32) };
                         out.extend_from_slice(e.as_bytes());
                     }
-                    Err(_) => {
-                        return Err(Error::throw(
-                            "encoding-error",
-                            Some("scm_to_stringn"),
-                            "cannot convert wide string to output locale",
-                            vec![],
-                            Some(vec![string]),
-                        ))
-                    }
+                    Err(_) => return Err(super::system::unencodable(string)),
                 }
             }
             Ok(out)

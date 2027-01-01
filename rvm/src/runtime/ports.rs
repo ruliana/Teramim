@@ -398,6 +398,10 @@ fn default_conv() -> i64 {
     CONV_FLUID.get().and_then(|fl| conv_flag(o::fluid_ref(fl.get()))).unwrap_or(C_SUBSTITUTE)
 }
 
+pub fn conversion_errors() -> bool {
+    default_conv() == C_ERROR
+}
+
 /// setlocale: `%default-port-encoding' becomes the locale's charset, and
 /// so do the encodings of the current ports (libguile's scm_setlocale).
 pub fn locale_changed() {
@@ -475,12 +479,17 @@ fn file_sizes(fd: i32) -> (usize, usize) {
 }
 
 /// libguile's scm_i_mode_bits: the flags of a mode string.
-fn mode_flags(mode: &str, who: &str) -> R<i64> {
+fn checked_mode_flags(mode: &str, who: &str) -> R<i64> {
     let ok = mode.chars().all(|c| "rwa+b0l".contains(c)) && mode.chars().next().is_some_and(|c| "rwa".contains(c));
     if !ok {
         let m = o::string(mode);
         return Err(Error::throw("out-of-range", Some(who), "Value out of range: ~S", vec![m], Some(vec![m])));
     }
+    Ok(mode_flags(mode))
+}
+
+/// ports.c's scm_i_mode_bits: a letter it does not know says nothing.
+fn mode_flags(mode: &str) -> i64 {
     let mut f = 0;
     if mode.contains('r') || mode.contains('+') {
         f |= F_IN;
@@ -494,7 +503,7 @@ fn mode_flags(mode: &str, who: &str) -> R<i64> {
     if mode.contains('l') {
         f |= F_LINEBUF;
     }
-    Ok(f)
+    f
 }
 
 /// fports.c's scm_i_fdes_to_port.
@@ -1456,6 +1465,11 @@ fn flush(c: &mut Ctx, p: Value) -> R<()> {
     if write_out(c, p)? { Ok(()) } else { Err(call_kernel("%rvm-port-flush-retry", o::cons(p, take_pending(p, true)))) }
 }
 
+/// `flush` for a primitive that writes to the descriptor itself, `v`'s.
+pub fn flush_file_port(c: &mut Ctx, v: Value) -> R<()> {
+    if open_file_fd(v).is_some() && flags(v) & F_OUT != 0 { flush(c, v) } else { Ok(()) }
+}
+
 /// `flush` in the middle of a primitive that must not run again: what the
 /// kernel has to write, it writes after the primitive.
 fn flush_soon(c: &mut Ctx, p: Value) -> R<()> {
@@ -1881,7 +1895,7 @@ fn print_port(v: Value, out: &mut String) {
 /// collection first closes the ports nothing refers to
 /// (`%rvm-open-collecting`, kernel.scm), as fports.c does.
 fn open_file(a: &[Value], collect: bool) -> R<Value> {
-    let path = o::string_or_symbol(a[0]).ok_or_else(|| Error::wrong_type("open-file", 1, "string", a[0]))?;
+    let path = super::system::system_text(a[0], "open-file", 1)?;
     let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("open-file", 2, "string", a[1]))?;
     let (mut encoding, mut guess) = (None, false);
     let mut i = 2;
@@ -1893,7 +1907,7 @@ fn open_file(a: &[Value], collect: bool) -> R<Value> {
         }
         i += 2;
     }
-    let fl = mode_flags(&mode, "open-file")?;
+    let fl = checked_mode_flags(&mode, "open-file")?;
     let mut of = libc::O_CLOEXEC;
     of |= match (fl & F_IN != 0, fl & F_OUT != 0) {
         (true, true) => libc::O_RDWR,
@@ -2139,7 +2153,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%rvm-fdopen", 3, 3, 0, |_c, a| {
         let fd = int_arg(a[0], "fdopen", 1)?;
         let mode = o::string_or_symbol(a[1]).unwrap_or_default();
-        Ok(new_file_port(mode_flags(&mode, "fdopen")?, fd as i32, a[2]))
+        Ok(new_file_port(checked_mode_flags(&mode, "fdopen")?, fd as i32, a[2]))
     });
     prim!(b, "%rvm-port?", 1, 1, PURE, |_c, a| Ok(Value::bool(is_port(a[0]))));
 
@@ -2179,7 +2193,7 @@ pub fn register(b: &mut Builder) {
     // ISO-8859-1 or #t for the default.
     prim!(b, "%rvm-make-scheme-port", 4, 4, 0, |_c, a| {
         let m = o::string_or_symbol(a[0]).unwrap_or_default();
-        let mut fl = K_SCHEME | mode_flags(&m, "make-port")?;
+        let mut fl = K_SCHEME | mode_flags(&m);
         if o::get(a[1], 7) != FALSE {
             fl |= F_RANDOM;
         }
@@ -2295,7 +2309,7 @@ pub fn register(b: &mut Builder) {
         prim!(b, "%make-void-port", 1, 1, 0, |_c, a| {
             let m = o::string_or_symbol(a[0]).unwrap_or_default();
             let enc = default_encoding();
-            Ok(new_port(K_VOID | mode_flags(&m, "%make-void-port")?, FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
+            Ok(new_port(K_VOID | mode_flags(&m), FALSE, FALSE, enc.as_deref(), default_conv(), (DEFAULT_BUF, DEFAULT_BUF)))
         });
         for name in ["set-port-encoding!", "%set-port-encoding!"] {
             b.add(name, 2, 2, writes(0), |_c, a| {
@@ -2518,7 +2532,7 @@ pub fn register(b: &mut Builder) {
         };
         if o::is_string(a[0]) {
             let l = len.ok_or_else(|| Error::misc(Some("truncate-file"), "must supply length if OBJECT is a filename", vec![]))?;
-            let path = super::system::str_arg(a[0], "truncate-file", 1)?;
+            let path = super::system::system_text(a[0], "truncate-file", 1)?;
             let cs = std::ffi::CString::new(path).map_err(|_| Error::wrong_type("truncate-file", 1, "string", a[0]))?;
             // SAFETY: the path is a NUL-terminated string.
             if unsafe { libc::truncate(cs.as_ptr(), l) } < 0 {
@@ -2863,7 +2877,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "fdopen", 2, 2, 0, |_c, a| {
         let fd = super::c_int(a[0])?;
         let mode = o::string_or_symbol(a[1]).ok_or_else(|| Error::wrong_type("fdopen", 2, "string", a[1]))?;
-        let fl = mode_flags(&mode, "fdopen")?;
+        let fl = checked_mode_flags(&mode, "fdopen")?;
         // fports.c checks that the descriptor is open, in a mode that
         // allows what the port will do.
         // SAFETY: fcntl on a descriptor number.

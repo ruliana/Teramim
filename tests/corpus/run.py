@@ -94,7 +94,7 @@ def prepare(name, p):
                 ./configure --prefix="$SITE" && { make -k -j"$JOBS"; make -k install; true; }"""],
                                   cwd=d, stdout=f, stderr=f, env={**build_env(), "SITE": SITE, "JOBS": str(JOBS)})
         if made.returncode:
-            raise RuntimeError(f"see {log}")
+            raise RuntimeError(f"{log} ends with\n{open(log, errors='replace').read()[-1500:]}")
         # Programs that the build of another project runs.
         os.makedirs(f"{ROOT}/bin", exist_ok=True)
         for program in ("fsmc", "smc"):
@@ -115,15 +115,15 @@ def run_env(exe, name, p, home):
     d = f"{ROOT}/src/{name}"
     path = [os.path.normpath(f"{d}/{x}") for x in p["path"].split()]
     e = {**clean_env(), "HOME": home, "XDG_CACHE_HOME": f"{home}/cache", "SCM_LOG_DRIVER": "",
-         "GUILE_LOAD_PATH": ":".join([*path, SITE_PATH]),
+         "GUILE_LOAD_PATH": ":".join([*path, SITE_PATH]), "GUILE_LOAD_COMPILED_PATH": SITE_CODE,
          **dict.fromkeys(("abs_top_srcdir", "abs_top_builddir", "srcdir", "top_srcdir"), path[0])}
     if name == "guix":
-        e.update(GUIX_UNINSTALLED="1", GUIX_BUILD_OPTIONS="--no-grafts", LC_MESSAGES="C")
+        e.update(GUIX_UNINSTALLED="1", GUIX_BUILD_OPTIONS="--no-grafts", LC_MESSAGES="C",
+                 GUILE_LOAD_COMPILED_PATH=f"{d}:{SITE_CODE}")
     if exe == GUILE:
-        e.update(PATH=f"{PREFIX}/bin:{e['PATH']}", LD_LIBRARY_PATH=f"{PREFIX}/lib:{SITE}/lib",
-                 GUILE_LOAD_COMPILED_PATH=SITE_CODE)
-        if name == "guix":  # (as its Makefile runs them: compiled by `make')
-            e.update(GUILE_AUTO_COMPILE="0", GUILE_LOAD_COMPILED_PATH=f"{d}:{e['GUILE_LOAD_COMPILED_PATH']}")
+        e.update(PATH=f"{PREFIX}/bin:{e['PATH']}", LD_LIBRARY_PATH=f"{PREFIX}/lib:{SITE}/lib")
+        if name == "guix":
+            e["GUILE_AUTO_COMPILE"] = "0"  # (`make' did)
     else:
         # A test that starts `guile' gets the one that runs it.
         os.makedirs(f"{home}/bin", exist_ok=True)

@@ -50,16 +50,16 @@ semver https://deb.debian.org/debian/pool/main/g/guile-semver/guile-semver_0.1.1
   path: .
   files: tests/**/*.scm
 
-dsv https://github.com/artyom-poptsov/guile-dsv/archive/4824ce10e74076d3e22d7ae3a06d95cf3b4c4e63.tar.gz 2da2fc35aa066a197d4b47f758727986b1b5ba93a6396027ca6cfc7a7bd67027
-  build: make
-  in: .
-  path: modules .
-  files: tests/*.scm
-
 smc https://github.com/artyom-poptsov/guile-smc/archive/63b8ad850ecf8ae6aed6c84d255ac3b45c7e6fd9.tar.gz 6b1f6a312001b0fd70a3e70eb483355f801e54a71f77393076a120fdf5f647e8
   build: make
   in: tests
   path: modules tests .
+  files: tests/*.scm
+
+dsv https://github.com/artyom-poptsov/guile-dsv/archive/4824ce10e74076d3e22d7ae3a06d95cf3b4c4e63.tar.gz 2da2fc35aa066a197d4b47f758727986b1b5ba93a6396027ca6cfc7a7bd67027
+  build: make
+  in: .
+  path: modules .
   files: tests/*.scm
 
 png https://github.com/artyom-poptsov/guile-png/archive/de914ee8f9243f704227418e2c947c4dfe4516af.tar.gz 96070a33bec314c3b731d17abd847557bc335ecbdbce7221b45443b0a40ceb4e
