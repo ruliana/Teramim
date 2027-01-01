@@ -37,10 +37,14 @@ def projects():
     for line in open(f"{HERE}/projects.txt"):
         if line.startswith("  "):
             key, value = line.strip().split(": ", 1)
-            last[key] = value
+            if key == "differs":
+                file, reason = value.split(": ", 1)
+                last[key][file] = reason
+            else:
+                last[key] = value
         elif line.strip() and line[0] != "#":
             name, url, sha = line.split()
-            last = found[name] = {"url": url, "sha": sha, "in": ".", "path": ".", "files": "", "not": "", "build": ""}
+            last = found[name] = {"url": url, "sha": sha, "in": ".", "path": ".", "files": "", "not": "", "build": "", "differs": {}}
     return found
 
 
@@ -224,8 +228,12 @@ def main():
             passes[name] += 1
             for exe in teras:
                 bad = next((r for r in runs[exe] if answer(r) != want), None)
+                reason = every[name]["differs"].get(os.path.relpath(file, f"{ROOT}/src/{name}"))
+                if bad and reason:
+                    print(f"differs {short}: Guile {want}, tera {answer(bad)}: {reason}", flush=True)
                 if bad:
                     lost[exe][name] += 1
+                if bad and not reason:
                     failed += exe == teras[-1]
                     tail = "\n    ".join(bad["output"].strip().split("\n")[-6:])
                     print(f"FAIL {short} on {exe}:\n  Guile {want}, tera {answer(bad)}\n    {tail}", flush=True)

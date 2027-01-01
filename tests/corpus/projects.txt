@@ -4,6 +4,7 @@
 #     build: `make' when it is configured, made and installed, with stock Guile
 #     in: the directory the files run in    path: the load path
 #     files: what runs    not: helpers that are no tests
+#     differs: FILE: why its counts are not Guile's, and need not be
 #
 # In the order in which they need each other. Left out by a rule set before
 # any was run: what loads a C extension written for libguile (guile-gnutls,
@@ -214,3 +215,7 @@ guix https://deb.debian.org/debian/pool/main/g/guix/guix_1.5.0.orig.tar.gz df210
   in: .
   path: .
   files: tests/*.scm
+  differs: tests/gremlin.scm: one test wants the running executable to be linked with libguile
+  differs: tests/syscalls.scm: one test wants `unshare' to fail in a child process, which it does because Guile starts a thread there
+  differs: tests/records.scm: three tests need the test file evaluated; Guile fails them too when it compiles the file
+  differs: tests/transformations.scm: one test needs guix/gexp.scm compiled by Guix's `make', which loads it before; Guile fails it too when it compiles the file itself
