@@ -1,0 +1,27 @@
+;; A fork while other threads go to sleep at a mutex and a condition variable:
+;; the child, which does not have them, can use both.
+(use-modules (ice-9 threads))
+
+(define m (make-mutex))
+(define c (make-condition-variable))
+(define (sleeper)
+  (lock-mutex m)
+  (wait-condition-variable c m 0)
+  (unlock-mutex m)
+  (sleeper))
+(for-each (lambda (_) (call-with-new-thread sleeper)) (iota 6))
+
+(define (fork)
+  (lock-mutex m)
+  (let ((pid (primitive-fork)))
+    (when (zero? pid)
+      (broadcast-condition-variable c)
+      (unlock-mutex m)
+      (primitive-_exit 0))
+    (unlock-mutex m)
+    (waitpid pid)))
+(let lp ((n 4000))
+  (unless (zero? n) (fork) (lp (- n 1))))
+(display "done\n")
+(force-output)
+(primitive-_exit 0)

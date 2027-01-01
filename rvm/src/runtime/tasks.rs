@@ -99,7 +99,7 @@ static EVENT_CV: Condvar = Condvar::new();
 static TIMER: Mutex<bool> = Mutex::new(false);
 static TIMER_CV: Condvar = Condvar::new();
 static TIMER_ASLEEP: AtomicBool = AtomicBool::new(true);
-static STARTED: OnceLock<()> = OnceLock::new();
+static STARTED: AtomicBool = AtomicBool::new(false);
 static WORKER_LOOP: OnceLock<&'static o::Root> = OnceLock::new();
 static STEALS: AtomicU64 = AtomicU64::new(0);
 static PROMOTIONS: AtomicU64 = AtomicU64::new(0);
@@ -164,20 +164,23 @@ fn wake_timer() {
 }
 
 /// First fork of the process: start the workers and the heartbeat, as
-/// many as the system allows. Without them forks run where they are joined.
+/// many as the system allows. Without them forks run where they are joined,
+/// so another thread that forks meanwhile does not wait for this: it would
+/// keep a collection waiting, and the collection the first worker.
 fn start() {
-    STARTED.get_or_init(|| {
-        let Some(lp) = WORKER_LOOP.get() else { return };
-        for _ in 0..worker_count() {
-            if super::threads::spawn(lp.get()).is_err() {
-                break;
-            }
+    if STARTED.swap(true, SeqCst) {
+        return;
+    }
+    let Some(lp) = WORKER_LOOP.get() else { return };
+    for _ in 0..worker_count() {
+        if super::threads::spawn(lp.get()).is_err() {
+            break;
         }
-        // (Or a beat comes every so many polls.)
-        if schedule::get().beat.is_none() {
-            let _ = super::asyncs::helper_thread("heartbeat", heartbeat_thread);
-        }
-    });
+    }
+    // (Or a beat comes every so many polls.)
+    if schedule::get().beat.is_none() {
+        let _ = super::asyncs::helper_thread("heartbeat", heartbeat_thread);
+    }
 }
 
 fn queue_of(t: &mut Thread) -> &'static Queue {
