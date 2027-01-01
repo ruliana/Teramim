@@ -151,12 +151,7 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
         return env;
     }
     let Ok(file) = std::fs::canonicalize(file) else { return env };
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for d in path.iter().filter_map(|d| std::fs::canonicalize(d).ok()) {
-        if !dirs.contains(&d) {
-            dirs.push(d);
-        }
-    }
+    let dirs = directories(path);
     let own = library_path();
     let hash = |h: u64, p: &Path| fnv(b":", fnv(p.as_os_str().as_encoded_bytes(), h));
     let name = name_on(&dirs, &file).map_or(0, |n| hash(0xcbf29ce484222325, n) as u32);
@@ -169,6 +164,17 @@ pub fn env_on_path(file: &Path, env: String, path: &[String]) -> String {
     let group = format!("{}-{:08x}", st.name, st.key >> 32);
     let same = |other: &&u32| stamp(&file, &with(**other)).is_ok_and(|(_, st)| made_from_files_on(&dirs, &st));
     with(*cached_paths().get(&group).into_iter().flatten().find(same).unwrap_or(&on_path))
+}
+
+/// The directories of a load path that are there, each once.
+fn directories(path: &[String]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in path.iter().filter_map(|d| std::fs::canonicalize(d).ok()) {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
 }
 
 /// The name of `file` on a load path of `dirs`.
@@ -856,14 +862,17 @@ fn store_export(st: &Stamp, line: &str, body: &str) -> String {
 }
 
 /// `; rvm-deps` line of a cache entry: each file with its version and,
-/// after another space, the name that `%load-path` finds it under.
+/// after another space, its name on the load path of the exporter that this
+/// thread starts. (Not the program's `%load-path`: the program's own file is
+/// exported while the VM starts.)
 fn deps_line<'a>(files: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::from("; rvm-deps");
+    let dirs = directories(&[PROGRAM_LOAD_PATH.with_borrow(Vec::clone), default_load_path()].concat());
     for f in files {
         let f = Path::new(f);
         out.push_str(&format!("\t{}\t{}", f.display(), Version::of(f)));
-        if let Some(name) = load_path_name(f) {
-            out.push_str(&format!(" {name}"));
+        if let Some(name) = std::fs::canonicalize(f).ok().as_deref().and_then(|f| name_on(&dirs, f)) {
+            out.push_str(&format!(" {}", name.display()));
         }
     }
     out.push('\n');
