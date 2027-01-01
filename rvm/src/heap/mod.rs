@@ -215,6 +215,11 @@ pub fn external(bytes: usize, grow: bool) {
     backend::external(bytes, grow);
 }
 
+/// Bytes outside the heap that C allocated for the program.
+pub fn external_pressure(bytes: usize) {
+    backend::external_pressure(bytes);
+}
+
 /// Force a full collection at the next safepoint (`(gc)`).
 pub fn request_collection() {
     backend::request_collection();

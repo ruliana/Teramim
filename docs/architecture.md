@@ -2102,13 +2102,24 @@ Deviations:
   passes once with stock Guile instead of interpreting them at every
   export, and a quoted constant is written once per file. A cold cache
   fills in about one minute (5.5 minutes before the fix).
-- **Modules that import each other:** an exporter that needs a file
-  another exporter up its process chain is compiling evaluates that
-  file from source, as Guile loads a file it is in the middle of
-  compiling. Before, it started stock Guile's exporter on it (43 s for
-  `(system repl repl)`); a cold run of the whole suite went from nine
-  minutes to under four. Stock Guile is now needed only while rvm's own
-  compiler is not cached.
+- **Modules that import each other** (since 1.1.9): an exporter reads
+  which files a file imports and which of them import each other in a
+  circle (`missing-imports`, export.scm). A circle is one job: a process
+  evaluates all its files once, and then forks once for each file to
+  compile it, as Guile compiles a file in the process that loaded the
+  others. What an exporter finds by no reading, such as an autoload that a
+  macro uses, it evaluates: an exporter starts no other for a file of the
+  program. Before 1.1.9 it did, each of those started more, and for
+  modules that bring each other in by autoload this had no end (Guix:
+  200 processes until the memory was full; 12 files are enough).
+- **Files that do not compile** (since 1.1.9): what they compile to is a
+  call that has the evaluator run them (`evaluated-text`, export.scm), so
+  that they are in the cache like the others, with what they depend on.
+  The evaluator prints Guile's warning once it has run the form that the
+  compiler could not. Such files are common in Guile programs: a macro
+  that calls a procedure of its own file, or whose expansion contains a
+  procedure. Only the tools that need code (`tera-guild compile`,
+  `tera bundle`) give an error.
 
 - **Speed against M7.** All 79 programs of sets A and B ran on the M8
   binary (3 runs). The cloud VM was about 20% faster that day than on
@@ -2347,7 +2358,7 @@ Open after M10, found by running the suite compiled against compiled
 Guile (40,987 reference lines; 273 do not match, 208 of them the known
 exclusions and 68 more class lists in goops.test that depend on what
 was loaded): a file that does not compile stops tera, where Guile
-warns and evaluates it (srfi-10.test); variadic numeric primitives
+warns and evaluates it (srfi-10.test; done in 1.1.9); variadic numeric primitives
 print `#<procedure > _>`, Guile `(#:optional _ _ . _)`; one srfi-18
 line that depends on when a top-level name is looked up. A compiled
 ratchet in CI (second reference file) is not built.

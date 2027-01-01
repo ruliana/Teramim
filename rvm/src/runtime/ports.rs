@@ -2319,6 +2319,10 @@ pub fn register(b: &mut Builder) {
         prim!(b, "current-warning-port", 0, 0, PURE | READS_STATE, |_c, a| Ok(current_warning()));
     }
 
+    b.end_extension();
+    // What `current-load-port` answers while the evaluator runs a file.
+    prim!(b, "%load-port-fluid", 0, 0, PURE, |_c, a| Ok(FLUIDS.get().unwrap().load.get()));
+
     // --- (ice-9 ports): the rest of ports.c
     b.begin_extension("scm_init_ice_9_ports");
     // (ice-9 ports) makes these two parameters; the root module must

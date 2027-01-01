@@ -11,7 +11,10 @@
 //!    new is reached.
 //! 2. Clearing: entries whose weak side died are unlinked; survivors and
 //!    the entry objects are forwarded. Weak words that held a dead object
-//!    become FALSE.
+//!    become FALSE. What a dead entry held strongly is kept for this
+//!    collection, as in Guile, where the entry goes after it: libraries
+//!    say with a weak table which object must outlive another until its
+//!    finalizer, C code, has run (Guile-Git: a commit, its repository).
 //! 3. Guardians: each registered object that is still unreached is moved
 //!    to its guardian's ready list and kept alive (resurrected). If any
 //!    was, the collector closes over it and step 1 runs again. Clearing
@@ -238,9 +241,9 @@ fn forward_chain(tr: &mut dyn WeakTracer, head: Value, i: usize) {
     }
 }
 
-/// Step 3 for one table (already forwarded): unlink dead entries, forward
-/// the rest.
-fn clear_table(tr: &mut dyn WeakTracer, t: Value) {
+/// Step 2 for one table (already forwarded): unlink dead entries, forward
+/// the rest. What a dead entry held strongly goes to `held`.
+fn clear_table(tr: &mut dyn WeakTracer, t: Value, held: &mut Vec<Value>) {
     let w = table_weakness(t);
     let b = get(t, 0);
     let mut removed = 0i64;
@@ -259,6 +262,12 @@ fn clear_table(tr: &mut dyn WeakTracer, t: Value) {
                 prev = ne;
             } else {
                 removed += 1;
+                if w & WK == 0 {
+                    held.push(k);
+                }
+                if w & WV == 0 {
+                    held.push(v);
+                }
             }
             e = next;
         }
@@ -306,9 +315,23 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
     // Step 2: clear tables before guardians resurrect anything, so an
     // entry for a resurrected object is gone, as with Guile's short
     // disappearing links. Idempotent, so later rounds repeat it safely.
-    for &t in &live {
-        if !is(t, guardian_type()) {
-            clear_table(tr, t);
+    // Weak-key tables first: a value they hold is still in the weak-value
+    // table that names it, which then holds its key a collection longer.
+    // (Every object with a finalizer that `define-wrapped-pointer-type`
+    // wraps is such a value, and its pointer such a key.)
+    for weak_values in [false, true] {
+        let mut held = Vec::new();
+        for &t in &live {
+            if !is(t, guardian_type()) && (table_weakness(t) == WV) == weak_values {
+                clear_table(tr, t, &mut held);
+            }
+        }
+        held.retain(|&v| !tr.is_live(v));
+        for &v in &held {
+            tr.trace(v);
+        }
+        if !held.is_empty() {
+            return true;
         }
     }
     for w in WORDS.lock().unwrap().iter().flat_map(|b| b.iter()) {
@@ -354,7 +377,9 @@ pub fn process(tr: &mut dyn WeakTracer) -> bool {
         }
     });
     drop(fins);
-    for (data, bytes, free) in dead {
+    // Newest first, as destructors run: what was made from another object
+    // goes before it.
+    for (data, bytes, free) in dead.into_iter().rev() {
         free(data, bytes);
         crate::heap::external(bytes, false);
     }
