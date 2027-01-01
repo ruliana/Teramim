@@ -94,7 +94,7 @@ pub fn after_fork() {
     let me = current_thread();
     ALL.lock().unwrap_or_else(|e| e.into_inner()).retain(|&x| {
         if x != me.0 {
-            o::set_now(Value(x), 0, TRUE);
+            o::set_raw(Value(x), 0, o::Word::bool(true));
         }
         x == me.0
     });
@@ -131,7 +131,7 @@ fn thread_main(s: Start) {
     }
     // Exit (spec/Safepoint.tla): nothing of this thread is reachable from
     // its stack any more; leave the protocol for good.
-    o::set_now(me, 0, TRUE);
+    o::set_raw(me, 0, o::Word::bool(true));
     ALL.lock().unwrap().retain(|&x| x != me.0);
     t.func = u32::MAX;
     super::tasks::thread_exit(&mut t);

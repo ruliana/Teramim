@@ -236,6 +236,12 @@ impl Word {
     pub fn bits(x: u64) -> Word {
         Word(x)
     }
+    pub fn fix(x: i64) -> Word {
+        Word(Value::fix(x).0)
+    }
+    pub fn bool(x: bool) -> Word {
+        Word(Value::bool(x).0)
+    }
 }
 impl From<usize> for Word {
     fn from(x: usize) -> Word {
@@ -251,13 +257,6 @@ impl From<f64> for Word {
 #[inline(always)]
 pub fn set_raw(v: Value, i: usize, x: impl Into<Word>) {
     slot(v, i).store(x.into().0, Relaxed);
-}
-
-/// Store a value that is no heap object, which needs no barrier.
-#[inline(always)]
-pub fn set_now(v: Value, i: usize, x: Value) {
-    assert!(!x.is_heap(), "a reference stored without its barrier");
-    slot(v, i).store(x.0, Relaxed);
 }
 
 // ---------------------------------------------------------------- types

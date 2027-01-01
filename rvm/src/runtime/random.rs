@@ -76,7 +76,7 @@ fn normal01(s: Value) -> f64 {
     }
     let r = (-2.0 * uniform01(s).ln()).sqrt();
     let a = 2.0 * std::f64::consts::PI * uniform01(s);
-    o::set_raw(s, 2, (r * a.cos()));
+    o::set_raw(s, 2, r * a.cos());
     r * a.sin()
 }
 
