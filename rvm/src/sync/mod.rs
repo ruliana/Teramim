@@ -225,11 +225,15 @@ impl<T> OnceLock<T> {
     pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T {
         match self.0.get() {
             Some(x) => x,
-            None => {
-                let _inside = Inside::new();
-                self.0.get_or_init(f)
-            }
+            None => self.make(f),
         }
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn make(&self, f: impl FnOnce() -> T) -> &T {
+        let _inside = Inside::new();
+        self.0.get_or_init(f)
     }
     #[track_caller]
     pub fn set(&self, x: T) -> Result<(), T> {
@@ -255,6 +259,7 @@ impl<T> LazyLock<T> {
 
 impl<T> Deref for LazyLock<T> {
     type Target = T;
+    #[inline(always)]
     #[track_caller]
     fn deref(&self) -> &T {
         self.0.get_or_init(self.1)
