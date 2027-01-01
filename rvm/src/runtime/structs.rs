@@ -71,9 +71,11 @@ pub fn print_generics() -> [Value; 2] {
     [0, 1].map(|i| PRINT_GENERICS[i].get().map_or(FALSE, |r| r.get()))
 }
 
-/// Is `x` a vtable (a struct whose vtable is a vtable-vtable)?
+/// Is `x` a vtable: a struct whose vtable is a vtable-vtable, and that has
+/// the fields of a vtable? (A program can give a class any size: after
+/// `(initialize <class> '())`, which fails half way, new classes are empty.)
 pub fn is_vtable(x: Value) -> bool {
-    o::is_struct(x) && {
+    o::is_struct(x) && size(x) >= VTABLE_BASE_LAYOUT.len() / 2 && {
         let vt = vtable_of(x);
         o::is_struct(vt) && vtable_flags(vt) & F_VTABLE != 0
     }
@@ -231,7 +233,7 @@ pub fn make_structv(vt: Value, inits: &[Value], who: &str) -> R<Value> {
         o::init(s, 1 + i, v);
     }
     // GOOPS makes classes with a #f layout and sets it later (%init-layout!).
-    if vtable_flags(vt) & F_VTABLE != 0 && field(s, I_LAYOUT) != FALSE {
+    if is_vtable(s) && field(s, I_LAYOUT) != FALSE {
         if !o::is_symbol(field(s, I_LAYOUT)) {
             return Err(Error::misc(Some(who), "invalid layout for new vtable: ~a", vec![field(s, I_LAYOUT)]));
         }

@@ -224,8 +224,9 @@ fn class_of_any(x: Value) -> Value {
             let f = st::vtable_flags(vt);
             if f & F_GOOPS_CLASS != 0 {
                 if f & F_GOOPS_INDIRECT != 0 {
-                    // The slots object is the last field.
-                    let slots = st::field(x, st::size(x) - 1);
+                    // The slots object is the last field. (Of an instance
+                    // without fields this is the vtable.)
+                    let slots = o::get(x, st::size(x));
                     if o::is_struct(slots) && st::vtable_flags(st::vtable_of(slots)) & F_GOOPS_NEEDS_MIGRATION != 0 {
                         return FALSE;
                     }
@@ -378,8 +379,8 @@ pub fn register(b: &mut Builder) {
     });
     prim!(b, "%init-layout!", 2, 2, 0, |c, a| {
         let (cls, layout) = (a[0], a[1]);
-        if !is_instance(cls) {
-            return Err(Error::wrong_type("%init-layout!", 1, "instance", cls));
+        if !st::is_vtable(cls) {
+            return Err(Error::wrong_type("%init-layout!", 1, "class", cls));
         }
         if !o::is_string(layout) {
             return Err(Error::wrong_type("%init-layout!", 2, "string", layout));
