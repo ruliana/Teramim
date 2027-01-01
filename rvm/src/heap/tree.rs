@@ -1331,10 +1331,9 @@ fn barrier_slow(obj: Value, x: Value) {
         return;
     }
     if pin_all() {
-        return pin(x, 0);
+        return pin(x);
     }
     let oa = obj.0 as usize;
-    let mut above = 0;
     if in_region(oa) {
         if !is_pinned(oa) {
             if block_of(oa) == block_of(xa) {
@@ -1349,13 +1348,12 @@ fn barrier_slow(obj: Value, x: Value) {
             if ho == hx || unsafe { (*hx).depth.load(Relaxed) } <= d {
                 return;
             }
-            above = d as i64;
         }
     }
     // `obj` is immortal (a top-level variable), pinned, or in a shallower
     // heap than `x`: other tasks can reach `x` from now on. Objects in
     // global heaps (depth 0) are never pinned (see `pin`, HeapTree.tla).
-    pin(x, above);
+    pin(x);
 }
 
 /// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
@@ -1368,7 +1366,7 @@ fn pin_all() -> bool {
 /// nothing to do while no task heap exists.
 pub fn publish(x: Value) {
     if PAR.load(Relaxed) {
-        pin(x, 0);
+        pin(x);
     }
 }
 
@@ -1392,15 +1390,11 @@ pub fn is_published(v: Value) -> bool {
     v.is_heap() && in_region(v.0 as usize) && is_pinned(v.0 as usize)
 }
 
-/// Publish `x`: pin it and everything in the heap reachable from it.
-/// Pin `x` and what it reaches in heaps deeper than depth `above` (0:
-/// every local heap). `x` became reachable from an object at that depth
-/// (or, with 0, from one any task may hold). Objects at that depth or
-/// shallower need no pin: every task that can now reach them through `x`
-/// has its heap below theirs, so its own stores into them pin by depth,
-/// and such a heap is only collected locally once the heaps below it
-/// have merged into it, when the pinned `x` is one of its roots.
-pub fn pin(x: Value, above: i64) {
+/// Publish `x`: pin it and everything reachable from it in local heaps.
+/// Nothing may be left out, also if no other task reaches it yet: who
+/// publishes an object that refers to `x` later finds it pinned and looks
+/// no further (PinsClosed of spec/HeapTree.tla).
+pub fn pin(x: Value) {
     if !x.is_heap() || !in_region(x.0 as usize) {
         return;
     }
@@ -1412,11 +1406,10 @@ pub fn pin(x: Value, above: i64) {
             continue;
         }
         let h = owner(a as usize);
-        let d = unsafe { (*find(h)).depth.load(Relaxed) };
         // Global heaps (depth 0) hold no pins: only global collections
         // touch them, and a store into one of their objects from a local
         // heap publishes by itself.
-        if d as i64 <= above {
+        if unsafe { (*find(h)).depth.load(Relaxed) } == 0 {
             continue;
         }
         if cell.fetch_or(bit, SeqCst) & bit != 0 {
@@ -2089,6 +2082,7 @@ fn global_collect() {
         threads.iter().for_each(|&tp| (super::hooks().scan_thread)(tp as *mut u8, &mut add));
         (super::hooks().scan_tasks)(&mut add);
         check_marks(roots, std::ptr::null_mut());
+        check_pins(&heaps);
     }
     let mut live = 0;
     for h in &heaps {
@@ -2234,6 +2228,35 @@ fn fill_freed(b: usize) {
     for i in (0..GRANULES).filter(|i| live[i / 64].load(Relaxed) >> (i % 64) & 1 == 0) {
         // SAFETY: a granule of the block that no object has.
         unsafe { std::ptr::write_bytes((b + i * GRANULE) as *mut u8, 0xDE, GRANULE) };
+    }
+}
+
+/// With `check` in the schedule, the world stopped: what a pinned object
+/// refers to is pinned or in a global heap (PinsClosed of
+/// spec/HeapTree.tla). Another task may hold anything it can reach from
+/// there, and only a pin tells the heap's own collection so.
+fn check_pins(heaps: &[&HeapRec]) {
+    let open = |w: u64| -> bool {
+        Value(w).is_heap() && in_region(w as usize) && !is_pinned(w as usize) && unsafe { (*owner(w as usize)).depth.load(Relaxed) } > 0
+    };
+    let mut bad = 0;
+    for h in heaps {
+        for &a in h.inner.lock().unwrap().pinned.iter().filter(|&&a| is_marked(a as usize)) {
+            let v = Value(a);
+            let mut visit = |p: *mut u64| {
+                let w = unsafe { *p };
+                if open(w) {
+                    eprintln!("[check] pinned {a:#x} (type {}) refers to {w:#x} (type {}), which has no pin", object::type_of(v), object::type_of(Value(w)));
+                    bad += 1;
+                }
+            };
+            if !object::weak::scan_weak(v, &mut visit) {
+                object::scan_object(v, &mut visit);
+            }
+        }
+    }
+    if bad > 0 {
+        panic!("heap check failed: {bad} references from pinned objects to unpinned ones");
     }
 }
 
