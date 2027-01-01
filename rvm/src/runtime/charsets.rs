@@ -194,8 +194,8 @@ fn set_ascii(v: Value, r: &[(u32, u32)]) {
     for &(lo, hi) in r.iter().take_while(|&&(lo, _)| lo < 128) {
         m |= (lo..=hi.min(127)).fold(0, |m, c| m | 1 << c);
     }
-    o::set_raw(v, 0, m as u64);
-    o::set_raw(v, 1, (m >> 64) as u64);
+    o::set_raw(v, 0, m as usize);
+    o::set_raw(v, 1, (m >> 64) as usize);
 }
 
 /// `c` is in the char-set `v`.

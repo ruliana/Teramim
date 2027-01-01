@@ -1124,6 +1124,18 @@ them pinned objects live until a root collection. Channels publish what
 they send: an immutable message is copied to the root heap once, a
 mutable one is pinned.
 
+**One door, one step** (`heap/share.rs`). Whether an object is shared can
+change between a look and the store that follows it. So nobody looks and then
+stores: one procedure does both, and the publishing that the store causes.
+The same file pins, lets a heap join a global one, and changes the head of a
+chain that threads share.
+- The raw slots of an object are private to `object/mod.rs`. What goes around
+  the door is either no reference (`Word`) or goes into a new object (`init`).
+- A hash table gives its buckets only through its lock (`Locked`).
+- The unit tests run this same code under Loom, in every order that the C11
+  memory model allows. CI also holds the steps of two real runs against
+  `Publish.tla` (`tests/trace.py`).
+
 ### 10.4 Deep immutability
 
 A second header bit next to the literal read-only bit: `F_DEEP`

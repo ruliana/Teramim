@@ -98,7 +98,7 @@ pub fn after_fork() {
         let poll = if x == me.0 { unsafe { &raw const (*vt::current()).poll } } else { std::ptr::null() };
         untag::<super::asyncs::Interrupt>(o::get(Value(x), 2)).after_fork(poll);
         if x != me.0 {
-            o::set_raw(Value(x), 0, TRUE.0);
+            o::set_raw(Value(x), 0, o::Word::bool(true));
         }
         x == me.0
     });
@@ -135,7 +135,7 @@ fn thread_main(s: Start) {
     }
     // Exit (spec/Safepoint.tla): nothing of this thread is reachable from
     // its stack any more; leave the protocol for good.
-    o::set_raw(me, 0, TRUE.0);
+    o::set_raw(me, 0, o::Word::bool(true));
     ALL.lock().unwrap().retain(|&x| x != me.0);
     t.func = u32::MAX;
     super::tasks::thread_exit(&mut t);
@@ -569,9 +569,6 @@ fn abox_arg(v: Value, who: &str) -> R<Value> {
     if o::is(v, ty(&T_ABOX)) { Ok(v) } else { Err(Error::wrong_type(who, 1, "atomic box", v)) }
 }
 
-fn abox_slot(v: Value) -> &'static std::sync::atomic::AtomicU64 {
-    o::slot(v, 0)
-}
 
 pub fn register(b: &mut Builder) {
     let reg = |name, print| {
@@ -673,22 +670,20 @@ pub fn register(b: &mut Builder) {
         prim!(b, "atomic-box?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_ABOX)))));
         prim!(b, "atomic-box-ref", 1, 1, ALLOCATES, |c, a| {
             let bx = abox_arg(a[0], "atomic-box-ref")?;
-            Ok(Value(abox_slot(bx).load(std::sync::atomic::Ordering::SeqCst)))
+            Ok(o::get_in_order(bx, 0))
         });
         prim!(b, "atomic-box-set!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-set!")?;
-            crate::heap::store(bx, a[1], || abox_slot(bx).store(a[1].0, SeqCst));
+            o::swap(bx, 0, a[1]);
             Ok(UNSPECIFIED)
         });
         prim!(b, "atomic-box-swap!", 2, 2, writes(0), |c, a| {
             let bx = abox_arg(a[0], "atomic-box-swap!")?;
-            Ok(Value(crate::heap::store(bx, a[1], || abox_slot(bx).swap(a[1].0, SeqCst))))
+            Ok(o::swap(bx, 0, a[1]))
         });
         prim!(b, "atomic-box-compare-and-swap!", 3, 3, 0, |c, a| {
             let bx = abox_arg(a[0], "atomic-box-compare-and-swap!")?;
-            Ok(match crate::heap::store(bx, a[2], || abox_slot(bx).compare_exchange(a[1].0, a[2].0, SeqCst, SeqCst)) {
-                Ok(old) | Err(old) => Value(old),
-            })
+            Ok(o::compare_and_swap(bx, 0, a[1], a[2]).unwrap_or_else(|now| now))
         });
         b.end_extension();
     }

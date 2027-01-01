@@ -35,7 +35,6 @@ use super::thread::*;
 use crate::heap;
 use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::runtime::{Builder, CONTROL, Ctx, Error, R};
-use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Mutex, OnceLock};
 
 static T_FIBER: OnceLock<u16> = OnceLock::new();
@@ -119,8 +118,9 @@ fn free_data(p: usize, _: usize) {
     stack_free(d.cx.stack);
 }
 
-fn state_slot(f: Value) -> &'static std::sync::atomic::AtomicU64 {
-    o::slot(f, F_STATE)
+/// Change the state in one step.
+fn change(f: Value, from: Value, to: Value) -> Result<Value, Value> {
+    o::compare_and_swap(f, F_STATE, from, to)
 }
 
 /// Visit the roots a suspended fiber holds.
@@ -133,10 +133,9 @@ fn scan(v: Value, f: &mut dyn FnMut(*mut u64)) {
     f(unsafe { o::ptr(v).add(1 + F_VALUE) });
     // A running fiber's stack belongs to its thread's roots. The state
     // word keeps a resume out while this walks a suspended one.
-    let s = state_slot(v);
-    if s.compare_exchange(IDLE.0, SCANNING.0, SeqCst, SeqCst).is_ok() {
+    if change(v, IDLE, SCANNING).is_ok() {
         scan_data(data(v), f);
-        s.store(IDLE.0, SeqCst);
+        o::swap(v, F_STATE, IDLE);
     }
 }
 
@@ -192,7 +191,7 @@ pub fn register(b: &mut Builder) {
         unsafe { (*d).cx.next_id = (d as u64) << 20 | 1 };
         let f = o::alloc_object(*T_FIBER.get().unwrap(), 3, FALSE);
         o::init(f, F_STATE, IDLE);
-        o::set_raw(f, F_DATA, d as u64 | 1);
+        o::set_raw(f, F_DATA, d as usize | 1);
         o::init(f, F_VALUE, a[0]);
         o::weak::add_finalizer(f, d as usize, std::mem::size_of::<Data>(), free_data);
         Ok(f)
@@ -256,11 +255,10 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
     if !is_fiber(f) {
         return Ctl::Err(Error::wrong_type("%fiber-resume", 1, "fiber", f));
     }
-    let s = state_slot(f);
     loop {
-        match s.compare_exchange(IDLE.0, RUNNING.0, SeqCst, SeqCst) {
+        match change(f, IDLE, RUNNING) {
             Ok(_) => break,
-            Err(x) if x == SCANNING.0 => std::hint::spin_loop(),
+            Err(SCANNING) => std::hint::spin_loop(),
             Err(_) => return Ctl::Err(Error::misc(Some("%fiber-resume"), "fiber is not suspended: ~S", vec![f])),
         }
     }
@@ -269,7 +267,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         match stack_alloc() {
             Ok(p) => d.cx.set_stack(p),
             Err(e) => {
-                s.store(IDLE.0, SeqCst);
+                o::swap(f, F_STATE, IDLE);
                 return Ctl::Err(crate::runtime::system::sys_error("%fiber-resume", e, vec![]));
             }
         }
@@ -316,7 +314,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         Ok(Exit::Unwind) if t.unwind_kind == UNWIND_SUSPEND => {
             t.unwind_kind = 0;
             let v = Value(std::mem::replace(&mut t.fiber_val, 0));
-            s.store(IDLE.0, SeqCst);
+            o::swap(f, F_STATE, IDLE);
             Ctl::Value(v)
         }
         Ok(Exit::Unwind) if t.unwind_kind == UNWIND_LEAVE => {
@@ -325,7 +323,7 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
             let args = Value(std::mem::replace(&mut t.fiber_val, 0));
             finish(d);
             o::set(f, F_VALUE, FALSE);
-            s.store(DONE.0, SeqCst);
+            o::swap(f, F_STATE, DONE);
             let vals = o::list_to_vec(args).unwrap_or_default();
             let Some(abort) = super::globals::globals().lookup("%rvm-abort-to-prompt") else {
                 return Ctl::Err(Error::misc(None, "control transfer out of a fiber", vec![]));
@@ -341,19 +339,19 @@ fn resume(t: &mut Thread, nfp: usize) -> Ctl {
         }
         Ok(Exit::Unwind) => {
             finish(d);
-            s.store(DONE.0, SeqCst);
+            o::swap(f, F_STATE, DONE);
             Ctl::Err(Error::misc(None, "control transfer out of a fiber", vec![]))
         }
         Ok(Exit::Ret(_)) => {
             finish(d);
             o::set(f, F_VALUE, ret.unwrap());
-            s.store(DONE.0, SeqCst);
+            o::swap(f, F_STATE, DONE);
             Ctl::Value(UNSPECIFIED)
         }
         Err(e) => {
             finish(d);
             o::set(f, F_VALUE, FALSE);
-            s.store(DONE.0, SeqCst);
+            o::swap(f, F_STATE, DONE);
             Ctl::Err(e)
         }
     }

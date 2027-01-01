@@ -102,9 +102,9 @@ fn slice(v: Value, start: usize, n: usize) -> Value {
     let (owner, base) = if shared { (o::get(v, W_OWNER), o::get_raw(v, W_PTR) as usize) } else { (v, 0) };
     let s = o::new_obj(ty(), o::F_SHARED | o::header(v) & o::F_RO, HEADER_WORDS + 1);
     let width = ETYPES[etype(v)].1;
-    o::set_raw(s, 0, n as u64);
-    o::set_raw(s, 1, if start % width == 0 && n % width == 0 { etype(v) as u64 } else { 0 });
-    o::set_raw(s, W_PTR, (base + start) as u64);
+    o::set_raw(s, 0, n as usize);
+    o::set_raw(s, 1, if start % width == 0 && n % width == 0 { etype(v) as usize } else { 0 });
+    o::set_raw(s, W_PTR, (base + start) as usize);
     o::set_raw(s, W_RES, 0);
     o::init(s, W_OWNER, owner);
     s
@@ -118,7 +118,7 @@ fn to_host(v: Value) {
     let r = o::get_raw(v, W_RES);
     assert!(r & HOST != 0, "buffer is device-resident and no device plugin is loaded");
     // Conservatively treat every host access as a write.
-    o::set_raw(v, W_RES, ((r >> 2) + 1) << 2 | HOST);
+    o::set_raw(v, W_RES, o::Word::bits(((r >> 2) + 1) << 2 | HOST));
 }
 
 /// Residency word (tests and the device plugin).
@@ -145,19 +145,19 @@ fn free_buffer(p: usize, n: usize) {
 pub fn make(n: usize, et: usize) -> Value {
     if n <= INLINE_MAX {
         let v = o::alloc_object(ty(), HEADER_WORDS + n.div_ceil(8), Value(0));
-        o::set_raw(v, 0, n as u64);
-        o::set_raw(v, 1, et as u64);
-        o::set_raw(v, W_RES, HOST);
+        o::set_raw(v, 0, n as usize);
+        o::set_raw(v, 1, et as usize);
+        o::set_raw(v, W_RES, o::Word::bits(HOST));
         return v;
     }
     // SAFETY: `n` is over INLINE_MAX, so not zero.
     let p = unsafe { std::alloc::alloc_zeroed(layout(n)) };
     assert!(!p.is_null(), "out of memory allocating a {}-byte buffer", n);
     let v = o::alloc_object(ty(), HEADER_WORDS, Value(0));
-    o::set_raw(v, 0, n as u64);
-    o::set_raw(v, 1, et as u64);
-    o::set_raw(v, W_PTR, p as u64);
-    o::set_raw(v, W_RES, HOST);
+    o::set_raw(v, 0, n as usize);
+    o::set_raw(v, 1, et as usize);
+    o::set_raw(v, W_PTR, p as usize);
+    o::set_raw(v, W_RES, o::Word::bits(HOST));
     crate::object::weak::add_finalizer(v, p as usize, n, free_buffer);
     v
 }
@@ -165,10 +165,10 @@ pub fn make(n: usize, et: usize) -> Value {
 /// A bytevector over memory it does not own (`pointer->bytevector`).
 pub fn alias(p: *mut u8, n: usize, et: usize) -> Value {
     let v = o::alloc_object(ty(), HEADER_WORDS, Value(0));
-    o::set_raw(v, 0, n as u64);
-    o::set_raw(v, 1, et as u64);
-    o::set_raw(v, W_PTR, p as u64);
-    o::set_raw(v, W_RES, HOST);
+    o::set_raw(v, 0, n as usize);
+    o::set_raw(v, 1, et as usize);
+    o::set_raw(v, W_PTR, p as usize);
+    o::set_raw(v, W_RES, o::Word::bits(HOST));
     v
 }
 
@@ -259,9 +259,9 @@ fn literal(a: &[Value]) -> Value {
     let et = a[0].fix_val() as usize;
     let b: Vec<u8> = a[1..].iter().map(|v| v.fix_val() as u8).collect();
     let v = o::alloc_immortal_object(ty(), HEADER_WORDS + b.len().div_ceil(8), Value(0));
-    o::set_raw(v, 0, b.len() as u64);
-    o::set_raw(v, 1, et as u64);
-    o::set_raw(v, W_RES, HOST);
+    o::set_raw(v, 0, b.len() as usize);
+    o::set_raw(v, 1, et as usize);
+    o::set_raw(v, W_RES, o::Word::bits(HOST));
     bytes(v).copy_from_slice(&b);
     v
 }

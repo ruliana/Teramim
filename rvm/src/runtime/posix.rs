@@ -1142,7 +1142,7 @@ pub fn register(b: &mut Builder) {
             return Err(errno_err("opendir", a.to_vec()));
         }
         let v = o::alloc_object(dir_type(), 1, Value::fix(0));
-        o::set_raw(v, 0, d as u64);
+        o::set_raw(v, 0, d as usize);
         Ok(v)
     });
     prim!(b, "directory-stream?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], dir_type()))));

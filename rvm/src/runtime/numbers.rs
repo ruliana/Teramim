@@ -206,9 +206,9 @@ fn make(n: Num, immortal: bool) -> Value {
             let (sign, mag) = b.into_parts();
             let words = mag.as_words();
             let v = alloc(o::T_BIGNUM, 1 + words.len(), immortal);
-            o::set_raw(v, 0, (sign == Sign::Negative) as u64);
+            o::set_raw(v, 0, (sign == Sign::Negative) as usize);
             for (i, &w) in words.iter().enumerate() {
-                o::set_raw(v, 1 + i, w);
+                o::set_raw(v, 1 + i, o::Word::bits(w));
             }
             v
         }
@@ -229,8 +229,8 @@ fn make(n: Num, immortal: bool) -> Value {
         }
         Num::C(re, im) => {
             let v = alloc(o::T_COMPLEX, 2, immortal);
-            o::set_raw(v, 0, re.to_bits());
-            o::set_raw(v, 1, im.to_bits());
+            o::set_raw(v, 0, re);
+            o::set_raw(v, 1, im);
             v
         }
     }
