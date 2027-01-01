@@ -745,6 +745,19 @@ Status values:
   whose type is signed is boxed as a signed number
   (`tests/diff/negative-bits.scm`).
 
+## G73. A class made after `(initialize <class> '())` ends the process (confirmed)
+
+- **Guile version:** 3.0.12.
+- **Repro:** `(use-modules (oop goops))`,
+  `(false-if-exception (initialize <class> '()))`, then
+  `(make-struct/no-tail <class>)` some thousand times: segmentation fault.
+- **Expected:** an error, or an object without fields.
+- **Cause:** `initialize` sets the slots of `<class>` to their first values,
+  the number of fields to 0, and fails after that. The next object of
+  `<class>` counts as a class, and its layout is read behind its end.
+- **rvm:** had it too. An object is a vtable only if it has the fields of one
+  (`tests/diff/class-without-fields.scm`).
+
 ## Not bugs (checked and found to match the spec)
 
 - **Raise inside a handler:** A `raise` inside a `with-exception-handler` handler goes to the outer handler, so a `catch` inside the handler does not catch it. R7RS requires this. boot-9 (Guile 3.0.10 on) mirrors it with `%exception-epoch`, which the kernel defines.
