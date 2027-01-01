@@ -1373,6 +1373,20 @@ Nothing on a hot path takes a lock or writes shared memory.
 - Dynamic state: per task.
 - No reference counts anywhere, so sharing an object never writes to it.
 
+**Quiet points** (`sync/`). The locks that Rust code takes are of one kind,
+which knows two things that std's do not tell.
+- Whether this thread holds one. At a poll, on the way into and out of native
+  code, at a call of a Scheme procedure and in a wait for a condition it must
+  hold none, in every build: if it does, it stops with the line that took the
+  lock. Who keeps something for longer than that takes it out of its place
+  (the line editor) or has a turn (`handshake::Turn`).
+- Whether any thread holds or wants one. All locks are behind one gate. A
+  fork closes it and waits until nobody is inside, so the child finds every
+  lock free. There is no list of locks to hold across a fork, and no order.
+
+What the gate does not see: std's `Once` and `OnceLock` while they are being
+filled, and locks inside C libraries other than the allocator's.
+
 ### 10.9 Verification
 
 | Spec | Models | Safety | Before |
