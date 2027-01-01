@@ -43,7 +43,7 @@ tera -c '(display 42)'  # evaluate an expression
 
 ## What's new in 1.1.9
 
-A release of fixes, found by running the tests of 36 real projects,
+A release of fixes, found by running the tests of 35 real projects,
 unmodified, on Guile 3.0.12 and on Teramim: Guix, Mes, Shepherd, guile-git,
 Nyacc, Haunt and others. Anyone can repeat that with
 [`tests/corpus/run.py`](tests/corpus/run.py), and every change to Teramim
