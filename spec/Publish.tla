@@ -23,7 +23,8 @@ CONSTANTS Objs, Tasks, None,
 
 VARIABLES field,    \* [Objs -> Objs \cup {None}]: the one slot of each
           pinned,   \* SUBSET Objs
-          pc,       \* [Tasks -> {"idle", "write", "look"}]: in a store
+          pc,       \* [Tasks -> {"idle", "write", "last", "look"}]: in a
+                    \* store; after a "last" write there is no second look
           a, x,     \* [Tasks -> Objs \cup {None}]: the store of x into a
           todo,     \* [Tasks -> SUBSET Objs]: the stack of the pin that runs
           scan      \* [Tasks -> Objs \cup {None}]: has its bit, to be scanned
@@ -46,17 +47,19 @@ Publish(t, o) ==
   /\ todo' = [todo EXCEPT ![t] = {o}]
   /\ UNCHANGED <<field, pinned, pc, a, x, scan>>
 
+\* p has its pin, or gets it now since o is shared: a look later would find
+\* nothing to do.
 Check(t, o, p) ==
   /\ Idle(t)
-  /\ pc' = [pc EXCEPT ![t] = "write"]
+  /\ pc' = [pc EXCEPT ![t] = IF {o, p} \cap pinned = {} /\ Second THEN "write" ELSE "last"]
   /\ a' = [a EXCEPT ![t] = o] /\ x' = [x EXCEPT ![t] = p]
   /\ todo' = [todo EXCEPT ![t] = IF o \in pinned THEN {p} ELSE {}]
   /\ UNCHANGED <<field, pinned, scan>>
 
 Write(t) ==
-  /\ pc[t] = "write" /\ ~Pinning(t)
+  /\ pc[t] \in {"write", "last"} /\ ~Pinning(t)
   /\ field' = [field EXCEPT ![a[t]] = x[t]]
-  /\ pc' = [pc EXCEPT ![t] = IF Second THEN "look" ELSE "idle"]
+  /\ pc' = [pc EXCEPT ![t] = IF @ = "write" THEN "look" ELSE "idle"]
   /\ UNCHANGED <<pinned, a, x, todo, scan>>
 
 Look(t) ==
