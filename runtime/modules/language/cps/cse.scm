@@ -466,11 +466,13 @@ for a label, it isn't known to be constant at that label."
   (define equivalent-expressions (make-equivalent-expression-table))
   ;; rvm: heap constants by identity (see `compute-expr-key').
   (define const-ids (make-hash-table))
+  (define last-id 0)
   (define (const-id val)
     (or (hashq-ref const-ids val)
-        (let ((id (hash-count (const #t) const-ids)))
-          (hashq-set! const-ids val id)
-          id)))
+        (begin
+          (set! last-id (1+ last-id))
+          (hashq-set! const-ids val last-id)
+          last-id)))
   (define (subst-var substs var)
     (intmap-ref substs var (lambda (var) var)))
   (define (subst-vars substs vars)

@@ -92,7 +92,11 @@ fn init_main() {
 /// exited as far as the program can tell.
 pub fn after_fork() {
     let me = current_thread();
+    FORKS.fetch_add(1, SeqCst);
     ALL.lock().unwrap_or_else(|e| e.into_inner()).retain(|&x| {
+        // SAFETY: the calling OS thread's own VM thread.
+        let poll = if x == me.0 { unsafe { &raw const (*vt::current()).poll } } else { std::ptr::null() };
+        untag::<super::asyncs::Interrupt>(o::get(Value(x), 2)).after_fork(poll);
         if x != me.0 {
             o::set_raw(Value(x), 0, o::Word::bool(true));
         }
@@ -219,6 +223,71 @@ pub fn wait_started() {
     }
 }
 
+// ---------------------------------------------------------------- sleepers
+
+/// How many forks lie between the first process and this one.
+static FORKS: AtomicU32 = AtomicU32::new(0);
+
+/// Where threads sleep until another one wakes them. They take its lock in
+/// native code, also while a fork holds the world still: the copy in the
+/// child may be locked by a thread that the child does not have. So it is
+/// good for one process, and the first use in a child starts it over.
+struct Sleepers {
+    /// `FORKS` of the process it is good for, or `RENEWED`.
+    of: AtomicU32,
+    /// Threads asleep, or about to sleep.
+    n: AtomicU32,
+    park: Mutex<()>,
+    cv: Condvar,
+}
+
+/// A thread starts it over.
+const RENEWED: u32 = u32::MAX;
+
+impl Default for Sleepers {
+    fn default() -> Self {
+        Sleepers { of: AtomicU32::new(FORKS.load(SeqCst)), n: AtomicU32::new(0), park: Mutex::new(()), cv: Condvar::new() }
+    }
+}
+
+impl Sleepers {
+    fn here(&self) -> &Self {
+        let now = FORKS.load(SeqCst);
+        loop {
+            match self.of.load(SeqCst) {
+                of if of == now => return self,
+                RENEWED => std::thread::yield_now(),
+                of if self.of.compare_exchange(of, RENEWED, SeqCst, SeqCst).is_ok() => {
+                    // SAFETY: the threads that used it are not in this
+                    // process, and those that are wait above.
+                    unsafe {
+                        crate::jit::reset(&self.park, Mutex::new(()));
+                        crate::jit::reset(&self.cv, Condvar::new());
+                    }
+                    self.n.store(0, SeqCst);
+                    self.of.store(now, SeqCst);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Wake one, or `all`, if there is any. What they wait for has changed
+    /// before this looks at `n`, and they count themselves before they look.
+    fn wake(&self, all: bool) {
+        if self.n.load(SeqCst) > 0 {
+            let s = self.here();
+            let _g = s.park.lock().unwrap();
+            schedule::notify(&s.cv, all);
+        }
+    }
+    /// An async came for a thread that may sleep here.
+    fn rouse(&self) {
+        let s = self.here();
+        let _g = s.park.lock().unwrap();
+        schedule::notify(&s.cv, true);
+    }
+}
+
 // ---------------------------------------------------------------- mutexes
 //
 // Mutex object: [kind, owner, inner]. kind 0 standard, 1 recursive,
@@ -230,18 +299,15 @@ const M_OWNER: usize = 1;
 const M_INNER: usize = 2;
 
 /// The lock state is one word: the owning thread object's word, 0 when
-/// free. Taking a free mutex is one compare-and-swap; the OS mutex and
-/// condition variable below are only for sleeping, and an unlock wakes
-/// a sleeper only when `waiters` says there is one.
+/// free. Taking a free mutex is one compare-and-swap; an unlock wakes a
+/// sleeper only when there is one.
 #[derive(Default)]
 struct MInner {
     owner: AtomicU64,
     /// Times the owner holds it (recursive mutexes); written by the owner.
     level: AtomicU64,
-    /// Threads asleep (or about to sleep) in `lock`.
-    waiters: AtomicU32,
-    park: Mutex<()>,
-    cv: Condvar,
+    /// The threads in `lock`.
+    sleepers: Sleepers,
 }
 
 fn print_mutex(_v: Value, _w: bool, out: &mut String) {
@@ -332,16 +398,14 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
         return Ok(true);
     }
     let _s = interruptible.then(|| {
-        super::asyncs::sleeping(Box::new(move || {
-            let _g = inner.park.lock().unwrap();
-            schedule::notify(&inner.cv, true);
-        }))
+        super::asyncs::sleeping(Box::new(move || inner.sleepers.rouse()))
     });
     let got = vt::blocking_sched(|| {
-        let mut g = inner.park.lock().unwrap();
+        let s = inner.sleepers.here();
+        let mut g = s.park.lock().unwrap();
         // Counted before the last try: an unlock after the try sees the
         // count and wakes this thread (both SeqCst).
-        inner.waiters.fetch_add(1, SeqCst);
+        s.n.fetch_add(1, SeqCst);
         let r = loop {
             if let Some(Ok(())) = try_take(inner, kind, me) {
                 break Some(true);
@@ -350,17 +414,17 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
                 break None;
             }
             g = match until {
-                None => schedule::wait(&inner.cv, g, &inner.park, None),
+                None => schedule::wait(&s.cv, g, &s.park, None),
                 Some(d) => {
                     let now = schedule::now();
                     if now >= d {
                         break Some(false);
                     }
-                    schedule::wait(&inner.cv, g, &inner.park, Some(d - now))
+                    schedule::wait(&s.cv, g, &s.park, Some(d - now))
                 }
             };
         };
-        inner.waiters.fetch_sub(1, SeqCst);
+        s.n.fetch_sub(1, SeqCst);
         r
     });
     drop(_s);
@@ -377,10 +441,7 @@ fn release(m: Value, inner: &MInner) {
     count_mutex(o::get(m, M_KIND).fix_val(), -1);
     o::set(m, M_OWNER, FALSE);
     inner.owner.store(0, SeqCst);
-    if inner.waiters.load(SeqCst) > 0 {
-        let _g = inner.park.lock().unwrap();
-        schedule::notify(&inner.cv, false);
-    }
+    inner.sleepers.wake(false);
 }
 
 fn unlock_inner(m: Value, who: &str) -> R<()> {
@@ -412,23 +473,16 @@ fn unlock_inner(m: Value, who: &str) -> R<()> {
 
 #[derive(Default)]
 struct CInner {
+    /// A signal counts also when nobody sleeps: a thread that runs an async
+    /// in the middle of its wait must find it.
     generation: AtomicU64,
-    park: Mutex<()>,
-    cv: Condvar,
-    /// Threads asleep (or about to sleep) here: a signal with none makes
-    /// no system call. It still counts: a thread that runs an async in the
-    /// middle of its wait must find it.
-    waiters: AtomicU32,
+    sleepers: Sleepers,
 }
 
 /// `signal-condition-variable` (`all`: broadcast).
 fn signal_cv(ci: &CInner, all: bool) {
     ci.generation.fetch_add(1, SeqCst);
-    if ci.waiters.load(SeqCst) == 0 {
-        return;
-    }
-    let _g = ci.park.lock().unwrap();
-    schedule::notify(&ci.cv, all);
+    ci.sleepers.wake(all);
 }
 
 fn print_condvar(_v: Value, _w: bool, out: &mut String) {
@@ -462,15 +516,13 @@ fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
             return Err(Error::misc(Some(who), "mutex not locked by current thread", vec![]));
         }
         // Counted before the mutex is free: a signal after it sees us.
-        c.waiters.fetch_add(1, SeqCst);
+        c.sleepers.here().n.fetch_add(1, SeqCst);
         release(m, inner);
     }
-    let _s = super::asyncs::sleeping(Box::new(move || {
-        let _g = c.park.lock().unwrap();
-        schedule::notify(&c.cv, true);
-    }));
+    let _s = super::asyncs::sleeping(Box::new(move || c.sleepers.rouse()));
+    let s = c.sleepers.here();
     let woken = vt::blocking_sched(|| {
-        let mut g = c.park.lock().unwrap();
+        let mut g = s.park.lock().unwrap();
         loop {
             if c.generation.load(SeqCst) != start {
                 return Some(true);
@@ -479,19 +531,19 @@ fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
                 return None;
             }
             g = match until {
-                None => schedule::wait(&c.cv, g, &c.park, None),
+                None => schedule::wait(&s.cv, g, &s.park, None),
                 Some(d) => {
                     let now = schedule::now();
                     if now >= d {
                         return Some(false);
                     }
-                    schedule::wait(&c.cv, g, &c.park, Some(d - now))
+                    schedule::wait(&s.cv, g, &s.park, Some(d - now))
                 }
             };
         }
     });
     drop(_s);
-    c.waiters.fetch_sub(1, SeqCst);
+    s.n.fetch_sub(1, SeqCst);
     // Reacquire; an async waits until the mutex is held again, and the
     // wait then starts over.
     lock(&a[1..2], None, false)?;

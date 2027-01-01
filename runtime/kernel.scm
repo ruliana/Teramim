@@ -2521,7 +2521,7 @@
   (newline port)
   (force-output port))
 (define* (backtrace #:optional highlights)
-  (let ((port (current-output-port))
+  (let ((port (%rvm-current-output-port))
         (stack (make-stack #t 1)))
     (if stack
         (begin
@@ -2529,7 +2529,7 @@
           (display-backtrace stack port #f #f highlights)
           (newline port)))))
 (define (display-application frame . rest)
-  (let ((port (if (pair? rest) (car rest) (current-output-port))))
+  (let ((port (if (pair? rest) (car rest) (%rvm-current-output-port))))
     (if (frame? frame)
         (begin
           (display "[" port)
@@ -2688,21 +2688,15 @@
                  (cons 'generic-function-name generic-function-name)))))
 
 ;; dynl.c: the old dynamic-linking API, forwarded to (system foreign-library).
-;; A C extension this VM implements itself (`load-extension') has no file:
-;; its library stands for the error, raised if something else is asked
-;; of it than the init function `dynamic-call' knows.
 (define (%foreign-library-ref name)
   (module-ref (resolve-interface '(system foreign-library)) name))
 (define* (dynamic-link #:optional filename)
-  (catch #t
-    (lambda () ((%foreign-library-ref 'load-foreign-library) filename))
-    (lambda args (lambda () (apply throw args)))))
-(define (dynamic-object? obj)
-  (or (procedure? obj) ((%foreign-library-ref 'foreign-library?) obj)))
+  ((%foreign-library-ref 'load-foreign-library) filename))
+(define (dynamic-object? obj) ((%foreign-library-ref 'foreign-library?) obj))
 ;; Libraries stay loaded, as in Guile 3.
 (define (dynamic-unlink obj) (if #f #f))
 (define (dynamic-pointer name obj)
-  ((%foreign-library-ref 'foreign-library-pointer) (if (procedure? obj) (obj) obj) name))
+  ((%foreign-library-ref 'foreign-library-pointer) obj name))
 (define (dynamic-func name obj) (dynamic-pointer name obj))
 (define (dynamic-call name obj)
   (let ((bindings (and (string? name) (%native-extension name))))

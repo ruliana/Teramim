@@ -140,15 +140,7 @@ fn encode(s: &str, enc: Option<&str>, string: Value, strategy: &str) -> R<Vec<u8
                         let e = if (c as u32) < 0x10000 { format!("\\u{:04x}", c as u32) } else { format!("\\U{:06x}", c as u32) };
                         out.extend_from_slice(e.as_bytes());
                     }
-                    Err(_) => {
-                        return Err(Error::throw(
-                            "encoding-error",
-                            Some("scm_to_stringn"),
-                            "cannot convert wide string to output locale",
-                            vec![],
-                            Some(vec![string]),
-                        ))
-                    }
+                    Err(_) => return Err(super::system::unencodable(string)),
                 }
             }
             Ok(out)
@@ -1238,7 +1230,7 @@ fn libguile_function(name: &[u8]) -> *mut libc::c_void {
 /// Run the C function `f` on the address when the pointer dies.
 fn set_finalizer(p: Value, f: u64) {
     let data = Box::into_raw(Box::new((f, address(p)))) as usize;
-    crate::object::weak::add_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
+    crate::object::weak::add_c_finalizer(p, data, std::mem::size_of::<(u64, u64)>(), run_finalizer);
 }
 
 fn run_finalizer(data: usize, _: usize) {

@@ -847,6 +847,13 @@ pub fn register(b: &mut Builder) {
         // (item, entry, events it asked, buffered already)
         let mut sets: Vec<Vec<(Value, usize, i16, bool)>> = Vec::new();
         let mut ready_now = false;
+        // What puts a descriptor in each set, besides what was asked (Linux's
+        // select): one that failed can be read and written without waiting,
+        // one that hung up can be read, and neither is an exceptional condition.
+        // (macOS gives POLLHUP in place of POLLOUT for what can be written
+        // because it hung up or failed.)
+        let hung_up = if cfg!(target_os = "macos") { libc::POLLHUP } else { 0 };
+        let also = [libc::POLLHUP | libc::POLLERR, libc::POLLERR | hung_up, 0];
         for (i, events) in [libc::POLLIN, libc::POLLOUT, libc::POLLPRI].into_iter().enumerate() {
             let items = if o::is_vector(a[i]) { (0..o::len_of(a[i])).map(|k| o::get(a[i], k)).collect() } else { super::proper_list(a[i], who, i + 1)? };
             let mut set = Vec::new();
@@ -897,13 +904,14 @@ pub fn register(b: &mut Builder) {
         }
         let mut out = Vec::new();
         for (i, set) in sets.iter().enumerate() {
-            // A descriptor that hung up or failed is readable and writable: the next call reports it.
             let ready: Vec<Value> = set
                 .iter()
                 .filter(|&&(_, k, ev, buffered)| {
-                    // macOS sets POLLPRI on a pipe that has data to read; a pipe has no exceptional condition.
-                    let ev = if ev == libc::POLLPRI && is_fifo(fds[k].fd) { 0 } else { ev };
-                    buffered || fds[k].revents & (ev | libc::POLLHUP | libc::POLLERR) != 0
+                    // macOS sets POLLPRI on a pipe that has data to read, which has no exceptional condition,
+                    // and on what hung up.
+                    let no_condition = || fds[k].revents & hung_up != 0 || is_fifo(fds[k].fd);
+                    let ev = if ev == libc::POLLPRI && no_condition() { 0 } else { ev };
+                    buffered || fds[k].revents & (ev | also[i]) != 0
                 })
                 .map(|&(x, ..)| x)
                 .collect();

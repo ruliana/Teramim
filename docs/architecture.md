@@ -2611,15 +2611,21 @@ Guile's as listed above; the suite ratchet stays in evaluator mode.
   up to 16 bytes with an integer field now pass through the FFI on
   AArch64; larger and all-float structs raise an error there.
   macOS arm64 was done afterwards: docs/macos-arm64.md.
-- **Ecosystem (step 3, PR 84).** `tests/ecosystem/run.sh` (CI `test`
-  job) runs the own tests of guile-json 4.7.3, guile-lib 0.2.8.1,
-  guile-gcrypt 0.4.0, guile-sqlite3 0.1.3 and Haunt 0.3.0: 28 test
-  files, all pass; since 2026-12-25 also Nyacc 4.0.0 (12 files) and
-  Goblins 0.19.0 (45 files). Fibers has `tests/fibers/run.sh` (11 pass, 1
-  skipped). The SRFI tests Guile ships are in the suite job.
+- **Load paths and the code cache (1.1.9).** An entry of the cache is for one
+  load path, as the path decides which file an import with macros names. It
+  also serves another path that finds the same files under the same names
+  (`env_on_path` in `rvm/src/interp/load.rs`): each entry says what it was made
+  from. Before, every new `-L DIR` compiled the whole program again.
+- **Ecosystem (step 3, PR 84; since 1.1.9 `tests/corpus`).** At first five
+  libraries ran their own tests, with a hand-written list of files and with
+  files written by `sed` in place of `configure`. What we had not listed we did
+  not see. `tests/corpus/run.py` takes unmodified projects, builds them
+  as their authors say, runs every test file on stock Guile and on tera, and
+  fails when one that passes on Guile does not on tera. Goblins needs a C
+  extension and has `tests/goblins.sh`; Fibers has `tests/fibers/run.sh`. The
+  SRFI tests Guile ships are in the suite job.
   guile-sqlite3 found that unsigned 64-bit arguments from 2^62 up were
-  refused (`to_ulong`, 21 callers). Not run: Haunt building a site
-  (needs guile-commonmark), libraries with C extensions.
+  refused (`to_ulong`, 21 callers).
 - **Documentation (step 5).** [manual.md](manual.md): install, what is
   left out, what differs, settings, the cache, memory never returned.
   `tools/guile-bug-report.sh` prints a G entry as a report for

@@ -13,11 +13,12 @@ use rustyline::completion::Completer;
 use rustyline::error::ReadlineError;
 use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
-use rustyline::history::{History, MemHistory, SearchDirection};
+use rustyline::history::{History, MemHistory};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Config, Context, Editor, ExternalPrinter, Helper};
 use std::borrow::Cow;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// The Scheme procedure that completes a word: text -> list of strings.
 fn completer() -> &'static o::Root {
@@ -103,19 +104,49 @@ impl Helper for Help {}
 
 type Ed = Editor<Help, MemHistory>;
 
-/// Prints above the line being edited, from any thread.
+/// Prints above the line being edited, from any thread. Like the editor,
+/// taken in native code only: its holder waits for the terminal there.
 static NOTICES: Mutex<Option<Box<dyn ExternalPrinter + Send>>> = Mutex::new(None);
+
+/// The lines entered before. Each `%readline` starts with a copy, so nobody
+/// waits for a line to end to add one.
+static HISTORY: LazyLock<Mutex<MemHistory>> = LazyLock::new(Default::default);
+
+/// Show the matching parenthesis.
+static BOUNCE: AtomicBool = AtomicBool::new(true);
+
+/// The thread whose line the editor reads.
+static READER: AtomicUsize = AtomicUsize::new(0);
 
 fn editor() -> &'static Mutex<Ed> {
     static E: OnceLock<Mutex<Ed>> = OnceLock::new();
     E.get_or_init(|| {
         let config = Config::builder().auto_add_history(false).build();
         let mut e: Ed = Editor::with_config(config).expect("line editor");
-        e.set_helper(Some(Help { bounce: true, expression: false }));
         // No printer when the input is not a terminal.
         *NOTICES.lock().unwrap() = e.create_external_printer().ok().map(|p| Box::new(p) as _);
         Mutex::new(e)
     })
+}
+
+/// The next line, in native code: for the editor's lock too, which another
+/// thread keeps until its line is there.
+fn read_line(prompt: &str, expression: bool) -> Result<String, ReadlineError> {
+    let mut e = editor().lock().unwrap();
+    e.set_helper(Some(Help { bounce: BOUNCE.load(SeqCst), expression }));
+    {
+        let lines = HISTORY.lock().unwrap();
+        let copy = e.history_mut();
+        copy.clear()?;
+        copy.set_max_len(lines.len())?;
+        for line in &*lines {
+            copy.add(line)?;
+        }
+    }
+    READER.store(crate::interp::thread::current() as usize, SeqCst);
+    let r = e.readline(prompt);
+    READER.store(0, SeqCst);
+    r
 }
 
 fn io_error(who: &str, e: ReadlineError) -> Error {
@@ -128,11 +159,12 @@ pub fn register(b: &mut Builder) {
     // input, or #f when the user interrupted.
     prim!(b, "%readline", 2, 2, BLOCKS, |c, a| {
         let prompt = super::system::str_arg(a[0], "readline", 1)?;
-        let mut e = editor().lock().unwrap();
-        if let Some(h) = e.helper_mut() {
-            h.expression = a[1].is_true();
+        let expression = a[1].is_true();
+        // (A completer runs in the middle of a line.)
+        if READER.load(SeqCst) == crate::interp::thread::current() as usize {
+            return Err(Error::misc(Some("readline"), "readline is not reentrant", vec![]));
         }
-        match crate::interp::thread::blocking(|| e.readline(&prompt)) {
+        match crate::interp::thread::blocking(|| read_line(&prompt, expression)) {
             Ok(line) => Ok(o::string(&line)),
             Err(ReadlineError::Eof) => Ok(o::EOF),
             Err(ReadlineError::Interrupted) => Ok(FALSE),
@@ -149,10 +181,11 @@ pub fn register(b: &mut Builder) {
     // and the result is #f.
     prim!(b, "%readline-notice", 1, 1, BLOCKS, |c, a| {
         let text = super::system::str_arg(a[0], "%readline-notice", 1)?;
-        let mut notices = NOTICES.lock().unwrap();
-        let Some(p) = notices.as_mut() else { return Ok(FALSE) };
-        crate::interp::thread::blocking(|| p.print(text)).map_err(|e| io_error("%readline-notice", e))?;
-        Ok(TRUE)
+        let print = || NOTICES.lock().unwrap().as_mut().map(|p| p.print(text));
+        match crate::interp::thread::blocking(print) {
+            None => Ok(FALSE),
+            Some(r) => r.map(|()| TRUE).map_err(|e| io_error("%readline-notice", e)),
+        }
     });
     // (%readline-set-completer! proc): PROC maps the word before the
     // cursor to a list of strings; #f completes nothing.
@@ -162,14 +195,12 @@ pub fn register(b: &mut Builder) {
     });
     // (%readline-bounce-parens! on?): show the matching parenthesis.
     prim!(b, "%readline-bounce-parens!", 1, 1, 0, |c, a| {
-        if let Some(h) = editor().lock().unwrap().helper_mut() {
-            h.bounce = a[0].is_true();
-        }
+        BOUNCE.store(a[0].is_true(), SeqCst);
         Ok(o::UNSPECIFIED)
     });
     prim!(b, "%readline-add-history", 1, 1, 0, |c, a| {
         let line = super::system::str_arg(a[0], "add-history", 1)?;
-        editor().lock().unwrap().add_history_entry(line).map_err(|e| io_error("add-history", e))?;
+        HISTORY.lock().unwrap().add(&line).map_err(|e| io_error("add-history", e))?;
         Ok(o::UNSPECIFIED)
     });
     // The history file is GNU readline's: one line per entry, so that
@@ -179,33 +210,29 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%readline-read-history", 1, 1, 0, |c, a| {
         let file = super::system::str_arg(a[0], "read-history", 1)?;
         let Ok(text) = std::fs::read_to_string(&file) else { return Ok(FALSE) };
-        let mut e = editor().lock().unwrap();
+        let mut lines = HISTORY.lock().unwrap();
         for line in text.lines() {
-            e.add_history_entry(line).map_err(|e| io_error("read-history", e))?;
+            lines.add(line).map_err(|e| io_error("read-history", e))?;
         }
         Ok(Value::bool(true))
     });
     prim!(b, "%readline-write-history", 1, 1, 0, |c, a| {
         let file = super::system::str_arg(a[0], "write-history", 1)?;
         let mut text = String::new();
-        let e = editor().lock().unwrap();
-        let h = e.history();
-        for i in 0..h.len() {
-            if let Ok(Some(r)) = h.get(i, SearchDirection::Forward) {
-                text.push_str(&highlight::one_line(&r.entry));
-                text.push('\n');
-            }
+        for line in &*HISTORY.lock().unwrap() {
+            text.push_str(&highlight::one_line(line));
+            text.push('\n');
         }
         Ok(Value::bool(std::fs::write(&file, text).is_ok()))
     });
     prim!(b, "%readline-clear-history", 0, 0, 0, |c, a| {
-        editor().lock().unwrap().clear_history().map_err(|e| io_error("clear-history", e))?;
+        HISTORY.lock().unwrap().clear().map_err(|e| io_error("clear-history", e))?;
         Ok(o::UNSPECIFIED)
     });
     // (%readline-history-length! n): keep at most N lines.
     prim!(b, "%readline-history-length!", 1, 1, 0, |c, a| {
         let n = super::int_arg(a[0], "readline-set!", 2)?.max(0) as usize;
-        editor().lock().unwrap().history_mut().set_max_len(n).map_err(|e| io_error("readline-set!", e))?;
+        HISTORY.lock().unwrap().set_max_len(n).map_err(|e| io_error("readline-set!", e))?;
         Ok(o::UNSPECIFIED)
     });
 }

@@ -1,0 +1,221 @@
+# The projects of the corpus (run.py), each as its authors published it.
+#
+#   NAME URL SHA256
+#     build: `make' when it is configured, made and installed, with stock Guile
+#     in: the directory the files run in    path: the load path
+#     files: what runs    not: helpers that are no tests
+#     differs: FILE: why its counts are not Guile's, and need not be
+#
+# In the order in which they need each other. Left out by a rule set before
+# any was run: what loads a C extension written for libguile (guile-gnutls,
+# so Goblins; guile-ssh, guile-avahi, guile-reader, guile-sdl2, Lokke).
+# irregex, pfds, guile-zstd: none of their files passes on Guile 3.0.12.
+# Hoot 0.10.0 does not work on Guile 3.0.12.
+
+guile-lib https://download.savannah.gnu.org/releases/guile-lib/guile-lib-0.2.8.1.tar.gz 1374c2d839e6a33d190cd1dabd9c7f87753f8384f55b866f3e142155c22b49b1
+  build: make
+  in: unit-tests
+  path: src
+  files: unit-tests/*.scm
+
+fibers https://deb.debian.org/debian/pool/main/g/guile-fibers/guile-fibers_2.0.2.orig.tar.xz f300bb766977048c2a71937cc860f0f7c51ed90ee9cc8c422c9e34954814cddb
+  build: make
+
+bytestructures https://github.com/TaylanUB/scheme-bytestructures/archive/f6a870f5d7b30b6553684164844877001350b572.tar.gz f5a59e1fa6c2db2f9aa8a265b5e81cdba16d457c703c592751708cba8d3c0c41
+  build: make
+  in: .
+  path: .
+  files: run-tests.guile.scm run-tests.r7.scm bitfield-tests.scm
+
+json https://github.com/aconchillo/guile-json/archive/886657bb9747e418067b1fbd2b03432cea642fc1.tar.gz a8b1d9c39547b0b31b11baef55eae4e427553b10a9c038c3216a32f0159cdcdd
+  build: make
+  in: tests
+  path: . tests
+  files: tests/test-*.scm
+
+commonmark https://github.com/OrangeShark/guile-commonmark/archive/538ffea25ca69d9f3ee17033534ba03cc27ba468.tar.gz 51ec6112ad21b47bcf5962f57c3fb8b2daf4bbf895cd83fc7fcac0f50e261375
+  build: make
+  in: .
+  path: .
+  files: tests/**/*.scm
+
+gcrypt https://deb.debian.org/debian/pool/main/g/guile-gcrypt/guile-gcrypt_0.5.0.orig.tar.gz 59fafedf6bc23dce32d26400c957a4d7cd32be1fbb26d0c6992aa71777284fe3
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+
+semver https://deb.debian.org/debian/pool/main/g/guile-semver/guile-semver_0.1.1.orig.tar.gz 4f790919375feb204a8ea2eda92a291d9bb4de4c8eb1c6776784589a86253781
+  build: make
+  in: .
+  path: .
+  files: tests/**/*.scm
+
+smc https://github.com/artyom-poptsov/guile-smc/archive/63b8ad850ecf8ae6aed6c84d255ac3b45c7e6fd9.tar.gz 6b1f6a312001b0fd70a3e70eb483355f801e54a71f77393076a120fdf5f647e8
+  build: make
+  in: tests
+  path: modules tests .
+  files: tests/*.scm
+
+dsv https://github.com/artyom-poptsov/guile-dsv/archive/4824ce10e74076d3e22d7ae3a06d95cf3b4c4e63.tar.gz 2da2fc35aa066a197d4b47f758727986b1b5ba93a6396027ca6cfc7a7bd67027
+  build: make
+  in: .
+  path: modules .
+  files: tests/*.scm
+
+zlib https://deb.debian.org/debian/pool/main/g/guile-zlib/guile-zlib_0.2.2.orig.tar.gz 6f6cca4b32ca79f3f4627cdb7ea68569a3cc38be60468991e2b5c085783e38c1
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+
+png https://github.com/artyom-poptsov/guile-png/archive/de914ee8f9243f704227418e2c947c4dfe4516af.tar.gz 96070a33bec314c3b731d17abd847557bc335ecbdbce7221b45443b0a40ceb4e
+  build: make
+  in: tests
+  path: modules tests .
+  files: tests/*.scm
+
+ics https://github.com/artyom-poptsov/guile-ics/archive/ae1da1d949285d095543950899a7cefaf20e6cdf.tar.gz 8a1fd5f360a8c55a44378599000299a185dd03c4e81fb1fe73cd7c7f29d63035
+  build: make
+  in: tests
+  path: modules tests .
+  files: tests/*.scm
+
+git https://deb.debian.org/debian/pool/main/g/guile-git/guile-git_0.12.1.orig.tar.xz fefe758224f0050bbfef3f3e72747f3bfbc0881a24cc7f758700c3a8da431cf4
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+  not: helpers.scm
+
+lzlib https://deb.debian.org/debian/pool/main/g/guile-lzlib/guile-lzlib_0.4.1.orig.tar.xz 7c2eade4a1e70a0c7f447186261123d11ac380d18c5a17123a8998bcb21f2511
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+
+sqlite3 https://deb.debian.org/debian/pool/main/g/guile-sqlite3/guile-sqlite3_0.1.3.orig.tar.gz 158cb82958c6329319f911412999ea125980f327f54185bf0dad271d6f8f45c2
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+
+jwt https://github.com/aconchillo/guile-jwt/archive/252c26c07a536a4da7d009c3cc67ae3fec291bcb.tar.gz 9123a4bae31520eb6d48a6c0f3e1c409ad0d429c889500edefe1d8259b67da33
+  build: make
+  in: tests
+  path: . tests
+  files: tests/test-*.scm
+
+gash https://download.savannah.gnu.org/releases/gash/gash-0.3.0.tar.gz 546aec691068d677c58ddfc15695db9f808616e19fa73322d4fa67a3c897c2a9
+  build: make
+  in: .
+  path: .
+  files: tests/unit/*.scm
+  not: automake.scm
+
+wisp https://github.com/emacsmirror/wisp-mode/archive/5913c01cfa1b2bb50f16767c471dc37daf4ffe99.tar.gz bf2b6bf3909bfd9742bee7a19e66f6719774e69e2c8e9cdbb0ddf2d86c898389
+  build: make
+  in: .
+  path: .
+  files: examples/*.scm tests/*.scm
+  not: comment-server.scm hello-world-server.scm yinyang.scm
+
+shepherd https://ftp.gnu.org/gnu/shepherd/shepherd-1.0.6.tar.gz fc74dfda499a695e650fc5839d39ad538e2e323949b8904afcfaffa34171be33
+  build: make
+  in: .
+  path: modules
+  files: tests/*.scm
+
+mes https://ftp.gnu.org/gnu/mes/mes-0.27.tar.gz 033ee656d98cfc04a826eab27eed6e6a276d15bbb980a7cd71d00f30227aaaa8
+  in: tests
+  path: module .
+  files: tests/*.test
+
+config https://gitlab.com/a-sassmannshausen/guile-config/-/archive/8a4f6442ac42084b00713dde3181c3538d52edbf/config-8a4f6442ac42084b00713dde3181c3538d52edbf.tar.gz bcd0d81997fe7f60398b9e5d9ddf3d6f50cf5763710b14013d9f0f444385517d
+  in: .
+  path: .
+  files: tests/*.scm
+
+gash-utils https://download.savannah.gnu.org/releases/gash/gash-utils-0.2.0.tar.gz e6aae5a6f40fdf8c5f8730f66c3f8c3047bde00f8cd97595f5aad2444959d4a3
+  in: .
+  path: .
+  files: tests/unit/*.scm
+  not: automake.scm
+
+haunt https://files.dthompson.us/releases/haunt/haunt-0.3.0.tar.gz 98babed06be54a066c3ebc94410a91eb7cc48367e94d528131d3ba271499992b
+  in: .
+  path: .
+  files: tests/*.scm
+  not: helper.scm test-driver.scm
+
+cdata https://github.com/mwette/guile-cdata/archive/5679bfb1aff3b99ebc887b1326a5e8d2e6ddf292.tar.gz 0e986fa3759ad78433f4b94bfa8c8d89ffd8c3e9f8aa7add20aadf1d12a5f42d
+
+nyacc https://download.savannah.gnu.org/releases/nyacc/nyacc-4.0.0.tar.gz 2aef45e5641c2ccd2a7a914da8668fb4e91ccebef12b13497528fcd7b0c76a05
+  in: test-suite/nyacc
+  path: ../cdata/module module test-suite
+  files: test-suite/nyacc/**/*.test
+
+websocket https://files.dthompson.us/releases/guile-websocket/guile-websocket-0.3.0.tar.gz 1ba6c0d1d175f4a68b58ce003257477e3931fea0d70593881aa7177cb99483fc
+  in: .
+  path: .
+  files: tests/*.scm
+
+newra https://github.com/lloda/guile-newra/archive/1439f5b089aa6408eaa89216df88bffe9f27dc9a.tar.gz 48f65e456dfbcf001b79ea4924e775ef732861ad7c76abb73317c7c758fedefc
+  in: .
+  path: mod
+  files: test/*.scm
+
+minikanren https://github.com/webyrd/faster-miniKanren/archive/910fbea468d57c811b85e3e365e27f5e2d9dc2ba.tar.gz 49fb1438cc8399686d1fa18ba7984b02d67990596dc69517649627f6dca9aa02
+  in: .
+  path: .
+  files: *.scm
+
+guildhall https://github.com/ijp/guildhall/archive/2fe2cc539f4b811bbcd69e58738db03eb5a2b778.tar.gz 62451af5c008a67aff4fe2921cedefdd851f66057596355a218a3a49b9f3cd8f
+  in: .
+  path: .
+  files: tests/*.scm
+
+chickadee https://files.dthompson.us/releases/chickadee/chickadee-0.10.0.tar.gz 132f53b6e59a1a51c6d9c618c2a248b76457ed73545b6f0e1a5fe4b8f5020f75
+  in: .
+  path: .
+  files: tests/*.scm
+
+srfi-64 https://github.com/scheme-requests-for-implementation/srfi-64/archive/2d6a9fc514050f75802ef0003cfbf4846602a3ee.tar.gz 86911f6b7199afabfdda3f8ee94050428f82ac2e2d6a23adab591cceb47dfcb9
+  in: ..
+  path: ..
+  files: *test*.scm
+
+srfi-113 https://github.com/scheme-requests-for-implementation/srfi-113/archive/de90feff673071262bbc78122c4190245bd1c6df.tar.gz b7b800e0a8127326b5d7ef6930df14dc9d9dd7b1f1b01a922ba0f898ed6164dd
+  in: ..
+  path: ..
+  files: **/*test*.scm
+
+srfi-133 https://github.com/scheme-requests-for-implementation/srfi-133/archive/12923135eeebedcff84972a4b5140b0f97306160.tar.gz 6fc6fb408b53343fd6e458ea748da4e98295151a7ebf1ded8c5fe51166b7f370
+  in: ..
+  path: ..
+  files: **/*test*.scm
+
+srfi-146 https://github.com/scheme-requests-for-implementation/srfi-146/archive/28bd72ed4d8445d8a91f84d919630d0f3a7564fb.tar.gz b764257924115b1c4c8cbe962cc32ca65f8ce23bfe24890f46b666b6b523538f
+  in: ..
+  path: ..
+  files: **/*test*.scm
+
+srfi-158 https://github.com/scheme-requests-for-implementation/srfi-158/archive/ffd5bac4caf70167d0b57f701a6c43aa07701158.tar.gz de2148a8dd3a43eabb9d90fefdcd861da98873dbf55d57ddebe2c1bbf310e058
+  in: ..
+  path: ..
+  files: **/*test*.scm
+
+srfi-189 https://github.com/scheme-requests-for-implementation/srfi-189/archive/d6ae1bb36160a8bf9e0678f606d78146d3b8964c.tar.gz f19086cb66bb7d171ee9defa66cfa0a9000d1c02c8d4c1b7ef00e35e3b968baf
+  in: ..
+  path: ..
+  files: **/*test*.scm
+
+guix https://deb.debian.org/debian/pool/main/g/guix/guix_1.5.0.orig.tar.gz df2102eed00aff0b17275654a42f094c8a1117ec065884eb1ff76005e47415c5
+  build: make
+  in: .
+  path: .
+  files: tests/*.scm
+  differs: tests/gremlin.scm: one test wants the running executable to be linked with libguile
+  differs: tests/syscalls.scm: one test wants `unshare' to fail in a child process, which it does because Guile starts a thread there
+  differs: tests/records.scm: three tests need the test file evaluated; Guile fails them too when it compiles the file
+  differs: tests/transformations.scm: one test needs guix/gexp.scm compiled by Guix's `make', which loads it before; Guile fails it too when it compiles the file itself
