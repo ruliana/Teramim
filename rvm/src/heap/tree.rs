@@ -1335,7 +1335,7 @@ pub fn store<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
 /// `x` was just stored in `obj`: pin it if `obj` is pinned. (The fence and
 /// the SeqCst operations of `pin` order the two sides: one sees the other.)
 #[inline(never)]
-fn pin_if_pinned(obj: Value, x: Value) {
+pub fn pin_if_pinned(obj: Value, x: Value) {
     std::sync::atomic::fence(SeqCst);
     if is_published(obj) {
         pin(x);
@@ -1412,7 +1412,7 @@ pub fn fiber_shared(f: Value) -> bool {
 }
 
 /// Whether other tasks may hold `v` (it is pinned).
-pub fn is_published(v: Value) -> bool {
+fn is_published(v: Value) -> bool {
     v.is_heap() && in_region(v.0 as usize) && is_pinned(v.0 as usize)
 }
 
