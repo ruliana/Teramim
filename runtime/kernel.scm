@@ -3705,17 +3705,32 @@
           (general name autoload version #:ensure ensure))))
   resolve-module)
 
-;; The macro `current-filename'.  A file found on the load path has its name
-;; there as its source: boot-9 takes that name as one below the current
-;; directory, and gives #f (docs/guile-bugs.md, G70).
+;; The absolute name of the file that the syntax X is in, or #f.  A file found
+;; on the load path has its name there as its source: boot-9 takes that name as
+;; one below the current directory (docs/guile-bugs.md, G70).  The source of
+;; what was typed at a prompt has a name too, `<prompt>', and no file.
+(define (%syntax-file x)
+  (let ((file (assq-ref (or (syntax-source x) '()) 'filename)))
+    (and (string? file)
+         (false-if-exception
+          (canonicalize-path (or (%search-load-path file) file))))))
+
 (define (%current-filename-macro)
+  (make-syntax-transformer 'current-filename 'macro %syntax-file))
+
+;; `load' looks beside the file it is written in.  boot-9 takes any name of a
+;; source for a file; without one it looks in the current directory.
+(define (%load-macro general)
   (make-syntax-transformer
-   'current-filename 'macro
-   (lambda (x)
-     (let ((file (assq-ref (or (syntax-source x) '()) 'filename)))
-       (and (string? file)
-            (false-if-exception
-             (canonicalize-path (or (%search-load-path file) file))))))))
+   'load 'macro
+   (make-variable-transformer
+    (lambda (x) (general (if (%syntax-file x) x (%without-source x)))))))
+
+(define (%without-source x)
+  (define internal (resolve-module '(system syntax internal)))
+  (define (part name) ((module-ref internal name) x))
+  ((module-ref internal 'make-syntax)
+   (part 'syntax-expression) (part 'syntax-wrap) (part 'syntax-module) #f))
 
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
@@ -3734,5 +3749,7 @@
   (variable-set! (module-variable the-root-module 'resolve-module)
                  (%resolve-module/loaded resolve-module))
   (variable-set! (module-variable the-root-module 'current-filename) (%current-filename-macro))
+  (let ((load (module-variable the-root-module 'load)))
+    (variable-set! load (%load-macro (macro-transformer (variable-ref load)))))
   (if %autopar?
       (variable-set! (module-variable the-root-module 'map) (%map/auto map))))
