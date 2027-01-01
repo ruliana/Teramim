@@ -28,6 +28,12 @@ tests/stress/store-and-publish.scm  at jitter=1..10 check
 tests/diff/memoize-threads.scm  at seed=1..20 check
 # An async that comes during a poll waits for the end of a guard.
 tests/stress/async-at-poll.scm  at /100000000=own-gc
+# Threads that fork for the first time, and a collection, wait for each other.
+tests/stress/first-forks.scm  at luck=1..40
+# A forked child uses what threads that it does not have slept at.
+tests/stress/fork-sleepers.scm
+# The line editor waits for a line, and other threads go on.
+tests/stress/readline-threads.scm
 
 # Last, the slow ones: four copies, one thread at a time.
 tests/diff/*.scm  in par  at seed=1 check
