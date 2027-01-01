@@ -37,3 +37,8 @@
 ;; The names it offers are there.
 (display (procedure? (module-ref autoloads 'make-q)))
 (newline)
+;; What is not a list of names offers nothing, and other names are found.
+(define odd (make-fresh-user-module))
+(module-autoload! odd '(ice-9 q) 63)
+(display (list (module-variable odd 'not-there) (procedure? (module-ref odd 'car))))
+(newline)

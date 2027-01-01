@@ -3866,9 +3866,11 @@
   (define (make-autoload-interface module name bindings)
     (let* ((interface (general module name bindings))
            (load (module-binder interface)))
-      (set-module-binder! interface
-        (lambda (module name define?)
-          (and (memq name bindings) (load module name define?))))
+      ;; (boot-9 takes anything as BINDINGS, and then each lookup warns.)
+      (if (list? bindings)
+          (set-module-binder! interface
+            (lambda (module name define?)
+              (and (memq name bindings) (load module name define?)))))
       interface))
   make-autoload-interface)
 
