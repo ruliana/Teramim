@@ -2271,7 +2271,8 @@ and 66.
   that answers everything but evaluations; a session has a thread that
   evaluates, and outlives its connections. `(teramim repl)` holds what
   the terminal and the sessions share: the source text each client typed
-  (`<prompt>`, `<NAME>`) and the open errors. An open error is a stack
+  (`<prompt>`, `<NAME>`; the text of `<NAME>` outlives the session, as the
+  functions defined there do) and the open errors. An open error is a stack
   object, which copied its frames, so the code that failed has ended and
   no thread waits. An interrupt is an async on the session's thread that
   checks there that the job still runs. `rvm/tests/nrepl.rs` runs several
