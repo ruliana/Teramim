@@ -1,0 +1,96 @@
+lab: racing browse, deriv, destruc, diviter, divrec and 82 more
+RACE  1 faster, 3 slower, 72 same, 11 not known yet           809 s
+                       time                             at size 1, 4, 16      memory
+  browse               1.00  0.99 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  deriv                1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  destruc              1.05  1.03 to 1.07 slower           1.03  1.06  1.07     1.00  1.00 to 1.00 same
+  diviter              1.00  1.00 to 1.01 same             1.00  1.00  1.01     1.00  1.00 to 1.00 same
+  divrec               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  puzzle               1.00  1.00 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  triangl              1.00  0.99 to 1.00 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  tak                  1.00  0.99 to 1.01 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  takl                 1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  ntakl                1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  cpstak               1.00  0.98 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  ctak                 1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  fib                  1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  fibc                 1.00  0.99 to 1.00 same             1.00  0.99  1.00     1.00  1.00 to 1.00 same
+  fibfp                1.00  0.98 to 1.01 not known yet    0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  sum                  0.99  0.98 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  sumfp                1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  fft                  1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  mbrot                1.00  0.99 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  mbrotZ               1.00  0.99 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  nucleic              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  pi                   1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  pnpoly               0.99  0.98 to 1.00 same             0.99  0.99  0.99     1.00  1.00 to 1.00 same
+  ray                  1.00  1.00 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  simplex              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  ack                  1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  array1               1.00  0.99 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  string               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  sum1                 1.01  1.00 to 1.02 same             1.00  1.00  1.01     1.00  1.00 to 1.00 same
+  cat                  1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  tail                 1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.01  0.97 to 1.04 not known yet
+  wc                   1.01  1.01 to 1.03 slower           1.01  1.01  1.02     1.00  1.00 to 1.00 same
+  read1                1.00  0.99 to 1.02 not known yet    0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  compiler             0.99  0.98 to 1.00 same             1.00  1.00  0.97     1.00  1.00 to 1.01 same
+  conform              1.00  0.99 to 1.01 same             0.98  1.01  1.01     1.00  1.00 to 1.00 same
+  dynamic              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  0.99 to 1.01 same
+  earley               1.00  0.99 to 1.07 not known yet    1.00  1.00  1.00     1.00  0.99 to 1.00 same
+  graphs               1.00  0.98 to 1.01 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  lattice              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  matrix               0.99  0.98 to 1.00 same             1.00  0.99  0.99     1.00  1.00 to 1.00 same
+  maze                 1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  mazefun              1.00  0.99 to 1.02 same             1.00  1.01  1.00     1.00  1.00 to 1.00 same
+  nqueens              1.00  0.99 to 1.00 same             1.00  1.00  0.99     1.00  1.00 to 1.00 same
+  paraffins            0.99  0.98 to 1.04 not known yet    0.99  0.99  0.99     1.00  1.00 to 1.00 same
+  parsing              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  peval                1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  primes               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  quicksort            1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  scheme               0.99  0.97 to 1.00 not known yet    1.00  0.99  0.99     1.00  1.00 to 1.00 same
+  slatex               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  0.99 to 1.00 same
+  chudnovsky           1.00  0.98 to 1.01 same             0.99  1.00  1.00     1.00  1.00 to 1.01 same
+  nboyer               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  0.95 to 1.01 not known yet
+  sboyer               1.00  0.99 to 1.00 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  gcbench              1.01  1.00 to 1.02 same             1.00  1.01  1.01     0.99  0.99 to 1.04 not known yet
+  mperm                0.99  0.98 to 1.02 not known yet    1.00  0.99  1.00     0.99  0.97 to 0.99 less
+  bv2string            1.00  1.00 to 1.01 same             1.01  1.01  1.00     1.00  1.00 to 1.00 same
+  alists               1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  bignum-factorial     1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  bytevectors          1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  callcc-generators    1.00  0.99 to 1.01 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  closures             1.01  1.00 to 1.05 slower           1.01  1.02  1.02     1.00  1.00 to 1.00 same
+  exceptions           1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  fixnum-loop          1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  flonum-kernel        1.00  0.99 to 1.00 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  goops                1.01  1.00 to 1.02 not known yet    1.00  1.01  1.01     1.00  1.00 to 1.00 same
+  hash-tables          1.00  0.99 to 1.00 same             1.00  1.00  1.00     0.99  0.98 to 1.00 same
+  hello                0.99  0.96 to 1.02 not known yet    0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  io-read-chars        1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  io-read-lines        1.00  0.99 to 1.02 same             1.00  1.00  1.01     1.00  1.00 to 1.00 same
+  io-write-lines       1.01  0.99 to 1.02 same             1.00  1.01  1.01     1.00  1.00 to 1.00 same
+  json                 1.00  0.99 to 1.01 same             0.99  1.01  1.00     1.00  1.00 to 1.01 same
+  match                1.00  0.98 to 1.01 same             1.00  0.99  1.00     1.00  1.00 to 1.00 same
+  pi-digits            1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  rationals            1.00  0.99 to 1.00 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  records              1.00  0.99 to 1.01 same             1.00  1.00  0.99     1.00  1.00 to 1.00 same
+  regex                1.00  0.99 to 1.01 same             1.00  1.00  1.01     1.00  1.00 to 1.00 same
+  string-ports         1.00  0.98 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  vectors              1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  files                1.00  0.99 to 1.00 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  json-lines           1.00  0.98 to 1.01 not known yet    0.99  0.99  1.00     1.00  1.00 to 1.00 same
+  log-regex            1.00  1.00 to 1.01 same             1.00  1.01  1.01     1.00  1.00 to 1.00 same
+  log-split            0.98  0.97 to 1.00 faster           0.99  0.99  0.98     1.00  1.00 to 1.00 same
+  orders               1.00  0.99 to 1.01 same             1.00  0.99  1.01     1.00  1.00 to 1.00 same
+  rules                1.00  0.99 to 1.01 same             0.99  1.00  1.00     1.00  1.00 to 1.00 same
+  small-script         0.99  0.96 to 1.02 not known yet    0.99  1.00  0.98     1.00  1.00 to 1.00 same
+  web                  1.01  1.00 to 1.02 same             1.00  1.01  1.01     1.00  1.00 to 1.00 same
+  words                0.99  0.98 to 1.00 not known yet    1.00  0.98  0.99     1.00  1.00 to 1.00 same
+  all                  1.00  1.00 to 1.00 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  (against itself)     1.00  0.99 to 1.01 same             1.00  1.00  1.00     1.00  1.00 to 1.00 same
+  20 samples, each with other luck. It is 95% sure that every line is right
+  next         ./lab race --samples 80 fibfp read1 earley paraffins scheme mperm goops hello json-lines small-script words
+  from         1.1.8 = 0d57e8eaf422
+  to           . = 37a7b500d289

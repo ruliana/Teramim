@@ -1,0 +1,201 @@
+{"file": "guix/tests/accounts.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 28, "PASS": 28}, "seconds": 1.794, "mb": 20}
+{"file": "guix/tests/accounts.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 28, "PASS": 28}, "seconds": 1.392, "mb": 63}
+{"file": "guix/tests/base16.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 1.344, "mb": 20}
+{"file": "guix/tests/base16.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.895, "mb": 178}
+{"file": "guix/tests/base32.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 1.964, "mb": 20}
+{"file": "guix/tests/base32.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 0.571, "mb": 47}
+{"file": "guix/tests/base64.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 7, "PASS": 7}, "seconds": 0.028, "mb": 21}
+{"file": "guix/tests/base64.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 7, "PASS": 7}, "seconds": 1.238, "mb": 50}
+{"file": "guix/tests/boot-parameters.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 27, "PASS": 27}, "seconds": 8.302, "mb": 271}
+{"file": "guix/tests/boot-parameters.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 27, "PASS": 27}, "seconds": 43.69, "mb": 752}
+{"file": "guix/tests/bournish.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 0.364, "mb": 21}
+{"file": "guix/tests/bournish.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 2.425, "mb": 43}
+{"file": "guix/tests/build-emacs-utils.scm", "on": "guile-3.0.12", "status": 0, "counts": {}, "seconds": 5.768, "mb": 225}
+{"file": "guix/tests/build-emacs-utils.scm", "on": "1.1.9", "status": 0, "counts": {}, "seconds": 12.91, "mb": 500}
+{"file": "guix/tests/build-utils.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 21, "unexpected failures": 1, "PASS": 21, "FAIL": 1}, "seconds": 3.892, "mb": 230}
+{"file": "guix/tests/build-utils.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 21, "unexpected failures": 1, "PASS": 21, "FAIL": 1}, "seconds": 18.574, "mb": 525}
+{"file": "guix/tests/builders.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 8, "PASS": 1, "FAIL": 8}, "seconds": 3.095, "mb": 247}
+{"file": "guix/tests/builders.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 8, "PASS": 1, "FAIL": 8}, "seconds": 20.518, "mb": 681}
+{"file": "guix/tests/cache.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 7, "PASS": 7}, "seconds": 0.057, "mb": 21}
+{"file": "guix/tests/cache.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 7, "PASS": 7}, "seconds": 0.696, "mb": 54}
+{"file": "guix/tests/challenge.scm", "on": "guile-3.0.12", "status": 0, "counts": {"unexpected failures": 6, "FAIL": 6}, "seconds": 1.6, "mb": 244}
+{"file": "guix/tests/challenge.scm", "on": "1.1.9", "status": 0, "counts": {"unexpected failures": 6, "FAIL": 6}, "seconds": 22.241, "mb": 680}
+{"file": "guix/tests/channels.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 12, "unexpected failures": 7, "PASS": 12, "FAIL": 7}, "seconds": 1.929, "mb": 260}
+{"file": "guix/tests/channels.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 12, "unexpected failures": 7, "PASS": 12, "FAIL": 7}, "seconds": 12.095, "mb": 636}
+{"file": "guix/tests/combinators.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 13, "PASS": 13}, "seconds": 0.023, "mb": 21}
+{"file": "guix/tests/combinators.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 13, "PASS": 13}, "seconds": 0.468, "mb": 181}
+{"file": "guix/tests/containers.scm", "on": "guile-3.0.12", "status": -9, "counts": {"PASS": 6}, "seconds": 185.622, "mb": 266}
+{"file": "guix/tests/cpio.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.726, "mb": 228}
+{"file": "guix/tests/cpio.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 7.652, "mb": 547}
+{"file": "guix/tests/cve.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 0.071, "mb": 35}
+{"file": "guix/tests/cve.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 1.499, "mb": 176}
+{"file": "guix/tests/debug-link.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 2, "PASS": 1, "FAIL": 2}, "seconds": 0.674, "mb": 231}
+{"file": "guix/tests/debug-link.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 2, "PASS": 1, "FAIL": 2}, "seconds": 7.938, "mb": 601}
+{"file": "guix/tests/derivations.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.808, "mb": 249}
+{"file": "guix/tests/discovery.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 1.055, "mb": 73}
+{"file": "guix/tests/discovery.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 39.593, "mb": 182}
+{"file": "guix/tests/file-systems.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 1, "PASS": 10, "FAIL": 1}, "seconds": 0.095, "mb": 27}
+{"file": "guix/tests/file-systems.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 1, "PASS": 10, "FAIL": 1}, "seconds": 1.139, "mb": 177}
+{"file": "guix/tests/gexp.scm", "on": "guile-3.0.12", "status": 1, "counts": {"PASS": 30, "FAIL": 66}, "seconds": 0.958, "mb": 260}
+{"file": "guix/tests/git-authenticate.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 11, "PASS": 11}, "seconds": 2.158, "mb": 251}
+{"file": "guix/tests/git-authenticate.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 11, "PASS": 11}, "seconds": 9.203, "mb": 512}
+{"file": "guix/tests/git.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.649, "mb": 50}
+{"file": "guix/tests/git.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 1.417, "mb": 71}
+{"file": "guix/tests/glob.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 15, "PASS": 15}, "seconds": 0.022, "mb": 21}
+{"file": "guix/tests/glob.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 15, "PASS": 15}, "seconds": 0.557, "mb": 49}
+{"file": "guix/tests/gnu-maintenance.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 10, "PASS": 10}, "seconds": 0.805, "mb": 251}
+{"file": "guix/tests/gnu-maintenance.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 10, "PASS": 10}, "seconds": 8.641, "mb": 599}
+{"file": "guix/tests/grafts.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.639, "mb": 227}
+{"file": "guix/tests/graph.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 10, "PASS": 10, "FAIL": 10}, "seconds": 7.367, "mb": 423}
+{"file": "guix/tests/graph.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 10, "PASS": 10, "FAIL": 10}, "seconds": 845.73, "mb": 3803}
+{"file": "guix/tests/gremlin.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 1.12, "mb": 228}
+{"file": "guix/tests/gremlin.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "unexpected failures": 1, "PASS": 4, "FAIL": 1}, "seconds": 6.96, "mb": 566}
+{"file": "guix/tests/home-import.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 0.969, "mb": 265}
+{"file": "guix/tests/home-import.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 822.552, "mb": 3808}
+{"file": "guix/tests/home-services.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 1.54, "mb": 294}
+{"file": "guix/tests/home-services.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 257.524, "mb": 1006}
+{"file": "guix/tests/http-client.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 0.082, "mb": 35}
+{"file": "guix/tests/http-client.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 5, "PASS": 5}, "seconds": 0.724, "mb": 184}
+{"file": "guix/tests/inferior.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 14, "unexpected failures": 5, "PASS": 14, "FAIL": 5}, "seconds": 38.95, "mb": 459}
+{"file": "guix/tests/inferior.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 14, "unexpected failures": 5, "PASS": 14, "FAIL": 5}, "seconds": 433.364, "mb": 3899}
+{"file": "guix/tests/ipfs.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.964, "mb": 228}
+{"file": "guix/tests/ld-wrapper.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.711, "mb": 226}
+{"file": "guix/tests/ld-wrapper.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 10.668, "mb": 576}
+{"file": "guix/tests/lint.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 145, "unexpected failures": 4, "PASS": 145, "FAIL": 4}, "seconds": 2.735, "mb": 283}
+{"file": "guix/tests/lint.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 145, "unexpected failures": 4, "PASS": 145, "FAIL": 4}, "seconds": 19.201, "mb": 624}
+{"file": "guix/tests/modules.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 6, "PASS": 6}, "seconds": 0.193, "mb": 41}
+{"file": "guix/tests/modules.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 6, "PASS": 6}, "seconds": 3.783, "mb": 224}
+{"file": "guix/tests/monads.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 14, "unexpected failures": 4, "PASS": 14, "FAIL": 4}, "seconds": 0.656, "mb": 240}
+{"file": "guix/tests/monads.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 14, "unexpected failures": 4, "PASS": 14, "FAIL": 4}, "seconds": 7.643, "mb": 586}
+{"file": "guix/tests/nar.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 4, "PASS": 10, "FAIL": 4}, "seconds": 1.857, "mb": 276}
+{"file": "guix/tests/nar.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 10, "unexpected failures": 4, "PASS": 10, "FAIL": 4}, "seconds": 9.019, "mb": 585}
+{"file": "guix/tests/networking.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 3, "PASS": 3}, "seconds": 0.742, "mb": 248}
+{"file": "guix/tests/networking.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 3, "PASS": 3}, "seconds": 9.191, "mb": 639}
+{"file": "guix/tests/offload.scm", "on": "guile-3.0.12", "status": 0, "counts": {"PASS": 3}, "seconds": 0.696, "mb": 59}
+{"file": "guix/tests/offload.scm", "on": "1.1.9", "status": 0, "counts": {"PASS": 3}, "seconds": 2.194, "mb": 119}
+{"file": "guix/tests/openpgp.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.069, "mb": 21}
+{"file": "guix/tests/openpgp.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.605, "mb": 195}
+{"file": "guix/tests/pack.scm", "on": "guile-3.0.12", "status": 0, "counts": {}, "seconds": 0.832, "mb": 244}
+{"file": "guix/tests/pack.scm", "on": "1.1.9", "status": 0, "counts": {}, "seconds": 7.913, "mb": 616}
+{"file": "guix/tests/packages.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 77, "unexpected failures": 41, "PASS": 77, "FAIL": 41}, "seconds": 38.779, "mb": 658}
+{"file": "guix/tests/packages.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 77, "unexpected failures": 41, "PASS": 77, "FAIL": 41}, "seconds": 30.532, "mb": 1144}
+{"file": "guix/tests/pki.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.051, "mb": 22}
+{"file": "guix/tests/processes.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 1, "PASS": 3, "FAIL": 2}, "seconds": 0.706, "mb": 233}
+{"file": "guix/tests/processes.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "unexpected failures": 1, "PASS": 3, "FAIL": 2}, "seconds": 8.007, "mb": 538}
+{"file": "guix/tests/profiles.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 26, "unexpected failures": 22, "PASS": 26, "FAIL": 22}, "seconds": 0.98, "mb": 255}
+{"file": "guix/tests/profiles.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 26, "unexpected failures": 22, "PASS": 26, "FAIL": 22}, "seconds": 8.236, "mb": 584}
+{"file": "guix/tests/publish.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.821, "mb": 236}
+{"file": "guix/tests/read-print.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 50, "PASS": 50}, "seconds": 0.077, "mb": 27}
+{"file": "guix/tests/read-print.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 50, "PASS": 50}, "seconds": 0.245, "mb": 184}
+{"file": "guix/tests/records.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 35, "PASS": 35}, "seconds": 0.397, "mb": 21}
+{"file": "guix/tests/records.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 32, "unexpected failures": 3, "PASS": 32, "FAIL": 3}, "seconds": 1.265, "mb": 179}
+{"file": "guix/tests/rpm.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 0.029, "mb": 21}
+{"file": "guix/tests/rpm.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 1.168, "mb": 183}
+{"file": "guix/tests/scripts.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 0.693, "mb": 224}
+{"file": "guix/tests/scripts.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 6.331, "mb": 536}
+{"file": "guix/tests/search-paths.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.055, "mb": 21}
+{"file": "guix/tests/search-paths.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.27, "mb": 44}
+{"file": "guix/tests/services.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 26, "PASS": 26}, "seconds": 2.003, "mb": 351}
+{"file": "guix/tests/services.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 26, "PASS": 26}, "seconds": 389.003, "mb": 878}
+{"file": "guix/tests/sets.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 3, "PASS": 3}, "seconds": 0.03, "mb": 21}
+{"file": "guix/tests/sets.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 3, "PASS": 3}, "seconds": 0.419, "mb": 188}
+{"file": "guix/tests/size.scm", "on": "guile-3.0.12", "status": 0, "counts": {"unexpected failures": 2, "FAIL": 2}, "seconds": 0.749, "mb": 231}
+{"file": "guix/tests/size.scm", "on": "1.1.9", "status": 0, "counts": {"unexpected failures": 2, "FAIL": 2}, "seconds": 7.249, "mb": 559}
+{"file": "guix/tests/status.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.104, "mb": 25}
+{"file": "guix/tests/status.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.718, "mb": 179}
+{"file": "guix/tests/store-database.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 3, "unexpected failures": 2, "PASS": 3, "FAIL": 2}, "seconds": 0.735, "mb": 228}
+{"file": "guix/tests/store-database.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 3, "unexpected failures": 2, "PASS": 3, "FAIL": 2}, "seconds": 6.971, "mb": 582}
+{"file": "guix/tests/store-deadlock.scm", "on": "guile-3.0.12", "status": 0, "counts": {"unexpected failures": 1, "FAIL": 1}, "seconds": 2.69, "mb": 233}
+{"file": "guix/tests/store-deadlock.scm", "on": "1.1.9", "status": 0, "counts": {"unexpected failures": 1, "FAIL": 1}, "seconds": 9.019, "mb": 587}
+{"file": "guix/tests/store-deduplication.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 29, "PASS": 29}, "seconds": 1.271, "mb": 242}
+{"file": "guix/tests/store-deduplication.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 29, "PASS": 29}, "seconds": 9.061, "mb": 586}
+{"file": "guix/tests/store-roots.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.867, "mb": 228}
+{"file": "guix/tests/store.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 7, "unexpected failures": 61, "PASS": 7, "FAIL": 61}, "seconds": 0.948, "mb": 247}
+{"file": "guix/tests/store.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 7, "unexpected failures": 61, "PASS": 7, "FAIL": 61}, "seconds": 8.376, "mb": 541}
+{"file": "guix/tests/style.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 4, "unexpected failures": 24, "PASS": 4, "FAIL": 24}, "seconds": 1.324, "mb": 304}
+{"file": "guix/tests/style.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 4, "unexpected failures": 24, "PASS": 4, "FAIL": 24}, "seconds": 10.742, "mb": 490}
+{"file": "guix/tests/substitute.scm", "on": "guile-3.0.12", "status": 1, "counts": {}, "seconds": 0.112, "mb": 39}
+{"file": "guix/tests/swh.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 8, "PASS": 8}, "seconds": 0.071, "mb": 28}
+{"file": "guix/tests/swh.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 8, "PASS": 8}, "seconds": 0.618, "mb": 226}
+{"file": "guix/tests/syscalls.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 44, "unexpected failures": 1, "PASS": 158, "FAIL": 8}, "seconds": 1.202, "mb": 34}
+{"file": "guix/tests/syscalls.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 43, "unexpected failures": 2, "PASS": 151, "FAIL": 15}, "seconds": 2.228, "mb": 74}
+{"file": "guix/tests/system.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 7, "unexpected failures": 1, "PASS": 7, "FAIL": 1}, "seconds": 0.754, "mb": 263}
+{"file": "guix/tests/system.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 7, "unexpected failures": 1, "PASS": 7, "FAIL": 1}, "seconds": 7.765, "mb": 497}
+{"file": "guix/tests/toml.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 34, "unexpected failures": 6, "expected failures": 2, "PASS": 34, "FAIL": 6}, "seconds": 0.734, "mb": 242}
+{"file": "guix/tests/toml.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 34, "unexpected failures": 6, "expected failures": 2, "PASS": 34, "FAIL": 6}, "seconds": 7.444, "mb": 609}
+{"file": "guix/tests/transformations.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 24, "unexpected failures": 8, "PASS": 24, "FAIL": 8}, "seconds": 1.367, "mb": 305}
+{"file": "guix/tests/transformations.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 23, "unexpected failures": 9, "PASS": 23, "FAIL": 9}, "seconds": 9.947, "mb": 580}
+{"file": "guix/tests/ui.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 43, "unexpected failures": 2, "PASS": 43, "FAIL": 2}, "seconds": 0.897, "mb": 265}
+{"file": "guix/tests/ui.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 43, "unexpected failures": 2, "PASS": 43, "FAIL": 2}, "seconds": 7.536, "mb": 463}
+{"file": "guix/tests/union.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 5, "unexpected failures": 3, "PASS": 5, "FAIL": 3}, "seconds": 0.71, "mb": 227}
+{"file": "guix/tests/union.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 5, "unexpected failures": 3, "PASS": 5, "FAIL": 3}, "seconds": 7.065, "mb": 587}
+{"file": "guix/tests/upstream.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 0.829, "mb": 242}
+{"file": "guix/tests/upstream.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 7.621, "mb": 550}
+{"file": "guix/tests/uuid.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.024, "mb": 21}
+{"file": "guix/tests/uuid.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.455, "mb": 217}
+{"file": "guix/tests/workers.scm", "on": "guile-3.0.12", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 2.072, "mb": 25}
+{"file": "guix/tests/workers.scm", "on": "1.1.9", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 2.75, "mb": 181}
+{"file": "guix/tests/accounts.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 28, "PASS": 28}, "seconds": 9.388, "mb": 139}
+{"file": "guix/tests/base16.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 3.533, "mb": 139}
+{"file": "guix/tests/base32.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.531, "mb": 135}
+{"file": "guix/tests/base64.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 7, "PASS": 7}, "seconds": 4.594, "mb": 140}
+{"file": "guix/tests/boot-parameters.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 73.222, "mb": 167}
+{"file": "guix/tests/bournish.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 2.946, "mb": 69}
+{"file": "guix/tests/build-emacs-utils.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 68.842, "mb": 164}
+{"file": "guix/tests/build-utils.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 68.763, "mb": 164}
+{"file": "guix/tests/builders.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 68.577, "mb": 165}
+{"file": "guix/tests/cache.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 1.869, "mb": 71}
+{"file": "guix/tests/challenge.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 11.337, "mb": 118}
+{"file": "guix/tests/channels.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 13.194, "mb": 106}
+{"file": "guix/tests/combinators.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 13, "PASS": 13}, "seconds": 0.295, "mb": 44}
+{"file": "guix/tests/cpio.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.933, "mb": 91}
+{"file": "guix/tests/cve.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 6.519, "mb": 86}
+{"file": "guix/tests/debug-link.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.525, "mb": 92}
+{"file": "guix/tests/discovery.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 1.663, "mb": 74}
+{"file": "guix/tests/file-systems.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 2.462, "mb": 68}
+{"file": "guix/tests/git-authenticate.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 4.57, "mb": 82}
+{"file": "guix/tests/git.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 3.876, "mb": 82}
+{"file": "guix/tests/glob.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 15, "PASS": 15}, "seconds": 0.628, "mb": 49}
+{"file": "guix/tests/gnu-maintenance.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 14.008, "mb": 94}
+{"file": "guix/tests/graph.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.591, "mb": 89}
+{"file": "guix/tests/gremlin.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.002, "mb": 88}
+{"file": "guix/tests/home-import.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 9.407, "mb": 87}
+{"file": "guix/tests/home-services.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.851, "mb": 92}
+{"file": "guix/tests/http-client.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 9.576, "mb": 91}
+{"file": "guix/tests/inferior.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.265, "mb": 90}
+{"file": "guix/tests/ld-wrapper.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.387, "mb": 93}
+{"file": "guix/tests/lint.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.047, "mb": 87}
+{"file": "guix/tests/modules.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 9.535, "mb": 92}
+{"file": "guix/tests/monads.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.898, "mb": 89}
+{"file": "guix/tests/nar.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.386, "mb": 88}
+{"file": "guix/tests/networking.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 12.176, "mb": 92}
+{"file": "guix/tests/offload.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.172, "mb": 89}
+{"file": "guix/tests/openpgp.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.507, "mb": 56}
+{"file": "guix/tests/pack.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 10.897, "mb": 92}
+{"file": "guix/tests/packages.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.485, "mb": 91}
+{"file": "guix/tests/processes.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.178, "mb": 89}
+{"file": "guix/tests/profiles.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.419, "mb": 89}
+{"file": "guix/tests/read-print.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 0.921, "mb": 42}
+{"file": "guix/tests/records.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 32, "unexpected failures": 3, "PASS": 32, "FAIL": 3}, "seconds": 1.597, "mb": 62}
+{"file": "guix/tests/rpm.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 4, "PASS": 4}, "seconds": 1.276, "mb": 62}
+{"file": "guix/tests/scripts.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.571, "mb": 95}
+{"file": "guix/tests/search-paths.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 1, "PASS": 1}, "seconds": 0.346, "mb": 45}
+{"file": "guix/tests/services.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.986, "mb": 91}
+{"file": "guix/tests/sets.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 3, "PASS": 3}, "seconds": 0.311, "mb": 44}
+{"file": "guix/tests/size.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 4.293, "mb": 92}
+{"file": "guix/tests/status.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.931, "mb": 93}
+{"file": "guix/tests/store-database.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.528, "mb": 88}
+{"file": "guix/tests/store-deadlock.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.816, "mb": 90}
+{"file": "guix/tests/store-deduplication.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.911, "mb": 90}
+{"file": "guix/tests/store.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.5, "mb": 90}
+{"file": "guix/tests/style.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.16, "mb": 96}
+{"file": "guix/tests/swh.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 8, "PASS": 8}, "seconds": 0.504, "mb": 55}
+{"file": "guix/tests/syscalls.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 1.686, "mb": 67}
+{"file": "guix/tests/system.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 6.635, "mb": 91}
+{"file": "guix/tests/toml.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 7.34, "mb": 89}
+{"file": "guix/tests/transformations.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 6.861, "mb": 93}
+{"file": "guix/tests/ui.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 6.653, "mb": 90}
+{"file": "guix/tests/union.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 8.128, "mb": 90}
+{"file": "guix/tests/upstream.scm", "on": "1.1.8", "status": 1, "counts": {}, "seconds": 13.829, "mb": 106}
+{"file": "guix/tests/uuid.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 9, "PASS": 9}, "seconds": 0.369, "mb": 45}
+{"file": "guix/tests/workers.scm", "on": "1.1.8", "status": 0, "counts": {"expected passes": 2, "PASS": 2}, "seconds": 2.723, "mb": 55}
