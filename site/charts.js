@@ -1,4 +1,4 @@
-// The charts of lab.html and debugger.html. The numbers are of recorded runs;
+// The charts of lab.html, debugger.html and repl.html. The numbers are of recorded runs;
 // each page says when and where they were measured.
 "use strict";
 
@@ -277,31 +277,44 @@ stopped here: the rest of the program did not run`],
 ];
 const CALLS = ["tea × 2", "cake × 1", "tea × 1", "scone × 2"];
 
-const pick = document.getElementById("questions-pick");
-if (pick) {
-  const show = (i) => {
-    const [, marks, title, output] = QUESTIONS[i];
-    [...pick.children].forEach((b, j) => b.setAttribute("aria-pressed", i === j));
-    document.getElementById("question-title").textContent = title;
-    const kinds = { x: ["on", "the debugger acts"], ".": ["", "runs as usual"], "-": ["off", "does not run"] };
-    const calls = document.getElementById("calls");
-    calls.setAttribute("aria-label", CALLS.map((c, k) => `${c}: ${kinds[marks[k]][1]}`).join("; "));
-    calls.replaceChildren(...CALLS.map((c, k) => {
-      const d = document.createElement("div");
-      d.className = kinds[marks[k]][0];
-      d.textContent = c;
-      return d;
-    }));
-    document.getElementById("question-output").textContent = output;
+// A button for each name in the element ID; SHOW gets the number of the
+// picked one. The first is picked.
+function choices(id, names, show) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  const pick = (i) => {
+    [...box.children].forEach((b, j) => b.setAttribute("aria-pressed", i === j));
+    show(i);
   };
-  QUESTIONS.forEach(([name], i) => {
+  names.forEach((name, i) => {
     const b = document.createElement("button");
     b.textContent = name;
-    b.addEventListener("click", () => show(i));
-    pick.appendChild(b);
+    b.addEventListener("click", () => pick(i));
+    box.appendChild(b);
   });
-  show(0);
+  pick(0);
 }
+
+// Boxes in the element ID: [text, mark]. KINDS has a class and a
+// description for each mark.
+function boxes(id, rows, kinds) {
+  const box = document.getElementById(id);
+  box.setAttribute("aria-label", rows.map(([text, mark]) => `${text}: ${kinds[mark][1]}`).join("; "));
+  box.replaceChildren(...rows.map(([text, mark]) => {
+    const d = document.createElement("div");
+    d.className = kinds[mark][0];
+    d.textContent = text;
+    return d;
+  }));
+}
+
+choices("questions-pick", QUESTIONS.map(([name]) => name), (i) => {
+  const [, marks, title, output] = QUESTIONS[i];
+  document.getElementById("question-title").textContent = title;
+  boxes("calls", CALLS.map((c, k) => [c, marks[k]]),
+    { x: ["on", "the debugger acts"], ".": ["", "runs as usual"], "-": ["off", "does not run"] });
+  document.getElementById("question-output").textContent = output;
+});
 
 plot("steps-plot", 230, "next goes to line 10 of line-total; step goes into price, line 6; finish goes to where line-total returns", (svg, W) => {
   const L = W < 620 ? 74 : 130, levels = [["total", 30], ["line-total", 110], ["price", 190]];
@@ -352,3 +365,70 @@ const COSTS = [
   ["fixnum-loop", 39.6],
 ];
 bars("cost-plot", "Times slower with a breakpoint, for each program: 1.3 to 39.6", COSTS.map(([name, times]) => [name, times, times.toFixed(1) + "x"]), (v) => v / 39.6);
+
+// ------------------------------------------------------------------ REPL
+
+// What tera-repl printed, and what the REPL holds after each step: "x"
+// changed by it, "." still there, "-" not there.
+const REPAIR = [
+  ["1. Load", "The program is loaded and stays.",
+    [["shop.scm", "x"], ["prices: tea, cake", "x"], ["no error", "-"], ["no result", "-"]],
+    `$ tera-repl serve &
+$ tera-repl load shop.scm`],
+  ["2. Run", "The call fails. It stops there and stays open as e1.",
+    [["shop.scm", "."], ["prices: tea, cake", "."], ["error e1", "x"], ["no result", "-"]],
+    `$ tera-repl eval "(total '((tea . 1) (scone . 2)))"
+called from (outermost first):
+  shop.scm:14:18
+      (line-total (car line) (cdr line))
+
+error: \`*\` needs a number as argument 2, but got #f
+ --> shop.scm:10:5, in \`line-total\`
+
+10 |     (* count each)))
+   |              ^^^^ this is #f
+
+likely cause: a lookup that found nothing. In this file, \`assq-ref\` (line 6) can return #f.
+note: \`count\` is 2
+note: \`each\` is #f
+
+This error is e1: \`tera-repl frames e1' looks into it.`],
+  ["3. Look", "The variables of every open call are there, and code can use them.",
+    [["shop.scm", "."], ["prices: tea, cake", "."], ["error e1", "."], ["$1 = #f", "x"]],
+    `$ tera-repl frames e1
+0  line-total  shop.scm:10:5
+     item = scone
+     count = 2
+     each = #f
+1  _  shop.scm:14:18
+     line = (scone . 2)
+     sum = 3
+... (library code: fold)
+$ tera-repl eval --in e1 '(price item)'
+$1 = #f`],
+  ["4. Fix", "The cause is missing data, so the fix is a price.",
+    [["shop.scm", "."], ["prices: scone, tea, cake", "x"], ["error e1", "."], ["$1 = #f", "."]],
+    `$ tera-repl eval "(set! prices (acons 'scone 2 prices))"`],
+  ["5. Go on", "The failed call runs again, and the sum goes on from the 3 it had.",
+    [["shop.scm", "."], ["prices: scone, tea, cake", "."], ["no error", "-"], ["$2 = 7", "x"]],
+    `$ tera-repl retry e1
+$2 = 7`],
+  ["6. Ask more", "The program and its data are still there for the next question.",
+    [["shop.scm", "."], ["prices: scone, tea, cake", "."], ["no error", "-"], ["$3 = 10", "x"]],
+    `$ tera-repl eval "(total '((cake . 1) (scone . 3)))"
+$3 = 10`],
+];
+choices("repair-pick", REPAIR.map(([name]) => name), (i) => {
+  const [, title, state, output] = REPAIR[i];
+  document.getElementById("repair-title").textContent = title;
+  boxes("repair-state", state,
+    { x: ["on", "changed by this step"], ".": ["", "still there"], "-": ["off", "not there"] });
+  document.getElementById("repair-output").textContent = output;
+});
+
+bars("answer-plot", "Milliseconds until the answer. Small program: 12 run again, 54 in the REPL. Large program: 577 run again, 51 in the REPL.", [
+  ["small program, run again", 12, "12 ms"],
+  ["small program, in the REPL", 54, "54 ms", true],
+  ["large program, run again", 577, "577 ms"],
+  ["large program, in the REPL", 51, "51 ms", true],
+], (v) => v / 577);
