@@ -264,8 +264,7 @@ fn word(mut v: Value, path: &str) -> Option<String> {
     while let Some(i) = indices.next() {
         let i = i.filter(|&i| v.is_heap() && i < o::len_of(v))?;
         if indices.peek().is_none() {
-            let slot = o::slot(v, i);
-            return Some(format!("word {:x} {}", slot as *const _ as usize, word_text(o::get_raw(v, i))));
+            return Some(format!("word {:x} {}", o::address_of(v, i), word_text(o::get_raw(v, i))));
         }
         v = o::get(v, i);
     }

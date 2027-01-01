@@ -14,6 +14,8 @@ path = "src/main.rs"
 # ThreadSanitizer build (tests/tsan.sh): the system allocator, which
 # TSan intercepts, instead of mimalloc.
 tsan = []
+# Logs each step of heap/share.rs for TLC (tests/trace.py).
+trace = []
 
 [dependencies]
 # no_thp: with transparent huge pages a 10 MB live set costs 80 MB of RSS.
@@ -38,4 +40,5 @@ cc = "1"
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+loom = "0.7"
 shuttle = "0.9"

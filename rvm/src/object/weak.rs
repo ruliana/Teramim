@@ -22,6 +22,7 @@
 //! Guile's BDW-GC has no ephemerons: a weak-key entry whose value refers
 //! to its own key is never collected there; here it is.
 
+use crate::heap::share;
 use super::*;
 use crate::heap::WeakTracer;
 
@@ -127,12 +128,11 @@ pub fn make_guardian() -> Value {
     g
 }
 
-/// Threads share a guardian, so both chains change by compare-and-swap. An
-/// entry cannot leave a chain and come back between the load and the swap:
-/// only a collection fills the ready chain, and none runs here (no poll).
-fn swap_head(g: Value, chain: usize, from: Value, to: Value) -> bool {
-    use std::sync::atomic::Ordering::SeqCst;
-    crate::heap::store(g, to, || slot(g, chain).compare_exchange(from.0, to.0, SeqCst, SeqCst).is_ok())
+/// Threads share a guardian: both chains change by `share::push` and `pop`.
+/// (No entry comes back during a `pop`: only a collection fills the ready
+/// chain, and none runs here, as there is no poll.)
+fn swap_head(g: Value, chain: usize, from: u64, to: u64) -> bool {
+    compare_and_swap(g, chain, Value(from), Value(to)).is_ok()
 }
 
 pub fn guard(g: Value, obj: Value) {
@@ -140,26 +140,12 @@ pub fn guard(g: Value, obj: Value) {
         return; // never collected
     }
     let e = make_entry(obj, NIL, NIL);
-    loop {
-        let head = get(g, 0);
-        put(e, 2, head);
-        if swap_head(g, 0, head, e) {
-            return;
-        }
-    }
+    share::push(|| get(g, 0).0, |next| put(e, 2, Value(next)), |first| swap_head(g, 0, first, e.0));
 }
 
 /// The next collected object, if any: each goes to one caller.
 pub fn guardian_pop(g: Value) -> Option<Value> {
-    loop {
-        let r = get(g, 1);
-        if r == NIL {
-            return None;
-        }
-        if swap_head(g, 1, r, get(r, 2)) {
-            return Some(get(r, 0));
-        }
-    }
+    share::pop(|| get(g, 1).0, NIL.0, |e| get(Value(e), 2).0, |e, next| swap_head(g, 1, e, next)).map(|e| get(Value(e), 0))
 }
 
 // ---------------------------------------------------------------- collector

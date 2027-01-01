@@ -27,7 +27,7 @@ pub use value::*;
 use crate::heap;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::Release, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------- header
@@ -149,8 +149,13 @@ pub fn is_mut(v: Value, t: u16) -> bool {
 /// heap objects (G3). `get`, `set` and the atomic-box primitives go through
 /// it; the JIT's equivalent is `codegen::load_field`.
 #[inline(always)]
-pub fn slot(v: Value, i: usize) -> &'static AtomicU64 {
+fn slot(v: Value, i: usize) -> &'static AtomicU64 {
     unsafe { &*(payload(v).add(i) as *const AtomicU64) }
+}
+
+/// Where payload word `i` is (for the trace).
+pub fn address_of(v: Value, i: usize) -> usize {
+    slot(v, i) as *const _ as usize
 }
 
 /// Payload word `i` as a value. Relaxed atomic load: same instruction as a
@@ -175,7 +180,28 @@ const READ: std::sync::atomic::Ordering = if cfg!(feature = "tsan") { std::sync:
 pub fn set(v: Value, i: usize, x: Value) {
     // The collector does not look into literals: what is stored there is lost.
     debug_assert!(!heap::is_immortal(v) || header(v) & F_RO == 0, "store into a literal");
-    heap::store(v, x, || slot(v, i).store(x.0, Release));
+    heap::store(v, x, || heap::share::write(slot(v, i), x.0));
+}
+
+/// Store `x`, which nobody reads before `v` and `x` are in one heap (the
+/// result of a fork).
+pub fn set_result(v: Value, i: usize, x: Value) {
+    heap::store_result(v, x, || heap::share::write(slot(v, i), x.0));
+}
+
+/// Store `x` and return what was there, in one step.
+pub fn swap(v: Value, i: usize, x: Value) -> Value {
+    Value(heap::store(v, x, || slot(v, i).swap(x.0, SeqCst)))
+}
+
+/// Store `x` if `old` is there, in one step; what was there.
+pub fn compare_and_swap(v: Value, i: usize, old: Value, x: Value) -> Result<Value, Value> {
+    heap::store(v, x, || slot(v, i).compare_exchange(old.0, x.0, SeqCst, SeqCst)).map(Value).map_err(Value)
+}
+
+/// Payload word `i`, in the one order of all SeqCst operations.
+pub fn get_in_order(v: Value, i: usize) -> Value {
+    Value(slot(v, i).load(SeqCst))
 }
 
 /// Initializing store into a just-allocated object (no barrier needed).

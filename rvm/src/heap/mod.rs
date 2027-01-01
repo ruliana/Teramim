@@ -10,6 +10,7 @@
 //! handles: no collection can run while a primitive executes.
 
 pub mod handshake;
+pub mod share;
 pub mod tree;
 
 use crate::object::Value;
@@ -123,7 +124,7 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 /// all. `task_begin(f)` / `task_end(saved, done)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
 pub use tree::{
-    fiber_shared, note_store, pin_if_pinned, publish, request_local_collection, store, task_begin, task_collapse, task_end, task_promote,
+    fiber_shared, publish, request_local_collection, store, store_result, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
 };
 

@@ -45,6 +45,7 @@ use super::handshake::Handshake;
 use crate::interp::schedule;
 use crate::object::{self, Scan, Value, PAIR_TAG};
 use crate::runtime::cost;
+use super::share;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock};
@@ -153,11 +154,9 @@ fn is_pinned(a: usize) -> bool {
     c.load(Acquire) & m != 0
 }
 
-/// (Release, for `merge`: who finds `a` without its pin finds the heap it
-/// is in now.)
 fn unpin(a: usize) {
     let (c, m) = pin_cell(a);
-    c.fetch_and(!m, Release);
+    c.fetch_and(!m, Relaxed);
 }
 
 #[inline(always)]
@@ -549,20 +548,19 @@ unsafe impl Send for HeapRec {}
 
 /// Every heap record (merged ones until the next global collection).
 static HEAPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-/// Heaps below a root (depth > 0) that are not merged yet. Nonzero is
-/// parallel mode.
-static TASK_HEAPS: AtomicUsize = AtomicUsize::new(0);
 /// Parallel mode: stores take the barrier (native code tests this byte).
 static PAR: AtomicBool = AtomicBool::new(false);
 
-/// Count task heaps in or out. The lock keeps the count, `PAR` and `GATE`
-/// together: two threads that end and start the parallel mode at the same
-/// time must not leave it off with a task heap alive.
+/// Heaps below a root (depth > 0) that are not merged yet: nonzero is
+/// parallel mode. `PAR` and `GATE` follow the count under its lock: two
+/// threads that end and start the parallel mode at the same time must not
+/// leave it off with a task heap alive.
+static TASK_HEAPS: Mutex<usize> = Mutex::new(0);
+
 fn count_task_heap(start: bool) {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _g = LOCK.lock().unwrap();
-    let n = if start { TASK_HEAPS.fetch_add(1, SeqCst) + 1 } else { TASK_HEAPS.fetch_sub(1, SeqCst) - 1 };
-    PAR.store(n > 0, SeqCst);
+    let mut n = TASK_HEAPS.lock().unwrap();
+    if start { *n += 1 } else { *n -= 1 }
+    PAR.store(*n > 0, SeqCst);
     set_gate();
 }
 
@@ -778,7 +776,7 @@ fn account(m: &mut VmMutator, h: &HeapRec, bytes: usize) {
     // Every heap allocating at the same time as the first gets 2 MiB more
     // before a global collection: task heaps, and those of the other
     // threads that allocated since the last one (idle workers do not).
-    let extra = TASK_HEAPS.load(Relaxed) + ALLOCATING.load(Relaxed).saturating_sub(1);
+    let extra = *TASK_HEAPS.lock().unwrap() + ALLOCATING.load(Relaxed).saturating_sub(1);
     let limit = GLOBAL_BUDGET.load(Relaxed) + extra * LOCAL_MIN * 2;
     if g > limit {
         m.asked = true;
@@ -991,16 +989,11 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         // along every chain: all the barrier needs).
         pr.children.fetch_add(c.children.load(SeqCst), SeqCst);
         pr.children.fetch_sub(1, SeqCst);
-        c.uf.store(pr as *const HeapRec as *mut HeapRec, SeqCst);
-        if global {
-            // Global heaps hold no pins (see `pin`): what lands in one is
-            // only collected globally, and a store of a local object into
-            // it pins by depth. That needs the depth of the global heap, so
-            // the pins go last: to another thread that stores into one of
-            // these objects, it is pinned or global.
-            race_point();
-            unpin_all(&mut ci.pinned);
-        }
+        // Global heaps hold no pins (see `Pins`): what lands in one is only
+        // collected globally. (`ci.pinned` is empty if `pr` is a task heap.)
+        let pins = std::mem::take(&mut ci.pinned);
+        let link = || c.uf.store(pr as *const HeapRec as *mut HeapRec, SeqCst);
+        traced::join(|| share::join(link, race_point, pins.iter().map(|&o| pin_cell(o as usize))), &pins);
         pr
     };
     let p = pr as *const HeapRec as *mut HeapRec;
@@ -1010,13 +1003,6 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         count_task_heap(false);
     }
     p
-}
-
-fn unpin_all(pinned: &mut Vec<u64>) {
-    for &o in pinned.iter() {
-        unpin(o as usize);
-    }
-    pinned.clear();
 }
 
 /// While the current heap is its parent's only child and the parent is
@@ -1308,72 +1294,54 @@ fn close_early() {
 static PINS: AtomicU64 = AtomicU64::new(0);
 
 /// The one way a reference gets into an object that is not new: `write`
-/// stores `x` in a slot of `obj` (an atomic operation, Release at least).
-/// The store and the publishing are one step to the other tasks: a pin of
-/// `obj` comes before the barrier, which then pins `x`, or finds `x` in the
-/// slot, or is found by the second look.
+/// stores `x` in a slot of `obj`. The store and the publishing it causes are
+/// one step to the other tasks (`share::store`).
 #[inline(always)]
 pub fn store<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
     if (obj.0 as usize).wrapping_sub(GATE.base) < GATE.size.load(Relaxed) && x.is_heap() {
-        if !barrier_slow(obj, x) {
-            return write();
-        }
-        race_point();
-        let r = write();
-        pin_if_pinned(obj, x);
-        return r;
+        return store_slow(obj, x, write);
     }
     write()
 }
 
-/// `x` was just stored in `obj`: pin it if `obj` is pinned. (The fence and
-/// the SeqCst operations of `pin` order the two sides: one sees the other.)
 #[inline(never)]
-pub fn pin_if_pinned(obj: Value, x: Value) {
-    std::sync::atomic::fence(SeqCst);
-    if is_published(obj) {
-        pin(x);
-    }
-}
-
-/// Publish `x` if `obj` is shared now. True if `obj` may become shared
-/// while `x` is stored: it is in a heap above the one of this task, where a
-/// fork of the task may pin it.
-#[inline(never)]
-fn barrier_slow(obj: Value, x: Value) -> bool {
-    let xa = x.0 as usize;
-    if !in_region(xa) {
-        return false;
-    }
+fn store_slow<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
+    let (oa, xa) = (obj.0 as usize, x.0 as usize);
     note_store(obj, x);
-    if !PAR.load(Relaxed) || is_pinned(xa) {
-        return false;
+    if !PAR.load(Relaxed) {
+        return write();
     }
-    if pin_all() {
-        pin(x);
-        return false;
+    // An `x` that is pinned or global needs no pin.
+    if !in_region(xa) || share::is_shared(&Pins::default(), x.0) {
+        return traced::write(obj, x, write);
     }
-    let oa = obj.0 as usize;
-    if in_region(oa) {
-        if !is_pinned(oa) {
-            // Both are on the storing task's chain of heaps (anything
-            // else it can hold is pinned), where depth orders ancestors.
-            let (ho, hx) = (owner(oa), owner(xa));
+    let dx = unsafe { (*owner(xa)).depth.load(Relaxed) };
+    if in_region(oa) && !share::is_shared(&Pins::default(), obj.0) && !pin_all() {
+        // Both are on the storing task's chain of heaps (anything else it
+        // can hold is shared), where depth orders ancestors.
+        let ho = owner(oa);
+        if dx <= unsafe { (*ho).depth.load(Relaxed) } {
+            // Only this task has what it allocates now. In a heap above, a
+            // fork of it may pin `obj` while this store runs.
             let m = super::current();
             let private = !m.is_null() && std::ptr::eq(ho, unsafe { (*m).backend } as *const HeapRec);
-            // A global `obj` (depth 0) may be held by any thread: a
-            // local `x` stored there is pinned, a global one needs none.
-            let (d, dx) = unsafe { ((*ho).depth.load(Relaxed), (*hx).depth.load(Relaxed)) };
-            if ho == hx || dx <= d {
-                return !private && dx > 0;
-            }
+            return if private { write() } else { store_result(obj, x, write) };
         }
     }
     // `obj` is immortal (a top-level variable), pinned, or in a shallower
     // heap than `x`: other tasks can reach `x` from now on. Objects in
-    // global heaps (depth 0) are never pinned (see `pin`, HeapTree.tla).
+    // global heaps (depth 0) are never pinned (see `Pins`, HeapTree.tla).
     pin(x);
-    false
+    traced::write(obj, x, write)
+}
+
+/// Store `x` in `obj`, where it needs a pin only if `obj` has one by then:
+/// both are in one heap, or will be before anyone reads the slot (the
+/// result of a fork).
+pub fn store_result<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
+    note_store(obj, x);
+    traced::stores(obj, x);
+    Traced::default().run(|p| share::store(p, obj.0, x.0, race_point, || traced::write(obj, x, write)))
 }
 
 /// `RVM_PIN_ALL` (property P14): in parallel mode every store publishes.
@@ -1405,50 +1373,78 @@ pub fn fiber_shared(f: Value) -> bool {
         || find(owner(f.0 as usize)) != heap_of(unsafe { &*m }) as *const HeapRec as *mut HeapRec
 }
 
-/// Whether other tasks may hold `v` (it is pinned).
-fn is_published(v: Value) -> bool {
-    v.is_heap() && in_region(v.0 as usize) && is_pinned(v.0 as usize)
-}
-
 /// Publish `x`: pin it and everything reachable from it in local heaps.
 /// Nothing may be left out, also if no other task reaches it yet: who
 /// publishes an object that refers to `x` later finds it pinned and looks
 /// no further (PinsClosed of spec/HeapTree.tla).
-pub fn pin(x: Value) {
-    if !x.is_heap() || !in_region(x.0 as usize) {
-        return;
+fn pin(x: Value) {
+    traced::publishes(x);
+    Traced::default().run(|p| share::pin(p, x.0))
+}
+
+#[cfg(feature = "trace")]
+#[path = "traced.rs"]
+mod traced;
+#[cfg(not(feature = "trace"))]
+mod traced {
+    use super::*;
+    pub(super) use super::Pins as Traced;
+    pub fn publishes(_: Value) {}
+    pub fn stores(_: Value, _: Value) {}
+    #[inline(always)]
+    pub fn write<T>(_: Value, _: Value, write: impl FnOnce() -> T) -> T {
+        write()
     }
-    let mut stack = vec![x.0];
-    let mut batch: Vec<(usize, u64)> = Vec::new();
-    while let Some(a) = stack.pop() {
-        let (cell, bit) = pin_cell(a as usize);
-        if cell.load(Relaxed) & bit != 0 {
-            continue;
-        }
-        let h = owner(a as usize);
-        // Global heaps (depth 0) hold no pins: only global collections
-        // touch them, and a store into one of their objects from a local
-        // heap publishes by itself.
-        if unsafe { (*find(h)).depth.load(Relaxed) } == 0 {
-            continue;
-        }
-        if cell.fetch_or(bit, SeqCst) & bit != 0 {
-            continue;
-        }
-        batch.push((h as usize, a));
-        let mut visit = |p: *mut u64| {
-            // (Another task may have made what it finds here; SeqCst, after
-            // the bit: see `pin_if_pinned`.)
-            let w = unsafe { (*(p as *const AtomicU64)).load(SeqCst) };
-            if Value(w).is_heap() && in_region(w as usize) {
-                stack.push(w);
-            }
-        };
-        let v = Value(a);
-        if !object::weak::scan_weak(v, &mut visit) {
-            object::scan_object(v, &mut visit);
+    pub fn join(join: impl FnOnce(), _: &[u64]) {
+        join()
+    }
+    pub fn dead(_: u64) {}
+}
+use traced::Traced;
+
+/// What a pin is, to `share`: the bit in the side table, and the lists of
+/// the heaps. New ones wait here for the locks of their heaps.
+#[derive(Default)]
+struct Pins(Vec<(usize, u64)>);
+
+impl share::Objects for Pins {
+    type Cell = AtomicU64;
+    /// Global heaps (depth 0) hold no pins: only global collections touch
+    /// them, and a store into one of their objects from a local heap
+    /// publishes by itself.
+    #[inline(always)]
+    fn pin(&self, a: u64) -> Option<(&AtomicU64, u64)> {
+        let local = Value(a).is_heap() && in_region(a as usize) && unsafe { (*owner(a as usize)).depth.load(Relaxed) } > 0;
+        local.then(|| pin_cell(a as usize))
+    }
+    #[inline(always)]
+    fn slots(&self, a: u64, f: &mut dyn FnMut(&AtomicU64)) {
+        let mut visit = |p: *mut u64| f(unsafe { &*(p as *const AtomicU64) });
+        if !object::weak::scan_weak(Value(a), &mut visit) {
+            object::scan_object(Value(a), &mut visit);
         }
     }
+    #[inline(always)]
+    fn global(&self, a: u64) -> bool {
+        in_region(a as usize) && unsafe { (*owner(a as usize)).depth.load(Relaxed) } == 0
+    }
+    fn pinned(&mut self, a: u64) {
+        self.0.push((owner(a as usize) as usize, a));
+    }
+}
+
+impl Pins {
+    fn run<T>(mut self, f: impl FnOnce(&mut Pins) -> T) -> T {
+        let r = f(&mut self);
+        if !self.0.is_empty() {
+            list_pinned(self.0);
+        }
+        r
+    }
+}
+
+/// Put pinned objects in the lists of their heaps.
+fn list_pinned(mut batch: Vec<(usize, u64)>) {
     PINS.fetch_add(batch.len() as u64, Relaxed);
     batch.sort_unstable();
     let mut i = 0;
@@ -2108,6 +2104,7 @@ fn global_collect() {
     for h in &heaps {
         h.inner.lock().unwrap().pinned.retain(|&p| is_marked(p as usize) || {
             unpin(p as usize);
+            traced::dead(p);
             false
         });
         *alloc_of(h) = NO_ALLOC;

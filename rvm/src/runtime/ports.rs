@@ -159,12 +159,11 @@ fn set_flags(p: Value, f: i64) {
 }
 /// Change the flags at once, and return what they were.
 fn replace_flags(p: Value, f: impl Fn(i64) -> i64) -> i64 {
-    let word = o::slot(p, FLAGS);
-    let mut old = word.load(Relaxed);
-    while let Err(now) = word.compare_exchange_weak(old, Value::fix(f(Value(old).fix_val())).0, Relaxed, Relaxed) {
+    let mut old = o::get(p, FLAGS);
+    while let Err(now) = o::compare_and_swap(p, FLAGS, old, Value::fix(f(old.fix_val()))) {
         old = now;
     }
-    Value(old).fix_val()
+    old.fix_val()
 }
 fn kind(p: Value) -> i64 {
     flags(p) & K_MASK

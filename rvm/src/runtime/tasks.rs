@@ -71,11 +71,11 @@ fn future_arg(v: Value, who: &str) -> R<Value> {
 }
 
 fn state(f: Value) -> Value {
-    Value(o::slot(f, F_STATE).load(SeqCst))
+    o::get_in_order(f, F_STATE)
 }
 
 fn cas(f: Value, from: Value, to: Value) -> bool {
-    o::slot(f, F_STATE).compare_exchange(from.0, to.0, SeqCst, SeqCst).is_ok()
+    o::compare_and_swap(f, F_STATE, from, to).is_ok()
 }
 
 /// The promoted forks of one thread, oldest first.
@@ -660,7 +660,7 @@ pub fn register(b: &mut Builder) {
     // The caller ran the fork itself: publish the result.
     prim!(b, "%task-done!", 2, 2, 0, |c, a| {
         o::set(a[0], F_VALUE, a[1]);
-        o::slot(a[0], F_STATE).store(DONE.0, SeqCst);
+        o::swap(a[0], F_STATE, DONE);
         if WAITERS.load(SeqCst) > 0 {
             notify_event();
         }
@@ -690,11 +690,8 @@ pub fn register(b: &mut Builder) {
         promote_rest(t);
         // Store the result before the merge, which puts it and the future in
         // one heap: nobody reads it before the fork is done, so it needs a
-        // pin only if the future has one by then (Release: `heap::pin` of
-        // the future may follow it to the result).
-        heap::note_store(a[0], a[1]);
-        o::slot(a[0], F_VALUE).store(a[1].0, Release);
-        heap::pin_if_pinned(a[0], a[1]);
+        // pin only if the future has one by then.
+        o::set_result(a[0], F_VALUE, a[1]);
         // Marked done inside the merge of the fork's heap (`task_end`).
         // A cancelled fork stays CANCELLING: nobody joins it, and the
         // forks it made still see that it was cancelled.
@@ -722,8 +719,7 @@ pub fn register(b: &mut Builder) {
     prim!(b, "%task-wait", 1, 1, BLOCKS, |c, a| {
         let f = a[0];
         if state(f) != DONE {
-            let done = o::slot(f, F_STATE);
-            wait_event(&WAITERS, 1, || done.load(SeqCst) == DONE.0 || AVAILABLE.load(SeqCst) > 0);
+            wait_event(&WAITERS, 1, || state(f) == DONE || AVAILABLE.load(SeqCst) > 0);
         }
         heap::task_collapse();
         Ok(UNSPECIFIED)

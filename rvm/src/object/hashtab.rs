@@ -128,34 +128,42 @@ pub fn enable_locking() {
     SHARED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Holds a table's lock; no collection can run while it is held (no poll),
-/// so the table cannot move.
-struct Guard(Value);
+/// A table whose lock this thread holds: the one way to what the lock
+/// guards, the buckets and the count. No collection can run while it is
+/// held (no poll).
+struct Locked {
+    t: Value,
+    alone: bool,
+}
 
-impl Drop for Guard {
+impl Drop for Locked {
     #[inline]
     fn drop(&mut self) {
-        if self.0 != FALSE {
-            slot(self.0, 4).store(Value::fix(0).0, std::sync::atomic::Ordering::Release);
+        if !self.alone {
+            slot(self.t, LOCK).store(Value::fix(0).0, std::sync::atomic::Ordering::Release);
         }
     }
 }
 
+const BUCKETS: usize = 0;
+const COUNT: usize = 1;
+const LOCK: usize = 4;
+
 #[inline]
-fn lock(t: Value) -> Guard {
+fn lock(t: Value) -> Locked {
     use std::sync::atomic::Ordering::{Acquire, Relaxed};
     if !SHARED.load(Relaxed) {
         // Only this thread exists, and only it could start another.
-        return Guard(FALSE);
+        return Locked { t, alone: true };
     }
     let (free, held) = (Value::fix(0).0, Value::fix(1).0);
-    let s = slot(t, 4);
+    let s = slot(t, LOCK);
     let mut spins = 0u32;
     while s.compare_exchange_weak(free, held, Acquire, Relaxed).is_err() {
         spins += 1;
         if spins < 64 { std::hint::spin_loop() } else { std::thread::yield_now() }
     }
-    Guard(t)
+    Locked { t, alone: false }
 }
 
 #[inline]
@@ -183,7 +191,7 @@ fn set_bucket(weak: bool, b: Value, j: usize, l: Value) {
 }
 
 pub fn count(t: Value) -> usize {
-    get(t, 1).fix_val() as usize
+    get(t, COUNT).fix_val() as usize
 }
 
 // ---------------------------------------------------------------- hashing
@@ -313,121 +321,132 @@ fn same(kind: Kind, weak: bool, a: Value, b: Value) -> Eq {
 
 // ---------------------------------------------------------------- access
 
-/// libguile's resize rule (scm_i_rehash): a table grows one size past
-/// 9/10 full, and shrinks below 1/4 full to the largest size that is
-/// again at least 1/4 full, never below its initial size. None: stay.
-fn wanted_size(t: Value) -> Option<usize> {
-    let n = count(t);
-    let i = size_index(len_of(get(t, 0)));
-    if n > 9 * SIZES[i] / 10 {
-        return SIZES.get(i + 1).copied();
+impl Locked {
+    fn buckets(&self) -> Value {
+        get(self.t, BUCKETS)
     }
-    let min = min_index(t);
-    let mut j = i;
-    while j > min && n < SIZES[j] / 4 {
-        j -= 1;
+    fn set_buckets(&self, b: Value) {
+        set(self.t, BUCKETS, b)
     }
-    (j != i).then(|| SIZES[j])
-}
+    fn count(&self) -> usize {
+        count(self.t)
+    }
+    fn set_count(&self, n: usize) {
+        set(self.t, COUNT, Value::fix(n as i64))
+    }
 
-fn rehash(t: Value, n: usize) {
-    let kind = kind(t);
-    let old = get(t, 0);
-    let w = is_weak(t);
-    let b = if w { super::weak::make_buckets(n) } else { make_vector(n, NIL) };
-    for i in 0..len_of(old) {
-        let mut l = get(old, i);
+    /// libguile's resize rule (scm_i_rehash): a table grows one size past
+    /// 9/10 full, and shrinks below 1/4 full to the largest size that is
+    /// again at least 1/4 full, never below its initial size. None: stay.
+    fn wanted_size(&self) -> Option<usize> {
+        let n = self.count();
+        let i = size_index(len_of(self.buckets()));
+        if n > 9 * SIZES[i] / 10 {
+            return SIZES.get(i + 1).copied();
+        }
+        let min = min_index(self.t);
+        let mut j = i;
+        while j > min && n < SIZES[j] / 4 {
+            j -= 1;
+        }
+        (j != i).then(|| SIZES[j])
+    }
+
+    fn rehash(&self, n: usize) {
+        let kind = kind(self.t);
+        let old = self.buckets();
+        let w = is_weak(self.t);
+        let b = if w { super::weak::make_buckets(n) } else { make_vector(n, NIL) };
+        for i in 0..len_of(old) {
+            let mut l = get(old, i);
+            while l != NIL {
+                let next = link_next(w, l);
+                let h = link_handle(w, l);
+                let hv = hash_for(kind, get(h, 0));
+                let j = (hv % n as u64) as usize;
+                // Reuse the spine link: relink it into the new bucket.
+                set_next(w, l, get(b, j));
+                set_bucket(w, b, j, l);
+                l = next;
+            }
+        }
+        self.set_buckets(b);
+    }
+
+    fn bucket_of(&self, key: Value) -> (Value, usize) {
+        let b = self.buckets();
+        let h = hash_for(kind(self.t), key);
+        (b, (h % len_of(b) as u64) as usize)
+    }
+
+    fn handle(&self, key: Value) -> Result<Option<Value>, NoAnswer> {
+        let kind = kind(self.t);
+        let w = is_weak(self.t);
+        let (b, j) = self.bucket_of(key);
+        let mut l = get(b, j);
         while l != NIL {
-            let next = link_next(w, l);
             let h = link_handle(w, l);
-            let hv = hash_for(kind, get(h, 0));
-            let j = (hv % n as u64) as usize;
-            // Reuse the spine link: relink it into the new bucket.
-            set_next(w, l, get(b, j));
-            set_bucket(w, b, j, l);
-            l = next;
+            if same(kind, w, get(h, 0), key)? {
+                return Ok(Some(h));
+            }
+            l = link_next(w, l);
         }
+        Ok(None)
     }
-    set(t, 0, b);
-}
 
-fn bucket_of(t: Value, key: Value) -> (Value, usize) {
-    let b = get(t, 0);
-    let h = hash_for(kind(t), key);
-    (b, (h % len_of(b) as u64) as usize)
-}
-
-/// `get_handle` without the lock (the caller holds it).
-fn get_handle_u(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
-    let kind = kind(t);
-    let w = is_weak(t);
-    let (b, j) = bucket_of(t, key);
-    let mut l = get(b, j);
-    while l != NIL {
-        let h = link_handle(w, l);
-        if same(kind, w, get(h, 0), key)? {
-            return Ok(Some(h));
+    fn make_handle(&self, key: Value, init_val: Value) -> Result<Value, NoAnswer> {
+        if let Some(h) = self.handle(key)? {
+            return Ok(h);
         }
-        l = link_next(w, l);
+        let (b, j) = self.bucket_of(key);
+        let h = if is_weak(self.t) {
+            let e = super::weak::make_entry(key, init_val, get(b, j));
+            super::weak::put(b, j, e);
+            e
+        } else {
+            let h = cons(key, init_val);
+            set(b, j, cons(h, get(b, j)));
+            h
+        };
+        let n = self.count() + 1;
+        self.set_count(n);
+        if let Some(size) = self.wanted_size() {
+            self.rehash(size);
+        }
+        Ok(h)
     }
-    Ok(None)
 }
 
 /// The handle `(key . value)` for `key`, if present.
 pub fn get_handle(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
-    let _g = lock(t);
-    get_handle_u(t, key)
+    lock(t).handle(key)
 }
 
 pub fn lookup(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
-    let _g = lock(t);
-    Ok(get_handle_u(t, key)?.map(|h| get(h, 1)))
+    Ok(lock(t).handle(key)?.map(|h| get(h, 1)))
 }
 
 /// The handle for `key`, created with `init` if absent.
 pub fn create_handle(t: Value, key: Value, init_val: Value) -> Result<Value, NoAnswer> {
-    let _g = lock(t);
-    create_handle_u(t, key, init_val)
-}
-
-fn create_handle_u(t: Value, key: Value, init_val: Value) -> Result<Value, NoAnswer> {
-    if let Some(h) = get_handle_u(t, key)? {
-        return Ok(h);
-    }
-    let (b, j) = bucket_of(t, key);
-    let h = if is_weak(t) {
-        let e = super::weak::make_entry(key, init_val, get(b, j));
-        super::weak::put(b, j, e);
-        e
-    } else {
-        let h = cons(key, init_val);
-        set(b, j, cons(h, get(b, j)));
-        h
-    };
-    let n = count(t) + 1;
-    set(t, 1, Value::fix(n as i64));
-    if let Some(size) = wanted_size(t) {
-        rehash(t, size);
-    }
-    Ok(h)
+    lock(t).make_handle(key, init_val)
 }
 
 /// `expect` text of the VM's own tables, which are keyed by `eq?` or `eqv?`.
 pub const OWN_KEYS: &str = "eq? and eqv? keys need no generic";
 
 pub fn insert(t: Value, key: Value, val: Value) -> Result<(), NoAnswer> {
-    let _g = lock(t);
-    let h = create_handle_u(t, key, val)?;
+    let g = lock(t);
+    let h = g.make_handle(key, val)?;
     if is_weak(t) { super::weak::put(h, 1, val) } else { set(h, 1, val) }
     Ok(())
 }
 
 /// Remove `key`; returns its handle if it was present.
 pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
-    let _g = lock(t);
+    let g = lock(t);
     let kind = kind(t);
     let w = is_weak(t);
-    let (b, j) = bucket_of(t, key);
+    let (b, j) = g.bucket_of(key);
     let mut prev = FALSE;
     let mut l = get(b, j);
     while l != NIL {
@@ -439,10 +458,9 @@ pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
             } else {
                 set_next(w, prev, next);
             }
-            let n = count(t) - 1;
-            set(t, 1, Value::fix(n as i64));
-            if let Some(size) = wanted_size(t) {
-                rehash(t, size);
+            g.set_count(g.count() - 1);
+            if let Some(size) = g.wanted_size() {
+                g.rehash(size);
             }
             return Ok(Some(if w { cons(get(h, 0), get(h, 1)) } else { h }));
         }
@@ -453,21 +471,21 @@ pub fn remove(t: Value, key: Value) -> Result<Option<Value>, NoAnswer> {
 }
 
 pub fn clear(t: Value) {
-    let _g = lock(t);
-    let b = get(t, 0);
+    let g = lock(t);
+    let b = g.buckets();
     let w = is_weak(t);
     for i in 0..len_of(b) {
         set_bucket(w, b, i, NIL);
     }
-    set(t, 1, Value::fix(0));
+    g.set_count(0);
 }
 
 /// Every handle, in bucket order (fresh pairs for a weak table).
 pub fn handles(t: Value) -> Vec<Value> {
-    let _g = lock(t);
-    let b = get(t, 0);
+    let g = lock(t);
+    let b = g.buckets();
     let w = is_weak(t);
-    let mut out = Vec::with_capacity(count(t));
+    let mut out = Vec::with_capacity(g.count());
     for i in 0..len_of(b) {
         let mut l = get(b, i);
         while l != NIL {
@@ -485,29 +503,27 @@ pub fn is_weak_table(t: Value) -> bool {
 /// Change the table's equality (Guile tables have none of their own: the
 /// accessor family decides). Rehashes existing entries.
 pub fn set_kind(t: Value, k: Kind) {
-    let _g = lock(t);
+    let g = lock(t);
     let f = flags(t) & !KIND_MASK;
     set(t, 2, Value::fix(f | k as i64));
-    let n = len_of(get(t, 0));
-    rehash(t, n);
+    g.rehash(len_of(g.buckets()));
 }
 
 /// Adjust the entry count (`hashx-*` links handles itself).
 /// For `hashx-*`: the count changes by `d`; the size the table should
 /// have now, if not its own (the caller rehashes with its procedure).
 pub fn add_count(t: Value, d: i64) -> Option<usize> {
-    let _g = lock(t);
-    set(t, 1, Value::fix(count(t) as i64 + d));
-    wanted_size(t)
+    let g = lock(t);
+    g.set_count((g.count() as i64 + d) as usize);
+    g.wanted_size()
 }
 
 /// A bucket vector the caller filled, of a size from `add_count`.
 pub fn set_buckets(t: Value, b: Value) {
-    let _g = lock(t);
-    set(t, 0, b);
+    lock(t).set_buckets(b);
 }
 
 /// The bucket vector (for `hashx-*`, which hash with user procedures).
 pub fn buckets(t: Value) -> Value {
-    get(t, 0)
+    get(t, BUCKETS)
 }
