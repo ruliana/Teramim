@@ -90,6 +90,15 @@ jobs:
         run: rvm/target/release/tera --image install /tmp/image/stage2.rvi
       - name: Unit and property tests
         run: tests/unit.sh
+      - name: Stores and pins of a real run are steps of spec/Publish.tla
+        run: |
+          curl -sSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          cargo build --release --features trace --manifest-path rvm/Cargo.toml
+          rvm/target/release/tera --image install /tmp/image/stage2.rvi
+          for p in store-and-publish finish-and-publish; do
+            RVM_TRACE_SHARE=/tmp/$p.log rvm/target/release/tera tests/stress/$p.scm
+            tests/trace.py /tmp/$p.log /tmp/tla2tools.jar 3000
+          done
   programs:
     # The same programs on Guile and on tera.
     needs: image
