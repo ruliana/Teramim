@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 CODE=${CODE:-code}
 TERA_REPL=${TERA_REPL:-$here/../../../tools/tera-repl}
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# (Processes of VS Code write there for a moment after it has ended.)
+trap 'for i in 1 2 3 4 5 6 7 8; do rm -rf "$work" 2>/dev/null && break; sleep 1; done' EXIT
 mkdir -p "$work/project/shop" "$work/user/User" "$work/run"
 chmod 700 "$work/run"
 printf '{ "teramim.command": "%s", "security.workspace.trust.enabled": false }\n' "$TERA_REPL" >"$work/user/User/settings.json"

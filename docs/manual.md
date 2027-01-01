@@ -493,7 +493,7 @@ Environment variables. Guile's own (`GUILE_LOAD_PATH`,
 | Variable | Default | Meaning |
 |---|---|---|
 | `RVM_CACHE` | `~/.cache/rvm` | Directory of the code cache. |
-| `RVM_CACHE_LIMIT` | 512 | Size limit of the cache, MiB. |
+| `RVM_CACHE_LIMIT` | 4096 | Size limit of the cache, MiB. |
 | `RVM_WORKERS` | cores minus one | Worker threads for futures and forks; 0 is the sequential runtime. |
 | `RVM_GC_THREADS` | cores | Threads that mark in a collection; 1 uses less processor time on programs that collect a lot. |
 | `RVM_HEAP_FACTOR` | 4.0 | How far the heap may grow before the next collection, as a multiple of what is live (at least 1.1); with more than 128 MiB live, at most 3. Lower: less memory, more collections. |
