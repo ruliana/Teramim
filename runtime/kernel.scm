@@ -1667,20 +1667,22 @@
   (set-object-properties! obj (assq-set! (object-properties obj) key val))
   val)
 
-(define (%extension-procedure init name)
-  (cdr (assq name (%extension-bindings init))))
-(define %box-cas! (%extension-procedure "scm_init_atomic" 'atomic-box-compare-and-swap!))
-(define %make-box (%extension-procedure "scm_init_atomic" 'make-atomic-box))
-(define %box-ref (%extension-procedure "scm_init_atomic" 'atomic-box-ref))
-(define %box-set! (%extension-procedure "scm_init_atomic" 'atomic-box-set!))
-(define %broadcast (%extension-procedure "scm_init_ice_9_threads" 'broadcast-condition-variable))
-(define %wait (%extension-procedure "scm_init_ice_9_threads" 'wait-condition-variable))
-(define %make-condition (%extension-procedure "scm_init_ice_9_threads" 'make-condition-variable))
-(define %unlock (%extension-procedure "scm_init_ice_9_threads" 'unlock-mutex))
-(define %make-mutex (%extension-procedure "scm_init_ice_9_threads" 'make-mutex))
-(define %lock (%extension-procedure "scm_init_ice_9_threads" 'lock-mutex))
+(define %atomic (%extension-bindings "scm_init_atomic"))
+(define %threads (%extension-bindings "scm_init_ice_9_threads"))
+(define %box-cas! (assq-ref %atomic 'atomic-box-compare-and-swap!))
+(define %make-box (assq-ref %atomic 'make-atomic-box))
+(define %box-ref (assq-ref %atomic 'atomic-box-ref))
+(define %box-set! (assq-ref %atomic 'atomic-box-set!))
+(define %broadcast (assq-ref %threads 'broadcast-condition-variable))
+(define %wait (assq-ref %threads 'wait-condition-variable))
+(define %make-condition (assq-ref %threads 'make-condition-variable))
+(define %unlock (assq-ref %threads 'unlock-mutex))
+(define %mutex-level (assq-ref %threads 'mutex-level))
+(define %make-mutex (assq-ref %threads 'make-mutex))
+(define %lock (assq-ref %threads 'lock-mutex))
+(define %lock-unless-circle (assq-ref %threads '%lock-unless-circle))
 (define %eval-lock
-  ((%extension-procedure "scm_init_ice_9_threads" 'make-recursive-mutex)))
+  ((assq-ref %threads 'make-recursive-mutex)))
 
 ;; A promise holds one atomic box with its state, a pair:
 ;;   (#t . VALUE)          done
@@ -3685,28 +3687,152 @@
         (resolve-interface import-set #:version '())
         (general import-set))))
 
-;; boot-9 looks a module up with the lock of the module system, which whoever
-;; loads a module holds until it is loaded.  Code looks one up when it uses a
-;; name for the first time, and must not wait there: the load may be waiting
-;; for this thread (a module that starts threads), and in a guard of
-;; `dynamic-wind' a wait lets asyncs in.  A module that is loaded needs no
-;; lock: tables can be read while another thread writes them.
+;; Each module has a lock while it is loaded, which the thread that loads it
+;; holds.  boot-9 has one lock for all, and holds it while the body of a module
+;; runs, which hangs when the body waits for a thread that loads another one.
+;; `call-with-module-autoload-lock' is that lock, and here only for the tables
+;; of modules: no program's code runs under it.
+;;
+;; Threads that load modules which import each other would wait for each other.
+;; The last of them does not wait: it goes on with the module as far as it is
+;; loaded, as one thread does that loads both, and waits for the rest of it once
+;; its own module is there.  So only the bodies of such modules see half a one.
+
+;; File -> mutex, for as long as somebody has it or waits for it.  The name of
+;; a file is as in `autoloads-in-progress': a pair, directory and name.
+(define %module-locks (make-weak-value-hash-table))
+(define (%module-file name)
+  (let lp ((name (map symbol->string name)) (directory ""))
+    (if (pair? (cdr name))
+        (lp (cdr name) (string-append directory (car name) "/"))
+        (cons directory (car name)))))
+;; The files that the thread loads, innermost first.
+(define %loads (make-thread-local-fluid '()))
+;; How many threads load a module.
+(define %loaders 0)
+(define (%count-loader! by)
+  (if (null? (fluid-ref %loads)) (set! %loaders (+ %loaders by))))
+;; (FILE . LOCK): FILE went on without waiting for LOCK, and is not whole until
+;; that is free.
+(define %skipped-locks '())
+(define (%lock-or-skip lock)
+  (or (%lock-unless-circle lock)
+      (call-with-module-autoload-lock
+       (lambda ()
+         (for-each (lambda (file)
+                     (let ((skipped (cons file lock)))
+                       (if (not (member skipped %skipped-locks))
+                           (set! %skipped-locks (cons skipped %skipped-locks)))))
+                   (fluid-ref %loads))
+         #f))))
+(define (%wait-for-skipped file)
+  (for-each
+   (lambda (skipped)
+     (let ((lock (cdr skipped)))
+       (if (and (equal? (car skipped) file) (%lock-or-skip lock))
+           (begin
+             ;; (More than once: this thread is who loads that module.)
+             (if (eq? (%mutex-level lock) 1)
+                 (call-with-module-autoload-lock
+                  (lambda ()
+                    (set! %skipped-locks
+                          (let lp ((l %skipped-locks))
+                            (cond ((null? l) '())
+                                  ((eq? (cdar l) lock) (lp (cdr l)))
+                                  (else (cons (car l) (lp (cdr l))))))))))
+             (%unlock lock)))))
+   %skipped-locks))
+;; Calls THUNK when no other thread loads FILE, but one that waits for this.
+(define (%with-module-lock file thunk)
+  (let ((lock (call-with-module-autoload-lock
+               (lambda ()
+                 (or (hash-ref %module-locks file)
+                     (let ((new (%make-mutex 'recursive)))
+                       (hash-set! %module-locks file new)
+                       new)))))
+        (locked? #f))
+    (let ((result (%dynamic-wind
+                   (lambda () (set! locked? (%lock-or-skip lock)))
+                   thunk
+                   (lambda () (if locked? (%unlock lock))))))
+      (%wait-for-skipped file)
+      result)))
+
+(define (%load-module-file file)
+  (let ((loaded? #f))
+    (%dynamic-wind
+     (lambda ()
+       (call-with-module-autoload-lock
+        (lambda ()
+          (%count-loader! 1)
+          (autoload-in-progress! (car file) (cdr file)))))
+     (lambda ()
+       (with-fluids ((current-reader #f) (%loads (cons file (fluid-ref %loads))))
+         (save-module-excursion
+          (lambda ()
+            (let ((tag (make-prompt-tag)))
+              (set-current-module (make-fresh-user-module))
+              (call-with-prompt tag
+                (lambda ()
+                  (primitive-load-path (string-append (car file) (cdr file))
+                                       (lambda () (abort-to-prompt tag)))
+                  (set! loaded? #t))
+                (lambda (k) #f)))))))
+     (lambda ()
+       (call-with-module-autoload-lock
+        (lambda ()
+          (%count-loader! -1)
+          (set-autoloaded! (car file) (cdr file) loaded?)))))
+    loaded?))
+
+(define* (%try-module-autoload name #:optional version)
+  (let ((file (%module-file name)))
+    (resolve-module (list-head name (- (length name) 1)) #f)
+    (%with-module-lock file
+      (lambda ()
+        (and (not (call-with-module-autoload-lock
+                   (lambda () (autoload-done-or-in-progress? (car file) (cdr file)))))
+             (%load-module-file file))))))
+
+;; A module that is loaded needs no lock: tables can be read while another
+;; thread writes them.  Code looks one up when it uses a name for the first
+;; time, also in a guard of `dynamic-wind', where a wait lets asyncs in.
 (define (%resolve-module/loaded general)
   (define root (general '() #f))
+  (define (loaded name)
+    (let ((module (nested-ref-module root name)))
+      (and module (module-public-interface module) module)))
+  (define (others-load?)
+    (not (eq? %loaders (if (null? (fluid-ref %loads)) 0 1))))
   ;; (Compared, not taken apart: `autoload-in-progress!' takes anything. A
   ;; module with a number in its name has no file.)
-  (define (loading? name)
-    (and (pair? autoloads-in-progress)
-         (and-map symbol? name)
-         (let lp ((name (map symbol->string name)) (directory ""))
-           (if (pair? (cdr name))
-               (lp (cdr name) (string-append directory (car name) "/"))
-               (member (cons directory (car name)) autoloads-in-progress)))))
+  (define (wait-until-whole name)
+    (if (and (pair? name) (and-map symbol? name))
+        (let ((file (%module-file name)))
+          (if (member file autoloads-in-progress)
+              (%with-module-lock file (lambda () #f))
+              (%wait-for-skipped file)))))
+  ;; After the module was found: who finds one that is being loaded also finds
+  ;; that somebody loads it.  And who finds that nobody does any more also finds
+  ;; what they skipped.
+  (define (whole name)
+    (if (or (others-load?) (pair? %skipped-locks))
+        (wait-until-whole name)))
   (define* (resolve-module name #:optional (autoload #t) (version #f) #:key (ensure #t))
-    (let ((module (and (not version) (nested-ref-module root name))))
-      (if (and module (module-public-interface module) (not (loading? name)))
-          module
-          (general name autoload version #:ensure ensure))))
+    (let ((module (loaded name)))
+      (cond
+       ((and module (not version))
+        (whole name)
+        module)
+       ((or module (not autoload))
+        ;; (It has its version when it is whole.)
+        (if version (whole name))
+        (let ((module (general name #f version #:ensure ensure)))
+          (whole name)
+          module))
+       (else
+        (try-load-module name version)
+        (general name #f #f #:ensure ensure)))))
   resolve-module)
 
 ;; The absolute name of the file that the syntax X is in, or #f.  A file found
@@ -3736,6 +3862,22 @@
   ((module-ref internal 'make-syntax)
    (part 'syntax-expression) (part 'syntax-wrap) (part 'syntax-module) #f))
 
+;; An interface that loads its module when somebody asks for one of BINDINGS is
+;; asked for every name that is looked up.  boot-9 catches whatever is thrown
+;; meanwhile, also what an async throws: only the names it offers go there.
+;; (`%pure?' reads BINDINGS out of the closure: effects.rs, `declines'.)
+(define (%make-autoload-interface/asked general)
+  (define (make-autoload-interface module name bindings)
+    (let* ((interface (general module name bindings))
+           (load (module-binder interface)))
+      ;; (boot-9 takes anything as BINDINGS, and then each lookup warns.)
+      (if (list? bindings)
+          (set-module-binder! interface
+            (lambda (module name define?)
+              (and (memq name bindings) (load module name define?)))))
+      interface))
+  make-autoload-interface)
+
 ;; Once boot-9 has run.  (Not `set!': `map' would then count as a variable
 ;; that changes, and nothing that calls it as constant.)
 (define (%after-boot)
@@ -3752,6 +3894,18 @@
   (%stand-in-handlers!)
   (variable-set! (module-variable the-root-module 'resolve-module)
                  (%resolve-module/loaded resolve-module))
+  (variable-set! (module-variable the-root-module 'try-module-autoload) %try-module-autoload)
+  (let* ((autoload (module-variable the-root-module 'make-autoload-interface))
+         (user (resolve-module '(guile-user) #f))
+         (make (%make-autoload-interface/asked (variable-ref autoload))))
+    (variable-set! autoload make)
+    ;; boot-9 has made this one already.
+    (set-module-uses! user
+      (map (lambda (used)
+             (if (eq? (module-kind used) 'autoload)
+                 (make user '(system base compile) '(compile compile-file))
+                 used))
+           (module-uses user))))
   (variable-set! (module-variable the-root-module 'current-filename) (%current-filename-macro))
   (let ((load (module-variable the-root-module 'load)))
     (variable-set! load (%load-macro (macro-transformer (variable-ref load)))))

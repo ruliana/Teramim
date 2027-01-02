@@ -679,10 +679,11 @@ Status values:
   module calls `resolve-module`, which takes it.
 - **Also:** in the second guard of `with-mutex` this wait lets an async in. If
   the async throws, the mutex stays locked.
-- **rvm:** a module that is loaded is found without the lock, and `map` and the
-  other loops that finish on several cores need no module for that. A thread
-  that uses a module which is not loaded yet still waits
-  (`tests/diff/module-threads.scm`).
+- **Also:** a module that waits for a thread which loads another module, and a
+  module that needs a mutex whose owner loads another one, hang too (3.0.9, run).
+- **rvm:** each module has a lock of its own while it is loaded, and one that is
+  loaded is found without it (`tests/diff/module-threads.scm`,
+  `tests/diff/module-locks.scm`).
 
 ## G68. Signals make `poll` wait for ever (seen in the source, not run)
 
@@ -757,6 +758,22 @@ Status values:
   `<class>` counts as a class, and its layout is read behind its end.
 - **rvm:** had it too. An object is a vtable only if it has the fields of one
   (`tests/stress/class-without-fields.scm`).
+
+## G74. What an async throws is lost during a lookup of a name (confirmed)
+
+- **Guile version:** 3.0.9 (run), 3.0.12 (`ice-9/boot-9.scm`).
+- **Repro:** `tests/diff/async-in-autoload.scm`: a thread looks names up in a
+  module that has an `#:autoload` of another one, and an async throws there.
+- **Expected:** the throw ends the thread. In 3.0.9, 47 of 500 were lost: the
+  thread goes on, with `;;; Failed to autoload` and a name that nobody
+  autoloads as a warning.
+- **Cause:** the interface of an autoload is asked for every name, and
+  `make-autoload-interface` looks whether the name is one of its own inside
+  `false-if-exception`. `(guile-user)` has such an interface, so any program
+  has. `cancel-thread` does not throw, and is not lost.
+- **rvm:** had it too. Only the names of the autoload go there now. What
+  arrives while the module itself is loaded is still caught: the warning says
+  so, and the name is unbound.
 
 ## Not bugs (checked and found to match the spec)
 

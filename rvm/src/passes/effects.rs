@@ -2185,9 +2185,9 @@ fn module_variables(m: Value, name: Value, depth: usize, out: &mut Vec<Value>) -
     Ok(())
 }
 
-/// Whether the binder of an autoload interface (`make-autoload-interface`)
-/// has nothing for `name`: it answers only for the names in a list it
-/// captured.
+/// Whether the binder of an autoload interface (kernel.scm,
+/// `%make-autoload-interface/asked`) has nothing for `name`: it answers only
+/// for the names in the one list it captured.
 fn declines(binder: Value, name: Value) -> bool {
     let mut lists = 0;
     for i in 1..if o::is_closure(binder) { o::len_of(binder) } else { 1 } {
@@ -2200,6 +2200,5 @@ fn declines(binder: Value, name: Value) -> bool {
             l = o::get(l, 1);
         }
     }
-    // (That list, and the module's name.)
-    lists == 2
+    lists == 1
 }

@@ -1,0 +1,6 @@
+(2 ("deadlock: threads wait for each other's mutexes" "ok"))
+(3 ("deadlock: threads wait for each other's mutexes" "ok" "ok"))
+(6 ("deadlock: threads wait for each other's mutexes" "ok" "ok" "ok" "ok" "ok"))
+(1 "mutex already locked by thread")
+(limit ("no-error" "no-error"))
+(in-order (ok ok ok ok ok ok))

@@ -379,6 +379,9 @@ pub fn bv_size(n: u8) -> usize {
     }
 }
 
+// (Left to the compiler, a change anywhere in the program can move it out of
+// its one caller, which then takes 3% longer.)
+#[inline(always)]
 fn bv_slice<'a>(x: Value, i: u64, size: usize, who: &str) -> R<&'a mut [u8]> {
     use crate::runtime::bytevectors as bv;
     if !bv::is_bv(x) {

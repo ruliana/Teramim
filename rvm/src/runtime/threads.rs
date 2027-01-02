@@ -98,6 +98,7 @@ pub fn after_fork() {
         }
         x == me.0
     });
+    WANTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 struct Start {
@@ -297,10 +298,56 @@ fn try_take(inner: &MInner, kind: i64, me: u64) -> Option<R<()>> {
     }
 }
 
-/// `lock-mutex`: Ok(true) when acquired, Ok(false) on timeout.
+/// The threads that have a mutex and wait, without a limit, for another one,
+/// which comes second. Only they can be part of a circle of threads that
+/// wait for each other.
+static WANTS: Mutex<Vec<(u64, &'static MInner)>> = Mutex::new(Vec::new());
+
+/// The calling thread is in `WANTS`.
+struct Wants(u64);
+
+impl Wants {
+    /// `None`: to wait for `inner` would close a circle, and never end.
+    /// That is sure, unless an async comes for one of them. The last one of
+    /// the circle wants what `me` has, so it sleeps, and keeps what it has;
+    /// so does the one before it, and so on. `WANTS` is locked meanwhile.
+    fn new(me: u64, inner: &'static MInner) -> Option<Wants> {
+        let mut wants = WANTS.lock().unwrap();
+        let mut at = inner;
+        // (Who was just given what it wants may still be there, and leads
+        // to itself.)
+        for _ in 0..=wants.len() {
+            let owner = at.owner.load(SeqCst);
+            if owner == me {
+                return None;
+            }
+            match wants.iter().find(|w| w.0 == owner) {
+                Some(w) => at = w.1,
+                None => break,
+            }
+        }
+        wants.push((me, inner));
+        Some(Wants(me))
+    }
+}
+
+impl Drop for Wants {
+    fn drop(&mut self) {
+        WANTS.lock().unwrap().retain(|w| w.0 != self.0);
+    }
+}
+
+enum Locked {
+    Yes,
+    /// The time is over.
+    Late,
+    /// The owner waits, maybe through other threads, for this one.
+    Circle,
+}
+
 /// Lock a mutex. `interruptible`: a pending async ends the wait with a
 /// redirect that runs it and calls the primitive again.
-fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
+fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<Locked> {
     let m = mutex_arg(a[0], "lock-mutex")?;
     let kind = o::get(m, M_KIND).fix_val();
     let me = current_thread().0;
@@ -308,8 +355,19 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
     if let Some(r) = try_take(inner, kind, me) {
         r?;
         o::set(m, M_OWNER, current_thread());
-        return Ok(true);
+        return Ok(Locked::Yes);
     }
+    // SAFETY: the calling OS thread's own VM thread.
+    let has_others = unsafe { (*vt::current()).mutexes > 0 };
+    let _wants = if has_others && until.is_none() && kind != 2 {
+        let w = Wants::new(me, inner);
+        if w.is_none() && interruptible {
+            return Ok(Locked::Circle);
+        }
+        w
+    } else {
+        None
+    };
     let _s = interruptible.then(|| {
         super::asyncs::sleeping(Box::new(move || {
             let _g = inner.park.lock().unwrap();
@@ -347,7 +405,7 @@ fn lock(a: &[Value], until: Option<Instant>, interruptible: bool) -> R<bool> {
     if got {
         o::set(a[0], M_OWNER, current_thread());
     }
-    Ok(got)
+    Ok(if got { Locked::Yes } else { Locked::Late })
 }
 
 /// Free `inner` entirely and wake a sleeper if there is one.
@@ -472,7 +530,8 @@ fn wait_cv(a: &[Value], since: Option<u64>) -> R<Value> {
     drop(_s);
     c.waiters.fetch_sub(1, SeqCst);
     // Reacquire; an async waits until the mutex is held again, and the
-    // wait then starts over.
+    // wait then starts over. (Nor is a circle an error here: the caller
+    // could not tell that it has no mutex.)
     lock(&a[1..2], None, false)?;
     // (A signal may have come before the mutex: it woke this thread too.)
     match woken.or_else(|| (c.generation.load(SeqCst) != start).then_some(true)) {
@@ -557,8 +616,15 @@ pub fn register(b: &mut Builder) {
     prim!(b, "mutex?", 1, 1, PURE, |c, a| Ok(Value::bool(o::is(a[0], ty(&T_MUTEX)))));
     prim!(b, "lock-mutex", 1, 2, BLOCKS, |c, a| {
         let until = timeout_arg(a, 1, "lock-mutex")?;
-        Ok(Value::bool(lock(a, until, true)?))
+        match lock(a, until, true)? {
+            Locked::Circle => {
+                Err(Error::misc(Some("lock-mutex"), "deadlock: threads wait for each other's mutexes", vec![]))
+            }
+            got => Ok(Value::bool(matches!(got, Locked::Yes))),
+        }
     });
+    // (%lock-unless-circle mutex): #f where `lock-mutex` raises a deadlock.
+    prim!(b, "%lock-unless-circle", 1, 1, BLOCKS, |c, a| Ok(Value::bool(matches!(lock(a, None, true)?, Locked::Yes))));
     prim!(b, "unlock-mutex", 1, 1, 0, |c, a| {
         unlock_inner(mutex_arg(a[0], "unlock-mutex")?, "unlock-mutex")?;
         Ok(TRUE)
