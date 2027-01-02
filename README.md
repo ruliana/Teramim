@@ -41,7 +41,47 @@ tera -c '(display 42)'  # evaluate an expression
   `,step`, `,trace`, statprof and the FFI (`(system foreign)`) all work.
 - **Runs on** Linux x86-64, Linux AArch64 and macOS arm64, JIT on all three.
 
-## What's new in 1.1.8
+## What's new in 1.1.9
+
+A release of fixes, found by running the tests of 35 real projects,
+unmodified, on Guile 3.0.12 and on Teramim: Guix, Mes, Shepherd, guile-git,
+Nyacc, Haunt and others. Anyone can repeat that with
+[`tests/corpus/run.py`](tests/corpus/run.py), and every change to Teramim
+runs it now, without Guix.
+
+What stopped programs:
+
+- **A file that does not compile runs.** Guile warns and evaluates the file;
+  Teramim ended the program. Guix and Mes did not start because of this.
+- **Modules that import each other** could compile for ever: a program with
+  twelve of them did not start.
+- **`guile-git` and `guile-lzlib`** found a function of libguile missing, and
+  guile-git could crash when it freed what it had allocated.
+- **A generic function called with more than 20 arguments**, as `make` with
+  ten keywords is, raised an error.
+- **A new `-L DIRECTORY` compiled the whole program again.** Now only what the
+  directory changes is compiled.
+
+What gave wrong results:
+
+- **`sendfile` put bytes in the wrong order** when the port had text to write:
+  what was displayed before came after the copied file.
+- **`select` reported a refused connection** as an exceptional condition too.
+- **`dynamic-link` did not raise an error** for a library that is not there.
+- **Objects that C libraries free** were freed in another order than in Guile,
+  an owner before what belongs to it.
+- `stat` and `fsync` refused output ports, `%make-void-port` refused modes that
+  Guile takes, and `(backtrace)` raised an error.
+- **Futures that store into the same object** could damage memory: a wrong
+  value, or a crash later.
+- **At the prompt**, `load` did not find a file of the current directory,
+  reports could quote the wrong line, and `retry` ran the code from before an
+  edit.
+
+Large files compile faster: one with 2,000 definitions in 49 s, was 75. The code
+cache holds 4 GB, was 512 MB (`RVM_CACHE_LIMIT`).
+
+## What changed in 1.1.8
 
 **Programs as one file.** `tera bundle -o shop shop.scm` makes a file that
 runs on a machine without Teramim. A small program takes 9 MB, one with
@@ -308,17 +348,17 @@ be moved.
 
 ```sh
 # Linux x86-64 (for AArch64: aarch64-unknown-linux-gnu)
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.8/tera-1.1.8-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tera-1.1.8-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/tera-1.1.8-x86_64-unknown-linux-gnu/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.9/tera-1.1.9-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tera-1.1.9-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/tera-1.1.9-x86_64-unknown-linux-gnu/bin:$PATH"
 tera --version
 ```
 
 ```sh
 # macOS arm64, version 15 or later
-curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.8/tera-1.1.8-aarch64-apple-darwin.tar.gz
-tar -xzf tera-1.1.8-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/tera-1.1.8-aarch64-apple-darwin/bin:$PATH"
+curl -LO https://github.com/ruliana/teramim/releases/download/v1.1.9/tera-1.1.9-aarch64-apple-darwin.tar.gz
+tar -xzf tera-1.1.9-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/tera-1.1.9-aarch64-apple-darwin/bin:$PATH"
 ```
 
 `SHA256SUMS` on the release page has the checksums.
@@ -328,7 +368,7 @@ export PATH="$PWD/tera-1.1.8-aarch64-apple-darwin/bin:$PATH"
   system, [build from source](#build-from-source).
 - **macOS:** the binary is signed ad hoc, not notarized. If you
   downloaded it with a browser, clear the quarantine flag first:
-  `xattr -dr com.apple.quarantine tera-1.1.8-aarch64-apple-darwin`.
+  `xattr -dr com.apple.quarantine tera-1.1.9-aarch64-apple-darwin`.
 - **First run:** takes about 2 s on a 4-core VM: the compiler and the
   library are unpacked from the bundled image into `~/.cache/rvm`
   (100 MB). Your own files are compiled the first time they run. Later

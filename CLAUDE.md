@@ -62,6 +62,10 @@ first test file with a regression).
   says that older code does not run: docs/releasing.md, Compiled code.
 - `tests/bundle.sh` (40 s): programs as one file, after a change to
   `tera bundle`, the loader, load paths or what a start of tera reads.
+- `tests/corpus/run.py PROJECT...`: the tests of real projects, unmodified, on
+  stock Guile (`GUILE`) and tera, after a change to modules, macros, GOOPS, the
+  FFI or what a procedure accepts. Without names it takes all, Guix too
+  (hours); `--not guix` is what CI runs.
 - Before a push: the test files of every area the diff touches, and
   `tools/bootstrap.sh /tmp/boot` when the loader, the exporter or the
   cache changed. CI does it for every change.
@@ -76,10 +80,10 @@ first test file with a regression).
 
 ## CI jobs
 
-Job `image` compiles the compiler and the library once; every other job
-starts from its archive or its image. A new check goes into the job of its
-kind (`programs`, `prove`, `work`, `libraries`, `fuzz`), with `TERA` or `RVM`
-naming the binary. A new job is also added to `needs` of job `test`, the
+Job `image` compiles the compiler and the library once; every other job starts
+from its archive or its image. A new check goes into the job of its kind
+(`programs`, `prove`, `work`, `libraries`, `corpus`, `fuzz`), with `TERA` or
+`RVM` naming the binary. A new job is also added to `needs` of job `test`, the
 check that main requires.
 
 A pull request can merge without main's last changes, so two that passed

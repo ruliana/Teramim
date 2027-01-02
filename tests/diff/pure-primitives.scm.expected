@@ -28,6 +28,7 @@
 %hash-handles *
 %highlight
 %list-clock
+%load-port-fluid
 %locale-string->inexact *
 %locale-string->integer *
 %loop-clock

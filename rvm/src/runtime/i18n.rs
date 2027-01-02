@@ -121,11 +121,23 @@ fn string_case(a: &[Value], who: &str, to: Case) -> R<Value> {
     Ok(o::string_from_chars(&in_locale(l, || unicode::locale_case(to, &s))))
 }
 
+fn codeset() -> String {
+    super::sys::codeset(&unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy())
+}
+
+/// Whether the codeset of the current locale has every character of `s`.
+pub fn in_codeset(s: &str) -> bool {
+    s.is_ascii() || {
+        let codeset = codeset();
+        s.chars().all(|c| super::ports::enc::encode(&codeset, c, &mut Vec::new()))
+    }
+}
+
 /// `s` in the codeset of the current locale, for a libc function that
 /// reads text (scm_to_locale_string); a character the codeset lacks
 /// becomes `?`.
 pub fn locale_bytes(s: &str) -> Vec<u8> {
-    let codeset = super::sys::codeset(&unsafe { CStr::from_ptr(libc::nl_langinfo(libc::CODESET)) }.to_string_lossy());
+    let codeset = codeset();
     let mut out = Vec::new();
     for c in s.chars() {
         if !super::ports::enc::encode(&codeset, c, &mut out) {

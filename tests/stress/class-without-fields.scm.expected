@@ -1,0 +1,12 @@
+initialize: misc-error
+initialize, class of an instance: done
+make: made
+a vtable?: #f
+its name: wrong-type-arg
+its instance: wrong-type-arg
+its layout: out-of-range
+%init-layout!: wrong-type-arg
+class-of: #t
+print: goops-error
+an instance without slots: #t
+an older instance: #t

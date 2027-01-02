@@ -1,5 +1,5 @@
 ;; What an async throws while a name is looked up is not lost, also where a
-;; module autoloads another one.  (Guile: docs/guile-bugs.md, G73.)
+;; module autoloads another one.  (Guile: docs/guile-bugs.md, G74.)
 (use-modules (ice-9 threads))
 (set-current-error-port (%make-void-port "w")) ; threads report each throw
 (current-warning-port (%make-void-port "w"))

@@ -1,0 +1,27 @@
+0
+(send 4) => (4 "<0123>")
+(send 4 3) => (4 "<3456>")
+(send 40 0) => (10 "<0123456789>")
+(stat:size (stat out)) => 0
+(stat:size (stat out)) => 4
+(stat:type (stat out)) => regular
+(stat out) => (raised . wrong-type-arg)
+(refused) => ((0 1 0) #t)
+(hung-up) => (1 0 0)
+(void-port mode) => (#t #f #f)
+(void-port mode) => (#t #t #f)
+(void-port mode) => (#t #f #t)
+(void-port mode) => (#t #t #t)
+(void-port mode) => (#t #f #f)
+(void-port mode) => (#t #t #f)
+(open-file (in-dir "in") "") => (raised . out-of-range)
+(dynamic-link "libthere-is-no-such-library") => (raised . misc-error)
+(false-if-exception (dynamic-link "/no/such/library")) => #f
+(number? (string-contains (with-output-to-string f) "Backtrace:\n")) => #t
+mkdir(proc lambda-name) => (raised . encoding-error)
+open-file(proc lambda-name) => (raised . encoding-error)
+stat(proc lambda-name) => (raised . encoding-error)
+delete-file(proc lambda-name) => (raised . encoding-error)
+file-exists?(proc lambda-name) => (raised . encoding-error)
+opendir(proc lambda-name) => (raised . encoding-error)
+getenv(proc lambda-name) => (raised . encoding-error)

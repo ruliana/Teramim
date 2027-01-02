@@ -37,6 +37,10 @@ tests/stress/first-forks.scm  at luck=1..40
 tests/stress/fork-sleepers.scm
 # The child waits with what its thread has waited with before.
 tests/stress/fork-waits.scm
+# It breaks <class> for its whole process, so it runs alone (not in par).
+tests/stress/class-without-fields.scm
+tests/stress/class-without-fields.scm  at jit=1
+tests/stress/class-without-fields.scm  at check
 # The line editor waits for a line, and other threads go on.
 tests/stress/readline-threads.scm
 
@@ -56,6 +60,7 @@ differs tests/diff/gc-loop.scm in par at seed=1 check
 differs tests/diff/asyncs-order.scm in par  # signals
 differs tests/diff/asyncs-signals.scm in par async  # signals; prints processor time that the handler uses
 differs tests/diff/auto-parallel-alarm.scm in par  # one alarm for all
+differs tests/diff/ffi-libguile.scm in par  # automatic finalization is one switch for all
 differs tests/diff/futures-escape.scm in par  # one alarm for all
 differs tests/diff/loops.scm in par  # one alarm for all
 differs tests/diff/restart-frames.scm in par  # signals
