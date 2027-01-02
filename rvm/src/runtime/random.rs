@@ -12,7 +12,7 @@ use crate::object::{self as o, Value};
 use crate::prim;
 use dashu_base::{BitTest, UnsignedAbs};
 use dashu_int::UBig;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_RSTATE: OnceLock<u16> = OnceLock::new();
 const A: u64 = 2131995753;

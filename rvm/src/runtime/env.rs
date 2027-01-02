@@ -6,7 +6,7 @@
 use rustc_hash::FxHashSet;
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicPtr, Ordering::*};
-use std::sync::{Mutex, MutexGuard};
+use crate::sync::{Mutex, MutexGuard};
 
 /// The environment, for one thread at a time. Hold it for C calls only: a
 /// thread that waits for it does not stop for the collector.

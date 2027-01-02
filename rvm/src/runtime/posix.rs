@@ -11,7 +11,7 @@ use crate::interp::thread::{blocking, blocking_fd, blocking_open, blocking_sched
 use crate::object::{self as o, EOF, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 fn errno_err(who: &str, args: Vec<Value>) -> Error {
     sys_error(who, std::io::Error::last_os_error(), args)
@@ -31,8 +31,8 @@ pub fn nul_error(v: Value) -> Error {
     Error::misc(None, "string contains #\\nul character: ~S", vec![v])
 }
 
-static FDES_FINALIZERS: std::sync::Mutex<std::collections::BTreeMap<i32, Vec<&'static o::Root>>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static FDES_FINALIZERS: crate::sync::Mutex<std::collections::BTreeMap<i32, Vec<&'static o::Root>>> =
+    crate::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Descriptor `fd` is about to be closed and has finalizers: the error
 /// that sends the closing primitive through `%rvm-close-finalizing`
@@ -1044,7 +1044,7 @@ pub fn register(b: &mut Builder) {
             fn crypt(key: *const libc::c_char, salt: *const libc::c_char) -> *mut libc::c_char;
         }
         // crypt(3) returns static storage: one caller at a time.
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static LOCK: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
         let (key, salt) = (cstr(a[0], "crypt", 1)?, cstr(a[1], "crypt", 2)?);
         let _g = LOCK.lock().unwrap();
         let r = unsafe { crypt(key.as_ptr(), salt.as_ptr()) };
@@ -1324,30 +1324,24 @@ fn reflink(from: &str, to: &str) -> std::io::Result<()> {
 
 /// Runs `f` (fork(2) or clone(2)) with the other threads stopped where
 /// the collector can scan them; the child continues on this thread alone.
-/// Every lock is taken once they are stopped: a thread that waits for one
-/// does not stop.
+/// First they stop, then no thread in native code has a lock.
 fn fork_with(who: &str, args: Vec<Value>, f: impl FnOnce() -> libc::pid_t) -> R<Value> {
     let pid = crate::interp::thread::exclusive(|| {
-        super::threads::wait_started();
-        let prefetch = crate::interp::load::hold_prefetch();
-        let jit = crate::jit::pause();
-        let (events, forkers) = super::tasks::hold();
-        let tickers = super::asyncs::hold();
-        crate::heap::fork(|| {
-            // The last one: a thread may allocate with another lock held.
+        let pid = crate::sync::fork(|| {
+            // (A thread allocates at any time, not only with a lock.)
             let lock = crate::AllocatorForkLock::take();
             let pid = f();
             if pid == 0 {
                 lock.child();
-                jit.child();
-                events.child();
-                forkers.child();
-                tickers.child();
-                prefetch.child();
-                crate::interp::schedule::child();
             }
             pid
-        })
+        });
+        if pid == 0 {
+            crate::heap::child();
+            crate::interp::load::child();
+            crate::interp::schedule::child();
+        }
+        pid
     });
     match pid {
         None => Err(Error::misc(Some(who), "cannot stop the other threads from here", vec![])),

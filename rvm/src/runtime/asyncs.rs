@@ -22,7 +22,7 @@ use crate::interp::thread::{self as vt, Thread};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Condvar, Mutex};
+use crate::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Bits of `Interrupt::flags`.
@@ -81,17 +81,6 @@ impl Interrupt {
     /// The thread starts taking polls at `poll`.
     pub fn attach(&self, poll: *const AtomicU32) {
         self.links.lock().unwrap().poll = poll;
-    }
-    /// In a forked child, for the thread it has (`poll`) and for those it
-    /// does not have (null). The threads of the parent may have held these
-    /// locks: the one that delivers signals runs on during a fork.
-    pub fn after_fork(&self, poll: *const AtomicU32) {
-        // SAFETY: the child has one thread, which holds none of them.
-        unsafe {
-            crate::jit::reset(&self.links, Mutex::new(Links { poll, wake: None }));
-            crate::jit::reset(&self.nap, Mutex::new(()));
-            crate::jit::reset(&self.nap_cv, Condvar::new());
-        }
     }
     /// The thread is gone: nothing more is delivered.
     pub fn detach(&self) {
@@ -276,7 +265,7 @@ pub fn wait<T: PartialEq + From<i8>>(mut f: impl FnMut() -> T) -> Result<T, Inte
 #[derive(Clone, Copy)]
 pub struct Limit(Option<Instant>);
 
-static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(schedule::now);
+static EPOCH: crate::sync::LazyLock<Instant> = crate::sync::LazyLock::new(schedule::now);
 
 impl Limit {
     pub fn arg(v: Value) -> R<Limit> {
@@ -360,7 +349,7 @@ fn kicker() {
         (k, pause) = if k.of.is_empty() {
             (KICK_CV.wait(k).unwrap(), FIRST)
         } else {
-            (KICK_CV.wait_timeout(k, pause).unwrap().0, LONGEST.min(2 * pause))
+            (KICK_CV.wait_timeout(k, pause).unwrap(), LONGEST.min(2 * pause))
         };
     }
 }
@@ -636,14 +625,10 @@ pub fn after_fork() {
     if PIPE_W.swap(-1, SeqCst) >= 0 {
         let _ = start_delivery();
     }
-    // The threads for kicks and ticks are gone; a condition variable names its thread as a waiter (waking a
-    // waiter that does not exist traps on macOS), so they start over.
-    // SAFETY: the child has one thread.
-    unsafe {
-        crate::jit::reset(&raw const TICK_CV, Condvar::new());
-        crate::jit::reset(&raw const KICK_CV, Condvar::new());
-        crate::jit::reset(&raw const KICKS, Mutex::new(Kicks { of: Vec::new(), runs: false }));
-    }
+    // The threads for kicks and ticks are gone, and so are the tickers of
+    // the parent's threads.
+    TICKERS.lock().unwrap().clear();
+    *KICKS.lock().unwrap() = Kicks { of: Vec::new(), runs: false };
     TICK_ID.store(1, SeqCst);
 }
 
@@ -680,7 +665,7 @@ fn itimer_pair(v: &libc::itimerval) -> Value {
 
 /// A thunk to run as an async of a thread once per period of the
 /// thread's processor time.
-pub struct Ticker {
+struct Ticker {
     id: u64,
     intr: &'static Interrupt,
     thunk: &'static o::Root,
@@ -707,12 +692,6 @@ static TICKERS: Mutex<Vec<Ticker>> = Mutex::new(Vec::new());
 static TICK_CV: Condvar = Condvar::new();
 static TICK_ID: AtomicU64 = AtomicU64::new(1);
 
-/// The lock of the thread that ticks, which also queues asyncs while the
-/// world is stopped (`posix::fork_with`).
-pub fn hold() -> crate::jit::Held<Vec<Ticker>> {
-    crate::jit::Held::new(&TICKERS)
-}
-
 /// Marks the threads whose tick is due. One thread for the process; it
 /// sleeps while nobody asked for ticks.
 fn ticker_thread() {
@@ -724,7 +703,7 @@ fn ticker_thread() {
             continue;
         };
         if next > now {
-            g = TICK_CV.wait_timeout(g, next - now).unwrap().0;
+            g = TICK_CV.wait_timeout(g, next - now).unwrap();
             continue;
         }
         for k in g.iter_mut().filter(|k| k.next <= now) {

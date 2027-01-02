@@ -424,7 +424,7 @@ fn found_in(name: &str) -> Option<(usize, Option<Place>, usize)> {
 /// `name` for good: a primitive's own, or one of the few others (what the
 /// kernel's Scheme defines under a primitive's name).
 pub fn static_name(name: &str) -> &'static str {
-    static OTHERS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    static OTHERS: crate::sync::Mutex<Vec<&'static str>> = crate::sync::Mutex::new(Vec::new());
     if let Some((n, _)) = runtime::registry().by_name.get_key_value(name) {
         return n;
     }
@@ -2019,7 +2019,7 @@ fn is_constant(v: Value) -> bool {
 }
 
 /// The top-level bindings that loaded code assigns.
-static ASSIGNED: std::sync::Mutex<Vec<crate::code::TopRef>> = std::sync::Mutex::new(Vec::new());
+static ASSIGNED: crate::sync::Mutex<Vec<crate::code::TopRef>> = crate::sync::Mutex::new(Vec::new());
 
 pub fn add_assigned(tops: Box<[crate::code::TopRef]>) {
     ASSIGNED.lock().unwrap().extend(tops);
@@ -2062,7 +2062,7 @@ fn printers() -> Real {
 /// Procedures that are looked at in place of others, by the word of
 /// whoever wrote them (`%stand-in!`): the others fill or relink objects of
 /// their own in ways the analysis cannot follow.
-static STAND_INS: std::sync::RwLock<Vec<(&'static o::Root, &'static o::Root)>> = std::sync::RwLock::new(Vec::new());
+static STAND_INS: crate::sync::RwLock<Vec<(&'static o::Root, &'static o::Root)>> = crate::sync::RwLock::new(Vec::new());
 
 pub fn stand_in(proc: Value, model: Value) {
     STAND_INS.write().unwrap().push((o::root(proc), o::root(model)));
@@ -2135,7 +2135,7 @@ fn variables(t: &crate::code::TopRef) -> Vec<Value> {
 }
 
 /// Boot-9's directory of modules (`%set-module-root!`, kernel.scm).
-pub static MODULE_ROOT: std::sync::OnceLock<&'static o::Root> = std::sync::OnceLock::new();
+pub static MODULE_ROOT: crate::sync::OnceLock<&'static o::Root> = crate::sync::OnceLock::new();
 
 /// The loaded module `name`, or its public interface.
 fn named_module(name: &[String], public: bool) -> Option<Value> {

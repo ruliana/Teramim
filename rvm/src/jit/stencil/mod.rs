@@ -33,7 +33,7 @@ use tables::{INDEX, NBASE, NPINS, St, Sym};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::mem::offset_of;
-use std::sync::Mutex;
+use crate::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 
 /// How a hole is filled (the generator's KINDS, in order).
@@ -274,7 +274,7 @@ fn counting(count: &'static AtomicU64, target: i64) -> [u8; COUNTING] {
 }
 const COUNTING: usize = 48;
 
-fn arena() -> Result<std::sync::MutexGuard<'static, Option<Arena>>, String> {
+fn arena() -> Result<crate::sync::MutexGuard<'static, Option<Arena>>, String> {
     let mut g = ARENA.lock().unwrap();
     if g.is_none() {
         let p = crate::runtime::sys::map_code(ARENA_SIZE).ok_or("mmap failed")?;
@@ -284,7 +284,7 @@ fn arena() -> Result<std::sync::MutexGuard<'static, Option<Arena>>, String> {
 }
 
 fn pins() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static N: crate::sync::OnceLock<usize> = crate::sync::OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("RVM_STENCIL_PINS").ok().and_then(|s| s.parse().ok()).unwrap_or(NPINS).min(NPINS)
     })
@@ -794,7 +794,7 @@ fn fast_prim(id: u16, nargs: u16) -> Option<usize> {
 /// unknown callee: entry `2 * id + nargs - 1` (1 or 2 arguments), 0 when
 /// there is none.
 pub fn fast_table() -> &'static [usize] {
-    static T: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    static T: crate::sync::OnceLock<Vec<usize>> = crate::sync::OnceLock::new();
     T.get_or_init(|| {
         let n = crate::runtime::registry().prims.len();
         let mut v = vec![0usize; 2 * n];

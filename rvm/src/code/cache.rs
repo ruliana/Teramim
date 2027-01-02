@@ -36,7 +36,7 @@ use crate::interp::globals::CompileEnv;
 use crate::passes::captures::Capture;
 use crate::passes::effects::{Abs, Act, Clause, Kind, Place, Scope, Summary, Top, static_name};
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::Mutex;
+use crate::sync::Mutex;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicPtr, AtomicU32};
 

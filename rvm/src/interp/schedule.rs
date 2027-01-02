@@ -21,7 +21,8 @@ use crate::heap;
 use crate::object as o;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use crate::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -305,7 +306,10 @@ impl Turn {
     }
 
     fn wait(&self) {
-        let mut told = self.cv.wait_while(self.told.lock().unwrap(), |told| !*told).unwrap();
+        let mut told = self.told.lock().unwrap();
+        while !*told {
+            told = self.cv.wait(told).unwrap();
+        }
         *told = false;
     }
 }
@@ -609,12 +613,10 @@ fn turn_at_poll() {
 
 /// The child of a fork has one thread, and it runs.
 pub fn child() {
-    // SAFETY: no other thread is there to use it.
-    unsafe {
-        crate::jit::reset(&ST, Mutex::new(Turns { holder: me(), ..NOBODY }));
-        crate::jit::reset(&TIMERS, Mutex::new(Vec::new()));
-        (*vt::current()).turn = Default::default();
-    }
+    *ST.lock().unwrap() = Turns { holder: me(), ..NOBODY };
+    TIMERS.lock().unwrap().clear();
+    // SAFETY: the calling thread's own.
+    unsafe { (*vt::current()).turn = Default::default() };
     super::trace::child();
     crate::runtime::cost::child();
 }
@@ -668,7 +670,7 @@ pub fn wait<'a, T>(cv: &Condvar, g: MutexGuard<'a, T>, m: &'a Mutex<T>, timeout:
     }
     match timeout {
         None => cv.wait(g).unwrap(),
-        Some(d) => cv.wait_timeout(g, d).unwrap().0,
+        Some(d) => cv.wait_timeout(g, d).unwrap(),
     }
 }
 

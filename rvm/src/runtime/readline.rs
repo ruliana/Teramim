@@ -9,6 +9,7 @@
 use super::{ALLOCATES, BLOCKS, Builder, Error, highlight};
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
+use crate::sync::{Condvar, LazyLock, Mutex, OnceLock};
 use rustyline::completion::Completer;
 use rustyline::error::ReadlineError;
 use rustyline::highlight::{CmdKind, Highlighter};
@@ -18,7 +19,6 @@ use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Config, Context, Editor, ExternalPrinter, Helper};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// The Scheme procedure that completes a word: text -> list of strings.
 fn completer() -> &'static o::Root {
@@ -104,8 +104,8 @@ impl Helper for Help {}
 
 type Ed = Editor<Help, MemHistory>;
 
-/// Prints above the line being edited, from any thread. Like the editor,
-/// taken in native code only: its holder waits for the terminal there.
+/// Prints above the line being edited, from any thread. Taken in
+/// native code only: its holder may wait for the terminal.
 static NOTICES: Mutex<Option<Box<dyn ExternalPrinter + Send>>> = Mutex::new(None);
 
 /// The lines entered before. Each `%readline` starts with a copy, so nobody
@@ -118,35 +118,49 @@ static BOUNCE: AtomicBool = AtomicBool::new(true);
 /// The thread whose line the editor reads.
 static READER: AtomicUsize = AtomicUsize::new(0);
 
-fn editor() -> &'static Mutex<Ed> {
-    static E: OnceLock<Mutex<Ed>> = OnceLock::new();
-    E.get_or_init(|| {
-        let config = Config::builder().auto_add_history(false).build();
-        let mut e: Ed = Editor::with_config(config).expect("line editor");
-        // No printer when the input is not a terminal.
-        *NOTICES.lock().unwrap() = e.create_external_printer().ok().map(|p| Box::new(p) as _);
-        Mutex::new(e)
-    })
-}
+/// The editor, out of its place while a thread reads a line: that takes as
+/// long as a person does.
+static EDITOR: LazyLock<Mutex<Option<Ed>>> = LazyLock::new(|| {
+    let config = Config::builder().auto_add_history(false).build();
+    let mut e: Ed = Editor::with_config(config).expect("line editor");
+    // No printer when the input is not a terminal.
+    *NOTICES.lock().unwrap() = e.create_external_printer().ok().map(|p| Box::new(p) as _);
+    Mutex::new(Some(e))
+});
+static BACK: Condvar = Condvar::new();
 
-/// The next line, in native code: for the editor's lock too, which another
-/// thread keeps until its line is there.
-fn read_line(prompt: &str, expression: bool) -> Result<String, ReadlineError> {
-    let mut e = editor().lock().unwrap();
-    e.set_helper(Some(Help { bounce: BOUNCE.load(SeqCst), expression }));
-    {
-        let lines = HISTORY.lock().unwrap();
-        let copy = e.history_mut();
-        copy.clear()?;
-        copy.set_max_len(lines.len())?;
-        for line in &*lines {
-            copy.add(line)?;
+/// The editor, once no other thread has it. In native code.
+fn take_editor() -> Ed {
+    let mut place = EDITOR.lock().unwrap();
+    loop {
+        match place.take() {
+            Some(e) => return e,
+            None => place = crate::interp::schedule::wait(&BACK, place, &EDITOR, None),
         }
     }
+}
+
+/// The next line, in native code.
+fn read_line(prompt: &str, expression: bool) -> Result<String, ReadlineError> {
+    let mut e = take_editor();
+    e.set_helper(Some(Help { bounce: BOUNCE.load(SeqCst), expression }));
     READER.store(crate::interp::thread::current() as usize, SeqCst);
-    let r = e.readline(prompt);
+    let r = copy_history(&mut e).and_then(|()| e.readline(prompt));
     READER.store(0, SeqCst);
+    *EDITOR.lock().unwrap() = Some(e);
+    crate::interp::schedule::notify(&BACK, false);
     r
+}
+
+fn copy_history(e: &mut Ed) -> Result<(), ReadlineError> {
+    let lines = HISTORY.lock().unwrap();
+    let copy = e.history_mut();
+    copy.clear()?;
+    copy.set_max_len(lines.len())?;
+    for line in &*lines {
+        copy.add(line)?;
+    }
+    Ok(())
 }
 
 fn io_error(who: &str, e: ReadlineError) -> Error {

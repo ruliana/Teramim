@@ -46,7 +46,7 @@ pub mod vectors;
 
 use crate::object::{self, FALSE, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use crate::sync::{Mutex, OnceLock};
 
 pub type R<T> = Result<T, Error>;
 pub type PrimFn = fn(&mut Ctx, &[Value]) -> R<Value>;

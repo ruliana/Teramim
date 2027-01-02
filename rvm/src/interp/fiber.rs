@@ -35,7 +35,7 @@ use super::thread::*;
 use crate::heap;
 use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::runtime::{Builder, CONTROL, Ctx, Error, R};
-use std::sync::{Mutex, OnceLock};
+use crate::sync::{Mutex, OnceLock};
 
 static T_FIBER: OnceLock<u16> = OnceLock::new();
 

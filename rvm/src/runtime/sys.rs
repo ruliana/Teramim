@@ -340,7 +340,7 @@ pub fn memory() -> usize {
 /// before it gets to its error (down to 256 MiB), or where the process has
 /// a limit on its addresses (`ulimit -v`).
 pub fn stack_bytes() -> usize {
-    static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static BYTES: crate::sync::OnceLock<usize> = crate::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
         // SAFETY: a plain query into a local.
         let addresses = unsafe {

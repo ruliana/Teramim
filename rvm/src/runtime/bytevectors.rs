@@ -20,7 +20,7 @@ use crate::object::{self as o, FALSE, UNSPECIFIED, Value};
 use crate::prim;
 use super::numbers::Num;
 use dashu_int::{IBig, UBig};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_BV: OnceLock<u16> = OnceLock::new();
 

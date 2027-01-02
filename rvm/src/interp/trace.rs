@@ -22,7 +22,7 @@ use crate::object::{self as o, Scan, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::sync::{Mutex, OnceLock};
+use crate::sync::{Mutex, OnceLock};
 
 struct Trace {
     out: std::fs::File,
@@ -215,8 +215,8 @@ pub fn finish() {
 /// The child of a fork has no trace: the file is its parent's.
 pub fn child() {
     if let Some(t) = TRACE.get() {
-        // SAFETY: no other thread is there to use it.
-        unsafe { crate::jit::reset(t, Mutex::new(None)) };
+        // (Not dropped: what it has not written yet is its parent's.)
+        std::mem::forget(t.lock().unwrap().take());
     }
 }
 

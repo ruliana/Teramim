@@ -9,7 +9,7 @@
 use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, TRUE, UNSPECIFIED, Value, hashtab as ht};
 use crate::prim;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 pub const VTABLE_BASE_LAYOUT: &str = "pwuhuhpwphuhuhuh";
 const APPLICABLE_BASE_LAYOUT: &str = "pw";
@@ -65,7 +65,7 @@ pub fn vtable_of(s: Value) -> Value {
     o::get(s, 0)
 }
 /// The generics that print GOOPS instances: `write` and `display`.
-static PRINT_GENERICS: [std::sync::OnceLock<&'static o::Root>; 2] = [const { std::sync::OnceLock::new() }; 2];
+static PRINT_GENERICS: [crate::sync::OnceLock<&'static o::Root>; 2] = [const { crate::sync::OnceLock::new() }; 2];
 
 pub fn print_generics() -> [Value; 2] {
     [0, 1].map(|i| PRINT_GENERICS[i].get().map_or(FALSE, |r| r.get()))

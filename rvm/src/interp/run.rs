@@ -90,6 +90,7 @@ pub fn install(Compiled(funcs, entry): Compiled, opts: Options) -> Value {
 
 /// Call `proc` with `args` from the host; returns its values.
 pub fn call_closure(t: &mut Thread, proc_: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
+    crate::sync::assert_quiet();
     let fp = 2;
     t.set_word(0, 0);
     t.set_word(1, 0);

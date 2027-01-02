@@ -46,7 +46,7 @@ pub struct Layout {
 pub const CODE: &str = "share/tera/code";
 
 pub fn layout() -> &'static Layout {
-    static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
+    static L: crate::sync::OnceLock<Layout> = crate::sync::OnceLock::new();
     L.get_or_init(|| {
         let prefix = std::env::current_exe()
             .ok()
@@ -204,7 +204,7 @@ fn made_from_files_on(dirs: &[PathBuf], st: &Stamp) -> bool {
 /// What the cache had when this process first asked: for the files of each
 /// `NAME-GROUP` (`Stamp::key`) the load paths of its entries.
 fn cached_paths() -> &'static std::collections::HashMap<String, Vec<u32>> {
-    static PATHS: std::sync::OnceLock<std::collections::HashMap<String, Vec<u32>>> = std::sync::OnceLock::new();
+    static PATHS: crate::sync::OnceLock<std::collections::HashMap<String, Vec<u32>>> = crate::sync::OnceLock::new();
     PATHS.get_or_init(|| {
         let mut all: std::collections::HashMap<String, Vec<u32>> = Default::default();
         for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
@@ -225,7 +225,7 @@ fn cached_paths() -> &'static std::collections::HashMap<String, Vec<u32>> {
 /// one of Guile's.
 fn library_file(file: &Path) -> bool {
     // The directories as the load path has them, and as they are.
-    static DIRS: std::sync::OnceLock<[Vec<PathBuf>; 2]> = std::sync::OnceLock::new();
+    static DIRS: crate::sync::OnceLock<[Vec<PathBuf>; 2]> = crate::sync::OnceLock::new();
     let [named, real] = DIRS.get_or_init(|| {
         let named = [format!("{}/runtime", home()), format!("{}/export", home()), format!("{}/3.0", layout().guile_data)].map(PathBuf::from);
         let real = named.iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
@@ -285,7 +285,7 @@ fn fnv(data: &[u8], mut h: u64) -> u64 {
 }
 
 /// The copies of the files that can be read only once.
-static READ_ONCE: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+static READ_ONCE: crate::sync::Mutex<Vec<(PathBuf, PathBuf)>> = crate::sync::Mutex::new(Vec::new());
 
 /// The file to compile when the program names `file`. Compiling reads a
 /// file several times, in two processes, and the error report reads it
@@ -331,7 +331,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 /// The cache directory of a process whose own cannot take the compiler.
-static STAND_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static STAND_IN: crate::sync::OnceLock<PathBuf> = crate::sync::OnceLock::new();
 
 /// The user's private directory for `STAND_IN`: code that runs is read
 /// from it, so nobody else may own it or write to it.
@@ -452,7 +452,7 @@ fn compiler_cached() -> bool {
 /// directory) leaves its place to a directory under the temporary one.
 /// Whether there is an image and the cache has its files now.
 fn image_taken() -> bool {
-    static TAKEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static TAKEN: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *TAKEN.get_or_init(|| {
         let image = PathBuf::from(format!("{}/tera.rvi", home()));
         if !image.is_file() {
@@ -515,7 +515,7 @@ fn stage0_available() -> bool {
 }
 
 fn guile_available() -> bool {
-    static G: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static G: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *G.get_or_init(|| {
         Command::new("guile")
             .arg("--version")
@@ -574,7 +574,7 @@ pub fn export(file: &Path, env: &str) -> Result<String, String> {
     // While the compiler is not cached, one exporter at a time: each
     // would otherwise export the compiler's files for itself (the
     // prefetch threads run up to four).
-    static COLD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static COLD: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
     let _cold = (self_hosted && !compiler_ready()).then(|| COLD.lock().unwrap_or_else(|e| e.into_inner()));
     // Across processes too (parallel test runs on a cold cache): the
     // first exporter fills the cache with the compiler, the others wait
@@ -708,7 +708,7 @@ pub const PASSES: [&str; 14] = [
 
 fn stamp(file: &Path, env: &str) -> Result<(PathBuf, Stamp), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {}", file.display(), e))?;
-    static EXP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static EXP: crate::sync::OnceLock<u64> = crate::sync::OnceLock::new();
     // The exporter and the pipeline module it shares with (rvm compile).
     let exp = *EXP.get_or_init(|| {
         let h = fnv(&std::fs::read(exporter()).unwrap_or_default(), 0xcbf29ce484222325);
@@ -771,7 +771,7 @@ impl Version {
     /// The file as it is now. Remembered: a file is a dependency of many.
     fn of(f: &Path) -> Version {
         type Seen = std::collections::HashMap<PathBuf, Version>;
-        static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+        static SEEN: crate::sync::LazyLock<crate::sync::Mutex<Seen>> = crate::sync::LazyLock::new(Default::default);
         let (mtime, len) = Version::meta(f);
         if let Some(v) = SEEN.lock().unwrap().get(f).filter(|v| (v.mtime, v.len) == (mtime, len)) {
             return *v;
@@ -1047,7 +1047,7 @@ pub fn library_name(file: &Path) -> Option<String> {
 
 /// The compiled code of `file` in the bundle that this is.
 fn bundled_code(code: &Path, file: &Path) -> Option<PathBuf> {
-    static PREFIX: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| std::fs::canonicalize(&layout().prefix).ok());
+    static PREFIX: crate::sync::LazyLock<Option<PathBuf>> = crate::sync::LazyLock::new(|| std::fs::canonicalize(&layout().prefix).ok());
     let file = std::fs::canonicalize(file).ok()?;
     Some(code.join(file.strip_prefix(PREFIX.as_ref()?).ok()?)).filter(|f| f.is_file())
 }
@@ -1361,7 +1361,7 @@ fn verify_entry(path: &Path) -> Result<(), String> {
 /// `RVM_NO_CODE_CACHE` and the debugging options that change or inspect
 /// the backend's output.
 fn code_cache_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ON: crate::sync::OnceLock<bool> = crate::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let o = crate::passes::Options::from_env();
         std::env::var_os("RVM_NO_CODE_CACHE").is_none()
@@ -1373,7 +1373,7 @@ fn code_cache_on() -> bool {
 
 /// Identity of this rvm build: the executable's size and mtime.
 fn build_id() -> u64 {
-    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static ID: crate::sync::OnceLock<u64> = crate::sync::OnceLock::new();
     *ID.get_or_init(|| {
         let exe = std::env::current_exe().ok();
         let m = exe.as_ref().and_then(|e| std::fs::metadata(e).ok());
@@ -1568,36 +1568,17 @@ struct Prefetch {
     ready: std::collections::HashMap<Key, Option<Parsed>>,
 }
 
-static PREFETCH: std::sync::Mutex<Option<Prefetch>> = std::sync::Mutex::new(None);
-static PREFETCH_CV: std::sync::Condvar = std::sync::Condvar::new();
-/// Shared by the prefetch threads while each works on a file, and taken
-/// alone across `fork`: a child must find no lock held by a thread it does
-/// not have.
-static PREFETCHING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static PREFETCH: crate::sync::Mutex<Option<Prefetch>> = crate::sync::Mutex::new(None);
+static PREFETCH_CV: crate::sync::Condvar = crate::sync::Condvar::new();
 
-/// The prefetch threads held still between two files (across `fork`).
-pub struct PrefetchHeld(std::sync::RwLockWriteGuard<'static, ()>);
-
-pub fn hold_prefetch() -> PrefetchHeld {
-    PrefetchHeld(PREFETCHING.write().unwrap_or_else(|e| e.into_inner()))
-}
-
-impl PrefetchHeld {
-    /// In the child of the fork: nobody will bring the files not read yet,
-    /// so the loader reads them itself.
-    pub fn child(self) {
-        std::mem::forget(self.0);
-        // SAFETY: the child has one thread.
-        unsafe {
-            crate::jit::reset(&PREFETCHING, std::sync::RwLock::new(()));
-            crate::jit::reset(&PREFETCH_CV, std::sync::Condvar::new());
-        }
-        if let Some(p) = PREFETCH.lock().unwrap().as_mut() {
-            p.ready.retain(|_, r| r.is_some());
-        }
+/// In the child of a fork nobody will bring the files not read yet, so the
+/// loader reads them itself.
+pub fn child() {
+    if let Some(p) = PREFETCH.lock().unwrap().as_mut() {
+        p.ready.retain(|_, r| r.is_some());
     }
 }
-static LOADED: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
+static LOADED: crate::sync::Mutex<Vec<Key>> = crate::sync::Mutex::new(Vec::new());
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn manifest_path() -> PathBuf {
@@ -1648,7 +1629,7 @@ struct ProgramLoads {
     /// exported. Written only when missing.
     frozen: bool,
 }
-static PROGRAM_LOADS: std::sync::Mutex<Option<ProgramLoads>> = std::sync::Mutex::new(None);
+static PROGRAM_LOADS: crate::sync::Mutex<Option<ProgramLoads>> = crate::sync::Mutex::new(None);
 
 /// Only the kernel's own files are compiled in kernel mode.
 fn is_kernel_file(f: &Path) -> bool {
@@ -1708,7 +1689,7 @@ pub fn start_prefetch(program: Option<&str>) {
     // loader finds out (`take_shipped` reads Scheme values).
     let compiler = std::env::var_os("RVM_EXPORT_CHILD").is_some()
         && PROGRAM_LOADS.lock().unwrap().as_ref().is_some_and(|p| p.frozen);
-    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+    let queue = std::sync::Arc::new(crate::sync::Mutex::new(
         order.into_iter().map(|(prog, _, k)| (prog == 1 && !(compiler && library_file(&k.0)), k)).collect::<Vec<_>>(),
     ));
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
@@ -1728,7 +1709,7 @@ pub fn start_prefetch(program: Option<&str>) {
             };
             let (prog, k) = k;
             cost::now(cost::Doing::Loading);
-            let _working = PREFETCHING.read().unwrap_or_else(|e| e.into_inner());
+            let _working = crate::sync::busy();
             let kernel = is_kernel_file(&k.0);
             let r = if prog {
                 load_code(&k.0, &k.1, kernel).map(|u| Ok(Ready::Code(u)))
@@ -1880,8 +1861,8 @@ const CODE_FORMAT: u32 = 1;
 /// The first line of compiled code as a bytevector or a file; the text of
 /// the lowered CPS follows (runtime/modules/rvm/compile.scm), compressed
 /// in a file that a library ships.
-static CODE_HEADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("tera-code {} {}\n", CODE_FORMAT, env!("CARGO_PKG_VERSION")));
+static CODE_HEADER: crate::sync::LazyLock<String> =
+    crate::sync::LazyLock::new(|| format!("tera-code {} {}\n", CODE_FORMAT, env!("CARGO_PKG_VERSION")));
 
 /// The text after the first line of compiled code that this tera can run.
 fn text_of_code(code: &[u8]) -> Result<String, String> {
@@ -1958,8 +1939,8 @@ pub fn compile_kernel(file: &Path) -> Result<Value, String> {
     r
 }
 
-static HOME_CANON: std::sync::LazyLock<PathBuf> =
-    std::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
+static HOME_CANON: crate::sync::LazyLock<PathBuf> =
+    crate::sync::LazyLock::new(|| std::fs::canonicalize(format!("{}/runtime", home())).unwrap_or_default());
 
 /// The arguments `path env live?` of `%rvm-compile-file`: the path and the
 /// environment as the cache names it.
@@ -2269,7 +2250,7 @@ pub fn register(b: &mut Builder) {
     let _: fn(&str) -> R<()> = |_| Ok(());
 }
 
-static DIRS: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
+static DIRS: crate::sync::Mutex<Vec<(&'static str, String)>> = crate::sync::Mutex::new(Vec::new());
 
 fn dir(name: &str) -> Value {
     for (n, d) in DIRS.lock().unwrap().iter() {

@@ -11,7 +11,7 @@ use crate::code::{Func, bytecode::I};
 use crate::interp::schedule;
 use crate::object::{self as o, FALSE, TRUE, Value};
 use crate::prim;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 

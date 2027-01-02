@@ -32,8 +32,7 @@ mod stencil;
 use crate::code::{self, Func};
 use crate::interp::thread::Thread;
 use crate::runtime::cost;
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use crate::sync::{Mutex, OnceLock};
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
 pub const RETURN: u32 = 0;
@@ -121,39 +120,6 @@ pub fn tier_up(id: u32, frame: *const u64, poll: u32) {
     let _doing = cost::during(cost::Doing::Compiling);
     let _one = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
     compile_now(id, frame, poll);
-}
-
-/// The compiler held still (across `fork`).
-pub fn pause() -> Held<()> {
-    Held::new(&COMPILING)
-}
-
-/// A lock held across `fork`, so that no thread that is gone has it in the
-/// child.
-pub struct Held<T: 'static>(&'static Mutex<T>, std::sync::MutexGuard<'static, T>);
-
-impl<T: Default> Held<T> {
-    pub fn new(m: &'static Mutex<T>) -> Held<T> {
-        Held(m, m.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-    /// In a forked child the lock may name parent threads as waiters, and
-    /// waking such a waiter fails (on macOS it traps in libdispatch), so
-    /// it starts over, and the guard is never dropped.
-    pub fn child(self) {
-        let Held(m, mut g) = self;
-        let v = std::mem::take(&mut *g);
-        std::mem::forget(g);
-        // SAFETY: the child has one thread; nothing else refers to it.
-        unsafe { reset(m, Mutex::new(v)) };
-    }
-}
-
-/// Replace `*p` without running its destructor.
-///
-/// # Safety
-/// No other thread uses `*p`.
-pub unsafe fn reset<T>(p: *const T, v: T) {
-    unsafe { std::ptr::write(p.cast_mut(), v) }
 }
 
 /// Calls and loop turns of the plain machine code of `f` after which tier 2

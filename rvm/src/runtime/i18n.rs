@@ -9,7 +9,7 @@ use super::{ALLOCATES, Builder, Error, PURE, R, READS_STATE};
 use crate::object::{self as o, FALSE, NIL, Value};
 use crate::prim;
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_LOCALE: OnceLock<u16> = OnceLock::new();
 

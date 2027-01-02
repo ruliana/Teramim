@@ -11,7 +11,7 @@
 use super::{ALLOCATES, Builder, Error, PURE, R, VARIADIC, writes};
 use crate::object::{self as o, FALSE, NIL, TRUE, UNSPECIFIED, Value};
 use crate::prim;
-use std::sync::OnceLock;
+use crate::sync::OnceLock;
 
 static T_CHARSET: OnceLock<u16> = OnceLock::new();
 const MAX: u32 = 0x10ffff;
