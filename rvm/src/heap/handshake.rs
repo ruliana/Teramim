@@ -41,6 +41,10 @@ impl Default for Handshake {
     }
 }
 
+/// Every other thread is stopped: `stop_all` gives it, `resume` takes it.
+#[must_use]
+pub struct Stopped(());
+
 impl Handshake {
     pub fn new() -> Handshake {
         Handshake {
@@ -93,7 +97,7 @@ impl Handshake {
     /// until all `n` are parked.
     /// `n` is read under the mutex, so threads registering or exiting
     /// (which also hold it) cannot skew the count.
-    pub fn stop_all(&self, n: impl Fn() -> usize, set_polls: impl Fn()) {
+    pub fn stop_all(&self, n: impl Fn() -> usize, set_polls: impl Fn()) -> Stopped {
         let mut g = self.m.lock().unwrap();
         g.phase = Phase::Asked;
         while g.held > 0 {
@@ -106,6 +110,7 @@ impl Handshake {
             g = self.cv.wait(g).unwrap();
         }
         g.phase = Phase::Collecting;
+        Stopped(())
     }
 
     /// `Spawn`: register a new thread, counted as parked ("native") until
@@ -131,7 +136,7 @@ impl Handshake {
     }
 
     /// Collector (`Finish`): stopped threads resume.
-    pub fn resume(&self) {
+    pub fn resume(&self, _: Stopped) {
         let mut g = self.m.lock().unwrap();
         g.phase = Phase::Idle;
         self.cv.notify_all();
@@ -220,7 +225,7 @@ mod tests {
             let (hs, polls, collecting, running) = (hs.clone(), polls.clone(), collecting.clone(), running.clone());
             thread::spawn(move || {
                 for _ in 0..2 {
-                    hs.stop_all(|| MUTATORS, || {
+                    let stopped = hs.stop_all(|| MUTATORS, || {
                         for p in polls.iter() {
                             p.store(true, SeqCst);
                         }
@@ -229,7 +234,7 @@ mod tests {
                     assert_eq!(running.load(SeqCst), 0, "a mutator is running during the pause");
                     thread::yield_now();
                     collecting.store(false, SeqCst);
-                    hs.resume();
+                    hs.resume(stopped);
                 }
             })
         };
@@ -258,8 +263,8 @@ mod tests {
         };
         let mut pauses = 0;
         while ran.load(SeqCst) < 3 {
-            hs.stop_all(|| 1, || ());
-            hs.resume();
+            let stopped = hs.stop_all(|| 1, || ());
+            hs.resume(stopped);
             pauses += 1;
         }
         mutator.join().unwrap();

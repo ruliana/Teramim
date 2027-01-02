@@ -45,8 +45,8 @@ use super::handshake::Handshake;
 use crate::interp::schedule;
 use crate::object::{self, Scan, Value, PAIR_TAG};
 use crate::runtime::cost;
+use super::own::{Own, Private};
 use super::share;
-use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
@@ -492,9 +492,9 @@ fn give_back(block: usize, n: usize) {
 
 // ---------------------------------------------------------------- heaps
 
-/// Owner-only allocation state of a heap.
+/// Allocation state of a heap.
 #[derive(Clone, Copy)]
-struct Alloc {
+pub(super) struct Alloc {
     /// The active hole (saved from the mutator's bump pointer while the
     /// heap's task is not running).
     bp: [usize; 2],
@@ -508,7 +508,7 @@ struct Alloc {
     owed: usize,
 }
 
-const NO_ALLOC: Alloc = Alloc { bp: [0, 0], cur: 0, next: 0, ov: [0, 0], owed: 0 };
+pub(super) const NO_ALLOC: Alloc = Alloc { bp: [0, 0], cur: 0, next: 0, ov: [0, 0], owed: 0 };
 /// Hole bytes accounted at once.
 const OWED_MAX: usize = 4096;
 
@@ -530,13 +530,8 @@ pub struct HeapRec {
     /// Child heaps not yet merged, plus promoted forks whose heap has not
     /// been created yet. Zero: a leaf, which its task may collect.
     children: AtomicUsize,
-    /// The task that owns this heap, named by its base heap (the heap it
-    /// started in; a base names itself). Set at creation and never
-    /// changed. Only the owner's thread touches `alloc`, and a task folds
-    /// or merges its way into a parent only if it owns that parent.
-    owner: *mut HeapRec,
     inner: Mutex<Inner>,
-    alloc: UnsafeCell<Alloc>,
+    pub(super) private: Private,
     /// Bytes handed to the allocator since the last collection of this
     /// heap, and the amount that triggers the next local one (`local_budget`).
     since_gc: AtomicUsize,
@@ -587,29 +582,25 @@ fn local_budget(depth: u32, live: usize) -> usize {
 /// them are shared between their threads freely. Depth orders the heaps
 /// of one chain, and every chain ends in a global heap.
 ///
-/// `owner`: the task the heap belongs to (null: a new task, whose base
-/// this heap is).
+/// `above`: the heap that the calling task continues in after this one (None:
+/// a new task, whose base this heap is).
 /// The main thread's heap: the first global heap. The heap of a thread
 /// that exits merges into it.
 static ROOT: AtomicPtr<HeapRec> = AtomicPtr::new(std::ptr::null_mut());
 
-fn new_heap(parent: *mut HeapRec, owner: *mut HeapRec) -> *mut HeapRec {
+fn new_heap(parent: *mut HeapRec, above: Option<Own>) -> Own {
     let depth = if parent.is_null() { 0 } else { unsafe { (*parent).depth.load(Relaxed) + 1 } };
-    let h = Box::into_raw(Box::new(HeapRec {
+    let h = Own::new(HeapRec {
         uf: AtomicPtr::new(std::ptr::null_mut()),
         parent: AtomicPtr::new(parent),
         depth: AtomicU32::new(depth),
         children: AtomicUsize::new(0),
-        owner,
         inner: Mutex::new(Inner::default()),
-        alloc: UnsafeCell::new(NO_ALLOC),
+        private: Private::new(above),
         since_gc: AtomicUsize::new(0),
         budget: AtomicUsize::new(local_budget(depth, 0)),
-    }));
-    if owner.is_null() {
-        unsafe { (*h).owner = h };
-    }
-    HEAPS.lock().unwrap().push(h as usize);
+    });
+    HEAPS.lock().unwrap().push(h.ptr() as usize);
     if !parent.is_null() {
         count_task_heap(true);
     }
@@ -659,11 +650,11 @@ fn owner(a: usize) -> *mut HeapRec {
 
 #[inline(always)]
 fn heap_of(m: &VmMutator) -> &'static HeapRec {
-    unsafe { &*(m.backend as *const HeapRec) }
+    m.heap.as_ref().expect("a thread without a heap").rec()
 }
 
-fn alloc_of(h: &HeapRec) -> &mut Alloc {
-    unsafe { &mut *h.alloc.get() }
+fn own(m: &mut VmMutator) -> &mut Own {
+    m.heap.as_mut().expect("a thread without a heap")
 }
 
 /// Granules `[0, next)` of `block` are in use: record it so a later
@@ -677,8 +668,9 @@ fn retire(inner: &mut Inner, block: usize, next: usize) {
 
 /// Give up the heap's allocation areas (their free parts go back to the
 /// heap's list). The mutator's bump pointer must be saved in `a.bp`.
-fn retire_all(m: &mut VmMutator, h: &HeapRec) {
-    let a = alloc_of(h);
+fn retire_all(m: &mut VmMutator) {
+    let h = heap_of(m);
+    let a = own(m).alloc();
     let mut g = h.inner.lock().unwrap();
     if a.cur != 0 {
         // The rest of the active hole is free; holes before it were
@@ -817,14 +809,13 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
     if bytes > LOS_MIN {
         return alloc_large(m, h, bytes);
     }
-    let a = alloc_of(h);
+    let (local, a) = (&mut m.local, m.heap.as_mut().unwrap().alloc());
     // A medium object that does not fit the hole goes to a fresh block,
     // so the hole is not wasted.
     if bytes > MEDIUM {
-        let bp = &mut m.local;
-        if bp[0] + bytes <= bp[1] {
-            let p = bp[0];
-            bp[0] += bytes;
+        if local[0] + bytes <= local[1] {
+            let p = local[0];
+            local[0] += bytes;
             return p as *mut u64;
         }
         if a.ov[0] + bytes > a.ov[1] {
@@ -833,9 +824,10 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
                 retire(&mut h.inner.lock().unwrap(), b, (a.ov[0] - b).div_ceil(GRANULE));
             }
             let b = fresh_block(h);
-            a.ov = [b, b + BLOCK];
+            a.ov = [b + bytes, b + BLOCK];
             cost::made(b - BASE, b - BASE + BLOCK);
             account(m, h, BLOCK);
+            return b as *mut u64;
         }
         let p = a.ov[0];
         a.ov[0] += bytes;
@@ -846,7 +838,7 @@ pub fn alloc_slow(m: &mut VmMutator, bytes: usize) -> *mut u64 {
             if let Some((i, j)) = find_hole(a.cur, a.next, bytes) {
                 a.next = j;
                 let start = a.cur + i * GRANULE;
-                m.local = [start + bytes, a.cur + j * GRANULE];
+                *local = [start + bytes, a.cur + j * GRANULE];
                 cost::made(start - BASE, a.cur - BASE + j * GRANULE);
                 a.owed += (j - i) * GRANULE;
                 if a.owed >= OWED_MAX {
@@ -949,43 +941,50 @@ pub fn init() {
     RESERVED.store(size, Relaxed);
 }
 
-/// Use `h` as the allocation heap of `m` (whose current heap's state has
-/// been saved).
-fn install(m: &mut VmMutator, h: *mut HeapRec) {
-    m.backend = h as *mut u8;
-    m.local = alloc_of(unsafe { &*h }).bp;
-}
-
-/// Continue the running task in `p`, a heap it owns (after merging its
-/// current heap into `p`).
-fn continue_in(m: &mut VmMutator, p: *mut HeapRec) {
-    assert!(std::ptr::eq(unsafe { (*p).owner }, heap_of(m).owner), "a task took over another task's heap");
-    install(m, p);
+/// Use `h` as the allocation heap of `m` (whose current one has been
+/// taken out).
+fn install(m: &mut VmMutator, mut h: Own) {
+    m.local = h.alloc().bp;
+    let before = m.heap.replace(h);
+    assert!(before.is_none(), "a thread with two heaps");
 }
 
 /// Save the bump pointer of `m` into its heap's allocation state.
-fn save(m: &mut VmMutator) -> &'static HeapRec {
-    let h = heap_of(m);
-    alloc_of(h).bp = m.local;
-    m.local = [0, 0];
-    h
+fn save(m: &mut VmMutator) {
+    let bp = std::mem::take(&mut m.local);
+    own(m).alloc().bp = bp;
+}
+
+/// The heap of `m`, out of it: its task is suspended, or goes on in another.
+fn take(m: &mut VmMutator) -> Own {
+    save(m);
+    m.heap.take().unwrap()
+}
+
+/// As `take`, and the heap's free parts go back to its list.
+fn take_retired(m: &mut VmMutator) -> Own {
+    save(m);
+    retire_all(m);
+    m.heap.take().unwrap()
 }
 
 /// The current heap of `m` gets children: its task continues in a fresh
 /// child. (The task that runs in a heap is the only one that splits it.)
 fn split(m: &mut VmMutator) {
-    let h = save(m);
-    retire_all(m, h);
-    add_children(h as *const HeapRec as *mut HeapRec, 1);
-    let c = new_heap(h as *const HeapRec as *mut HeapRec, h.owner);
-    install(m, c);
+    let h = take_retired(m);
+    let p = h.ptr();
+    add_children(p, 1);
+    install(m, new_heap(p, Some(h)));
 }
 
-/// Merge finished heap `c` into its parent. The caller owns `c` and has
-/// saved and retired its allocation state. `done` runs once `c`'s blocks
-/// are the parent's and before the parent's child count drops: the
-/// parent's task cannot collect it (or see it as a leaf) before `done`.
-fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
+/// Merge finished heap `c`, whose allocation state has been retired, into its
+/// parent. Returns the parent, if it belongs to the same task. If not, the
+/// task is over and `done` runs, once `c`'s blocks are the parent's and
+/// before the parent's child count drops: the parent's task cannot collect
+/// it (or see it as a leaf) before `done`.
+fn merge(mut c: Own, done: &mut dyn FnMut()) -> Option<Own> {
+    let above = c.above().take();
+    let c = c.rec();
     let pr = {
         let mut ci = c.inner.lock().unwrap();
         let (pr, mut pi) = lock_heap(c.parent.load(Relaxed));
@@ -996,7 +995,9 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
             pi.pinned.append(&mut ci.pinned);
         }
         pr.since_gc.fetch_add(c.since_gc.load(Relaxed), Relaxed);
-        done();
+        if above.is_none() {
+            done();
+        }
         // Children of `c` that are still running become children of `p`
         // (their depth stays one too deep, which keeps depths increasing
         // along every chain: all the barrier needs).
@@ -1009,34 +1010,28 @@ fn merge(c: &HeapRec, done: &mut dyn FnMut()) -> *mut HeapRec {
         traced::join(|| share::join(link, race_point, pins.iter().map(|&o| pin_cell(o as usize))), &pins);
         pr
     };
-    let p = pr as *const HeapRec as *mut HeapRec;
+    assert!(above.as_ref().is_none_or(|p| std::ptr::eq(p.rec(), pr)), "a task took over another task's heap");
     // (A finished thread's global heap joining the main one was never a
     // task heap.)
     if c.depth.load(Relaxed) > 0 {
         count_task_heap(false);
     }
-    p
+    above
 }
 
 /// While the current heap is its parent's only child and the parent is
 /// the task's own, fold it into the parent: the task continues there.
-/// (The parent of a task's base heap belongs to the task that made the
-/// fork, even when the base is its only child: P15.)
 fn collapse(m: &mut VmMutator) {
     loop {
-        let h = heap_of(m);
-        let p = h.parent.load(Relaxed);
-        if p.is_null() || h.children.load(SeqCst) != 0 {
+        if heap_of(m).children.load(SeqCst) != 0 {
             return;
         }
-        let p = find(p);
-        if !std::ptr::eq(unsafe { (*p).owner }, h.owner) || unsafe { (*p).children.load(SeqCst) } != 1 {
+        let Some(p) = own(m).above() else { return };
+        if p.rec().children.load(SeqCst) != 1 {
             return;
         }
-        save(m);
-        retire_all(m, h);
-        let p = merge(h, &mut || {});
-        continue_in(m, p);
+        let p = merge(take_retired(m), &mut || {});
+        install(m, p.unwrap());
     }
 }
 
@@ -1044,9 +1039,9 @@ fn collapse(m: &mut VmMutator) {
 /// (architecture 10.1: a raw thread is the root of its own task tree);
 /// what its spawner hands it is published (`threads::spawn`).
 pub fn bind_mutator(m: &mut VmMutator, tls: *mut u8, parked: bool, init: &mut dyn FnMut()) {
-    let h = new_heap(std::ptr::null_mut(), std::ptr::null_mut());
-    let _ = ROOT.compare_exchange(std::ptr::null_mut(), h, SeqCst, SeqCst);
-    m.backend = h as *mut u8;
+    let h = new_heap(std::ptr::null_mut(), None);
+    let _ = ROOT.compare_exchange(std::ptr::null_mut(), h.ptr(), SeqCst, SeqCst);
+    install(m, h);
     hs().register(parked, || {
         init();
         THREADS.lock().unwrap().push(tls as usize);
@@ -1059,18 +1054,20 @@ pub fn unbind_mutator(tls: *mut u8) {
         THREADS.lock().unwrap().retain(|&t| t != tls as usize);
         // The thread's global heap (what it shared lives on) joins the
         // main one, so heaps of finished threads do not pile up.
-        let base = heap_of(m).owner;
+        let base = own(m).base();
         let root = ROOT.load(SeqCst);
-        if unsafe { (*base).since_gc.load(Relaxed) } > 0 {
+        if base.since_gc.load(Relaxed) > 0 {
             let _ = ALLOCATING.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
         }
-        if base != root {
+        if !std::ptr::eq(base, root) {
             add_children(root, 1);
-            unsafe { (*base).parent.store(root, SeqCst) };
+            base.parent.store(root, SeqCst);
         }
         finish_task(m, &mut || {});
-        save(m);
-        m.backend = std::ptr::null_mut();
+        // (The heap that is the root stays, and nobody allocates in it.)
+        if m.heap.is_some() {
+            take(m);
+        }
     });
 }
 
@@ -1097,32 +1094,18 @@ fn race_point() {
     }
 }
 
-/// The task `m` runs is over: merge its heaps, from
-/// the current one up to the base, into the base's parent; `done` runs
-/// inside the merge of the base (see `merge`). A base that has no parent
-/// (a thread's root heap) stays.
+/// The task `m` runs is over: merge its heaps, from the current one up to
+/// the base, into the base's parent; `done` runs inside the merge of the
+/// base (see `merge`), after which `m` has no heap. A base that has no
+/// parent (a thread's root heap) stays.
 fn finish_task(m: &mut VmMutator, done: &mut dyn FnMut()) {
-    loop {
-        let h = heap_of(m);
-        if h.parent.load(Relaxed).is_null() {
-            return;
-        }
-        save(m);
-        retire_all(m, h);
-        // The base heap's parent belongs to the task that made the fork.
-        let is_base = std::ptr::eq(h, h.owner);
-        let mut nothing = || {};
-        let p = merge(h, if is_base { &mut *done } else { &mut nothing });
-        if is_base {
-            // `p` belongs to the task that made the fork, which may be
-            // allocating in it now: never read or write its allocation
-            // state from here. `m` keeps the merged record (its state is
-            // empty) until the caller installs another heap.
-            race_point();
-            return;
-        }
-        continue_in(m, p);
+    while !heap_of(m).parent.load(Relaxed).is_null() {
+        let p = merge(take_retired(m), done);
         race_point();
+        match p {
+            Some(p) => install(m, p),
+            None => return,
+        }
     }
 }
 
@@ -1180,12 +1163,12 @@ pub fn task_unpromote(f: Value) {
 
 /// Start running promoted fork `f` on the calling thread: allocate in a
 /// new child of the heap that holds `f`. Returns the suspended task's
-/// heap, for `task_end` (the second word is 0).
-pub fn task_begin(f: Value) -> [usize; 2] {
+/// heap, for `task_end`.
+pub fn task_begin(f: Value) -> Own {
     let m = unsafe { &mut *super::current() };
     let p = parent_for(m, f);
-    let saved = [save(m) as *const HeapRec as usize, 0];
-    install(m, new_heap(p, std::ptr::null_mut()));
+    let saved = take(m);
+    install(m, new_heap(p, None));
     saved
 }
 
@@ -1194,11 +1177,10 @@ pub fn task_begin(f: Value) -> [usize; 2] {
 /// runs inside the last merge, so a joiner never sees the fork done while
 /// its heap is still separate, and the maker's task cannot collect the
 /// fork's heap before it is marked.
-pub fn task_end(saved: [usize; 2], done: &mut dyn FnMut()) {
+pub fn task_end(saved: Own, done: &mut dyn FnMut()) {
     let m = unsafe { &mut *super::current() };
     finish_task(m, done);
-    save(m);
-    install(m, saved[0] as *mut HeapRec);
+    install(m, saved);
 }
 
 /// Fold the calling task's heap into its parent if it is the only child
@@ -1337,7 +1319,7 @@ fn store_slow<T>(obj: Value, x: Value, write: impl FnOnce() -> T) -> T {
             // Only this task has what it allocates now. In a heap above, a
             // fork of it may pin `obj` while this store runs.
             let m = super::current();
-            let private = !m.is_null() && std::ptr::eq(ho, unsafe { (*m).backend } as *const HeapRec);
+            let private = !m.is_null() && std::ptr::eq(ho, heap_of(unsafe { &*m }));
             return if private { write() } else { store_result(obj, x, write) };
         }
     }
@@ -2032,7 +2014,7 @@ pub fn each_mutator<T>(f: impl Fn(usize) -> T) -> Vec<T> {
 pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
     let guard = COLLECTOR.lock().unwrap_or_else(|e| e.into_inner());
     let me = usize::from(!parked);
-    hs().stop_all(
+    let stopped = hs().stop_all(
         || THREADS.lock().unwrap().len() - me,
         || {
             for &tp in THREADS.lock().unwrap().iter() {
@@ -2041,7 +2023,7 @@ pub fn world_stopped<T>(parked: bool, f: impl FnOnce() -> T) -> T {
         },
     );
     let r = f();
-    hs().resume();
+    hs().resume(stopped);
     drop(guard);
     r
 }
@@ -2060,7 +2042,7 @@ fn global_collect() {
     let start = now_ns();
     // This thread counts as parked for the handshake.
     hs().enter_native();
-    hs().stop_all(
+    let stopped = hs().stop_all(
         || THREADS.lock().unwrap().len(),
         || {
             for &tp in THREADS.lock().unwrap().iter() {
@@ -2120,7 +2102,7 @@ fn global_collect() {
             traced::dead(p);
             false
         });
-        *alloc_of(h) = NO_ALLOC;
+        h.private.forget_holes(&stopped);
         let l = sweep(h);
         h.since_gc.store(0, Relaxed);
         h.budget.store(local_budget(h.depth.load(Relaxed), l), Relaxed);
@@ -2181,7 +2163,7 @@ fn global_collect() {
         let kind = if par { "parallel" } else if full { "all" } else { "without early objects" };
         format!("{start}\t{end}\t{mark_ns}\t{live}\t{}\t{budget}\t{kind}", USED_BLOCKS.load(Relaxed) * BLOCK)
     });
-    hs().resume();
+    hs().resume(stopped);
     hs().leave_native();
 }
 
@@ -2189,8 +2171,9 @@ fn global_collect() {
 fn local_collect(tp: usize, m: &mut VmMutator) {
     let _doing = cost::during(cost::Doing::Collecting);
     let start = now_ns();
-    let h = save(m);
-    *alloc_of(h) = NO_ALLOC;
+    let h = heap_of(m);
+    m.local = [0, 0];
+    *own(m).alloc() = NO_ALLOC;
     clear_marks(h, false);
     let mut mk = Marker::new(h as *const HeapRec as *mut HeapRec, false);
     (super::hooks().scan_task)(tp as *mut u8, &mut |p| mk.visit(unsafe { *p }));

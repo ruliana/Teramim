@@ -10,6 +10,7 @@
 //! handles: no collection can run while a primitive executes.
 
 pub mod handshake;
+mod own;
 pub mod share;
 pub mod tree;
 
@@ -23,8 +24,8 @@ use std::cell::Cell;
 pub struct Mutator {
     /// The bump pointer: `[cursor, limit]` of the hole being filled.
     pub local: [usize; 2],
-    /// Collector state of this thread.
-    pub backend: *mut u8,
+    /// The heap that the thread's task allocates in.
+    pub heap: Option<Own>,
     /// Bytes allocated by this thread (statistics).
     pub allocated: u64,
     /// `call-with-heap-allocation-limit`: going past this many bytes
@@ -41,7 +42,7 @@ impl Mutator {
     pub const fn empty() -> Mutator {
         Mutator {
             local: [0, 0],
-            backend: std::ptr::null_mut(),
+            heap: None,
             allocated: 0,
             limit_at: u64::MAX,
             over_limit: false,
@@ -123,6 +124,7 @@ pub fn alloc_slow(m: &mut Mutator, bytes: usize) -> *mut u64 {
 /// stealable. `task_unpromote(f)`: the calling task runs it itself after
 /// all. `task_begin(f)` / `task_end(saved, done)`: bracket the run of a stolen
 /// fork on the calling thread. `task_collapse()`: after a join.
+pub use own::Own;
 pub use tree::{
     fiber_shared, publish, request_local_collection, store, store_result, task_begin, task_collapse, task_end, task_promote,
     task_unpromote,
