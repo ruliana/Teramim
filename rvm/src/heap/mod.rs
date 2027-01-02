@@ -136,26 +136,40 @@ pub use tree::{
 /// constants). The collector never traces these; the ones that can hold
 /// heap references (top-level variables) are roots.
 pub fn alloc_immortal_words(words: usize) -> *mut u64 {
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::*};
     const CHUNK: usize = 1 << 20;
-    static IMMORTAL: crate::sync::Mutex<(usize, usize)> = crate::sync::Mutex::new((0, 0));
+    /// The chunk being filled. Its first word is how many of its bytes are
+    /// taken: one addition takes some, without a lock (a start takes 11,000
+    /// times). Who finds too few left makes the next chunk.
+    static CURRENT: AtomicPtr<AtomicUsize> = AtomicPtr::new(std::ptr::null_mut());
+    static NEXT: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
     let bytes = words * 8;
-    let chunk = |size: usize| -> usize {
+    let memory = |size: usize| -> *mut u8 {
         let layout = std::alloc::Layout::from_size_align(size, 8).unwrap();
         let p = unsafe { std::alloc::alloc(layout) };
         assert!(!p.is_null(), "out of memory");
-        p as usize
+        p
     };
-    let mut g = IMMORTAL.lock().unwrap();
-    if g.0 + bytes > g.1 {
-        if bytes > CHUNK / 4 {
-            return chunk(bytes) as *mut u64;
-        }
-        let c = chunk(CHUNK);
-        *g = (c, c + CHUNK);
+    if bytes > CHUNK / 4 {
+        return memory(bytes) as *mut u64;
     }
-    let p = g.0;
-    g.0 += bytes;
-    p as *mut u64
+    loop {
+        let c = CURRENT.load(Acquire);
+        if !c.is_null() {
+            // SAFETY: a chunk is never freed, and the addition gives its
+            // bytes to one caller.
+            let at = unsafe { (*c).fetch_add(bytes, Relaxed) };
+            if at + bytes <= CHUNK {
+                return unsafe { c.byte_add(at) } as *mut u64;
+            }
+        }
+        let _g = NEXT.lock().unwrap();
+        if CURRENT.load(Relaxed) == c {
+            let new = memory(CHUNK) as *mut AtomicUsize;
+            unsafe { new.write(AtomicUsize::new(8)) };
+            CURRENT.store(new, Release);
+        }
+    }
 }
 
 /// Whether `v` was made by `alloc_immortal_words`.
