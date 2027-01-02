@@ -33,6 +33,10 @@ tests/stress/async-at-poll.scm  at /100000000=own-gc
 tests/stress/first-forks.scm  at luck=1..40
 # A forked child uses what threads that it does not have slept at.
 tests/stress/fork-sleepers.scm
+# It breaks <class> for its whole process, so it runs alone (not in par).
+tests/stress/class-without-fields.scm
+tests/stress/class-without-fields.scm  at jit=1
+tests/stress/class-without-fields.scm  at check
 # The line editor waits for a line, and other threads go on.
 tests/stress/readline-threads.scm
 

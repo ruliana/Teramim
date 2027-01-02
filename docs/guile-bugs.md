@@ -756,7 +756,7 @@ Status values:
   the number of fields to 0, and fails after that. The next object of
   `<class>` counts as a class, and its layout is read behind its end.
 - **rvm:** had it too. An object is a vtable only if it has the fields of one
-  (`tests/diff/class-without-fields.scm`).
+  (`tests/stress/class-without-fields.scm`).
 
 ## Not bugs (checked and found to match the spec)
 
